@@ -54,6 +54,8 @@ export async function observeTaskPage(kind: PageKind, { changeMembership = false
     const tables = ['tasks', 'task_lists', 'task_list_members', 'task_list_items']
     if (groupPage) tables.push('task_groups', 'task_group_items')
     else tables.push('task_assignees', 'task_followers')
+    // The list page also names the assignees of its rows.
+    if (kind === 'named') tables.push('users', 'user_orgs')
     for (const table of tables) {
       await writer.query('CREATE TABLE ' + table + ' (LIKE public.' + table + ' INCLUDING ALL)')
     }

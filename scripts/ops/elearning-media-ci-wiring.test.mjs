@@ -66,6 +66,7 @@ const WEB_SPECS = [
   'tests/elearning-manual-grading-view.spec.ts',
   'tests/elearning-learning-profile-client.spec.ts',
   'tests/elearning-learning-profile-section.spec.ts',
+  'tests/elearning-onboarding.spec.ts',
   'tests/elearning-portal-admin.spec.ts',
   'tests/elearning-portal-client.spec.ts',
   'tests/elearning-portal-learner.spec.ts',
@@ -85,6 +86,7 @@ const WEB_GUARD_PATHS = [
   'apps/web/src/services/elearningCertificate.ts',
   'apps/web/src/services/elearningManualGrading.ts',
   'apps/web/src/services/elearningProfile.ts',
+  'apps/web/src/services/elearningOnboarding.ts',
   'apps/web/src/services/elearningPortal.ts',
   'apps/web/src/services/elearningPractice.ts',
   'apps/web/src/services/elearningAssessmentAdmin.ts',
@@ -121,6 +123,7 @@ const WEB_GUARD_PATHS = [
   'apps/web/src/views/ElearningManualGradingView.vue',
   'apps/web/src/views/ElearningManualGradingAttempt.vue',
   'apps/web/src/views/ElearningLearningProfileSection.vue',
+  'apps/web/src/views/ElearningOnboardingSection.vue',
   'apps/web/src/views/ElearningPortalAdminSection.vue',
   'apps/web/src/views/ElearningPortalHero.vue',
   'apps/web/src/views/ElearningPracticeAdminSection.vue',
@@ -161,6 +164,7 @@ const WEB_GUARD_PATHS = [
   'apps/web/tests/elearning-manual-grading-view.spec.ts',
   'apps/web/tests/elearning-learning-profile-client.spec.ts',
   'apps/web/tests/elearning-learning-profile-section.spec.ts',
+  'apps/web/tests/elearning-onboarding.spec.ts',
   'apps/web/tests/elearning-portal-admin.spec.ts',
   'apps/web/tests/elearning-portal-client.spec.ts',
   'apps/web/tests/elearning-portal-learner.spec.ts',
@@ -230,6 +234,7 @@ const L6_EXTENSION_FLAGS = [
   'ELEARNING_WATCH_CHALLENGE_ENABLED',
   'ELEARNING_ENROLLMENT_ENABLED',
   'ELEARNING_GRADE_SHARING_ENABLED',
+  'ELEARNING_ONBOARDING_ENABLED',
 ]
 
 const MEDIA_CLAIM_UNIT_FILES = [

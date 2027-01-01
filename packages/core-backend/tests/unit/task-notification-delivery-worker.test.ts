@@ -107,9 +107,9 @@ function scriptedQuery(script: Script = {}): { query: TaskDeliveryQuery; log: Re
     }
     if (text.startsWith('UPDATE task_notification_deliveries SET status =')) return { rows: script.terminalLost ? [] : [{ id: params[0] }] }
     if (text.includes('FROM user_orgs uo')) return { rows: script.inactive ? [] : [{ user_id: RECIPIENT }] }
-    if (text.startsWith('SELECT tasks.title, tasks.created_by FROM tasks WHERE')) {
+    if (text.startsWith('SELECT tasks.title, tasks.status, tasks.created_by FROM tasks WHERE')) {
       if (script.taskReadThrows) throw new Error(script.taskReadThrows)
-      return { rows: [{ title: '备料复核', created_by: 'usr_unit_creator' }] }
+      return { rows: [{ title: '备料复核', status: 'open', created_by: 'usr_unit_creator' }] }
     }
     if (text.startsWith('SELECT tasks.title, tasks.status, tasks.created_by, tasks.deleted_at, tasks.remind_at')) {
       return { rows: [{ title: '到点复核', status: 'open', created_by: RECIPIENT, deleted_at: null, remind_at: REMIND_AT, due_date: null, due_time: null, time_zone: null }] }
@@ -189,7 +189,7 @@ function hooked(
 }
 
 const isMembershipRead = (sql: string): boolean => sql.includes('FROM user_orgs uo')
-const isTaskRead = (sql: string): boolean => sql.startsWith('SELECT tasks.title, tasks.created_by FROM tasks WHERE')
+const isTaskRead = (sql: string): boolean => sql.startsWith('SELECT tasks.title, tasks.status, tasks.created_by FROM tasks WHERE')
 
 function recordingCounter(): TaskDeliveryCounter & { counts: Record<string, number> } {
   const counts: Record<string, number> = {}

@@ -181,7 +181,7 @@ describe('write counts in execution history', () => {
     expect(summaries()[3]).toContain('结果未知')
     expect(summaries()[4]).toContain('均未写入')
     expect(rows[0].textContent).toContain('以关闭时间补记')
-    expect(rows[1].textContent).toContain('只写了一部分')
+    expect(rows[1].textContent).toContain('部分行已确认写入')
     expect(rows[1].textContent).toContain('执行结束时间')
     expect(rows[2].textContent).toContain('失败')
     for (const row of rows.slice(3)) {

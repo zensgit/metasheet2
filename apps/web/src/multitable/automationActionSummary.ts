@@ -22,7 +22,7 @@
 // save").
 
 import type { AutomationActionType } from './types'
-import { automationActionTypeLabel } from './utils/meta-automation-labels'
+import { automationActionTypeLabel, automationLabel } from './utils/meta-automation-labels'
 
 export interface ActionSummaryFieldUpdate {
   /** Resolved field display name; '' when the pair has no field chosen yet. */
@@ -98,6 +98,8 @@ export interface ActionSummaryFwbWriteback {
 
 export interface ActionSummarySnapshot {
   type: AutomationActionType
+  mergedTitle?: string
+  mergedApproval?: boolean
   updateRecord?: ActionSummaryUpdateRecord
   createRecord?: ActionSummaryCreateRecord
   webhook?: ActionSummaryWebhook
@@ -146,6 +148,8 @@ function truncate(text: string, max = 32): string {
 
 export function summarizeAutomationAction(snapshot: ActionSummarySnapshot, isZh: boolean): string {
   const label = automationActionTypeLabel(snapshot.type, isZh)
+  const merged = snapshot.mergedTitle === undefined ? '' : automationLabel('mergeRows.label', isZh)
+  const mergedText = snapshot.mergedTitle?.trim() ? `${merged} · ${truncate(snapshot.mergedTitle)}` : merged
 
   switch (snapshot.type) {
     case 'update_record': {
@@ -184,12 +188,13 @@ export function summarizeAutomationAction(snapshot: ActionSummarySnapshot, isZh:
     case 'send_notification': {
       const n = snapshot.notification
       const userId = n?.userId.trim()
-      if (!userId) return `${label}${notConfigured(isZh)}`
-      const msgText = n?.message.trim() ? truncate(n.message) : pick(isZh, '(未填写内容)', '(no message)')
+      if (!userId) return `${label}${notConfigured(isZh)}${merged ? ' · ' + merged : ''}`
+      const msgText = mergedText || (n?.message.trim() ? truncate(n.message) : pick(isZh, '(未填写内容)', '(no message)'))
       return pick(isZh, `发送通知给 ${userId}：${msgText}`, `Send notification to ${userId}: ${msgText}`)
     }
 
     case 'start_approval': {
+      if (snapshot.mergedApproval) return automationLabel('mergeApproval.short', isZh)
       const s = snapshot.startApproval
       const templateText = s?.templateLabel.trim()
       if (!templateText) return `${label}${notConfigured(isZh)}`
@@ -212,18 +217,18 @@ export function summarizeAutomationAction(snapshot: ActionSummarySnapshot, isZh:
     case 'send_dingtalk_group_message': {
       const g = snapshot.dingTalkGroupMessage
       const count = g?.destinationCount ?? 0
-      if (count === 0) return `${label}${notConfigured(isZh)}`
+      if (count === 0) return `${label}${notConfigured(isZh)}${merged ? ' · ' + merged : ''}`
       const base = pick(isZh, `发送群消息给 ${count} 个群`, `Send group message to ${count} ${plural(count, 'group', 'groups')}`)
-      const titleText = g?.titleTemplate.trim() ? truncate(g.titleTemplate) : pick(isZh, '(未填写标题)', '(no title)')
+      const titleText = mergedText || (g?.titleTemplate.trim() ? truncate(g.titleTemplate) : pick(isZh, '(未填写标题)', '(no title)'))
       return `${base}${sep(isZh)}${titleText}`
     }
 
     case 'send_dingtalk_person_message': {
       const p = snapshot.dingTalkPersonMessage
       const count = p?.recipientCount ?? 0
-      if (count === 0) return `${label}${notConfigured(isZh)}`
+      if (count === 0) return `${label}${notConfigured(isZh)}${merged ? ' · ' + merged : ''}`
       const base = pick(isZh, `发送个人消息给 ${count} 人`, `Send person message to ${count} ${plural(count, 'recipient', 'recipients')}`)
-      const titleText = p?.titleTemplate.trim() ? truncate(p.titleTemplate) : pick(isZh, '(未填写标题)', '(no title)')
+      const titleText = mergedText || (p?.titleTemplate.trim() ? truncate(p.titleTemplate) : pick(isZh, '(未填写标题)', '(no title)'))
       return `${base}${sep(isZh)}${titleText}`
     }
 

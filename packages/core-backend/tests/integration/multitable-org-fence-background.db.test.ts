@@ -7,8 +7,10 @@ import type { Database } from '../../src/db/types'
 import { eventBus } from '../../src/integration/events/event-bus'
 import { buildProductionFwbGateChecks, canUserWriteFwbTargetFields } from '../../src/multitable/approval-fwb-activation'
 import { RECORD_LINK_SUBMIT_AUTH_STEPS } from '../../src/multitable/approval-fwb-record-link'
-import { AutomationExecutor } from '../../src/multitable/automation-executor'
+import { AutomationBatchWorker } from '../../src/multitable/automation-batch-worker'
+import { AutomationExecutor, type AutomationDeps } from '../../src/multitable/automation-executor'
 import { AutomationService } from '../../src/multitable/automation-service'
+import { loadAutomationBatchRows } from '../../src/multitable/batch-rows'
 import type { QueryFn } from '../../src/multitable/permission-service'
 import { bindRecoveryArchiveScopeAuthorization, bindRecoveryArchiveWorkerAuthorization } from '../../src/multitable/recovery-archive-worker-authorization'
 import {
@@ -220,6 +222,94 @@ suite('organization of multitable work', () => {
         crossBase: true, resolved: false,
         error: `Cross-base write target sheet ${id} is missing or soft-deleted (no resolvable base)`,
       })
+    }
+  })
+
+  const batchDeps = (fetchFn?: typeof fetch): AutomationDeps => ({
+    eventBus, queryFn: query, fetchFn,
+    transaction: async work => {
+      const client = await db.connect()
+      try {
+        await client.query('BEGIN')
+        const result = await work({ query: (sql, params) => client.query(sql, params) })
+        await client.query('COMMIT')
+        return result
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      } finally {
+        client.release()
+      }
+    },
+  })
+
+  it('merges the messages of a rule for the organization of its sheet, and opens their link only in a session of it', async () => {
+    const [ruleId, viewId, recordId] = ['rule_merge', 'view_merge', 'record_merge'] as const
+    const deps = batchDeps()
+    const config = { userIds: [memberId], message: '备料', mergeRows: { viewId, quietSeconds: 60, maxWaitSeconds: 300 } }
+    await query("INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, $1, 'grid', '{}')", [viewId, sheetA])
+    await query("INSERT INTO meta_records (id, sheet_id, version, data) VALUES ($1, $2, 1, '{}')", [recordId, sheetA])
+    await query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled, created_by)
+      VALUES ($1, $2, $1, 'record.created', 'send_notification', $3, true, $4)`, [ruleId, sheetA, JSON.stringify(config), memberId])
+    const run = await new AutomationExecutor(deps).execute({
+      id: ruleId, name: ruleId, enabled: true, sheetId: sheetA, trigger: { type: 'record.created', config: {} },
+      actions: [{ type: 'send_notification', config }], createdBy: memberId, createdAt: '2026-12-01T00:00:00Z',
+    }, { sheetId: sheetA, recordId, data: {}, _eventId: 'merge' })
+    expect(run.steps[0]).toMatchObject({ status: 'success', output: { message: '已加入批次' } })
+    await query("UPDATE meta_automation_batches SET due_at = statement_timestamp() - interval '1 second' WHERE rule_id = $1", [ruleId])
+    await new AutomationBatchWorker(deps).scan()
+    const { rows } = await query(`SELECT d.id, d.recipient_id, d.status, d.reason, b.status AS batch FROM meta_automation_batch_deliveries d
+      JOIN meta_automation_batches b ON b.id = d.batch_id WHERE b.rule_id = $1`, [ruleId])
+    expect(rows).toEqual([{ id: expect.any(String), recipient_id: memberId, status: 'sent', reason: null, batch: 'sent' }])
+    const open = (authenticatedTenantId?: string) => loadAutomationBatchRows(query, {
+      deliveryId: (rows[0] as { id: string }).id, userId: memberId, sheetId: sheetA, viewId, authenticatedTenantId,
+    })
+    expect(await open(orgA)).toMatchObject({ ids: [recordId], partial: false })
+    expect(await open(orgB)).toBeNull()
+    expect(await open()).toBeNull()
+  })
+
+  it('posts a merged message to the chats of the organization of the sheet only, and opens its link only in a session of it', async () => {
+    const [ruleId, viewId, recordId] = ['rule_robots', 'view_robots', 'record_robots'] as const
+    const posted: Array<string | null> = []
+    const deps = batchDeps(async url => {
+      posted.push(new URL(String(url)).searchParams.get('access_token'))
+      return Response.json({ errcode: 0 })
+    })
+    vi.stubEnv('PUBLIC_APP_URL', 'https://example.invalid')
+    // The creator of the rule made both: one for the sheet's organization, one while working for the other.
+    for (const [id, org] of [['chat-a', orgA], ['chat-b', orgB]]) {
+      await query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, enabled, created_by, owner_org_id)
+        VALUES ($1, $1, $2, true, $3, $4)`, [id, 'https://oapi.dingtalk.com/robot/send?access_token=' + id, memberId, org])
+    }
+    const config = { destinationIds: ['chat-a', 'chat-b'], titleTemplate: '备料', bodyTemplate: '备料', mergeRows: { viewId, quietSeconds: 60, maxWaitSeconds: 300 } }
+    await query("INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, $1, 'grid', '{}')", [viewId, sheetA])
+    await query("INSERT INTO meta_records (id, sheet_id, version, data) VALUES ($1, $2, 1, '{}')", [recordId, sheetA])
+    await query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled, created_by)
+      VALUES ($1, $2, $1, 'record.created', 'send_dingtalk_group_message', $3, true, $4)`, [ruleId, sheetA, JSON.stringify(config), memberId])
+    try {
+      const run = await new AutomationExecutor(deps).execute({
+        id: ruleId, name: ruleId, enabled: true, sheetId: sheetA, trigger: { type: 'record.created', config: {} },
+        actions: [{ type: 'send_dingtalk_group_message', config }], createdBy: memberId, createdAt: '2026-12-01T00:00:00Z',
+      }, { sheetId: sheetA, recordId, data: {}, _eventId: 'robots' })
+      expect(run.steps[0]).toMatchObject({ status: 'success', output: { message: '已加入批次' } })
+      await query("UPDATE meta_automation_batches SET due_at = statement_timestamp() - interval '1 second' WHERE rule_id = $1", [ruleId])
+      await new AutomationBatchWorker(deps).scan()
+      expect(posted).toEqual(['chat-a'])
+      const { rows } = await query(`SELECT d.id, d.destination_id, d.status, d.reason FROM meta_automation_batch_deliveries d
+        JOIN meta_automation_batches b ON b.id = d.batch_id WHERE b.rule_id = $1 ORDER BY d.destination_id`, [ruleId])
+      // The batch says that one of them was not reached, and holds on to nothing of the other organization.
+      expect(rows).toEqual([{ id: expect.any(String), destination_id: 'chat-a', status: 'sent', reason: null }])
+      expect((await query('SELECT status, reason FROM meta_automation_batches WHERE rule_id = $1', [ruleId])).rows)
+        .toEqual([{ status: 'partly', reason: 'dingtalk_refused' }])
+      const open = (authenticatedTenantId?: string) => loadAutomationBatchRows(query, {
+        deliveryId: (rows[0] as { id: string }).id, userId: memberId, sheetId: sheetA, viewId, authenticatedTenantId,
+      })
+      expect(await open(orgA)).toMatchObject({ ids: [recordId], partial: false })
+      expect(await open(orgB)).toBeNull()
+      expect(await open()).toBeNull()
+    } finally {
+      vi.unstubAllEnvs()
     }
   })
 

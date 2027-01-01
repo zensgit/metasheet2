@@ -75,6 +75,7 @@
               :class="{ 'automation-runs__step--branch-child': branchChildStep(step.stepKey) || parallelChildStep(step.stepKey) }"
             >
               <span class="automation-runs__step-key">{{ step.stepKey }}</span>
+              <span v-if="snapshotBatchApproval(step)">{{ automationLabel('mergeApproval.short', isZh) }}</span>
               <span v-if="branchChildStep(step.stepKey)" class="automation-runs__branch-child" data-field="branch-child">
                 ↳ {{ automationLabel('runs.branchStep', isZh) }} {{ branchChildStep(step.stepKey)?.branchKey }} · #{{ branchChildStep(step.stepKey)?.actionIndex }}
               </span>
@@ -199,7 +200,13 @@ import { getAuthPrincipalKey, onAuthPrincipalChange } from '../composables/authP
 import { authHeaders } from '../utils/api'
 import { multitableClient, type MultitableApiClient } from '../multitable/api/client'
 import type { AutomationActionType, AutomationRunView, AutomationRunStepView, WorkflowJobStatus } from '../multitable/types'
-import { automationActionTypeLabel, automationLabel, automationStatusLabel, automationStepErrorText, automationStepOutputView, type AutomationLabelKey, type AutomationStepOutputView } from '../multitable/utils/meta-automation-labels'
+import {
+  automationActionTypeLabel, automationBatchStepText, automationLabel, automationStatusLabel,
+  automationStepErrorText, automationStepOutputView, batchReasonLabel,
+  type AutomationLabelKey, type AutomationStepOutputView,
+} from '../multitable/utils/meta-automation-labels'
+import { isMergedApproval } from '../multitable/automationFlowView'
+import { mergeRefusalText } from '../multitable/automationMergeRefusals'
 import { redactString, redactValue, summarizeStepError, summarizeStepOutput } from '../multitable/utils/automation-log-redact'
 import { formatBusinessTimestamp } from '../multitable/utils/business-timezone'
 import { CALL_CONNECTION_ACTION_TYPE, callConnectionStepText, isConnectionStepType, looksLikeCallConnectionOutput } from '../multitable/callConnectionStepView'
@@ -226,8 +233,7 @@ const loadError = ref<string | null>(null)
 const statusFilter = ref('')
 const sheetFilter = ref('')
 const expandedId = ref<string | null>(null)
-/** R-69 1b-iii: what the snapshot pane shows in place of a run_integration_job action's server-stamped binding. */
-const RUN_INTEGRATION_JOB_BINDING_MARKER = '[server-stamped]'
+const SERVER_STAMP_MARKER = '[server-stamped]'
 const detail = ref<AutomationRunView | null>(null)
 const detailLoading = ref(false)
 const resuming = ref<string | null>(null)
@@ -283,6 +289,12 @@ function conditionBranchSelection(step: AutomationRunStepView): { key: string; l
   return null
 }
 function stepOutputView(step: AutomationRunStepView): AutomationStepOutputView {
+  // The admin API returns the original collection result. Only the rule log adds live batch results.
+  const type = snapshotActionType(step)
+  if (type === 'start_approval' || type === 'send_dingtalk_group_message') {
+    const text = automationBatchStepText(step.result, isZh.value, type)
+    if (text) return { reason: text, output: null }
+  }
   // R-69 1b-iii (I4 verifier F1): run_integration_job reads as a values-free sentence, exactly as in the rule's
   // run log; its output JSON is never rendered raw (each unit's scopeKey carries the tenant id).
   if (isRunIntegrationJobStep(step)) return { reason: rijStepView(step)?.text ?? null, output: null }
@@ -292,6 +304,10 @@ function stepOutputView(step: AutomationRunStepView): AutomationStepOutputView {
 // 客户反馈 2026-10-21 item 1 follow-up: same step-error text as the rule's run log (no raw user ids from legacy
 // DingTalk errors; zh shows the count sentence alone).
 function stepErrorText(step: AutomationRunStepView): string {
+  if (step.error && (snapshotBatchApproval(step) || snapshotActionType(step) === 'send_dingtalk_group_message')) {
+    const reason = batchReasonLabel(step.error, isZh.value) ?? mergeRefusalText(step.error, isZh.value)
+    if (reason) return reason
+  }
   // R-69 1b-iii: the executor's error line repeats the outcome/reason codes in English; the sentence says it.
   if (rijStepView(step) || (isCallConnectionStep(step) && callConnectionStepText(step.result, isZh.value))) return ''
   if (isConditionBranchStep(step)) {
@@ -313,10 +329,17 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function isRunIntegrationJobStep(step: AutomationRunStepView): boolean {
   return snapshotActionType(step) === RUN_INTEGRATION_JOB_ACTION_TYPE || Array.isArray(asRecord(step.result)?.units)
 }
-function snapshotActionType(step: AutomationRunStepView): unknown {
+function snapshotAction(step: AutomationRunStepView) {
   if (!/^\d+$/.test(step.stepKey)) return undefined
   const actions = asRecord(detail.value?.ruleSnapshot)?.actions
-  return Array.isArray(actions) ? asRecord(actions[Number(step.stepKey)])?.type : undefined
+  return Array.isArray(actions) ? asRecord(actions[Number(step.stepKey)]) : undefined
+}
+function snapshotActionType(step: AutomationRunStepView): unknown {
+  return snapshotAction(step)?.type
+}
+function snapshotBatchApproval(step: AutomationRunStepView): boolean {
+  const action = snapshotAction(step)
+  return typeof action?.type === 'string' && isMergedApproval(action.type, asRecord(action.config) ?? {})
 }
 /** iPaaS S3-b2: also top-level only, with the same floor for a missing snapshot. */
 function isCallConnectionStep(step: AutomationRunStepView): boolean {
@@ -330,8 +353,7 @@ function rijStepView(step: AutomationRunStepView): RunIntegrationJobStepView | n
   return runIntegrationJobStepView(step.result, isZh.value)
 }
 /**
- * The persisted run_integration_job / call_connection config carries the server-stamped `binding` (creator principal id + tenant id).
- * The snapshot pane shows it as a fixed marker; every other part of the snapshot is rendered as before.
+ * Mask server-stamped bindings and batch approval pins on a display copy only.
  */
 function ruleSnapshotForDisplay(snapshot: unknown): unknown {
   const rule = asRecord(snapshot)
@@ -343,7 +365,8 @@ function actionForDisplay(entry: unknown): unknown {
   if (!action || !config) return entry
   const shown = { ...config }
   const bound = action.type === RUN_INTEGRATION_JOB_ACTION_TYPE || action.type === CALL_CONNECTION_ACTION_TYPE
-  if (bound && 'binding' in shown) shown.binding = RUN_INTEGRATION_JOB_BINDING_MARKER
+  if (bound && 'binding' in shown) shown.binding = SERVER_STAMP_MARKER
+  if (action.type === 'start_approval' && 'batchApprovalPin' in shown) shown.batchApprovalPin = SERVER_STAMP_MARKER
   if (Array.isArray(shown.branches)) shown.branches = shown.branches.map(branchForDisplay)
   if ('defaultBranch' in shown) shown.defaultBranch = branchForDisplay(shown.defaultBranch)
   return { ...action, config: shown }
@@ -725,7 +748,9 @@ function rerunConsequences(): RerunConsequences {
         if (parent === 'condition_branch' && type === 'start_approval') return false
         if (parent === 'parallel_branch' && type !== 'update_record' && type !== 'send_notification') return false
       }
-      kinds.add(automationActionTypeLabel(type, isZh.value))
+      kinds.add(isMergedApproval(type, asRecord(action.config) ?? {})
+        ? automationLabel('mergeApproval.short', isZh.value)
+        : automationActionTypeLabel(type, isZh.value))
     }
     return true
   }

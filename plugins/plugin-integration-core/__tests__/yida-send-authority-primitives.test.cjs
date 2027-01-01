@@ -523,6 +523,74 @@ test('prepare actual draft uses permanent target reader then real transaction-on
   assert.equal(preview.operationId, made.operationId)
 })
 
+test('manual slot one retains required non-key fields during preparation and selection', async () => {
+  const registration = structuredClone((await fixture()).source)
+  registration.config.fieldMap[8].required = true
+  registration.config.fieldCatalog[8].required = true
+  const f = await fixture('original', undefined, registration)
+  const omitted = structuredClone(registration)
+  omitted.config.fieldMap.pop()
+  omitted.config.fieldCatalog.pop()
+  omitted.rowsText = JSON.stringify(JSON.parse(omitted.rowsText).map(({ priority, ...rest }) => rest))
+  const optional = structuredClone(registration)
+  optional.config.fieldMap[8].required = false
+  optional.config.fieldCatalog[8].required = false
+  optional.rowsText = omitted.rowsText
+  for (const input of [omitted, optional]) {
+    const verdict = await f.port.checkGeneratedLayoutInTransaction(f.trx, input)
+    assert.deepEqual(verdict, { admissible: false, code: 'SOURCE_REQUIRED_EMPTY' })
+    assert.equal(Object.isFrozen(verdict), true)
+    await rejected(f.port.prepareDraftInTransaction(f.trx, input), 'CONFLICT')
+    const earlier = await f.addDraft(input)
+    await rejected(f.port.resolveSelectionInTransaction(f.trx, f.selection(earlier)), 'CONFLICT')
+    await rejected(f.port.previewInTransaction(f.trx, f.selection(earlier)), 'CONFLICT')
+  }
+  // A corrected bound mapping can reuse an immutable plan with the same outgoing data.
+  const { createInternalYidaDraftTransactionWriter } = await import('../lib/yida-draft-plan-store.mjs')
+  const write = createInternalYidaDraftTransactionWriter({ security: f.security, context })
+  optional.rowsText = registration.rowsText
+  const prior = boundSource({ source: optional })
+  await rejected(f.port.prepareDraftInTransaction(f.trx, prior), 'CONFLICT')
+  const earlier = await write(createDb({ database: f.trx }), prior)
+  const repaired = await f.port.prepareDraftInTransaction(f.trx, boundSource(f))
+  assert.equal(repaired.operationId, earlier.operationId)
+  const request = { operationId: repaired.operationId, rowKey: repaired.rows[0].rowKey }
+  assert.equal((await f.port.previewInTransaction(f.trx, request)).payload.priority, 'normal')
+  const raw = structuredClone(registration)
+  const choice = raw.config.fieldCatalog[8]
+  delete choice.options
+  choice.selection = { mode: 'raw' }
+  raw.rowsText = JSON.stringify(JSON.parse(raw.rowsText).map(row => ({ ...row, priority: 'unlisted' })))
+  const made = await f.port.prepareDraftInTransaction(f.trx, raw)
+  const selected = await f.port.resolveSelectionInTransaction(f.trx, { operationId: made.operationId, rowKey: made.rows[0].rowKey })
+  assert.equal(selected.plan.rows[0].payload[choice.id], 'unlisted')
+})
+
+test('an unbound operation is prepared anew once and pasted timestamp text stays literal', async () => {
+  const f = await fixture(), input = structuredClone(f.source)
+  const literal = '2026-09-17T16:00:00Z'
+  input.config.fieldCatalog.push({ id: 'due', control: 'text', required: false })
+  input.config.fieldMap.push({ source: 'date', target: 'due', type: 'string', required: false })
+  input.rowsText = JSON.stringify(JSON.parse(input.rowsText).map(row => ({ ...row, date: literal })))
+  const old = await f.addDraft(input)
+  // A pre-upgrade operation on the very same local target.
+  old.operation.target_ref = f.draft.target.target_ref
+  const envelope = await f.unseal(old.operation.snapshot_encrypted)
+  envelope.targetRef = old.operation.target_ref
+  old.operation.snapshot_encrypted = await f.seal(envelope)
+  assert.equal((await f.port.resolveSelectionInTransaction(f.trx, f.selection(old))).source.projectionVersion, undefined)
+  const made = await f.port.prepareDraftInTransaction(f.trx, input)
+  assert.equal(made.reused, false)
+  assert.notEqual(made.operationId, old.operation.operation_id)
+  const requested = { operationId: made.operationId, rowKey: made.rows[0].rowKey }
+  const selected = await f.port.resolveSelectionInTransaction(f.trx, requested)
+  assert.equal(selected.source.projectionVersion, 1)
+  assert.equal(selected.businessKeyDigest, old.members[0].business_key_digest)
+  assert.equal(selected.rowPayloadDigest, old.members[0].payload_digest)
+  assert.equal((await f.port.previewInTransaction(f.trx, requested)).payload.due, literal)
+  assert.deepEqual(await f.port.prepareDraftInTransaction(f.trx, input), { ...made, reused: true })
+})
+
 function updateInput(source) {
   const input = structuredClone(source)
   input.config.intent = 'update'; input.config.instanceIdField = 'instanceId'
@@ -1339,6 +1407,39 @@ function identityChoiceSource(example, fields = CHOICE_FIELDS, cell = choiceCell
     records: rows.map((row, index) => ({ recordId: 'record_' + index, keyValue: row.idempotencyKey, projectNo: 'DEMO-P1' })) }
   return { registration, source: { ...registration, sourceBinding } }
 }
+
+test('a managed date replays the previewed option at execution and refuses an ambiguous legacy mapping', async () => {
+  const [, , { createYidaProtocolExample }] = await modules
+  const day = '2026-09-18', iso = '2026-09-17T16:00:00.000Z'
+  const choice = { id: 'due', column: 'day', control: 'select', options: ['A', 'B'],
+    selection: { mode: 'map', entries: [{ from: day, values: ['B'] }] } }
+  const { registration, source } = identityChoiceSource(createYidaProtocolExample(), [choice], () => day)
+  const f = await fixture('original', undefined, registration)
+  source.rowsText = JSON.stringify([JSON.parse(source.rowsText)[0]])
+  source.sourceBinding.records = source.sourceBinding.records.slice(0, 1)
+  source.sourceBinding.dateAliases = ['day']
+  source.sourceBinding.rawDates = { day: iso }
+  for (const control of ['select', 'radio', 'multiSelect', 'checkbox']) {
+    const raw = structuredClone(source)
+    raw.config.fieldCatalog.splice(-1, 1, { id: 'due', required: false, control, selection: { mode: 'raw' } })
+    const { compileYidaSendDraft } = await import('../lib/yida-draft-plan.mjs')
+    const expected = ['multiSelect', 'checkbox'].includes(control) ? [day] : day
+    assert.deepEqual(compileYidaSendDraft(raw).plan.rows[0].payload.due, expected)
+  }
+  const mixed = structuredClone(source)
+  mixed.config.fieldCatalog.at(-1).selection.entries.push({ from: iso, values: ['A'] })
+  assert.deepEqual(f.port.validateDraftSource(mixed), { valid: false, code: 'SOURCE_OPTION_UNMAPPED' })
+  const draft = await f.port.prepareDraftInTransaction(f.trx, source)
+  const request = { operationId: draft.operationId, rowKey: draft.rows[0].rowKey }
+  const selected = await f.port.resolveSelectionInTransaction(f.trx, request)
+  const preview = await f.port.previewInTransaction(f.trx, request)
+  assert.equal(preview.payload.due, 'B')
+  assert.equal(selected.selectedRow.day, day)
+  assert.equal(selected.source.sourceBinding.rawDates.day, iso)
+  assert.doesNotMatch(JSON.stringify([selected.selectedRow, selected.sourceBinding, preview]), /dateAliases|rawDates|T16:00/)
+  assert.deepEqual((await runnerPlan(selected)).payload, preview.payload)
+  assert.equal(f.port.executionPayloadDigest(selected, grant()), oracleExecutionDigest(selected, grant(), preview.payload))
+})
 
 test('#7366 source identity: every choice control passes the draft budget, preview, digest and admission; the snapshot row holds no unmapped column', async () => {
   const [, , { createYidaProtocolExample }] = await modules

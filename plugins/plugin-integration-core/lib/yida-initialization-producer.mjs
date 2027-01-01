@@ -16,10 +16,11 @@ import {
 // live ACL, its permanent deployment anchor and command inside this transaction.
 // Nothing here grants first-admin authority, starts a transaction or performs external IO.
 const ownErrors = new WeakMap()
+const productKey = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u
 class YidaInitializationProducerError extends Error {
   constructor(code) {
-    const fixed = code === 'INPUT' ? 'INPUT' : 'UNAVAILABLE'
+    const fixed = code === 'INPUT' || code === 'IDENTITY_ALTERED' ? code : 'UNAVAILABLE'
     super(`YIDA_INITIALIZATION_PRODUCER_${fixed}`)
     this.name = 'YidaInitializationProducerError'
     this.code = this.message
@@ -134,8 +135,17 @@ export function createYidaInitializationBinding(options) {
           async initializeInTransaction(rawTrx, input) {
             try {
               const captured = capturedInput(input), trx = crud(rawTrx)
+              // Check every rule in the compiled configuration, including options absent from the sample.
+              // Only the initial form uses these mapped values to identify an existing product.
+              const { businessKey, fieldMap, fieldCatalog } = captured.draft.config
+              for (const { source, target } of fieldMap) {
+                if (!productKey.includes(source) && !businessKey.includes(source)) continue
+                const { control, selection } = fieldCatalog.find(field => field.id === target)
+                if (control === 'multiSelect' || control === 'checkbox' || selection?.mode === 'fixed'
+                  || (selection?.mode === 'map' && selection.entries.some(entry => entry.values.length !== 1 || entry.values[0] !== entry.from))) fail('IDENTITY_ALTERED')
+              }
               const material = await writeMaterial(trx, { material: captured.material })
-              const draft = await writeDraft(trx, captured.draft)
+              const draft = await writeDraft(trx, captured.draft, 'registration')
               const target = await writeTarget(trx, { operationId: draft.operationId,
                 credentialRef: material.credentialRef, credentialGeneration: material.credentialGeneration,
                 attestation: captured.attestation })
@@ -149,7 +159,7 @@ export function createYidaInitializationBinding(options) {
             try {
               const captured = capturedInput(input), trx = crud(rawTrx)
               const material = await writeMaterial(trx, { material: captured.material })
-              const draft = await writeDraft(trx, captured.draft)
+              const draft = await writeDraft(trx, captured.draft, 'registration')
               const target = await writeAdditionalTarget(trx, { operationId: draft.operationId,
                 credentialRef: material.credentialRef, credentialGeneration: material.credentialGeneration,
                 attestation: captured.attestation })

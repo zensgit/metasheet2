@@ -147,7 +147,8 @@ test('R1 source order in tableActionApply: lease acquired after the tenant wall 
   for (const later of ['assertB2aStockPreparationReadAuthorized(', 'loadTableActionSourceAdapter(', 'applyStockPreparationAction(', 'projectWriteGuard,']) {
     assert.ok(lease < at(later), `the lease is acquired before ${later}`)
   }
-  assert.ok(at('if (applyFailure) {') > at('applyStockPreparationAction('), 'the outcome stamp runs after the lease callback')
+  assert.ok(at('projectPullOutcomeForApply(applyResult)') < at('if (!leaseEntered)'), 'the outcome is published inside the lease callback')
+  assert.ok(at('updateProjectOverviewRowBestEffort(') > at('if (!leaseEntered)'), 'the recount waits for release')
 })
 
 // ── R2 ────────────────────────────────────────────────────────────────────────────────────────────

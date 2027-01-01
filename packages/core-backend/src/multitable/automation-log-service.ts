@@ -21,6 +21,69 @@ import type { StepsPreviewLogEntry } from '../integration/automation-steps-previ
  */
 const NON_RULE_EXECUTION_TRIGGERS = ['button', 'integration_preview', 'steps_preview']
 
+const batchLabels = {
+  open: '等待合并', sealed: '等待发送', sending: '正在发送', sent: '已发送',
+  partly: '部分发送', failed: '发送失败', cancelled: '已取消', unknown: '发送结果待核实',
+}
+
+const batchReasons: Record<string, string> = {
+  sheet_deleted: '数据表已删除', rule_deleted: '规则已删除', rule_disabled: '规则已停用',
+  action_removed: '消息动作已删除', action_changed: '消息动作已更改', merge_disabled: '已关闭合并多行',
+  view_unavailable: '视图不可用', records_deleted: '记录已删除', no_readable_rows: '没有可以查看的行',
+  creator_unauthorized: '规则创建人已无权限', no_recipients: '没有接收人', member_group_missing: '成员组不存在',
+  roster_unavailable: '无法读取成员名单', recipient_not_authorized: '接收人不在可选人员范围内',
+  dingtalk_not_linked: '未绑定可用的钉钉账号', dingtalk_unavailable: '钉钉暂不可用',
+  dingtalk_refused: '钉钉拒绝发送', dingtalk_unknown: '无法确认钉钉是否收到消息，未自动重发',
+  approval_template_changed: '批量下推流程或发布版本已变化或不可用，请重新选择流程',
+  approval_rule_changed: '合并审批规则已更改', approval_rows_changed: '本批记录已变化，请重新核对',
+  approval_failed: '审批未发起，请检查流程设置和发起权限',
+  approval_pending: '上一个审批还没结束，已跳过',
+  internal_error: '系统出错，多次重试仍未成功',
+}
+
+/** Only the authorized rule log needs the live result. Never enrich the stored retry input. */
+async function withBatchResults(ruleId: string, executions: AutomationExecution[]) {
+  const references = new Map<string, AutomationStepResult[]>()
+  for (const execution of executions) {
+    for (const step of execution.steps ?? []) {
+      if (step.actionType !== 'send_notification' && step.actionType !== 'send_dingtalk_person_message'
+        && step.actionType !== 'send_dingtalk_group_message' && step.actionType !== 'start_approval') continue
+      const output = step.output as { batchId?: unknown; message?: unknown } | null
+      const id = output?.batchId
+      if (output?.message !== '已加入批次' || typeof id !== 'string'
+        || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) continue
+      const steps = references.get(id) ?? []
+      steps.push(step)
+      references.set(id, steps)
+    }
+  }
+  if (!references.size) return executions
+  const batches = await db.selectFrom('meta_automation_batches')
+    .select(['id', 'action_type', 'approval_instance_id', 'status', 'reason', 'next_attempt_at',
+      'row_count', 'sent_count', 'failed_count', 'skipped_count', 'unknown_count'])
+    .where('rule_id', '=', ruleId).where('id', 'in', [...references.keys()]).execute()
+  for (const batch of batches) {
+    const approval = batch.action_type === 'start_approval'
+    const result = {
+      status: batch.status,
+      label: batch.next_attempt_at ? '等待重试'
+        : approval && batch.status === 'sent' ? '已发起审批'
+          : approval && batch.status === 'failed' ? '审批发起失败' : batchLabels[batch.status],
+      ...(approval && batch.approval_instance_id ? { instanceId: batch.approval_instance_id } : {}),
+      reason: batch.reason,
+      reasonText: batch.next_attempt_at && batch.reason === 'internal_error'
+        ? '系统出错' : batch.reason ? batchReasons[batch.reason] : undefined,
+      rows: batch.row_count, sent: batch.sent_count, failed: batch.failed_count,
+      skipped: batch.skipped_count, unknown: batch.unknown_count,
+    }
+    for (const step of references.get(batch.id) ?? []) {
+      if (step.actionType !== batch.action_type) continue
+      step.output = { message: '已加入批次', batchId: batch.id, batchResult: result }
+    }
+  }
+  return executions
+}
+
 /** Minimal query surface a transaction client satisfies (pg `QueryResult` shape). */
 export type ExecutionLogQueryFn = (
   sql: string,
@@ -260,7 +323,7 @@ export class AutomationLogService {
       .limit(limit)
       .execute()
 
-    return rows.map(toExecution)
+    return withBatchResults(ruleId, rows.map(toExecution))
   }
 
   /**

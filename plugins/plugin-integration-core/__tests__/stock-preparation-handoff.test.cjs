@@ -377,6 +377,10 @@ function mount({
       auditAppends.push(entry)
       return { ok: true }
     },
+    async appendWithin(trx, entry) {
+      assert.equal(trx, db)
+      return this.append(entry)
+    },
     // F2 — WITHOUT THIS THE RC2 WITNESSES MEASURED NOTHING. `requireStockPreparationAuditVocabulary`
     // returns at its first line when the store has no `supportsAction`, so a fake that omits it makes
     // "zero audit calls before the refusal" true BY CONSTRUCTION rather than by the route's ordering.
@@ -443,7 +447,7 @@ async function call(routes, method, routePath, req = {}) {
 }
 
 function advance(routes, user, body) {
-  return call(routes, 'POST', ADVANCE_PATH, { user, body: { tenantId: TENANT_ID, projectNo: PROJECT, ...body } })
+  return call(routes, 'POST', ADVANCE_PATH, { user, body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: `shared:${body.projectNo ?? PROJECT}`, ...body } })
 }
 
 function status(routes, user, query = {}) {
@@ -488,6 +492,7 @@ async function g1AbsentConfigLeavesEveryObservableSurfaceUntouched() {
     data: {
       configured: false,
       projectNo: PROJECT,
+      expectedTargetId: null,
       steps: [],
       stepCount: 0,
       stepIndex: null,
@@ -604,6 +609,27 @@ async function g2StatusReportsWhoseTurnItIsWithoutLeakingTheRoster() {
 // ---------------------------------------------------------------------------
 // G3 — double-advance does not double-notify
 // ---------------------------------------------------------------------------
+
+async function g3SameRegistrationAcrossSteps() {
+  const { routes } = mount({ records: makeRecordsApi([PROJECT, 'PRJ-OTHER']) })
+  const before = (await status(routes, OPERATOR_LI)).body.data
+  assert.equal(before.currentStepKey, 'prep_entry')
+  const other = await advance(routes, OPERATOR_ZHANG, {
+    projectNo: 'PRJ-OTHER', fromStepKey: 'prep_entry', expectedTargetId: before.expectedTargetId,
+  })
+  assert.equal(other.statusCode, 409)
+  assert.equal(other.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
+  const prior = await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry', expectedTargetId: 'shared' })
+  assert.equal(prior.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
+  assert.equal((await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })).statusCode, 200)
+  const after = (await status(routes, OPERATOR_LI)).body.data
+  assert.equal(after.currentStepKey, 'process')
+  assert.equal(after.expectedTargetId, `shared:${PROJECT}`)
+  assert.equal(before.expectedTargetId, after.expectedTargetId)
+  const next = await advance(routes, OPERATOR_LI, { fromStepKey: 'process', expectedTargetId: before.expectedTargetId })
+  assert.equal(next.body.data.currentStepKey, 'final_review')
+  assert.equal((await status(routes, OPERATOR_ZHANG)).body.data.expectedTargetId, before.expectedTargetId)
+}
 
 async function g3DoubleAdvanceDoesNotDoubleNotify() {
   const notifier = makeNotifierSpy()
@@ -740,7 +766,7 @@ async function g4AuditFailureStopsTheNotification() {
   httpRoutes.registerIntegrationRoutes({ context, services, logger: { info() {}, warn() {}, error() {} } })
   const res = await call(routes, 'POST', ADVANCE_PATH, {
     user: OPERATOR_ZHANG,
-    body: { tenantId: TENANT_ID, projectNo: PROJECT, fromStepKey: 'prep_entry' },
+    body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: `shared:${PROJECT}`, fromStepKey: 'prep_entry' },
   })
   assert.equal(res.statusCode, 422)
   assert.equal(notifier.calls.length, 0, 'an unaudited handoff never notifies')
@@ -878,7 +904,7 @@ async function g5NoNotifierInjectedStillMovesTheTurn() {
   httpRoutes.registerIntegrationRoutes({ context, services, logger: { info() {}, warn() {}, error() {} } })
   const res = await call(routes, 'POST', ADVANCE_PATH, {
     user: OPERATOR_ZHANG,
-    body: { tenantId: TENANT_ID, projectNo: PROJECT, fromStepKey: 'prep_entry' },
+    body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: `shared:${PROJECT}`, fromStepKey: 'prep_entry' },
   })
   assert.equal(res.statusCode, 200)
   assert.equal(res.body.data.notifyOutcome, 'no_destination')
@@ -1109,7 +1135,7 @@ async function routeIsTenantScoped() {
   const theirs = mount({ config: theirsConfig })
   const own = await call(theirs.routes, 'POST', ADVANCE_PATH, {
     user: intruder,
-    body: { projectNo: PROJECT, fromStepKey: 'prep_entry' },
+    body: { projectNo: PROJECT, expectedTargetId: `shared:${PROJECT}`, fromStepKey: 'prep_entry' },
   })
   assert.equal(own.statusCode, 200)
   assert.equal(theirs.db.rows.length, 1)
@@ -2192,6 +2218,10 @@ async function rc4APartialTerminalFanOutIsNotReportedAsSent() {
   assert.equal(terminal.body.data.notified, false, '`notified` may not claim a fan-out that half-failed')
   // The turn still moved — the notice is about the message, not about the work.
   assert.equal(terminal.body.data.currentStepKey, null)
+  assert.equal((await status(routes, OPERATOR_WANG)).body.data.resendableStepKey, null)
+  const replay = await advance(routes, OPERATOR_WANG, { fromStepKey: 'final_review' })
+  assert.equal(replay.body.data.notifyOutcome, 'skipped')
+  assert.equal(partialNotifier.calls.length, 3, 'a partial send already spent the terminal claim')
 }
 
 async function rc4EveryOutcomeTheRouteCanReturnHasCopy() {
@@ -2334,7 +2364,7 @@ async function rc7ATenantBoundChainRefusesEveryOtherTenant() {
   const zhangThere = { id: ZHANG, tenantId: OTHER_TENANT, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] }
   const ok = await call(owner.routes, 'POST', ADVANCE_PATH, {
     user: zhangThere,
-    body: { projectNo: PROJECT, fromStepKey: 'prep_entry' },
+    body: { projectNo: PROJECT, expectedTargetId: `shared:${PROJECT}`, fromStepKey: 'prep_entry' },
   })
   assert.equal(ok.statusCode, 200)
   assert.equal(ok.body.data.notifyOutcome, 'sent')
@@ -2461,7 +2491,7 @@ async function f1TheDualOrgHeaderReproCannotAnnounceAcrossTenants() {
   const acme = await call(routes, 'POST', ADVANCE_PATH, {
     user: { id: ZHANG, tenantId: ACME, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] },
     authenticatedTenantId: undefined,
-    body: { projectNo: 'ACME-2026-01', fromStepKey: 'prep_entry' },
+    body: { projectNo: 'ACME-2026-01', expectedTargetId: 'shared:ACME-2026-01', fromStepKey: 'prep_entry' },
   })
   assert.equal(acme.statusCode, 200)
   assert.equal(acme.body.data.notifyOutcome, 'sent')
@@ -2825,7 +2855,7 @@ async function g7AForeignTenantGetsTheSameAnswerAsAnUnconfiguredDeployment() {
   const zhangThere = { id: ZHANG, tenantId: OTHER_TENANT, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] }
   const ok = await call(owner.routes, 'POST', ADVANCE_PATH, {
     user: zhangThere,
-    body: { projectNo: PROJECT, fromStepKey: 'prep_entry' },
+    body: { projectNo: PROJECT, expectedTargetId: `shared:${PROJECT}`, fromStepKey: 'prep_entry' },
   })
   assert.equal(ok.statusCode, 200)
 }
@@ -3121,8 +3151,17 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
       offset = index + step.length
     }
   }
-  assert.equal((routes.match(/await recheckOperatorAccess\(/g) || []).length, 9,
-    'G9: both settings handlers, the settings list, the three shared-plan handlers, the common refresh reader, change decisions and confirmation history recheck membership')
+  assert.equal((routes.match(/await recheckOperatorAccess\(/g) || []).length, 11,
+    'G9: shortage, inventory refresh, both settings handlers, the settings list, the three shared-plan handlers, the common refresh reader, change decisions and confirmation history recheck membership')
+  assertRouteSteps('stockPreparationShortage', [
+    'requireAccess(req, STOCK_PREP_READ)', 'await resolveOperatorValueScope({', 'requiredTier: STOCK_PREP_READ',
+    'await recheckOperatorAccess(req, scope)',
+  ])
+  assertRouteSteps('stockPreparationInventoryRefresh', [
+    "requireAccess(req, 'admin')", 'await resolveOperatorValueScope({', 'requiredTier: STOCK_PREP_ADMIN',
+    'requireInventory(req, scope)', 'await inventory.refresh(scope, {', 'async recheck()',
+    "requireAccess(req, 'admin')", 'requireInventory(req, scope)', 'await recheckOperatorAccess(req, scope)',
+  ])
   const decisionGuard = routes.slice(routes.indexOf('async function recheckChangeDecisionAccess('),
     routes.indexOf('async function recheckDeferredAccess('))
   assert.match(decisionGuard, /await recheckOperatorAccess\(req, \{ tenantId: ctx\.scope\.tenantId, actorId: ctx\.actorId, tier: STOCK_PREP_PULL \}\)/,
@@ -3276,8 +3315,8 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
     'await recheckChangeDecisionAccess(req, { scope, actorId })',
     'return sendOk(res, result)',
   ])
-  assert.equal(callSites, 46, 'G9: forty-six call sites — if this changes, the header list must too')
-  for (const marker of ['stockPreparationSheetCensusList', 'stockPreparationProjectSheetCensusGet', 'stockPreparationProjectRemnantAcknowledge', 'stockPreparationProjectRemnantAcknowledgementRevoke', 'stockPreparationHandoffStatus', 'stockPreparationHandoffAdvance', 'stockPreparationOperatorProjectBoard', 'tableActionDryRun', 'tableActionDryRunJobGet', 'stockPreparationProjectTargetArchive', 'stockPreparationProjectTargetRestore', 'stockPreparationProjectFieldsGet', 'stockPreparationProjectFieldsUpdate', 'stockPreparationProjectOverviewRefresh', 'stockPreparationMembersCustomRoleProjectTargets', 'repairProjectSheetContractOptions', 'stockPreparationProjectPilotGet', 'stockPreparationProjectPilotEnable', 'stockPreparationRefreshDecisionContext', 'stockPreparationRefreshContinuationConfirm', 'stockPreparationRefreshChangePlanConfirm', 'stockPreparationRefreshChangeReviewComplete', 'stockPreparationProjectManualRowsGet', 'stockPreparationProjectManualRowsSet', 'stockPreparationProjectMaterialChangeRulesGet', 'stockPreparationProjectMaterialChangeRulesSet', 'stockPreparationMaterialChangeRulesUsage', 'stockPreparationMaterialRulePlansList', 'stockPreparationMaterialRulePlanSave', 'stockPreparationProjectMaterialRulePlanApply', 'stockPreparationProjectPullBatchGet', 'stockPreparationPullBatchSettingsGet', 'stockPreparationPullBatchSettingsSet', 'stockPreparationProjectPullBatchSettingsSet', 'stockPreparationProjectPullBatchInstall', 'stockPreparationProjectSheetRepair', 'stockPreparationProjectSheetRepairFillsReport', 'stockPreparationProjectSheetRepairRuns']) {
+  assert.equal(callSites, 51, 'G9: fifty-one call sites — if this changes, the header list must too')
+  for (const marker of ['stockPreparationShortage', 'stockPreparationDefaultWarehouseGet', 'stockPreparationDefaultWarehouseSet', 'stockPreparationSheetCensusList', 'stockPreparationProjectSheetCensusGet', 'stockPreparationProjectRemnantAcknowledge', 'stockPreparationProjectRemnantAcknowledgementRevoke', 'stockPreparationHandoffStatus', 'stockPreparationHandoffAdvance', 'stockPreparationOperatorProjectBoard', 'tableActionDryRun', 'tableActionDryRunJobGet', 'stockPreparationProjectTargetArchive', 'stockPreparationProjectTargetRestore', 'stockPreparationProjectFieldsGet', 'stockPreparationProjectFieldsUpdate', 'stockPreparationProjectOverviewRefresh', 'stockPreparationMembersCustomRoleProjectTargets', 'repairProjectSheetContractOptions', 'stockPreparationProjectPilotGet', 'stockPreparationProjectPilotEnable', 'stockPreparationRefreshDecisionContext', 'stockPreparationRefreshContinuationConfirm', 'stockPreparationRefreshChangePlanConfirm', 'stockPreparationRefreshChangeReviewComplete', 'stockPreparationProjectManualRowsGet', 'stockPreparationProjectManualRowsSet', 'stockPreparationProjectMaterialChangeRulesGet', 'stockPreparationProjectMaterialChangeRulesSet', 'stockPreparationMaterialChangeRulesUsage', 'stockPreparationInventoryStatus', 'stockPreparationInventoryRefresh', 'stockPreparationMaterialRulePlansList', 'stockPreparationMaterialRulePlanSave', 'stockPreparationProjectMaterialRulePlanApply', 'stockPreparationProjectPullBatchGet', 'stockPreparationPullBatchSettingsGet', 'stockPreparationPullBatchSettingsSet', 'stockPreparationProjectPullBatchSettingsSet', 'stockPreparationProjectPullBatchInstall', 'stockPreparationProjectSheetRepair', 'stockPreparationProjectSheetRepairFillsReport', 'stockPreparationProjectSheetRepairRuns']) {
     assert.ok(scope.includes(marker), `G9: the header enumerates ${marker}`)
   }
   // ...and the entry that went with the deleted call site is GONE from the header. Dropping a name
@@ -3332,6 +3371,10 @@ async function driveASupersededLostHop() {
       return { ok: true }
     },
     async supportsAction() { return { supported: true, reason: 'check_constraint_accepts' } },
+    async appendWithin(trx, entry) {
+      assert.equal(trx, db)
+      return this.append(entry)
+    },
     // The status read reads the trail back for the lost hops — the append-only rows ARE the record.
     async list({ projectId }) {
       return {
@@ -3392,6 +3435,154 @@ async function j1TheResendableHopInvitesTheClickAndTheLostOneDoesNot() {
   assert.equal(again.statusCode, 409, 'J1: once superseded even the handler is refused — which is why it is LOST, not resendable')
   assert.equal(notifier.calls.length, 1, 'only LI\u2019s own hop was ever announced')
   assert.equal(db.rows.length, 1)
+}
+
+function interruptNotificationClaims(db) {
+  const update = db.updateRow
+  db.updateRow = async (table, patch, where) => {
+    if ('notified_step_index' in patch) throw new Error('claim unavailable')
+    return update(table, patch, where)
+  }
+  return () => { db.updateRow = update }
+}
+
+async function consecutiveAuditInterruptions() {
+  const { routes, db, services, notifier, auditAppends } = mount()
+  const audit = services.stockPreparationAuditStore
+  const append = audit.append
+  audit.append = async () => { throw new Error('audit interrupted') }
+  assert.equal((await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })).statusCode, 500)
+  assert.equal((await advance(routes, OPERATOR_LI, { fromStepKey: 'process' })).statusCode, 500)
+  assert.equal(db.rows[0].step_index, 2)
+  audit.append = append
+  const owed = (await status(routes, OPERATOR_LI)).body.data
+  assert.deepEqual(owed.lostStepKeys, ['prep_entry'])
+  assert.equal(owed.resendableStepKey, 'process')
+
+  // A failed insert rolls back the claim it was meant to accompany.
+  const transaction = db.transaction
+  db.transaction = async fn => {
+    const before = { ...db.rows[0] }
+    try { return await transaction(fn) } catch (error) {
+      db.rows[0] = before
+      throw error
+    }
+  }
+  const appendWithin = audit.appendWithin
+  audit.appendWithin = async trx => {
+    assert.equal(trx, db)
+    assert.equal(db.rows[0].notified_step_index, 1)
+    throw new Error('lost notice insert interrupted')
+  }
+  const replay = () => advance(routes, OPERATOR_LI, { fromStepKey: 'process' })
+  assert.equal((await replay()).statusCode, 500)
+  assert.equal(db.rows[0].notified_step_index, null)
+  assert.equal(notifier.calls.length, 0)
+  audit.appendWithin = appendWithin
+  assert.equal((await replay()).body.data.resumed, true)
+  assert.equal((await replay()).body.data.notifyOutcome, 'skipped')
+  assert.deepEqual((await status(routes, OPERATOR_LI)).body.data.lostStepKeys, ['prep_entry'])
+  assert.deepEqual(auditAppends.filter(e => e.mode === 'notification_lost').map(e => e.subjectId), ['prep_entry'])
+  assert.equal(notifier.calls.length, 1)
+}
+
+async function delayedClaimCannotAnnounceASupersededHop() {
+  const { routes, services, notifier, auditAppends } = mount()
+  const store = services.stockPreparationHandoffStore
+  const claim = store.claimNotification
+  let delayed
+  store.claimNotification = async input => {
+    if (input.stepIndex === 0) {
+      delayed = () => claim(input)
+      throw new Error('paused')
+    }
+    return claim(input)
+  }
+  assert.equal((await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })).statusCode, 500)
+  const audit = services.stockPreparationAuditStore
+  const append = audit.append
+  let late
+  audit.append = async entry => {
+    if (entry.mode === 'advanced') late = await delayed()
+    return append(entry)
+  }
+  assert.equal((await advance(routes, OPERATOR_LI, { fromStepKey: 'process' })).statusCode, 200)
+  assert.equal(late.claimed, false)
+  assert.deepEqual(auditAppends.filter(e => e.mode === 'notification_lost').map(e => e.subjectId), ['prep_entry'])
+  assert.equal(notifier.calls.length, 1)
+}
+
+async function j1ConsecutiveClaimFailuresLeaveOnlyTheTailResendable() {
+  // Two missed claims, both with an empty claim history and with a previous successful claim.
+  for (const priorClaim of [false, true]) {
+    const config = chainConfig()
+    if (!priorClaim) config[HANDOFF_CONFIG_KEY].steps.shift()
+    const { routes, db, notifier } = mount({ config })
+    if (priorClaim) await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })
+    const before = notifier.calls.length
+    const restore = interruptNotificationClaims(db)
+    assert.equal((await advance(routes, OPERATOR_LI, { fromStepKey: 'process' })).statusCode, 500)
+    assert.equal((await advance(routes, OPERATOR_WANG, { fromStepKey: 'final_review' })).statusCode, 500)
+    restore()
+
+    const owed = (await status(routes, OPERATOR_WANG)).body.data
+    assert.equal(owed.completed, true)
+    assert.equal(owed.notifiedStepIndex, priorClaim ? 0 : null)
+    assert.equal(notifier.calls.length, before)
+    assert.deepEqual(owed.lostStepKeys, ['process'])
+    assert.equal(owed.resendableStepKey, 'final_review')
+    assert.equal((await status(routes, OPERATOR_LI)).body.data.resendableStepKey, null)
+    assert.equal((await advance(routes, OPERATOR_LI, { fromStepKey: 'process' })).statusCode, 409)
+
+    const retry = await advance(routes, OPERATOR_WANG, { fromStepKey: owed.resendableStepKey })
+    assert.equal(retry.body.data.changed, false)
+    assert.equal(retry.body.data.resumed, true)
+    assert.equal(retry.body.data.notifyOutcome, 'sent')
+    assert.equal(notifier.calls.length, before + 1)
+    assert.deepEqual(notifier.calls.at(-1).destinationIds, [WAREHOUSE_DEST, PURCHASING_DEST])
+    const after = (await status(routes, OPERATOR_WANG)).body.data
+    assert.equal(after.resendableStepKey, null)
+    assert.deepEqual(after.lostStepKeys, ['process'])
+  }
+}
+
+async function j1CoHandlerResendsNameTheFinisherAndAuditTheCaller() {
+  const config = chainConfig()
+  config[HANDOFF_CONFIG_KEY].steps[1].handlerUserIds.push(ZHANG)
+  config[HANDOFF_CONFIG_KEY].steps[2].handlerUserIds.push(ZHANG)
+  const { routes, db, notifier, auditAppends } = mount({ config })
+  await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })
+  const namesFinisher = {}
+  for (const [fromStepKey, finisher] of [['process', OPERATOR_LI], ['final_review', OPERATOR_WANG]]) {
+    const restore = interruptNotificationClaims(db)
+    assert.equal((await advance(routes, finisher, { fromStepKey })).statusCode, 500)
+    restore()
+    assert.equal((await status(routes, OPERATOR_ZHANG)).body.data.resendableStepKey, fromStepKey)
+    const retry = await advance(routes, OPERATOR_ZHANG, { fromStepKey })
+    assert.equal(retry.body.data.resumed, true)
+    assert.equal(auditAppends.at(-1).mode, 'replayed')
+    assert.equal(auditAppends.at(-1).actor, ZHANG)
+    assert.equal(db.rows[0].updated_by, finisher.id)
+    const { body } = notifier.calls.at(-1)
+    namesFinisher[fromStepKey] = body.includes(`由 ${finisher.id} 完成`) && !body.includes(ZHANG)
+  }
+  assert.deepEqual(namesFinisher, { process: true, final_review: true })
+}
+
+async function j1ConcurrentCoHandlersSendOnceEvenWhenTheFinisherIsUnknown() {
+  const config = chainConfig()
+  config[HANDOFF_CONFIG_KEY].steps[2].handlerUserIds.push(LI)
+  const db = makeRacingDb(2)
+  db.rows.push({ tenant_id: TENANT_ID, project_no: PROJECT, step_index: 3, notified_step_index: 1, updated_by: null })
+  const { routes, notifier } = mount({ config, db })
+  const retries = await Promise.all([
+    advance(routes, OPERATOR_LI, { fromStepKey: 'final_review' }),
+    advance(routes, OPERATOR_WANG, { fromStepKey: 'final_review' }),
+  ])
+  assert.equal(retries.filter((res) => res.body.data.resumed).length, 1)
+  assert.deepEqual(retries.map((res) => res.body.data.notifyOutcome).sort(), ['sent', 'skipped'])
+  assert.equal(notifier.calls.length, 1)
+  assert.ok(notifier.calls[0].body.includes('由 未知账号 完成'))
 }
 
 async function j1PressingAgainInTheResendableStateActuallySendsIt() {
@@ -3549,6 +3740,7 @@ async function j3AnAbsentNotifierLeavesTheHopClaimableForALaterDeployment() {
   const db = makeMemoryDb()
   const { routes, auditAppends } = mount({ db, notifier: null })
   const res = await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })
+  assert.equal((await status(routes, OPERATOR_ZHANG)).body.data.resendableStepKey, null)
   assert.equal(res.statusCode, 200)
   assert.equal(res.body.data.changed, true, 'the turn still moves — turn state and notification are separate concerns')
   assert.equal(res.body.data.notifyOutcome, 'no_destination')
@@ -3558,11 +3750,22 @@ async function j3AnAbsentNotifierLeavesTheHopClaimableForALaterDeployment() {
   // THE POINT OF LEAVING IT UNCLAIMED: a deployment that wires the seam tomorrow can still announce it.
   const wired = makeNotifierSpy()
   const later = mount({ db, notifier: wired })
+  assert.equal((await status(later.routes, OPERATOR_ZHANG)).body.data.resendableStepKey, 'prep_entry')
   const resent = await advance(later.routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })
   assert.equal(resent.body.data.notifyOutcome, 'sent', 'J3: yesterday\u2019s hop is still announceable today')
   assert.equal(resent.body.data.resumed, true)
   assert.equal(wired.calls.length, 1)
   assert.equal(db.rows[0].notified_step_index, 0)
+
+  const config = chainConfig()
+  config[HANDOFF_CONFIG_KEY].steps[1].handlerUserIds.push(ZHANG)
+  const unwired = mount({ config, notifier: null })
+  for (const step of ['prep_entry', 'process']) {
+    const current = (await status(unwired.routes, OPERATOR_ZHANG)).body.data
+    assert.equal(current.resendableStepKey ?? current.currentStepKey, step)
+    assert.equal((await advance(unwired.routes, OPERATOR_ZHANG, { fromStepKey: step })).body.data.changed, true)
+  }
+  assert.equal(unwired.db.rows[0].notified_step_index, null)
 }
 
 // --- J4: both routes refuse in the same order --------------------------------------------------
@@ -3599,6 +3802,7 @@ async function j5TheInertStatusPayloadCarriesEveryDeclaredKey() {
   const INERT = Object.freeze({
     configured: false,
     projectNo: PROJECT,
+    expectedTargetId: null,
     steps: [],
     stepCount: 0,
     stepIndex: null,
@@ -3665,6 +3869,7 @@ async function main() {
     ['G2 a non-current handler (incl. platform admin) is refused', g2NonCurrentHandlerIsRefused],
     ['G2 the permission gate still refuses under-privileged principals', g2PermissionGateStillRefusesUnderPrivilegedPrincipals],
     ['G2 status reports the turn without leaking the roster', g2StatusReportsWhoseTurnItIsWithoutLeakingTheRoster],
+    ['G3 registration stays stable across a handoff', g3SameRegistrationAcrossSteps],
     ['G3 double-advance does not double-notify', g3DoubleAdvanceDoesNotDoubleNotify],
     ['G3 a stale advance is refused rather than skipping a step', g3AStaleAdvanceIsRefusedRatherThanSkippingAStep],
     ['G4 the audit entry is values-free', g4AuditEntryIsValuesFree],
@@ -3749,6 +3954,11 @@ async function main() {
     ['G9 the committed prose matches the code it describes', g9TheCommittedProseMatchesTheCodeItDescribes],
     // --- round 3: the closing recheck ------------------------------------------------------------
     ['J1 the resendable hop invites the click and the lost one does not', j1TheResendableHopInvitesTheClickAndTheLostOneDoesNot],
+    ['J1 consecutive claim failures leave only the tail resendable', j1ConsecutiveClaimFailuresLeaveOnlyTheTailResendable],
+    ['replay records skipped steps after two interrupted audit writes', consecutiveAuditInterruptions],
+    ['a delayed claim cannot announce a superseded step', delayedClaimCannotAnnounceASupersededHop],
+    ['J1 co-handler resends name the finisher and audit the caller', j1CoHandlerResendsNameTheFinisherAndAuditTheCaller],
+    ['J1 concurrent co-handlers send once even when the finisher is unknown', j1ConcurrentCoHandlersSendOnceEvenWhenTheFinisherIsUnknown],
     ['J1 pressing again in the resendable state actually sends it', j1PressingAgainInTheResendableStateActuallySendsIt],
     ['J1 the invitation is only shown to the handler who can act', j1TheInvitationIsOnlyShownToTheHandlerWhoCanAct],
     ['J1 a turn-state-only chain invites nothing and loses nothing', j1ATurnStateOnlyChainInvitesNothingAndLosesNothing],
