@@ -3013,7 +3013,7 @@
       "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "a3a2afef8aed1e844d427baca718ab11a2e62687241e29c78559b689a354eb23",
+      "sha256": "8dc30fd7eb784908e96d60d5d3640fde4b76f04a0a74a1c02ef567bd005d43f5",
       "coverage": "pending_other_source"
     },
     {

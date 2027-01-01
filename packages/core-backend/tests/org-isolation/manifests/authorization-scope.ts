@@ -166,7 +166,7 @@ export const ROLE_HOLDER_READERS: readonly RoleHolderReader[] = [
  *
  *   session  the person of the request or of a stored authority: no session and no authority outside the home
  *   target   somebody a right is given to or taken from: at home here, checked by the caller (WRITER_SCOPES)
- *   roster   people shown on a page: the roster of the acting organization
+ *   roster   people shown on a page or found by a rule: the roster of the acting organization
  */
 export const ADMISSION_READERS: Readonly<Record<string, readonly ('session' | 'target' | 'roster')[]>> = {
   [`${SRC}/rbac/namespace-admission.ts`]: ['session', 'target'],
@@ -182,6 +182,7 @@ export const ADMISSION_READERS: Readonly<Record<string, readonly ('session' | 't
   [`${SRC}/multitable/stock-preparation-project-sheet-schema-clamp.ts`]: ['session'],
   [`${SRC}/routes/admin-users.ts`]: ['roster'],
   [`${SRC}/routes/attendance-admin.ts`]: ['roster'],
+  [`${SRC}/services/elearning-onboarding-access.ts`]: ['roster'],
   [`${SRC}/services/stock-preparation-members.ts`]: ['session', 'roster'],
 }
 
@@ -189,7 +190,8 @@ export const ADMISSION_PROOFS: Readonly<Record<'session' | 'target' | 'roster', 
   session: [[GRANTS, 'a stored admission counts in the home organization of its person and nowhere else'], ['integration/org-home-isolation.db.test.ts', 'A3A-4c automation authority and the group destination refuse it']],
   target: [OUTSIDE, SYNCHRONISED],
   roster: [[PEOPLE, 'checks active membership for attendance search, batch resolution and profile lookup'],
-    [PEOPLE, 'limits the stock-preparation role roster before counting members outside a delegated scope']],
+    [PEOPLE, 'limits the stock-preparation role roster before counting members outside a delegated scope'],
+    ['integration/elearning-onboarding-followup.db.test.ts', 'assigns matching hires once and resolves only the current organization directory identity']],
 }
 
 /** The two inputs an admission decision is made of, and where they are read together. */
