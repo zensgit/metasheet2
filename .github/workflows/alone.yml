@@ -1,0 +1,49 @@
+name: MO-h10c r5 alone
+on: [push]
+concurrency: { group: "mo-h10c-r5-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  alone:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "each case alone, fixed head", at: head }
+          - { name: "each case alone, ea5195acc2 (must fail)", at: ea5195acc2 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - if: matrix.at != 'head'
+        run: git checkout -q ${{ matrix.at }} -- packages plugins
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        run: |
+          cd packages/core-backend; bad=0
+          for t in "assigns what the rows point at" "corrects assigned rows by a decision" "refuses the way back while something would be lost"; do
+            echo "=== alone: $t"
+            pnpm exec vitest --config vitest.integration.config.ts run tests/integration/org-remaining-columns.db.test.ts -t "$t" --reporter=default > /tmp/one.log 2>&1 || bad=1
+            sed 's/\x1b\[[0-9;]*m//g' /tmp/one.log | grep -E "^ +Tests |AssertionError|^error:|Error:" | head -6
+          done
+          exit $bad
+        shell: bash {0}
