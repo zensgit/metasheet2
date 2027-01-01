@@ -49,6 +49,23 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     return id
   }
 
+  async function importRows(linkFieldId: string, rows: string[][]) {
+    const { buildXlsxBuffer } = await import('../../src/multitable/xlsx-service')
+    const { univerMetaRouter } = await import('../../src/routes/univer-meta')
+    const xlsx = await import('xlsx') as unknown as XlsxModule
+    const file = buildXlsxBuffer(xlsx, { sheetName: 'Rows', headers: ['Name', linkFieldId], rows })
+    const app = express()
+    app.use((req, _res, next) => {
+      Object.assign(req, {
+        user: { id: fx.users.aAdmin, roles: ['admin'], perms: ['multitable:read', 'multitable:write'] }, authenticatedTenantId: fx.orgs.a,
+      })
+      next()
+    })
+    app.use(univerMetaRouter())
+    return request(app).post(`/sheets/${owner.sheet}/import-xlsx`)
+      .field('mapping', JSON.stringify({ 0: owner.field, 1: linkFieldId })).attach('file', file, 'rows.xlsx')
+  }
+
   async function checkStored(fieldId: string, count: number, edges = count) {
     const cells = await fx.db.query(`SELECT data -> $2::text AS value FROM meta_records
       WHERE sheet_id = $1 AND data ? $2 AND data -> $2::text <> '[]'::jsonb`,
@@ -473,6 +490,30 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       },
     )
 
+    it.each(['partial batch', 'XLSX import'])(
+      'refuses a null character in its own row only, and a link to another organization for the whole request: %s', async path => {
+        const fieldId = await addLinkField()
+        const [first, last] = [await addRecord(), await addRecord()]
+        const send = async (...links: string[]) => {
+          const { status, body } = path === 'XLSX import'
+            ? await importRows(fieldId, links.map((link, row) => ['row ' + row, link]))
+            : await fx.call('aAdmin', 'POST', '/api/multitable/patch', { body: {
+              sheetId: owner.sheet, partialSuccess: true,
+              changes: links.map((value, row) => ({ recordId: [first, last][row], fieldId, value })),
+            } }).then(({ status, data }) => ({ status, body: data }))
+          return { status, code: body.error?.code, failed: body.data?.failures ?? body.data?.failed }
+        }
+        // A cell holds the ids as text, where the character is written as an escape sequence.
+        const bad = JSON.stringify(['rec_' + String.fromCharCode(0)])
+        expect(await send(bad, fx.objects.b.ids.record!)).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
+        await checkStored(fieldId, 0)
+        const reply = await send(bad, target.record!)
+        expect(reply).toMatchObject({ status: 200, failed: [{ message: 'Value contains a null character' }] })
+        expect(reply.failed).toHaveLength(1)
+        await checkStored(fieldId, 1)
+      },
+    )
+
     it.each(['create', 'patch'])('under the writer fence a plugin is told of a link to nothing, and to try again when the record went meanwhile: %s', async kind => {
       vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
       const { createRecord, patchRecord } = await import('../../src/multitable/records')
@@ -635,22 +676,9 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     })
 
     it('checks an XLSX import before creating the first row', async () => {
-      const { buildXlsxBuffer } = await import('../../src/multitable/xlsx-service')
-      const { univerMetaRouter } = await import('../../src/routes/univer-meta')
-      const xlsx = await import('xlsx') as unknown as XlsxModule
       const fieldId = await addLinkField()
       const marker = randomUUID()
-      const file = buildXlsxBuffer(xlsx, { sheetName: 'Rows', headers: ['Name', fieldId], rows: [[marker, ''], ['second', target.record!]] })
-      const app = express()
-      app.use((req, _res, next) => {
-        Object.assign(req, {
-          user: { id: fx.users.aAdmin, roles: ['admin'], perms: ['multitable:read', 'multitable:write'] }, authenticatedTenantId: fx.orgs.a,
-        })
-        next()
-      })
-      app.use(univerMetaRouter())
-      const reply = await request(app).post(`/sheets/${owner.sheet}/import-xlsx`)
-        .field('mapping', JSON.stringify({ 0: owner.field, 1: fieldId })).attach('file', file, 'rows.xlsx')
+      const reply = await importRows(fieldId, [[marker, ''], ['second', target.record!]])
       expect(reply.status, reply.text).toBe(refused ? 422 : 200)
       if (refused) expect(reply.body.error.code).toBe('CROSS_ORG_REFERENCE')
       const { rows } = await fx.db.query('SELECT data -> $4::text AS link FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = $3', [owner.sheet, owner.field, marker, fieldId])
