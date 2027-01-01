@@ -214,6 +214,7 @@ suite('organization of multitable work', () => {
         key: 'branch', actions: [{ type: 'update_record', config: { targetSheetId, targetBaseId, targetRecordId: 'record' } }],
       }] } }],
     }, adminId)
+    await query("INSERT INTO meta_records (id, sheet_id, data) VALUES ('record', $1, '{}')", [sheetA])
     const refusal = { code: 'CROSS_ORG_REFERENCE', statusCode: 422 }
     for (const [sheet, base] of [[sheetB, baseA], ['missing', baseA], [sheetA, baseB], [sheetA, 'missing']]) {
       await expect(create(sheet, base)).rejects.toMatchObject(refusal)
