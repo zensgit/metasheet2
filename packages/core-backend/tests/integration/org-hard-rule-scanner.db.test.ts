@@ -264,11 +264,9 @@ suite('MO-H0 hard-rule scan', () => {
 
     it('has every column the checks read, except the ones still being written', async () => {
       // A pending check keeps the scan from ever being clean. A column belongs here only while its migration is on its way.
-      // The approval columns come with MO-H7a. The other three are of tables classified as organization data that no slice has
-      // given a column yet; a change of their classification needs the owner's decision.
+      // The approval columns come with MO-H7a.
       const awaited: string[] = [
         'approval_delegations.org_id', 'approval_templates.org_attribution', 'approval_templates.org_id',
-        'meta_automation_outbox.org_id', 'plugin_kv.org_id', 'user_invites.org_id',
       ]
       const catalog = await readScanCatalog(query)
       const missing = HARD_RULE_SPEC.checks.flatMap(check => {

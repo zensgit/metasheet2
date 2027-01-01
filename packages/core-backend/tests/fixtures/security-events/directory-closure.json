@@ -2851,7 +2851,7 @@
       "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "a3a2afef8aed1e844d427baca718ab11a2e62687241e29c78559b689a354eb23",
+      "sha256": "e4158dee7ce43895e500d6023d174ebad59939fe63d7232f4526ea6bd72699ec",
       "coverage": "pending_other_source"
     },
     {

@@ -675,6 +675,7 @@ module.exports = {
               database: context.api.database,
               auditStore: stockPreparationAuditStore,
               authorizeWithin: context.services.stockPreparationProjectDeleteAuthority,
+              sheetOrgAuthority: context.services.multitableSheetOrgAuthority,
             })
           : null,
         stockPreparationSourceBindingStore,

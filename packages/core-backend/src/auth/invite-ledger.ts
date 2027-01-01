@@ -1,4 +1,5 @@
 import { query } from '../db/pg'
+import { sessionRowOrg, writeNamingRowOrg } from '../org/row-org'
 import { isDatabaseSchemaError } from '../utils/database-errors'
 
 export type InviteLedgerStatus = 'pending' | 'accepted' | 'revoked' | 'expired'
@@ -70,13 +71,19 @@ export async function recordInvite(options: {
   roleId?: string | null
   invitedBy?: string | null
   inviteToken: string
+  /**
+   * The organization that sends the invitation, where the caller knows it apart from the session. Named in strict mode
+   * only; without it the session's is taken, and without a session the organization the account belongs to.
+   */
+  orgId?: string | null
 }): Promise<InviteLedgerEntry | null> {
   try {
-    const result = await query<InviteLedgerRow>(
+    const result = await writeNamingRowOrg((named) => query<InviteLedgerRow>(
       `INSERT INTO user_invites (
-         user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at
+         user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at${named ? ', org_id' : ''}
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', NULL, NULL, NOW(), NOW(), NOW())
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', NULL, NULL, NOW(), NOW(), NOW()${named ? `, (SELECT o.org_id FROM orgs o WHERE o.org_id = COALESCE($8::text,
+         (SELECT h.org_id FROM user_home_org h WHERE h.user_id = $9::text)))` : ''})
        RETURNING id, user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at`,
       [
         options.userId,
@@ -86,8 +93,9 @@ export async function recordInvite(options: {
         options.roleId || null,
         options.invitedBy || null,
         options.inviteToken,
+        ...(named ? [options.orgId || sessionRowOrg(), options.userId] : []),
       ],
-    )
+    ))
 
     const row = result.rows[0]
     return row ? mapInviteLedgerRow(row) : null

@@ -5418,6 +5418,7 @@ export async function syncDirectoryIntegration(
           roleId: null,
           invitedBy: triggeredBy,
           inviteToken: invite.inviteToken,
+          orgId: integration.org_id,
         })
       } catch (_error) {
         logger.warn(

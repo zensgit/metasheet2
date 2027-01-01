@@ -3,6 +3,7 @@ import { assertGrantTargets, hasGroupScope, isInMemberGroup, keepGrantTargets, s
 import { orgRoleCondition, type RoleAccess } from '../org/role-home-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition, orgRosterCondition } from '../org/org-directory-search'
+import { writeNamingRowOrg } from '../org/row-org'
 import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
 import { AccountLinkRefusedError } from '../auth/account-link-refusal'
@@ -4967,16 +4968,21 @@ export function adminUsersRouter(): Router {
 
       // The write states its own conditions rather than relying on the read above: the row is not
       // accepted, its account has not completed its first sign-in and is on the page's roster.
-      const writeParams: unknown[] = [inviteId, inviteToken, adminUserId]
-      const updateResult = await query<AdminInviteLedgerRow>(
-        `UPDATE user_invites
+      const updateResult = await writeNamingRowOrg((named) => {
+        const writeParams: unknown[] = [inviteId, inviteToken, adminUserId]
+        // Sending again is the sender's act: the invitation is of that organization from now on.
+        const sender = named
+          ? `,\n             org_id = (SELECT o.org_id FROM orgs o WHERE o.org_id = $${writeParams.push(actingOrgOf(req))}::text)`
+          : ''
+        return query<AdminInviteLedgerRow>(
+          `UPDATE user_invites
          SET invite_token = $2,
              status = 'pending',
              accepted_at = NULL,
              consumed_by = NULL,
              invited_by = $3,
              last_sent_at = NOW(),
-             updated_at = NOW()
+             updated_at = NOW()${sender}
          WHERE id = $1
            AND status <> 'accepted'
            AND NOT ${inviteAccountOnboardedSql('user_invites')}${orgRosterCondition(req, 'user_id', writeParams)}
@@ -4984,8 +4990,9 @@ export function adminUsersRouter(): Router {
                    NULL::text AS user_name,
                    NULL::text AS invited_by_email,
                    NULL::text AS invited_by_name`,
-        writeParams,
-      )
+          writeParams,
+        )
+      })
 
       // No row means the invite or its account changed after the read; nothing was written and the
       // token issued above is stored nowhere, so it cannot be used.
