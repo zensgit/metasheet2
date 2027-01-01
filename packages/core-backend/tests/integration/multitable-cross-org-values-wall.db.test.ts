@@ -501,15 +501,17 @@ describe.runIf(baseUrl)('multitable stored references', () => {
               sheetId: owner.sheet, partialSuccess: true,
               changes: links.map((value, row) => ({ recordId: [first, last][row], fieldId, value })),
             } }).then(({ status, data }) => ({ status, body: data }))
-          return { status, code: body.error?.code, failed: body.data?.failures ?? body.data?.failed }
+          return { status, code: body.error?.code, failed: body.data?.failures ?? body.data?.failed, imported: body.data?.imported }
         }
         // A cell holds the ids as text, where the character is written as an escape sequence.
         const bad = JSON.stringify(['rec_' + String.fromCharCode(0)])
         expect(await send(bad, fx.objects.b.ids.record!)).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
         await checkStored(fieldId, 0)
         const reply = await send(bad, target.record!)
-        expect(reply).toMatchObject({ status: 200, failed: [{ message: 'Value contains a null character' }] })
-        expect(reply.failed).toHaveLength(1)
+        // Which one failed, and what of the rest was done.
+        expect(reply).toMatchObject({ status: 200, failed: [{ message: 'Value contains a null character',
+          ...(path === 'XLSX import' ? { rowIndex: 0 } : { recordId: first }) }] })
+        expect([reply.failed.length, reply.imported]).toEqual([1, path === 'XLSX import' ? 1 : undefined])
         await checkStored(fieldId, 1)
       },
     )
