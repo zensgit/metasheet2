@@ -336,6 +336,11 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       const left = await person()
       const { deps } = (service as any).executor
       const { queryFn } = deps
+      const { eventBus } = await import('../../src/integration/events/event-bus')
+      let heard: Array<[string, string[]]> = []
+      const subscription = eventBus.subscribe<{ userIds: string[]; message: string }>('automation.notification', payload => {
+        heard.push([payload.message, payload.userIds])
+      })
       const spy = vi.spyOn(deps, 'queryFn').mockImplementation(async (sql: any, params: any) => {
         if (sql.includes('INSERT INTO meta_record_subscription_notifications')) await leave(left)
         return queryFn(sql, params)
@@ -349,9 +354,13 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
             notifiedUsers: others.length, persisted: others.length, skippedRecipientCount: 1, skippedReasonCounts: { notLinked: 0, inactive: 0, notFound: 1 },
           }])
           expect(await notified(message)).toEqual(others)
+          // Whoever listens hears of those it was written to, and of nobody else.
+          expect(heard.filter(([text]) => text === message)).toEqual(others.length ? [[message, others]] : [])
+          heard = []
         }
       } finally {
         spy.mockRestore()
+        eventBus.unsubscribe(subscription)
       }
     })
 
