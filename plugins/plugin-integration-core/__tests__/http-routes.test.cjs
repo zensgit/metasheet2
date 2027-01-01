@@ -4477,6 +4477,21 @@ async function testStrictOrganizationAcrossRoutes() {
   assert.equal(findCall(calls, 'listPipelines')[1].tenantId, 'home')
 }
 
+// A platform administrator without a tenant may name any one where one organization is served. Where several are, the
+// session's organization becomes theirs.
+async function testStrictOrganizationOfATenantlessPlatformAdmin() {
+  const { calls, services } = createMockServices()
+  const { routes } = mountRoutes(services, { sheetOrgAuthority: { requiresOrganization: true } })
+  const session = () => ({ user: { id: 'platform', roles: ['admin'], permissions: ['role:admin'] }, authenticatedTenantId: 'home' })
+  const named = await invoke(routes, 'GET', '/api/integration/pipelines', { ...session(), query: { tenantId: 'other' } })
+  assert.equal(named.statusCode, 403)
+  assert.equal(named.body.error.code, 'TENANT_MISMATCH')
+  assert.equal(calls.length, 0, 'nothing of the other organization is read')
+  const unnamed = await invoke(routes, 'GET', '/api/integration/pipelines', session())
+  assertOkResponse(unnamed, 200)
+  assert.equal(findCall(calls, 'listPipelines')[1].tenantId, 'home')
+}
+
 async function testTemplatePreviewBulkReadGuards() {
   const { createMetaSheetStagingSourceAdapter } = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-staging-source-adapter.cjs'))
   const stagingSystem = {
@@ -10490,6 +10505,7 @@ async function main() {
   await testTemplatePreviewLiveBulkRead()
   await testTemplatePreviewBulkReadGuards()
   await testStrictOrganizationAcrossRoutes()
+  await testStrictOrganizationOfATenantlessPlatformAdmin()
   await testExternalSystemRoutes()
   await testReadSmokeRoute()
   await testReadSourceProbeRoute()

@@ -82,7 +82,7 @@ function fixture(foreign, strict = true) {
   return {
     effects, src, dst, pipeline, context, sheetAuthority,
     save: () => registry.upsertPipeline(pipeline),
-    instantiate: () => templates.instantiateTemplate({ ...pipeline, templateId: 'template' }),
+    instantiate: named => templates.instantiateTemplate({ ...pipeline, templateId: 'template', ...named }),
     saveSystem: system => external.upsertExternalSystem(system),
     adapter: system => adapterRegistry.createAdapter(system),
     run: dryRun => runner.runPipeline({ tenantId: 'A', pipelineId: 'sync', runAs: 'user', dryRun }),
@@ -168,5 +168,14 @@ test('own sheets remain usable and compatibility does not consult the organizati
     assert.deepEqual(f.effects, ['integration_pipelines', 'run', ['read', 'src-A'], 'run', ['read', 'src-A'], ['create', f.dst.config.objects.items.sheetId]])
   }
 })
+
+// The registry of systems throws for an id it does not have. One that answers with nothing is refused the same way.
+for (const side of ['sourceSystemId', 'targetSystemId']) {
+  test(`instantiate refuses a ${side} that the registry answers with nothing as a reference across organizations`, async () => {
+    const f = fixture()
+    await assert.rejects(f.instantiate({ [side]: 'nobody' }), refused)
+    assert.deepEqual(f.effects, [])
+  })
+}
 
 runFailClosedSuite('pipeline organization', tests)

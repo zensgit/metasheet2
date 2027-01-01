@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
 import { concretePath } from '../org-isolation/entry-points/gate'
@@ -496,7 +497,7 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
 
   it('binds after-sales calls from another plugin to the host tenant', async () => {
     const { tenantContext } = await import('../../src/db/sharding/tenant-context')
-    const { a, b } = fx.orgs
+    const { a, b, c } = fx.orgs
     const refused = { code: 'VALIDATION_ERROR' }
     for (const method of methods('after-sales')) {
       for (const named of [{ tenantId: a }, { projectId: a + ':after-sales' }]) {
@@ -507,13 +508,23 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
       tenantId, ticket: { id: 'ticket', ticketNo: 'TK-1', title: 'Test', priority: 'high', source: 'phone' },
     })
     await expect(call(b)).rejects.toMatchObject(refused)
-    await expect(tenantContext.runAsync(b, () => call(b))).resolves.toMatchObject({ accepted: true })
+    const heard: unknown[] = []
+    const listener = plugin.api.events.on('ticket.created', event => { heard.push(event) }) as unknown as string
+    try {
+      await expect(tenantContext.runAsync(b, () => call(b))).resolves.toMatchObject({ accepted: true })
+      expect(heard).toHaveLength(1)
+      // `c` is suspended: only the host says so to these calls, and nothing happens for it.
+      await expect.soft(tenantContext.runAsync(c, () => call(c))).rejects.toMatchObject(refused)
+      expect.soft(heard).toHaveLength(1)
+    } finally {
+      plugin.api.events.off(listener)
+    }
   })
 
   it('binds refund approvals to the organization of the caller', async () => {
     const { tenantContext } = await import('../../src/db/sharding/tenant-context')
     const { a, b } = fx.orgs
-    const bridge = (org: string | null, method: string, input: object): Promise<any> => {
+    const bridge = (org: string | null, method: string, input: object | string): Promise<any> => {
       const run = () => plugin.communication.call('after-sales-approval-bridge', method, input)
       return org ? tenantContext.runAsync(org, run) : run()
     }
@@ -526,6 +537,11 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     }
     expect((await fx.db.query("SELECT id FROM approval_instances WHERE business_key = 'refund'")).rows).toEqual([])
     const { approvalId } = await bridge(a, 'submitRefundApproval', command(a))
+    // One string finds an approval by its id, its business key or its ticket, among those of the caller's organization.
+    for (const value of [approvalId, 'refund', 'refund-ticket']) {
+      for (const org of [b, null]) expect.soft(await bridge(org, 'getRefundApproval', value), value).toBeNull()
+      expect.soft(await bridge(a, 'getRefundApproval', value), value).toMatchObject({ id: approvalId })
+    }
     for (const input of [{ approvalId }, { businessKey: 'refund' }, { ticketId: 'refund-ticket', projectId: a + ':after-sales' }]) {
       expect(await bridge(a, 'getRefundApproval', input)).toMatchObject({ id: approvalId })
       for (const org of [b, null]) expect(await bridge(org, 'getRefundApproval', input)).toBeNull()
@@ -874,4 +890,67 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
   it('writes nothing of the organization that a request names when its path names no object', async () => {
     expect((await measure()).unwritten).toEqual([...UNWRITTEN].sort())
   }, 1_200_000)
+
+  it('refuses to instantiate a template of the own organization over a system of another one or of nobody', async () => {
+    const { b } = fx.orgs
+    const sheet = await ensure(b, 'instantiated')
+    for (const [id, kind, role] of [['b-source', 'metasheet:staging', 'source'], ['b-target', 'metasheet:multitable', 'target']] as const) {
+      await fx.db.query(`INSERT INTO integration_external_systems (id, tenant_id, name, kind, role, config, status)
+        VALUES ($1, $2, $3, $4, $5, $6, 'active')`, [id, b, 'B ' + role, kind, role, { objects: { items: { sheetId: sheet.sheet.id, fields: ['code'] } } }])
+    }
+    await fx.db.query(`INSERT INTO integration_templates (id, tenant_id, name, source_kind, source_object, target_kind, target_object)
+      VALUES ('b-template', $1, 'B template', 'metasheet:staging', 'items', 'metasheet:multitable', 'items')`, [b])
+    const instantiate = (sourceSystemId: string, targetSystemId: string) =>
+      fx.call('bAdmin', 'POST', root + '/templates/b-template/instantiate', { body: { sourceSystemId, targetSystemId } })
+    const pipelines = async () => (await fx.db.query('SELECT id FROM integration_pipelines WHERE tenant_id = $1 ORDER BY id', [b])).rows
+    const before = await pipelines()
+    // 'local' and 'dst' are the systems of A.
+    for (const [source, target] of [['local', 'b-target'], ['b-source', 'dst'], ['nobody', 'b-target'], ['b-source', 'nobody']] as const) {
+      const reply = await instantiate(source, target)
+      expect.soft([reply.status, reply.code], `${source} ${target} ${reply.text}`).toEqual([422, 'CROSS_ORG_REFERENCE'])
+    }
+    expect(await pipelines()).toEqual(before)
+    const own = await instantiate('b-source', 'b-target')
+    expect(own.status, own.text).toBe(201)
+  })
+
+  it('reads nothing below a project number from a registration that does not count', async () => {
+    const { a } = fx.orgs
+    // The registration of beforeAll: project WRONG of A, on a sheet of B. It gets project columns and a pilot mark to tell.
+    const { rows: [wrong] } = await fx.db.query(`UPDATE integration_stock_prep_project_target
+      SET responsible_label = 'Of the wrong row', note = 'Of the wrong row', pilot_enabled_at = now(), pilot_enabled_by = $1, pilot_readiness_version = 1
+      WHERE id = 'wrong' RETURNING to_jsonb(integration_stock_prep_project_target) AS row`, [fx.users.aAdmin])
+    const paths = ['material-change-rules', 'project-fields', 'pilot']
+    const answers = async () => {
+      const said: Record<string, [number, string]> = {}
+      for (const path of paths) {
+        const reply = await fx.call('aAdmin', 'GET', `${root}/stock-preparation/projects/WRONG/target/${path}`)
+        said[path] = [reply.status, reply.text]
+      }
+      return said
+    }
+    const registered = await answers()
+    await fx.db.query("DELETE FROM integration_stock_prep_project_target WHERE id = 'wrong'")
+    let unregistered: Awaited<ReturnType<typeof answers>>
+    try {
+      unregistered = await answers()
+    } finally {
+      await fx.db.query(`INSERT INTO integration_stock_prep_project_target
+        SELECT * FROM jsonb_populate_record(NULL::integration_stock_prep_project_target, $1)`, [wrong.row])
+    }
+    expect(paths.map(path => unregistered[path]![0])).toEqual([409, 200, 200])
+    for (const path of paths) expect.soft(registered[path], path).toEqual(unregistered[path])
+
+    // The route of the rules asks `get` first, which hides the row already. The read of the rules hides it by itself too.
+    const require = createRequire(import.meta.url)
+    const lib = '../../../../plugins/plugin-integration-core/lib/'
+    const { createStockPreparationProjectTargetStore } = require(lib + 'stock-preparation-project-target-store.cjs')
+    const store = createStockPreparationProjectTargetStore({
+      db: require(lib + 'db.cjs').createDb({ database: plugin.api.database }), sheetAuthority: plugin.services.multitableSheetOrgAuthority,
+    })
+    const rules = (projectNo: string, sheetId: string) => store.getMaterialChangeRules({ tenantId: a, projectNo, sheetId })
+    const { rows: [right] } = await fx.db.query("SELECT sheet_id FROM integration_stock_prep_project_target WHERE id = 'right'")
+    expect(await rules('RIGHT', right.sheet_id)).toBeTruthy()
+    await expect(rules('WRONG', wrong.row.sheet_id)).rejects.toMatchObject({ code: 'STOCK_PREPARATION_PROJECT_ABSENT' })
+  })
 })
