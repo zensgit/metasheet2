@@ -53,6 +53,56 @@ describe.skipIf(!url)('audit and file ownership', () => {
   filesOrgCases(() => fx, setStrict)
   outdoorPhotoOrgCases(() => fx, setStrict)
 
+  it('gives a delivery sent again by another organization to the one whose it is', async () => {
+    const { HARD_RULE_SPEC, readScanCatalog, runHardRuleCheck } = await import('../../src/org/hard-rule-scanner')
+    const query = (text: string, params?: unknown[]) => fx.db.query(text, params)
+    const check = HARD_RULE_SPEC.checks.find(entry => entry.id === 'json:operation_audit_logs.meta')!
+    const crossings = async () => runHardRuleCheck(query, HARD_RULE_SPEC, await readScanCatalog(query), check)
+    const before = await crossings()
+    const deliveryId = (await query(`INSERT INTO attendance_notification_deliveries
+        (org_id, source_type, source_key, recipient_user_id, recipient_role, channel, status, next_attempt_at)
+      VALUES ($1, 'reminder', $2, $3, 'employee', 'dingtalk_work_notification', 'sent', now()) RETURNING id::text`,
+    [fx.orgs.a, randomUUID(), fx.users.aMember])).rows[0].id as string
+    const unknown = randomUUID()
+    for (const [id, status] of [[deliveryId, 200], [unknown, 404]] as const) {
+      const reply = await fx.call('bAdmin', 'POST', `/api/attendance-admin/notification-deliveries/${id}/redeliver`)
+      expect(reply.status, reply.text).toBe(status)
+    }
+    const rows = async (id: string) => (await query(
+      `SELECT org_id, org_attribution, meta -> 'redelivery' ->> 'org_id' AS of FROM operation_audit_logs WHERE resource_id = $1`, [id])).rows
+    await vi.waitFor(async () => { for (const id of [deliveryId, unknown]) expect(await rows(id)).toHaveLength(1) }, { timeout: 5_000 })
+    expect.soft(await rows(deliveryId)).toEqual([{ org_id: fx.orgs.a, org_attribution: 'org', of: fx.orgs.a }])
+    // Nobody's: the one who asked is all there is to go by.
+    expect.soft(await rows(unknown)).toEqual([{ org_id: fx.orgs.b, org_attribution: 'org', of: null }])
+    const seen = async (actor: 'aMember' | 'bMember' | 'bAdmin') => {
+      const reply = await fx.call(actor, 'GET', `/api/audit-logs?resourceId=${deliveryId}`)
+      expect(reply.status, reply.text).toBe(200)
+      return reply.data.data.items.length
+    }
+    expect([await seen('aMember'), await seen('bMember'), await seen('bAdmin')]).toEqual([1, 0, 0])
+    expect(before).toMatchObject({ state: 'ran' })
+    expect(await crossings()).toEqual(before)
+  })
+
+  it('shows the grants and reveals of a base to its organization without those of any other time', async () => {
+    const baseId = fx.objects.b.ids.base!
+    const marker = `history-${randomUUID()}`
+    for (const [suffix, org, attribution] of [['own', fx.orgs.b, 'org'], ['elsewhere', fx.orgs.a, 'org'], ['unsaid', null, 'legacy'], ['platform', null, 'platform']] as const) {
+      await fx.db.query(`INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+        VALUES ($1, 'user', 'history_field_audit_grant.issue', 'meta_history_audit_grant', $2, $3::jsonb, $3::jsonb, $4, $5)`,
+      [fx.users.aAdmin, randomUUID(), JSON.stringify({ baseId, reason: `${marker}-${suffix}` }), org, attribution])
+    }
+    const reasons = async (actor: 'bMember' | 'bAdmin') => {
+      const reply = await fx.call(actor, 'GET', `/api/multitable/bases/${baseId}/history-audit-log?kind=grant&limit=200`)
+      expect(reply.status, reply.text).toBe(200)
+      return (reply.data.data.entries as Array<{ reason: string | null }>).map(entry => entry.reason).filter(reason => reason?.startsWith(marker))
+        .map(reason => reason!.slice(marker.length + 1)).sort()
+    }
+    for (const actor of ['bMember', 'bAdmin'] as const) expect.soft(await reasons(actor)).toEqual(['own'])
+    setStrict(false)
+    expect(await reasons('bMember')).toEqual(['elsewhere', 'own', 'platform', 'unsaid'])
+  })
+
   it('filters audit pages, counts and exports by the verified organization and explicit platform scope', async () => {
     const marker = 'audit-visibility-'
     for (const [suffix, attribution, org] of [

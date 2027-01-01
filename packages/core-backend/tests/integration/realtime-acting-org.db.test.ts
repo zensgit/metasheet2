@@ -10,7 +10,7 @@ import type { MetaSheetServer } from '../../src/index'
 import type { CollabService } from '../../src/services/CollabService'
 import { buildCommentRecordRoom, buildCommentSheetRoom } from '../../src/services/commentRooms'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
-import { collect, connectClient, once, settle, until } from '../helpers/realtime-protection-harness'
+import { allow, collect, connectClient, once, settle, until } from '../helpers/realtime-protection-harness'
 import { realtimeCase } from '../org-isolation/entry-points/probes'
 
 const mode = vi.hoisted(() => ({ strict: true }))
@@ -432,9 +432,9 @@ suite('realtime acting organization', () => {
       await server['injector'].get(ICommentService).createComment({
         spreadsheetId: 'sb', rowId: 'rb', authorId: 'peerB', content: 'review', mentions: ['memberB', 'adminA'],
       })
-      await until(() => received.every(list => list.length === 1))
+      await allow(() => received.every(list => list.length === 1))
       await settle()
-      expect(refused).toEqual([[], []])
+      expect([received.map(list => list.length), refused]).toEqual([[1, 1], [[], []]])
     })
 
     it('a comment that waits while the person moves to another organization is not told there', async () => {

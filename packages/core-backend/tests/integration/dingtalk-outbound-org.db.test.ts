@@ -811,12 +811,14 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     try {
       const send = (...destinationIds: string[]) => merged('sheet-b', alert, { destinationIds, titleTemplate: 'T', bodyTemplate: 'B' })
       const missing = await send('group-nobody')
-      expect(missing).toMatchObject({ sent: [], batch: { status: 'failed', reason: 'dingtalk_refused' }, deliveries: [] })
+      // The counts say how many were not reached; nothing says which.
+      expect.soft(missing).toEqual({ sent: [], batch: { status: 'failed', reason: 'dingtalk_refused', sent_count: 0, failed_count: 1, skipped_count: 0 }, deliveries: [] })
       expect.soft(await send('group-a')).toEqual(missing)
+      expect.soft(await send('group-a', 'group-nobody')).toMatchObject({ batch: { status: 'failed', sent_count: 0, failed_count: 2 }, deliveries: [] })
       expect.soft(await send('group-a', 'group-b')).toMatchObject({
-        sent: ['group'], batch: { status: 'partly', reason: 'dingtalk_refused' }, deliveries: [{ target: 'group-b', status: 'sent' }],
+        sent: ['group'], batch: { status: 'partly', reason: 'dingtalk_refused', sent_count: 1, failed_count: 1, skipped_count: 0 }, deliveries: [{ target: 'group-b', status: 'sent' }],
       })
-      expect(await send('group-b')).toMatchObject({ sent: ['group'], batch: { status: 'sent', reason: null } })
+      expect(await send('group-b')).toMatchObject({ sent: ['group'], batch: { status: 'sent', reason: null, sent_count: 1, failed_count: 0 } })
     } finally {
       await query("DELETE FROM dingtalk_group_destinations WHERE id = 'group-a'")
     }
