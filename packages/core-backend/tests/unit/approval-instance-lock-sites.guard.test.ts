@@ -37,6 +37,8 @@ const LOCKED_ELSEWHERE: Readonly<Record<string, string>> = {
     'reads the form of the finished approval that started the rule; decides nothing',
   [`${SRC}/multitable/automation-executor.ts | AutomationExecutor.executeWriteApprovalFormValuesUpdateAction`]:
     'reads the form of the finished approval that started the rule; decides nothing',
+  [`${SRC}/services/approval-personal-worker.ts | beginSend`]:
+    'names the organization of the notice in the same statement',
   [`${SRC}/services/approval-instance-readability.ts | canAccessBoundHandoffOrg`]:
     'locks the membership and the account (FOR SHARE OF o,u), not the approval',
   [`${SRC}/attendance/w4c3a-rollout-control.ts | classifyAttendanceRequestSnapshotDefectsV1`]:
