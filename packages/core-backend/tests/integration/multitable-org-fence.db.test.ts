@@ -176,18 +176,27 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
   })
 
   it('looks up earlier entries for a sheet of another organization as for one that is not there', async () => {
-    const { sheet, record } = fx.objects.b.ids
+    const { base, sheet, record } = fx.objects.b.ids
+    const id = `sheet-${randomUUID()}`
     const lookup = (actor: ActorKey, sheetId: string) =>
       request(actor, 'POST', `${root}/sheets/${sheetId}/stock-prep-fill-history`, { recordIds: [record] })
-    for (const actor of outsiders) {
-      // The refusal names the sheet that was asked for.
-      const [missing, foreign] = [await lookup(actor, 'absent-sheet'), await lookup(actor, sheet!)]
-      // A session without an organization is told so before any sheet is looked up.
-      expect.soft(missing.status, actor).toBe(actor === 'noOrg' ? 403 : 404)
-      expect.soft([foreign.status, foreign.text.replaceAll(sheet!, 'absent-sheet')], actor).toEqual([missing.status, missing.text])
+    // The refusal names the sheet that was asked for: one id, before and after the other organization has a sheet with it.
+    const answers = async () => Promise.all(outsiders.map(async actor => {
+      const { status, code, text } = await lookup(actor, id)
+      return { actor, status, code, text }
+    }))
+    const missing = await answers()
+    // A session without an organization is told so before any sheet is looked up.
+    expect(missing.map(({ actor, status, code }) => [actor, status, code]))
+      .toEqual(outsiders.map(actor => actor === 'noOrg' ? [actor, 403, 'SESSION_ORG_REQUIRED'] : [actor, 404, 'NOT_FOUND']))
+    await fx.db.query('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [id, base])
+    try {
+      expect(await answers()).toEqual(missing)
+      // The sheets are there for their own organization, and are no stock-preparation sheets.
+      for (const own of [id, sheet!]) expect((await lookup('bMember', own)).status).toBe(403)
+    } finally {
+      await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [id])
     }
-    // The sheet is there for its own organization, and is no stock-preparation sheet.
-    expect((await lookup('bMember', sheet!)).status).toBe(403)
   })
 
   it('applies the sheet limit after the fence', async () => {
