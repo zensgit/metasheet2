@@ -736,8 +736,8 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       const foreign = await sendTo('bAdmin', inA)
       expect([foreign.status, foreign.text]).toEqual([unknown.status, unknown.text])
       expect((await sendTo('bMember', await accountOf(b))).status).toBe(403)
-      // On the roster of `b`, at home in `a`.
-      await query('INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ($1, $2, $3)', [inA, a, fx.users.aAdmin])
+      // On the roster of `b`, at home in `a` as its first membership made it.
+      expect(await query('SELECT org_id FROM user_home_org WHERE user_id = $1', [inA])).toEqual([{ org_id: a }])
       await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [inA, b])
       const elsewhere = await sendTo('bAdmin', inA)
       expect([elsewhere.status, elsewhere.code]).toEqual([409, 'INVITE_ACCOUNT_OF_OTHER_ORG'])
