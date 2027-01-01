@@ -441,6 +441,7 @@ async function refreshInventory(): Promise<void> {
   const ticket = ++refreshTicket
   const client = api.value
   const current = () => generation === scopeGeneration && ticket === refreshTicket && canRefreshInventory.value
+  const previousSnapshot = data.value?.inventorySnapshot ?? failedRefreshSnapshot.value
   const interruptedLoad = loading.value
   let reloaded = false
   loadTicket += 1
@@ -490,8 +491,9 @@ async function refreshInventory(): Promise<void> {
     }
     // The previous snapshot may have expired since this tab opened. GET checks
     // the current local snapshot and permissions without issuing another K3 read.
+    // A retryable read can leave the page empty between two failed refreshes.
+    if (!reason || reason === 'updating') failedRefreshSnapshot.value = previousSnapshot
     if (data.value) {
-      failedRefreshSnapshot.value = data.value.inventorySnapshot
       clearSummary()
       reloaded = true
       await load(1, false)

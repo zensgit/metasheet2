@@ -763,6 +763,37 @@ describe('StockPreparationShortageView', () => {
       .toEqual(['GET', 'POST', 'GET', 'GET'])
   })
 
+  it.each(['snapshot-1', 'snapshot-2'])('keeps the failed refresh warning on the original snapshot after a second failed refresh (%s)', async inventorySnapshot => {
+    h.permissions = ['integration:admin']
+    const { root } = await mounted()
+    const sourceReadError = () => Response.json({
+      ok: false, error: { code: 'STOCK_PREP_INVENTORY_REFRESH_FAILED', details: { reason: 'source_read_failed' } },
+    }, { status: 422 })
+    h.apiFetch.mockResolvedValueOnce(sourceReadError())
+      .mockResolvedValueOnce(conflict('project_changed', true))
+      .mockResolvedValueOnce(sourceReadError())
+      .mockResolvedValueOnce(ok(page({ inventorySnapshot, items: [item({ componentCode: 'RETRIED' })] })))
+    const notice = () => root.querySelector('[data-testid="stock-prep-shortage-inventory-notice"]')
+    for (let i = 0; i < 2; i++) {
+      const refresh = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!
+      expect(refresh.disabled).toBe(false)
+      refresh.click()
+      await flush()
+      expect(notice()?.textContent).toBe('未能读取库存来源，请稍后重试。')
+      expect(root.textContent).not.toContain('MAT-A')
+    }
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-retry"]')!.click()
+    await flush()
+    expect(root.textContent).toContain('RETRIED')
+    expect(h.apiFetch.mock.calls.map(([, options]) => options.method ?? 'GET'))
+      .toEqual(['GET', 'POST', 'GET', 'POST', 'GET'])
+    if (inventorySnapshot === 'snapshot-1') {
+      expect(notice()?.textContent).toBe('未能读取库存来源，请稍后重试。下方显示最近一次有效的库存快照。')
+    } else {
+      expect(notice()).toBeNull()
+    }
+  })
+
   it('replaces a failed refresh warning on a successful refresh even if the snapshot ID is reused', async () => {
     h.permissions = ['integration:admin']
     const { root } = await mounted()
