@@ -737,7 +737,7 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       expect([foreign.status, foreign.text]).toEqual([unknown.status, unknown.text])
       expect((await sendTo('bMember', await accountOf(b))).status).toBe(403)
       // On the roster of `b`, at home in `a`.
-      await query('INSERT INTO user_home_org (user_id, org_id) VALUES ($1, $2)', [inA, a])
+      await query('INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ($1, $2, $3)', [inA, a, fx.users.aAdmin])
       await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [inA, b])
       const elsewhere = await sendTo('bAdmin', inA)
       expect([elsewhere.status, elsewhere.code]).toEqual([409, 'INVITE_ACCOUNT_OF_OTHER_ORG'])
@@ -783,14 +783,18 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
         const other = await fx.db.connect()
         let reply: Awaited<ReturnType<typeof sendTo>>
         try {
+          // Another writer holds the account and has made its change, which is not committed yet.
           await other.query('BEGIN')
           await other.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [userId])
-          const sending = sendTo('bAdmin', userId)
-          await vi.waitFor(async () => {
-            expect(await query(`SELECT 1 FROM pg_stat_activity
-              WHERE datname = current_database() AND wait_event_type = 'Lock'`)).not.toHaveLength(0)
-          }, { timeout: 10_000, interval: 100 })
           await other.query(change, [userId])
+          let answered = false
+          const sending = sendTo('bAdmin', userId).finally(() => { answered = true })
+          // The request waits for that writer. One that does not answers here, on what it read before the change.
+          await vi.waitFor(async () => {
+            const waiting = await query(`SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`)
+            expect(answered || waiting.length > 0).toBe(true)
+          }, { timeout: 10_000, interval: 100 })
           await other.query('COMMIT')
           reply = await sending
         } finally {
