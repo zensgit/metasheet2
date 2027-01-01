@@ -72,6 +72,52 @@ test('没有默认仓库时，备料管理员可以直接打开仓库设置', as
   expectNoUnmockedRoutes(log)
 })
 
+test('首屏读取时禁止刷新库存，重算后缺口版本不变仍可翻页', async ({ page }) => {
+  const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready', tab: 'help' })
+  const items = Array.from({ length: 51 }, (_, index) => item(`SYN-PART-${index + 1}`, {
+    status: 'ready', netAvailable: '0', shortage: '4', inTransit: '0',
+  }))
+  const pages: number[] = []
+  let releaseFirst!: () => void
+  const firstRead = new Promise<void>(resolve => { releaseFirst = resolve })
+  await page.route(/^https?:\/\/[\w.:-]+\/api\/integration\/stock-preparation\/shortage(?:\?.*)?$/, async route => {
+    const request = route.request()
+    if (request.method() !== 'GET') return route.fallback()
+    const requestedPage = Number(new URL(request.url()).searchParams.get('page'))
+    pages.push(requestedPage)
+    if (requestedPage === 1) await firstRead
+    const data = {
+      ...ANSWER, page: requestedPage, total: items.length, reviewCount: 0, warehouseInStock: true,
+      codeMatch: { distinctCodes: items.length, matchedCodes: items.length, missingCodeRows: 0 },
+      items: items.slice((requestedPage - 1) * ANSWER.pageSize, requestedPage * ANSWER.pageSize),
+      computedAt: requestedPage === 1 ? ANSWER.computedAt : '2026-12-30T03:00:00.000Z',
+      resultVersion: 'a'.repeat(64),
+    }
+    await route.fulfill({ json: { ok: true, data } })
+  })
+
+  const refresh = page.getByTestId('stock-prep-shortage-refresh-inventory')
+  try {
+    await clickStockPrepTab(page, 'shortage')
+    await expect.poll(() => pages).toEqual([1])
+    await expect(refresh).toBeDisabled()
+    await refresh.dispatchEvent('click')
+    expect(log.count('POST', '/inventory/refresh')).toBe(0)
+  } finally {
+    releaseFirst()
+  }
+  const pagination = page.getByTestId('stock-prep-shortage-pagination')
+  await expect(pagination).toContainText('第 1 / 2 页')
+  await expect(refresh).toBeEnabled()
+  await page.getByTestId('stock-prep-shortage-next').click()
+  await expect(pagination).toContainText('第 2 / 2 页')
+  await expect(page.getByTestId('stock-prep-shortage-row')).toContainText('SYN-PART-51')
+  await expect(page.getByTestId('stock-prep-shortage-data-updated')).toHaveCount(0)
+  expect(pages).toEqual([1, 2])
+  expect(log.count('POST', '/inventory/refresh')).toBe(0)
+  expectNoUnmockedRoutes(log)
+})
+
 for (const width of [1440, 390]) {
   test(`物料缺口 · ${width}px: warnings, exact figures and keyboard`, async ({ page }, info) => {
     const log = await open(page, width)
