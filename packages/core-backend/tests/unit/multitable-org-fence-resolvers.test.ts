@@ -318,7 +318,7 @@ describe('automation organization scope', () => {
       if (sql.startsWith('SELECT 1 FROM approval_templates')) return { rows: [{}] }
       if (named && sql.includes("->> 'system_kind'")) return { rows: [{ id: target }] }
       // The record and the columns of the target are there, in the organization of their sheet only.
-      if (sql.startsWith('SELECT count(*)::int AS found')) return { rows: [{ found: params[2] === 'org-b' ? 1 : 0 }] }
+      if (sql.startsWith('SELECT count(*)::int AS found')) return { rows: [{ found: params[2] === 'org-b' ? JSON.parse(String(params[0])).length : 0 }] }
       return query(sql, params)
     })
     const shape = (targetSheetId: string) => {
