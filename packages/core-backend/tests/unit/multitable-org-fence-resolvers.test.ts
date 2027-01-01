@@ -317,6 +317,8 @@ describe('automation organization scope', () => {
       if (named && sql.startsWith('SELECT 1 FROM meta_sheets')) return { rows: [{}] }
       if (sql.startsWith('SELECT 1 FROM approval_templates')) return { rows: [{}] }
       if (named && sql.includes("->> 'system_kind'")) return { rows: [{ id: target }] }
+      // The record and the columns of the target are there, in the organization of their sheet only.
+      if (sql.startsWith('SELECT count(*)::int AS found')) return { rows: [{ found: params[2] === 'org-b' ? 1 : 0 }] }
       return query(sql, params)
     })
     const shape = (targetSheetId: string) => {
@@ -363,8 +365,12 @@ describe('automation organization scope', () => {
     } as never)
     const check = async (id?: string | null) => id === 'sheet-a'
     const missing = { status: 409, code: 'RULE_MISSING_OR_DISABLED' }
-    await expect(service.resumeExecution('pending', 'admin', check)).resolves.toMatchObject(missing)
-    await expect(service.retryExecution('run', 'admin', check)).resolves.toMatchObject(missing)
+    await expect(service.resumeExecution('pending', 'admin', check, { authenticatedTenantId: 'org-a' })).resolves.toMatchObject(missing)
+    await expect(service.retryExecution('run', 'admin', check, { authenticatedTenantId: 'org-a' })).resolves.toMatchObject(missing)
+    // For nobody's organization, and for another, the suspended run is not there, whatever the check of the route says.
+    for (const access of [undefined, { authenticatedTenantId: 'org-b' }]) {
+      await expect(service.resumeExecution('pending', 'admin', check, access)).resolves.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+    }
   })
 
   it('scopes cross-base writes to the trigger sheet even when the actor owns both target bases', async () => {

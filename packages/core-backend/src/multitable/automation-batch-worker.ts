@@ -4,7 +4,7 @@ import { actingForSheet } from '../org/object-org'
 import { holdActiveMembers } from '../org/org-membership'
 import type { AutomationAction } from './automation-actions'
 import { batchMessageTitle, readMergeRowsConfig, safeBatchPath } from './automation-batch-config'
-import { insertBatchNotification, resolveBatchRecipients, sendBatchDingTalk, sendBatchDingTalkGroup, type Unreachable } from './automation-batch-channels'
+import { insertBatchNotification, resolveBatchRecipients, sendBatchDingTalk, sendBatchDingTalkGroup } from './automation-batch-channels'
 import { batchMessage } from './automation-batch-message'
 import type { AutomationDeps } from './automation-executor'
 import { sendToGroup } from './automation-send-authority'
@@ -13,7 +13,7 @@ import { loadReadableAutomationRows } from './batch-rows'
 const logger = new Logger('AutomationBatchWorker')
 const RETRY_SECONDS = [30, 120, 600, 1800, 3600]
 type RetryReason = 'roster_unavailable' | 'dingtalk_unavailable' | 'internal_error'
-type Failure = { reason: RetryReason; unsentId?: string }
+type Failure = { reason: RetryReason; unsentId?: string; unreached?: number }
 type Query = AutomationDeps['queryFn']
 interface Claim {
   id: string
@@ -34,8 +34,8 @@ interface CurrentRule {
   actions: AutomationAction[] | null
 }
 type Prepared =
-  | { done: true; retry?: RetryReason; publish?: Array<(bus: AutomationDeps['eventBus']) => void> }
-  | { done: false; deliveryId: string; send: () => ReturnType<typeof sendBatchDingTalk> }
+  | { done: true; retry?: RetryReason; unreached?: number; publish?: Array<(bus: AutomationDeps['eventBus']) => void> }
+  | { done: false; deliveryId: string; unreached: number; send: () => ReturnType<typeof sendBatchDingTalk> }
 
 function logFailure(message: string, batch: Claim, error: unknown) {
   logger.warn(message, {
@@ -57,6 +57,7 @@ async function lockBatch(query: Query, batch: Claim, unsentId?: string) {
   return owned
 }
 
+/** `unreached`: how many were named and could not be reached. They have no delivery to be counted by. */
 async function finish(
   query: Query, id: string, stop?: 'cancelled' | 'failed' | 'exhausted', reason?: string, retrySeconds?: number, unreached = 0,
 ): Promise<Prepared> {
@@ -85,10 +86,6 @@ async function finish(
     FROM counts WHERE id=$1`, [id, stop ?? null, reason ?? null, retrySeconds ?? null, unreached])
   return { done: true }
 }
-
-/** What was named and could not be reached has no delivery to be counted by. */
-const finishUnreached = (query: Query, id: string, { reason, count }: Unreachable): Promise<Prepared> =>
-  finish(query, id, 'failed', reason, undefined, count)
 
 const PURGE_CHECK_MS = 10 * 60 * 1000
 
@@ -169,14 +166,12 @@ export class AutomationBatchWorker {
       }
       return finish(query, id, 'failed', targets.reason)
     }
-    const { unreachable } = targets
-    if (!targets.recipients.length) {
-      return unreachable ? finishUnreached(query, id, unreachable) : finish(query, id, 'cancelled', 'no_recipients')
-    }
-
     const deliveries = (await query(`SELECT coalesce(recipient_id,destination_id) AS recipient_id,status,reason FROM meta_automation_batch_deliveries
       WHERE batch_id=$1`, [id])).rows as Array<{ recipient_id: string; status: string; reason: string | null }>
     const handled = new Set(deliveries.map(row => row.recipient_id))
+    // Whoever was written to keeps that receipt, whatever became of them since.
+    const unreached = targets.unreachable?.ids.filter(target => !handled.has(target)).length ?? 0
+    if (!targets.recipients.length && !handled.size && !unreached) return finish(query, id, 'cancelled', 'no_recipients')
     const publish: Array<(bus: AutomationDeps['eventBus']) => void> = []
     const inbox = type === 'send_notification'
     const acting = await actingForSheet(query, sheetId)
@@ -215,13 +210,13 @@ export class AutomationBatchWorker {
           ? () => sendToGroup(this.deps, sender, group, now => sendBatchDingTalkGroup(now, text, path, this.deps.fetchFn))
             .catch(() => ({ status: 'failed' as const, reason: 'dingtalk_unavailable' }))
           : () => sendBatchDingTalk(binding!, text, path, this.deps.fetchFn, acting.actingOrgId, sender)
-        return { done: false, deliveryId, send }
+        return { done: false, deliveryId, unreached, send }
       }
     }
     if (deliveries.some(d => d.status === 'failed' && d.reason === 'dingtalk_unavailable')) {
-      return { done: true, retry: 'dingtalk_unavailable' }
+      return { done: true, retry: 'dingtalk_unavailable', unreached }
     }
-    await (unreachable ? finishUnreached(query, id, unreachable) : finish(query, id))
+    await (unreached ? finish(query, id, 'failed', targets.unreachable!.reason, undefined, unreached) : finish(query, id))
     return { done: true, publish }
   }
 
@@ -232,7 +227,7 @@ export class AutomationBatchWorker {
       const result = await transaction(({ query }) => this.prepare(query, batch))
       if (result.done === true) {
         for (const publish of result.publish ?? []) publish(this.deps.eventBus)
-        return result.retry && { reason: result.retry }
+        return result.retry && { reason: result.retry, unreached: result.unreached }
       }
       const outcome = await result.send().catch(() => ({ status: 'unknown', reason: 'dingtalk_unknown' }))
       try {
@@ -245,7 +240,7 @@ export class AutomationBatchWorker {
       } catch (error) {
         if (outcome.status !== 'failed' || outcome.reason !== 'dingtalk_unavailable') throw error
         logFailure('Could not record unsent automation delivery', batch, error)
-        return { reason: 'dingtalk_unavailable', unsentId: result.deliveryId }
+        return { reason: 'dingtalk_unavailable', unsentId: result.deliveryId, unreached: result.unreached }
       }
     }
   }
@@ -304,7 +299,7 @@ export class AutomationBatchWorker {
           const owned = await lockBatch(query, batch, failure.unsentId)
           if (!owned) return
           if (owned.reason === 'sheet_deleted') return finish(query, batch.id, 'cancelled', 'sheet_deleted')
-          return finish(query, batch.id, 'failed', failure.reason, RETRY_SECONDS[batch.attempt_count - 1])
+          return finish(query, batch.id, 'failed', failure.reason, RETRY_SECONDS[batch.attempt_count - 1], failure.unreached)
         })
       } catch (error) {
         logFailure('Could not record automation batch failure, leaving lease to expire', batch, error)

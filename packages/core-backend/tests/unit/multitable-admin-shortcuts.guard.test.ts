@@ -286,6 +286,9 @@ const omissions: Inventory = {
     'listReadableExecutions → listExecutions (conditional)': [executionScope, executionScope],
     'GET /sheets/:sheetId/automations/:ruleId/logs → getByRule (conditional)': [behind('authorizeRuleScopedRead → resolveSheetCapabilities')],
     'GET /sheets/:sheetId/automations/:ruleId/stats → getStats (conditional)': [behind('authorizeRuleScopedRead → resolveSheetCapabilities')],
+    // Strict mode always passes the session organization, and without one the service finds no run.
+    'POST /automation-executions/:executionId/retry → retryExecution (conditional)': [executionScope],
+    'POST /automation/resume → resumeExecution (conditional)': [behind('suspensionInsideFence → isSheetInsideFence')],
   },
   'routes/comments.ts': {
     'loadBoundedMentionCandidates → listMentionCandidates (conditional)': [compatibility('listMentionCandidates')],

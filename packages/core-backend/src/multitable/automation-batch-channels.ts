@@ -54,7 +54,7 @@ interface BatchAudience {
 }
 
 /** How many of what the rule names are not among the recipients, and why. The batch counts them; no delivery names them. */
-export interface Unreachable { reason: string; count: number }
+export interface Unreachable { reason: string; ids: string[] }
 
 type BatchRecipients = { ok: true; recipients: BatchRecipient[]; unreachable?: Unreachable } | { ok: false; reason: string }
 
@@ -85,8 +85,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
     return {
       ok: true,
       recipients: gate.recipients.map((userId) => ({ userId, recordIds: rows.map((row) => row.id) })),
-      unreachable: gate.recipients.length < users.length
-        ? { reason: 'recipient_not_authorized', count: users.length - gate.recipients.length } : undefined,
+      unreachable: { reason: 'recipient_not_authorized', ids: users.filter(userId => !gate.recipients.includes(userId)) },
     }
   }
 
@@ -102,19 +101,19 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
     if (!assignments.size) return { ok: false, reason: 'no_recipients' }
     const destinations = await loadDingTalkDestinations(query, [...assignments.keys()], sheetId, createdBy)
     const recipients: BatchRecipient[] = []
-    let unreached = 0
+    const unreached: string[] = []
     for (const [userId, ids] of assignments) {
       const group = destinations.get(userId)
       // It may be a destination of another organization, which a delivery of this one must not hold on to.
       if (!group && isMultiOrgStrict()) {
-        unreached += 1
+        unreached.push(userId)
         continue
       }
       recipients.push(group?.enabled === true
         ? { userId, recordIds: [...ids], group }
         : { userId, recordIds: [], failureReason: 'dingtalk_refused' })
     }
-    return { ok: true, recipients, unreachable: unreached ? { reason: 'dingtalk_refused', count: unreached } : undefined }
+    return { ok: true, recipients, unreachable: { reason: 'dingtalk_refused', ids: unreached } }
   }
 
   if (input.type !== 'send_dingtalk_person_message') return { ok: false, reason: 'action_changed' }
@@ -142,11 +141,11 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   const { reachable, activeByUserId } = resolveDingTalkPersonRecipientRows(result.rows)
   const recipients: BatchRecipient[] = []
   const integrations = new Set<string>()
-  let unreached = 0
+  const unreached: string[] = []
   for (const [userId, ids] of assignments) {
     // Strict mode answers active members only. Anybody else may belong to another organization.
     if (isMultiOrgStrict() && !activeByUserId.has(userId)) {
-      unreached += 1
+      unreached.push(userId)
       continue
     }
     const binding = reachable.get(userId)
@@ -163,7 +162,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   // No credential leaves this call. The client resolves the recipient's own integration again
   // after the worker commits the attempt and enforces the connection-disable lock at egress.
   if (!await preflightDingTalkIntegrations(query, integrations, acting.actingOrgId)) return { ok: false, reason: 'dingtalk_unavailable' }
-  return { ok: true, recipients, unreachable: unreached ? { reason: 'recipient_not_authorized', count: unreached } : undefined }
+  return { ok: true, recipients, unreachable: { reason: 'recipient_not_authorized', ids: unreached } }
 }
 
 /** Insert in the delivery transaction. Invoke the returned callback only after commit. */

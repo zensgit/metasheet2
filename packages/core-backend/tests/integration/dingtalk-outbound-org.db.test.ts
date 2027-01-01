@@ -78,6 +78,8 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
   const accounts: string[] = []
   const deliveryInserts: string[] = []
   let refused = false
+  /** Webhooks nobody answers at: nothing has left, and the batch tries again. */
+  const silent = new Set<string>()
   const queryFn = async (sql: string, params?: unknown[]) => {
     if (sql.startsWith('INSERT INTO dingtalk_person_deliveries')) deliveryInserts.push(sql)
     const result = await query(sql, params)
@@ -87,7 +89,8 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     return result
   }
   const fetchFn: typeof fetch = async (input, init) => {
-    if (input === 'test-group') {
+    if (silent.has(String(input))) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+    if (input === 'test-group' || input === 'later-group') {
       requests.push('group')
       return Response.json({ errcode: 0 })
     }
@@ -135,6 +138,7 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     accounts.length = 0
     deliveryInserts.length = 0
     refused = false
+    silent.clear()
     __resetDingTalkAppAccessTokenCacheForTests()
     vi.stubEnv('MULTI_ORG_ENABLED', 'true')
     vi.stubEnv('RBAC_BYPASS', 'false')
@@ -795,7 +799,7 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
   })
 
   /** One merged message of a rule on a sheet, collected from one record and sent: what left, and what is kept of it. */
-  async function merged(sheetId: string, type: typeof person | typeof alert, sources: Record<string, unknown>, data: Record<string, unknown> = {}) {
+  async function merged(sheetId: string, type: typeof person | typeof alert, sources: Record<string, unknown>, data: Record<string, unknown> = {}, then?: (again: (attempts?: number) => Promise<void>, outcome: () => Promise<object>) => Promise<void>) {
     const [ruleId, viewId, recordId] = [randomUUID(), randomUUID(), randomUUID()]
     const deps: AutomationDeps = {
       eventBus: new EventBus(), queryFn, fetchFn,
@@ -826,8 +830,15 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     expect(collected.steps[0], collected.error).toMatchObject({ status: 'success', output: { message: '已加入批次' } })
     const before = requests.length
     await query("UPDATE meta_automation_batches SET due_at = statement_timestamp() - interval '1 second' WHERE rule_id = $1", [ruleId])
-    await new AutomationBatchWorker(deps).scan()
-    const batch = (await query('SELECT status, reason, sent_count, failed_count, skipped_count FROM meta_automation_batches WHERE rule_id = $1', [ruleId])).rows[0]
+    const worker = new AutomationBatchWorker(deps)
+    await worker.scan()
+    const outcome = async () => (await query('SELECT status, reason, sent_count, failed_count, skipped_count FROM meta_automation_batches WHERE rule_id = $1', [ruleId])).rows[0]
+    await then?.(async (attempts) => {
+      await query(`UPDATE meta_automation_batches SET next_attempt_at = now() - interval '1 second', attempt_count = coalesce($2, attempt_count)
+        WHERE rule_id = $1`, [ruleId, attempts ?? null])
+      await worker.scan()
+    }, outcome)
+    const batch = await outcome()
     const deliveries = (await query(`SELECT coalesce(d.recipient_id, d.destination_id) AS target, d.status FROM meta_automation_batch_deliveries d
       JOIN meta_automation_batches b ON b.id = d.batch_id WHERE b.rule_id = $1 ORDER BY 1`, [ruleId])).rows
     return { sent: requests.slice(before), batch, deliveries }
@@ -891,6 +902,51 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
       expect(await send('group-b')).toMatchObject({ sent: ['group'], batch: { status: 'sent', reason: null, sent_count: 1, failed_count: 0 } })
     } finally {
       await query("DELETE FROM dingtalk_group_destinations WHERE id = 'group-a'")
+    }
+  })
+
+  // Of three chats one answers, one is silent for a while, and one was never there or goes while the batch waits.
+  it('counts every chat of a merged message once, however often it is tried and whatever goes meanwhile', async () => {
+    const ids = ['chat-now', 'chat-later']
+    const send = (destinationIds: string[], then: Parameters<typeof merged>[4]) =>
+      merged('sheet-b', alert, { destinationIds, titleTemplate: 'T', bodyTemplate: 'B' }, {}, then)
+    const there = () => query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, org_id, owner_org_id)
+      VALUES ('chat-now', 'now', 'test-group', $1, $2, $2), ('chat-later', 'later', 'later-group', $1, $2, $2) ON CONFLICT (id) DO NOTHING`, [user, orgB])
+    const gone = (...which: string[]) => query('DELETE FROM dingtalk_group_destinations WHERE id = ANY($1)', [which])
+    try {
+      await there()
+      silent.add('later-group')
+      // The attempts are used up: the one nobody answered at, and the one that is not there.
+      const waiting = { status: 'sealed', reason: 'dingtalk_unavailable', sent_count: 0, failed_count: 2, skipped_count: 0 }
+      expect.soft(await send(['chat-later', 'group-nobody'], async (again, outcome) => {
+        expect.soft(await outcome()).toEqual(waiting)
+        await again()
+        expect.soft(await outcome()).toEqual(waiting)
+        await again(5)
+      })).toEqual({ sent: [], batch: { ...waiting, status: 'failed' }, deliveries: [{ target: 'chat-later', status: 'failed' }] })
+
+      // Written to, and removed before the other one answers.
+      expect.soft(await send(ids, async (again) => {
+        await gone('chat-now')
+        silent.clear()
+        await again()
+      })).toEqual({
+        sent: ['group', 'group'], batch: { status: 'sent', reason: null, sent_count: 2, failed_count: 0, skipped_count: 0 },
+        deliveries: [{ target: 'chat-later', status: 'sent' }, { target: 'chat-now', status: 'sent' }],
+      })
+
+      // Nobody is left to write to. One was written to, the other never was.
+      await there()
+      silent.add('later-group')
+      expect.soft(await send(ids, async (again) => {
+        await gone(...ids)
+        await again()
+      })).toEqual({
+        sent: ['group'], batch: { status: 'partly', reason: 'dingtalk_refused', sent_count: 1, failed_count: 1, skipped_count: 0 },
+        deliveries: [{ target: 'chat-now', status: 'sent' }],
+      })
+    } finally {
+      await gone(...ids)
     }
   })
 
