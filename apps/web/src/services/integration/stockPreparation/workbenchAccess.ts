@@ -51,7 +51,7 @@ export const STOCK_PREP_ADMIN = 'stock-prep:admin'
  * from the plugin module's `STOCK_PREP_PULL` and asserted byte-equal to it.
  */
 export const STOCK_PREP_PULL = 'stock-prep:pull'
-/** The gate the two owner-level capabilities keep: source-reading reconcile and provisioning ensure. */
+/** Platform admin gates inventory, reconcile and provisioning. */
 export const PLATFORM_ADMIN_GATE = 'admin'
 /** The code probed for the platform-admin capabilities on this surface. */
 export const INTEGRATION_ADMIN = 'integration:admin'
@@ -467,6 +467,20 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan',
     control: 'stock-prep-material-rule-plan-apply',
   }),
+  Object.freeze({
+    capability: 'defaultWarehouse.read',
+    code: STOCK_PREP_READ,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/default-warehouse',
+    control: 'stock-prep-default-warehouse-panel',
+  }),
+  Object.freeze({
+    capability: 'defaultWarehouse.set',
+    code: STOCK_PREP_ADMIN,
+    method: 'PUT',
+    path: '/api/integration/stock-preparation/default-warehouse',
+    control: 'stock-prep-default-warehouse-save',
+  }),
   // 批次标识 BI-1b (R-65) — byte-equal to the plugin manifest's pull-batch status row. `control: null`: no control renders
   // this ADMIN read yet (BI-3 / BI-7 give it one), so F-04 does not pair it.
   Object.freeze({
@@ -753,6 +767,27 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target/remnant-acknowledgements/:acknowledgementId/revoke',
     control: null,
+  }),
+  Object.freeze({
+    capability: 'shortage.read',
+    code: STOCK_PREP_READ,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/shortage',
+    control: 'stock-prep-shortage',
+  }),
+  Object.freeze({
+    capability: 'inventory.status',
+    code: PLATFORM_ADMIN_GATE,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/inventory/status',
+    control: null,
+  }),
+  Object.freeze({
+    capability: 'inventory.refresh',
+    code: PLATFORM_ADMIN_GATE,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/inventory/refresh',
+    control: 'stock-prep-shortage-refresh-inventory',
   }),
   Object.freeze({
     capability: 'confirmationQueue.ensure',
@@ -1109,6 +1144,7 @@ export const STOCK_PREP_RAIL_GROUPS: readonly StockPrepRailGroup[] = Object.free
       Object.freeze({ key: 'home', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'project-board', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'confirmation-queue', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
+      Object.freeze({ key: 'shortage', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
       // 物料变更确认 (PR-7, R-62 ①): the puller's holds of a governed project — PULL tier only, appended LAST so the
       // existing items keep their order (the P1-08 keyboard lane walks home → … → confirmation-queue unchanged).
       Object.freeze({ key: 'refresh-queue', gate: STOCK_PREP_RAIL_GATE_PULL }),
@@ -1179,6 +1215,11 @@ export function canOpenStockPrepMembersPage(snapshot: StockPrepAccessSnapshot): 
  */
 export function canOpenStockPrepHelp(snapshot: StockPrepAccessSnapshot): boolean {
   return satisfiesStockPrepAccess(snapshot, STOCK_PREP_ROUTE_PERMISSION)
+}
+
+/** 物料缺口 — the organization-wide read gated by the shortage route's own READ tier. */
+export function canOpenStockPrepShortage(snapshot: StockPrepAccessSnapshot): boolean {
+  return satisfiesStockPrepAccess(snapshot, STOCK_PREP_READ)
 }
 
 /**

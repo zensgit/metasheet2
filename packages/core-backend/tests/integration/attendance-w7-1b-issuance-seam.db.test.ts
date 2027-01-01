@@ -47,6 +47,7 @@ import http from 'http'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'crypto'
 import { Pool } from 'pg'
+import { punchClock } from '../utils/attendance-online-punch-db'
 import { seedAttendanceW7ContextSourcePostureV1 } from '../utils/w7-context-source-posture-fixture'
 import type { MetaSheetServer } from '../../src/index'
 import { canonicalAttendanceJsonV1 } from '../../src/attendance/w4c0-fingerprints'
@@ -119,7 +120,7 @@ function redactIdentity(value: unknown): unknown {
 }
 const canonicalOf = (context: unknown) => canonicalAttendanceJsonV1(redactIdentity(context))
 
-type HttpResponse = { status: number; body?: any; raw: string }
+type HttpResponse = { status: number; body?: unknown; raw: string }
 function requestJson(
   url: string,
   options: { method?: string; headers?: Record<string, string>; body?: string } = {},
@@ -201,6 +202,22 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
     return (res.body as { token?: string } | undefined)?.token ?? ''
   }
 
+  async function punchOnFixtureDate(orgId: string, userId: string) {
+    const token = await mintToken(userId)
+    // Both assignments cover the fixture year. Pin only the server's punch
+    // clock to Shanghai noon, inside both shifts, leaving HTTP and DB time real.
+    punchClock.setOnlinePunchInstantForTests(`${WORK_DATE}T12:00:00+08:00`)
+    try {
+      return await requestJson(`${baseUrl}/api/attendance/punch`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orgId, eventType: 'check_in', timezone: 'Asia/Shanghai' }),
+      })
+    } finally {
+      punchClock.setOnlinePunchInstantForTests(null)
+    }
+  }
+
   const allOrgs = () => [
     legacy.workday.orgId,
     legacy.multi_segment.orgId,
@@ -217,14 +234,7 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
     shiftId: string,
     name: string,
     segments: readonly { start: string; end: string; endDayOffset?: 0 | 1 }[],
-    // Wall-clock window of the SHIFT row. Legs that punch the real route at
-    // `new Date()` (T-M1 route) must use a FULL-DAY window: with 09:00-18:00
-    // Asia/Shanghai (+120min tail) the candidate stops resolving after
-    // 12:00 UTC, so the leg was green or red depending on the WALL CLOCK of
-    // the run — green in every CI run before 10:40 UTC, red at 13:22 UTC on
-    // both matrix legs with no code change. Time-of-day is not an input a
-    // test may depend on. The cutover e2e's fixtures are full-day for the
-    // same reason (safe at midnight since the h24 hourCycle fix).
+    // The shift row and segments must both cover the simulated punch.
     workWindow: { start: string; end: string } = { start: '09:00', end: '18:00' },
   ): Promise<void> {
     await pool.query(
@@ -380,8 +390,7 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
       { start: '09:00', end: '12:00' },
       { start: '13:00', end: '18:00' },
     ])
-    // FULL-DAY window: this org's T-M1 route leg punches at `new Date()`, and
-    // its candidate must resolve at ANY wall-clock hour (see insertShift note).
+    // Retain the full-day group shift used by the T-M1 positive control.
     await insertShift(
       groupOrg,
       groupShift,
@@ -493,6 +502,8 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
     // The W4 variable is asserted unset INSIDE the test, not assumed: vitest
     // env leakage across files would otherwise make this leg vacuous.
     expect(process.env[W4_ENV]).toBeUndefined()
+    // Each control must work in isolation, without the posture left by T-B3.
+    await setPosture(groupOrg, 'group_authoritative')
     process.env[W7_ENV] = groupOrg.toLowerCase()
     try {
       const result = await issue(groupOrg, groupUser, groupShift)
@@ -525,6 +536,7 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
     // runs while the outer fingerprint is null, silently breaking the
     // source-definition conjunct on every punch.
     expect(process.env[W4_ENV], 'W4 var must be UNSET — asserted, not assumed').toBeUndefined()
+    await setPosture(groupOrg, 'group_authoritative')
     process.env[W7_ENV] = groupOrg.toLowerCase()
 
     const plugin = requireCjs('../../../../plugins/plugin-attendance/index.cjs') as {
@@ -537,12 +549,7 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
       observed.push(ctx)
     })
     try {
-      const token = await mintToken(groupUser)
-      const res = await requestJson(`${baseUrl}/api/attendance/punch`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orgId: groupOrg, eventType: 'check_in', timezone: 'Asia/Shanghai' }),
-      })
+      const res = await punchOnFixtureDate(groupOrg, groupUser)
       // Non-vacuity first: an unhit probe and a dead gate look identical.
       expect(observed.length, `pre-boundary seam never fired: status=${res.status} body=${res.raw}`).toBeGreaterThan(0)
       const ctx = observed[observed.length - 1]
@@ -557,17 +564,18 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
       // this, that failure mode reports as "not a CORE-ISSUED V2 context",
       // misdirecting at the registry/module-identity hazards. That exact
       // misdirection cost a diagnosis round when this leg went red purely on
-      // wall-clock (see the full-day fixture note on insertShift).
+      // wall-clock time.
       expect(
         (ctx.outerResolution as { kind?: string } | null)?.kind,
         'FIXTURE PRECONDITION FAILED: the punch instant did not resolve to a candidate — ' +
-          'check the seeded shift window covers the full day before suspecting the seam',
+          'check the seeded dates and shift window cover the fixture punch',
       ).toBe('resolved')
       expect(
         isCoreIssuedGroupEffectiveContextV2(ctx.outerContext),
         'the mirror must have hashed a CORE-ISSUED group-effective V2 context',
       ).toBe(true)
       expect((ctx.outerContext as Record<string, unknown>).selector).toBe('group_effective')
+      expect((ctx.outerContext as Record<string, unknown>).workDate).toBe(WORK_DATE)
       expect(String((ctx.outerContext as Record<string, unknown>).calculationGroupId || '')).not.toBe('')
 
       // Conjunct (ii): and the outer fingerprint is NON-NULL in that same run.
@@ -602,12 +610,7 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
       observed.push(ctx)
     })
     try {
-      const token = await mintToken(legacyPunchUser)
-      await requestJson(`${baseUrl}/api/attendance/punch`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orgId: legacyPunchOrg, eventType: 'check_in', timezone: 'Asia/Shanghai' }),
-      })
+      await punchOnFixtureDate(legacyPunchOrg, legacyPunchUser)
       expect(observed.length, 'the pre-boundary seam never fired').toBeGreaterThan(0)
       const ctx = observed[observed.length - 1]
       // Both arms false => the mirror does not run at all, exactly as before 1b.
@@ -638,6 +641,7 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
       // Paired positive control: the env really parses — an entry that DOES
       // match a group_authoritative org yields the group arm in the same run,
       // so `off` is not being produced by a mis-parsed variable.
+      await setPosture(groupOrg, 'group_authoritative')
       process.env[W7_ENV] = `${allowlistOnlyOrg.toLowerCase()},${groupOrg.toLowerCase()}`
       const matching = await resolveArm(groupOrg)
       expect(matching.effectiveState).toBe('group_authoritative')

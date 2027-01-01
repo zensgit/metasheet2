@@ -18,6 +18,7 @@ import {
   summarizeAutomationAction,
   type ActionSummarySnapshot,
 } from './automationActionSummary'
+import { isMergeMessage, mergeTitle } from './automationMergeRows'
 import { CALL_CONNECTION_ACTION_TYPE, type CallConnectionRequest } from './callConnectionAuthoring'
 import type {
   AutomationAction,
@@ -27,6 +28,7 @@ import type {
 import {
   automationActionTypeLabel,
   automationCardTriggerSummary,
+  automationLabel,
   automationTriggerTypeLabel,
   callConnectionSummaryText,
   transformRecordsSummaryText,
@@ -121,6 +123,18 @@ export function ruleActions(rule: AutomationRule): AutomationAction[] {
   return []
 }
 
+export function hasMergedMessages(rule: AutomationRule): boolean {
+  return ruleActions(rule).some(({ type, config }) => isMergeMessage(type) && Object.hasOwn(config, 'mergeRows'))
+}
+
+export function isMergedApproval(type: string, config: Record<string, unknown>): boolean {
+  return type === 'start_approval' && Object.hasOwn(config, 'mergeRows')
+}
+
+export function hasMergedApproval(rule: AutomationRule): boolean {
+  return ruleActions(rule).some(({ type, config }) => isMergedApproval(type, config))
+}
+
 export function firstReadConfig(rule: AutomationRule): Partial<CallConnectionRequest> | undefined {
   return ruleActions(rule).find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE)?.config
 }
@@ -164,6 +178,7 @@ export function savedConfigSnapshot(
   fieldLabel: (fieldId: string) => string,
 ): ActionSummarySnapshot {
   const snapshot: ActionSummarySnapshot = { type }
+  if (isMergeMessage(type) && config.mergeRows) snapshot.mergedTitle = mergeTitle(config)
   switch (type) {
     case 'update_record': {
       const fields = isRecord(config.fields) ? config.fields : {}
@@ -188,6 +203,10 @@ export function savedConfigSnapshot(
       break
     }
     case 'start_approval': {
+      if (isMergedApproval(type, config)) {
+        snapshot.mergedApproval = true
+        break
+      }
       snapshot.startApproval = {
         templateLabel: str(config.templateId).trim(),
         mappingCount: countEntries(config.formDataMapping),
@@ -317,7 +336,9 @@ function stepCard(
   return {
     stepKey,
     type,
-    label: automationActionTypeLabel(type, options.isZh),
+    label: isMergedApproval(type, config)
+      ? automationLabel('mergeApproval.short', options.isZh)
+      : automationActionTypeLabel(type, options.isZh),
     summary: summarize(type, config, options),
     category: flowStepCategory(type),
     branches,

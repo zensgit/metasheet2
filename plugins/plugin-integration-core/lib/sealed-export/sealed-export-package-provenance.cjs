@@ -250,6 +250,10 @@ const PINNED_RUNTIME_FILES = Object.freeze([
     relativePath:
       'scripts/ops/multitable-onprem-package-verify.sh',
   }),
+  Object.freeze({
+    id: 'onpremMigrationInventory',
+    relativePath: 'scripts/ops/onprem-migration-inventory.mjs',
+  }),
 ])
 const PINNED_EVIDENCE_FILES = Object.freeze([
   Object.freeze({
@@ -297,6 +301,10 @@ const PINNED_EVIDENCE_FILES = Object.freeze([
   Object.freeze({
     id: 'onpremPackageContent',
     relativePath: 'scripts/ops/onprem-package-content.sh',
+  }),
+  Object.freeze({
+    id: 'onpremStageCompiled',
+    relativePath: 'scripts/ops/onprem-stage-compiled.mjs',
   }),
   // The EXECUTOR of `s6aAcceptancePs51Test` (the Windows PowerShell 5.1 job), pinned as a whole
   // file. It used to be pinned as the whole of `.github/workflows/plugin-tests.yml`, whose only

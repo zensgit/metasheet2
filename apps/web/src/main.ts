@@ -3,6 +3,7 @@
  */
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import { installElearningAutomation } from './plugins/elearningAutomation'
 import { createRouter, createWebHistory } from 'vue-router'
 import { installTodoReturn } from './todo/todoReturn'
 import { installTaskListReturn } from './tasks/taskListReturn'
@@ -25,6 +26,7 @@ import './styles/employee-mobile.css'
 import App from './App.vue'
 import { probeDeleteTransport } from './utils/delete-fallback'
 import { installPermissionSnapshotRefresh, useAuth } from './composables/useAuth'
+import { readAuthSessionSignature } from './composables/authPrincipal'
 import { refreshAdminAccessCapabilities } from './composables/adminAccessCapabilities'
 import { resolveAdminRouteRedirect } from './router/adminAccess'
 import { appRoutes } from './router/appRoutes'
@@ -33,7 +35,8 @@ import { ROUTE_PATHS } from './router/types'
 import { resolveLegacyWorkbenchBookmarkRedirect } from './views/integrationWorkbenchLanding'
 import { resolveRouteDocumentTitle } from './router/routeTitles'
 import { useFeatureFlags } from './stores/featureFlags'
-import { resolvePreferredLocale } from './utils/localePreference'
+import { accountLocaleEnabled, resolvePreferredLocale } from './utils/localePreference'
+import { clearAccountLocale, ensureAccountLocale, installAccountLocaleSync } from './composables/useAccountLocale'
 import { normalizePostLoginRedirect, normalizePreLoginRedirect, shouldSkipPreLoginRedirectQuery } from './utils/authRedirect'
 import { apiFetch } from './utils/api'
 import { installShellRecentRecorder } from './utils/shellRecentOpens'
@@ -84,6 +87,18 @@ function isFailClosedManagementRoute(to: {
   return names.includes('role-delegation') || names.includes('permission-management')
 }
 
+// During initial navigation the current route may still be public. A storage event can
+// clear the language while a view or capability is loading. Re-run the guards for the
+// new account before showing the destination, without putting session data on the route.
+const localeOwners = new WeakMap<object, string>()
+if (accountLocaleEnabled()) {
+  router.beforeResolve(to => {
+    const owner = localeOwners.get(to)
+    localeOwners.delete(to)
+    if (owner !== undefined && owner !== readAuthSessionSignature()) return to.fullPath
+  })
+}
+
 router.beforeEach(async (to, _from, next) => {
   const legacyWorkbench = resolveLegacyWorkbenchBookmarkRedirect(to)
   if (legacyWorkbench) {
@@ -96,6 +111,7 @@ router.beforeEach(async (to, _from, next) => {
   const isForcePasswordChangeRoute = to.path === ROUTE_PATHS.FORCE_PASSWORD_CHANGE
   const requiresAuth = to.meta?.requiresAuth !== false
   const flags = useFeatureFlags()
+  if (accountLocaleEnabled() && isLoginRoute) clearAccountLocale()
   const isZh = resolvePreferredLocale() === 'zh-CN'
   document.title = resolveRouteDocumentTitle(to.meta, isZh)
 
@@ -154,6 +170,11 @@ router.beforeEach(async (to, _from, next) => {
       return next(flags.resolveHomePath())
     }
 
+    if (accountLocaleEnabled() && !mustChangePassword) {
+      localeOwners.set(to, readAuthSessionSignature())
+      await ensureAccountLocale()
+      document.title = resolveRouteDocumentTitle(to.meta, resolvePreferredLocale() === 'zh-CN')
+    }
     const capabilities = await refreshAdminAccessCapabilities()
     const adminRedirect = await resolveAdminRouteRedirect(to, auth, flags, capabilities)
     if (adminRedirect) {
@@ -214,9 +235,17 @@ async function bootstrap(): Promise<void> {
   // tab left open picks up a newly granted permission without a reload. Deliberately here and not
   // in a component: a component can mount many times, and this must install exactly one listener.
   installPermissionSnapshotRefresh()
+  if (accountLocaleEnabled()) {
+    installAccountLocaleSync(() => {
+      const current = router.currentRoute.value
+      return current.matched.length > 0 && current.meta.requiresAuth !== false
+        && !current.meta.requiresGuest && current.path !== ROUTE_PATHS.FORCE_PASSWORD_CHANGE
+    })
+  }
   const app = createApp(App)
   app.use(ElementPlus)
   app.use(createPinia())
+  app.use(installElearningAutomation)
   app.use(router)
 
   await router.isReady()

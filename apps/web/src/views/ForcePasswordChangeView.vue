@@ -101,7 +101,7 @@ import { useFeatureFlags } from '../stores/featureFlags'
 import { ROUTE_PATHS } from '../router/types'
 import { apiFetch, clearStoredAuthState } from '../utils/api'
 import { copyText } from '../utils/clipboard'
-import { finishServerLogout } from '../utils/logout'
+import { finishServerLogout, setExplicitLogout } from '../utils/logout'
 import { generatePassword, getPasswordRequirementCopy } from '../utils/passwordRequirements'
 
 type AuthUserRecord = {
@@ -249,6 +249,7 @@ async function submit(): Promise<void> {
 async function logout(): Promise<void> {
   if (loggingOut.value) return
   loggingOut.value = true
+  setExplicitLogout(true)
   error.value = ''
 
   const token = auth.getToken()

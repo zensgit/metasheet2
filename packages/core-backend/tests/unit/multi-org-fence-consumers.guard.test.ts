@@ -26,7 +26,8 @@ const CONSUMER_STARTS: readonly string[] = [
   'startWorkflowEngine(', // the BPMN runtime, initialized here since MO-A2b (it used to start when routes/workflow.ts loaded)
   'initializeEventBusService(', 'pendingAutomationService.init(', 'projectionService.subscribe(',
   'startApprovalProjectionSweepScheduler(', 'setInterval(', 'initializeDataSourceManager(', 'startHandoffNoticeRecovery(',
-  'startHandoffFlowRecovery(', 'startDirectorySyncScheduler(', 'startApprovalSlaScheduler(', 'startAttendanceScheduler(',
+  'startHandoffFlowRecovery(', 'startDirectorySyncScheduler(',
+  'startApprovalSlaScheduler(', 'startAttendanceScheduler(',
   'startTaskScheduler(', 'startWebhookRetryScheduler(', 'attachmentRuntime.startWorkers(',
   'startLedgerRetentionScheduler(', 'startDingTalkGroupDeliveryRetentionScheduler(',
   'startDingTalkCardPersonDeliveryRetentionScheduler(', 'startUserRecycleSweeper(', 'this.activateLoadedPlugins(',
@@ -34,7 +35,7 @@ const CONSUMER_STARTS: readonly string[] = [
   'this.dingtalkInteractiveCardStreamWorker.initialize(', 'this.recoveryArchiveApplication.startWorker(',
   'startOperationAuditRetention(', 'startAuditLogPartitionEnsure(', 'startMultitableAttachmentCleanup(',
   'startMetaRevisionRetention(', 'startFilesOrphanBlobRetention(', 'startMultitableAttachmentBlobPurge(',
-  'startNotificationRetention(', 'startElearningMediaWorkers(',
+  'startNotificationRetention(', 'startApprovalPersonalNoticeWorker(', 'startElearningMediaWorkers(',
 ]
 
 type TimerClass =
@@ -91,6 +92,7 @@ const TIMER_FILES: Readonly<Record<string, TimerClass>> = {
   'services/SecurityService.ts': H('expires security throttling state'),
   'services/WebhookRetryScheduler.ts': S('startWebhookRetryScheduler'),
   'services/approval-attachment-runtime.ts': S('attachmentRuntime.startWorkers'),
+  'services/approval-personal-worker.ts': S('startApprovalPersonalNoticeWorker'),
   'services/elearning-media-runtime.ts': S('startElearningMediaWorkers'),
   'services/files-orphan-blob-retention.ts': S('startFilesOrphanBlobRetention'),
   'services/task-scheduler.ts': S('startTaskScheduler'),
@@ -175,6 +177,18 @@ describe('MO-A2b fenced consumers (X.8 E1 closed list)', () => {
     const { body, branch } = startOnceBody()
     const after = startCalls(body.slice(branch))
     expect(after).toEqual([...CONSUMER_STARTS])
+  })
+
+  it('arms approval delivery after the listener and its cancellation check, and drains it on shutdown', () => {
+    const { body } = startOnceBody()
+    const listen = body.lastIndexOf('this.httpServer.listen(')
+    const cancel = body.indexOf('this.assertStartupNotCancelled()', listen)
+    const start = body.indexOf('this.stopApprovalPersonalNoticeWorker = startApprovalPersonalNoticeWorker(')
+    expect(listen).toBeGreaterThan(0)
+    expect(cancel).toBeGreaterThan(listen)
+    expect(start).toBeGreaterThan(cancel)
+    expect(body.slice(cancel, start)).toContain("process.env.NODE_ENV !== 'test' && !process.env.VITEST")
+    expect(readFileSync(INDEX, 'utf8')).toContain('approvalProducerDrains.push(this.observeShutdownTask(this.stopApprovalPersonalNoticeWorker()))')
   })
 
   it('classifies every source file with a recurring timer', () => {

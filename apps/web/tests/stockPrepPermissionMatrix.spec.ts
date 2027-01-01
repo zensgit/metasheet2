@@ -102,6 +102,7 @@ import {
   canOpenStockPrepMembersPage,
   canOpenStockPrepRailItem,
   canOpenStockPrepRefreshQueue,
+  canOpenStockPrepShortage,
   canOpenStockPrepYidaEntries,
   canUseLegacyMvpTabs,
   grantedStockPrepCapabilities,
@@ -331,6 +332,13 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   // shown by that panel and by a table's own 「表设置 → 批次标识」. ADMIN tier, rendered only once the server's settings read
   // answered 200 (404 while a switch is off, ruling C6). Their alignment, both directions, per actor, is asserted in
   // apps/web/tests/StockPreparationPullBatchSettingsPanel.spec.ts (PBS-ALIGN).
+  // The default warehouse panel lives under 数据来源与体检 → 更多设置. Its read/write controls are covered by
+  // StockPreparationDefaultWarehousePanel.spec.ts for READ, ADMIN and refused writes.
+  'stock-prep-default-warehouse-panel',
+  'stock-prep-default-warehouse-save',
+  // StockPreparationShortageView.spec.ts covers the read panel and the platform refresh action.
+  'stock-prep-shortage',
+  'stock-prep-shortage-refresh-inventory',
   'stock-prep-pull-batch-settings-status',
   'stock-prep-pull-batch-settings-set',
   'stock-prep-project-pull-batch-settings-set',
@@ -801,7 +809,8 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     // 15 -> 13:「物料映射确认」「单位换算确认」下线(2026-12-24),深度工具 4 -> 2。
     // 物料变更规则 keeps the pull gate when moved from the board into 部署与接入.
     // 13 -> 12:项目查询 并入 项目列表(2026-12-25),【工作】少一项;旧链接由壳转到 项目列表。
-    expect(keys.length).toBe(12)
+    // 12 -> 13:物料缺口加入【工作】,与缺口接口一样使用 route/read 闸。
+    expect(keys.length).toBe(13)
     expect(keys).not.toContain('project-query')
     expect(STOCK_PREP_RAIL_GROUPS.find(group => group.group === 'deploy')?.items)
       .toContainEqual({ key: 'material-rules', gate: 'pull' })
@@ -862,6 +871,12 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'workbench-admin'))
       expect(canOpenStockPrepHelp(principal()), `${actor.name} help`)
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'route'))
+      expect(canOpenStockPrepShortage(principal()), `${actor.name} shortage`)
+        .toBe(backendAccess.satisfiesStockPrepAccess(flattened(), STOCK_PREP_READ))
+      const controls = visibleStockPrepControls(principal())
+      expect(controls.includes('stock-prep-shortage')).toBe(canOpenStockPrepShortage(principal()))
+      expect(controls.includes('stock-prep-shortage-refresh-inventory'))
+        .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'platform-admin'))
       expect(canUseLegacyMvpTabs(principal()), `${actor.name} 深度工具`)
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'platform-admin'))
       // PR-7 (R-62 ①): 物料变更确认 rides the PULL tier exactly — the server's `pull` gate, which is the six refresh

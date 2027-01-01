@@ -13,8 +13,8 @@
 // host multitable provisioning API:
 //
 //   a. normalize the 19-column rehearsal pack
-//   b. install run #1 onto a table that already carries the frozen 35 canonical
-//      columns  ->  54 logical columns, ownership-stamped
+//   b. install run #1 onto a table that already carries the frozen 36 canonical
+//      columns  ->  55 logical columns, ownership-stamped
 //   c. install run #2  ->  nothing created, nothing destroyed, same wire
 //   d. REFRESH-PRESERVATION PROOF: seed a row with BOTH bands filled, project a
 //      PLM refresh through the ownership filter DERIVED FROM THE INSTALLED FIELD
@@ -298,8 +298,8 @@ function rehearsalPackNormalizes() {
   // 33 -> 35 (R-71 ⑦.4 PR-4): 发料确认日期 `issueConfirmDate` and 项目规格型号 `projectSpecModel`, both
   // plm_system and appended last. Neither id is the suffix of any ext_ column this pack installs (asserted
   // in stock-preparation-templates.test.cjs), so this install is not refused.
-  assert.equal(CANONICAL_FIELD_COUNT, 35, 'the frozen canonical template carries 35 columns')
-  assert.equal(LANDING_SHEET_FIELD_COUNT, 54)
+  assert.equal(CANONICAL_FIELD_COUNT, 36, 'the frozen canonical template carries 36 columns')
+  assert.equal(LANDING_SHEET_FIELD_COUNT, 55)
 
   const byOwnership = { plm_system: [], human_preserved: [] }
   for (const field of pack.extensionFields) {
@@ -431,7 +431,7 @@ async function installRunOneRegeneratesTheSheet(pack) {
   assert.equal(
     fake.fields.size,
     LANDING_SHEET_FIELD_COUNT,
-    'canonical + pack = 54 logical columns on the landing sheet',
+    'canonical + pack = 55 logical columns on the landing sheet',
   )
 
   // Options synced on all five selects; the canonical three keep the TEMPLATE's
@@ -641,7 +641,7 @@ async function refreshPreservesHumanCells() {
   // ownership wall, which is the point — a PLM refresh must not be able to write them.
   assert.equal(humanFieldIds.length, 21, '13 canonical + 8 pack human columns')
   // 31 -> 32 (+1 machine): PR-4 added 项目规格型号 (refreshable, empty) and 发料确认日期 (machine write-back).
-  assert.equal(plmFieldIds.length, 32, '21 canonical + 11 pack PLM columns a refresh writes')
+  assert.equal(plmFieldIds.length, 33, '22 canonical + 11 pack PLM columns a refresh writes')
   assert.deepEqual(machineFieldIds, ['issueConfirmDate'], 'one machine write-back column on the landing sheet')
   assert.equal(ownershipOf('issueConfirmDate'), 'plm_system', 'the machine column is plm_system, so it is human-locked')
   assert.deepEqual([...writable].sort(), [...plmFieldIds].sort(), 'the guard admits exactly the PLM band')
@@ -710,6 +710,7 @@ async function refreshPreservesHumanCells() {
     sourceVersion: 'A.1',
     rawQuantity: 2,
     totalQuantity: 4,
+    designUnit: '件',
     active: true,
     // R-71 ⑦.4 PR-4: 项目规格型号 (a refresh may write it once it has a source) and 发料确认日期 (written only by
     // the YiDa issue-confirm write-back — a refresh must leave it byte-identical).
@@ -763,12 +764,12 @@ async function refreshPreservesHumanCells() {
   assert.deepEqual(
     Object.keys(seededRow).sort(),
     [...allFieldIds].sort(),
-    'the seeded row must cover the whole 54-column sheet, or the proof has blind spots',
+    'the seeded row must cover the whole 55-column sheet, or the proof has blind spots',
   )
 
   // A refresh payload shaped like the SHEET, not like the PLM band — this is
   // precisely the naive projection the guard exists to narrow. Every one of the
-  // 49 columns carries a new value.
+  // 55 columns carries a new value.
   const refreshPayload = {}
   for (const fieldId of allFieldIds) {
     const current = seededRow[fieldId]
@@ -835,7 +836,7 @@ async function refreshPreservesHumanCells() {
   )
 
   // BOTH HALVES of the guard have to carry weight. On a correctly written sheet
-  // `ownership` and `preserveOnRefresh` agree on all 54 columns, so the two
+  // `ownership` and `preserveOnRefresh` agree on all 55 columns, so the two
   // clauses are redundant and either could rot unnoticed. They stop agreeing on
   // a sheet a person has touched: a deployer pins a hand-maintained column by
   // setting preserveOnRefresh WITHOUT restating ownership. The flag must win.

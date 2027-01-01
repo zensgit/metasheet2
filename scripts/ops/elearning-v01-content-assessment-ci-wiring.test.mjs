@@ -35,6 +35,7 @@ const ASSIGNMENT_RESULTS_DB_FILES = [
   'tests/integration/elearning-assignment-results-source.db.test.ts',
   'tests/integration/elearning-assignment-results-snapshot.db.test.ts',
   'tests/integration/elearning-assignment-results-http.db.test.ts',
+  'tests/integration/elearning-onboarding-followup.db.test.ts',
 ]
 const VITEST_CFG = join(repoRoot, 'packages/core-backend/vitest.config.ts')
 const WORKFLOW = join(repoRoot, '.github/workflows/plugin-tests.yml')
@@ -296,6 +297,12 @@ test('every on-disk elearning real-DB suite is excluded and a whole-file arg of 
   const mediaWired = realDbStepWholeFileArgs(wf, MEDIA_DB_STEP_ID)
   const assignmentResultsWired = realDbStepWholeFileArgs(wf, ASSIGNMENT_RESULTS_STEP_ID)
   assert.deepEqual(assignmentResultsWired, ASSIGNMENT_RESULTS_DB_FILES)
+  const resultsStep = requireExecutableRealDbStep(wf, ASSIGNMENT_RESULTS_STEP_ID)
+  assert.equal(
+    resultsStep.run.trim().split('\n').at(-1).trim(),
+    `node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json ${assignmentResultsWired.length}`,
+    'the zero-skip gate must check every results and onboarding test file',
+  )
   const approvalWired = realDbStepWholeFileArgs(wf, REAL_DB_STEP_IDS.approval)
   const multitableWired = realDbStepWholeFileArgs(wf, REAL_DB_STEP_IDS.multitable)
   const union = new Set([...schemaWired, ...mediaWired, ...assignmentResultsWired])

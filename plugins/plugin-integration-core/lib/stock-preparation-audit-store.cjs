@@ -286,7 +286,8 @@ function createStockPreparationAuditStore({ db, idGenerator = crypto.randomUUID 
     return { id: row.id, action: row.action }
   }
 
-  async function list({ tenantId, workspaceId, projectId, action, limit } = {}) {
+  // Only business reads opt in. The audit history itself spans every project incarnation.
+  async function list({ tenantId, workspaceId, projectId, action, limit, sinceLastProjectDelete } = {}) {
     const tenant = optionalString(tenantId)
     if (!tenant) {
       throw new StockPreparationAuditError(422, 'AUDIT_CONFIG_INVALID', 'tenantId is required', { field: 'tenantId' })
@@ -304,6 +305,7 @@ function createStockPreparationAuditStore({ db, idGenerator = crypto.randomUUID 
     if (workspace) where.workspace_id = workspace
     const rows = await db.select(AUDIT_TABLE, {
       where,
+      sinceLastProjectDelete,
       orderBy: ['created_at', 'DESC'],
       limit: bounded,
     })

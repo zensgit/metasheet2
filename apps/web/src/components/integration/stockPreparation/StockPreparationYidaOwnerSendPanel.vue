@@ -41,6 +41,7 @@
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_SOURCE_KEY_FIELD_MISMATCH'" data-testid="sp-yida-owner-source-key-field-mismatch">编码模板的行标识没有指向表格的行键列（另一列即使内容相同也不行）。未保存草稿，原样再试仍会被拒绝。请把模板的行标识改为行键列对应的字段后重新预演。</p>
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED'" data-testid="sp-yida-owner-source-option-unmapped">来源值没有对应的宜搭选项，草稿未保存。请核对第 2 步的选项或修改来源值。除查重用的项目号外，也可改用「原样写入」。已选原样写入时，请检查长度和特殊字符后重新预演。</p>
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY'" data-testid="sp-yida-owner-source-required-empty">有必填的字段没有值：来源表中是空的，或没有选择来源列。未保存草稿，原样再试仍会被拒绝。请补上后重新预演。</p>
+    <p v-if="errorCode === 'YIDA_SHEET_SOURCE_DATE_MAPPING'" data-testid="sp-yida-owner-source-date-mapping">未保存草稿。请核对日期列的唯一标识和选项对应，日期请按 YYYY-MM-DD 填写。</p>
     <p v-if="disabled" data-testid="sp-yida-owner-disabled">服务端发送开关关闭；未取得新的发送授权。已有授权仅可手动查看或撤销。</p>
 
     <section v-if="draft" data-testid="sp-yida-owner-draft">
@@ -84,7 +85,7 @@
       <button type="button" data-testid="sp-yida-owner-revoke" :disabled="busy || grant.revoked" @click="revoke">撤销此授权</button>
       <p v-if="grant.revoked" data-testid="sp-yida-owner-revoked">授权已撤销；撤销前已准入的发送仍可能在途，撤销不代表远端写入已取消。</p>
       <p v-if="errorCode === 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH'" data-testid="sp-yida-owner-approver-mismatch">{{ YIDA_APPROVER_REQUIRED }}</p>
-      <template v-else-if="submissionCommand">
+      <template v-else-if="submissionCommand && errorCode !== 'YIDA_OWNER_HTTP_REFRESH_REQUIRED'">
         <p data-testid="sp-yida-owner-frozen">此页面已经提交过一次命令，已冻结再次创建。保留原提交标识，仅可手动查看记录或撤销授权。结果以服务器持久记录为准；请记下授权号 {{ grant.grantId }}，刷新页面后可在下方按授权号查看。</p>
         <p v-if="errorCode" data-testid="sp-yida-owner-submit-uncertain">这次提交的应答不确定或被拒绝，服务器可能已经完成创建。请先手动刷新持久记录，不要换页面重试。本页提交最多等待 60 秒，这只是本页的等待时限，不代表服务器已经停止或完成。</p>
       </template>
@@ -152,6 +153,7 @@ const disabled = ref(false)
 const expiredLocally = ref(false)
 const errorCode = ref('')
 function refusalText(code: string) {
+  if (code === 'YIDA_OWNER_HTTP_REFRESH_REQUIRED') return '请刷新页面，重新准备草稿。'
   if (code === YIDA_MEMBERSHIP_REQUIRED) return yidaMembershipMessage.zh
   return code === 'YIDA_SEND_APPROVAL_PREVIEW_STALE' ? YIDA_PREVIEW_STALE : code
 }

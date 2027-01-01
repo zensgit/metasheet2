@@ -187,9 +187,12 @@ run mkdir -p "$OUTPUT_DIR"
 command -v zip >/dev/null 2>&1 || die "zip command is required to build Windows package"
 
 for rel in "${REQUIRED_PATHS[@]}"; do
+  # The staging helper copies the SQL files after checking the compiled set.
+  [[ "$rel" != "packages/core-backend/src/db/migrations" ]] || continue
   copy_path "$rel"
 done
 
+node "${ROOT_DIR}/scripts/ops/onprem-stage-compiled.mjs" "$PACKAGE_ROOT" attendance
 prune_non_runtime_artifacts "$PACKAGE_ROOT"
 write_onprem_workspace_manifest
 write_windows_entrypoints

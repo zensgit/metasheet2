@@ -92,7 +92,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
 
   const managed = (actor: ActorKey): Use[] => [
     { name: 'a new name', actor, refusal: UNKNOWN_CUSTOM, send: role => change(actor, role, { name: `renamed ${randomUUID().slice(0, 8)}` }) },
-    { name: 'other codes', actor, refusal: UNKNOWN_CUSTOM, send: role => change(actor, role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'] }) },
+    { name: 'other codes', actor, refusal: UNKNOWN_CUSTOM, send: role => change(actor, role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'], expectedPermissionCodes: ['stock-prep:read'] }) },
     { name: 'a project sheet', actor, refusal: UNKNOWN_CUSTOM, send: async (role) => {
       const { createStockPrepMembersHostPort } = await import('../../src/services/stock-preparation-members-host')
       const work = createStockPrepMembersHostPort().grantCustomRoleProjectSheets({
@@ -233,7 +233,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
 
   it('answers another organization the same while people there hold it, and while they are changing it', async () => {
     const send = async (role: string) => {
-      const reply = await change('delegate', role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'] })
+      const reply = await change('delegate', role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'], expectedPermissionCodes: ['stock-prep:read'] })
       return { ...said(reply), text: reply.text.replaceAll(role, 'the role') }
     }
     const unknown = await send(roles.unknown)

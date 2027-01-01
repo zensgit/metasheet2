@@ -7,7 +7,7 @@ import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as groups from '../../src/db/migrations/zzzz20261229231000_org_member_groups'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
-import { expectMigrationGivesUp } from '../helpers/org-migrations-after'
+import { expectDownRefused, expectMigrationGivesUp } from '../helpers/org-migrations-after'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const strict = vi.hoisted(() => ({ value: true }))
@@ -93,6 +93,9 @@ suite('member groups belong to one organization', () => {
   })
 
   it('gives up when another transaction keeps the table', () => expectMigrationGivesUp(db, groups, 'platform_member_groups'), 60_000)
+
+  it('does not go back once the data is latched, a switch was moved or somebody decided an ownership', () =>
+    expectDownRefused(db, groups, 'member groups', { table: 'platform_member_groups', migration: 'member-groups' }), 60_000)
 
   describe('two organizations', () => {
     const local = randomUUID()

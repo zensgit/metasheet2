@@ -111,7 +111,7 @@ const STOCK_PREP_PERMISSION_DESCRIPTORS = Object.freeze([
 ])
 
 /**
- * The gate token that stays on the PLATFORM admin tier. Reconcile and ensure keep it:
+ * The PLATFORM admin tier gates inventory status and manual source reads as well as reconcile and ensure.
  *
  *  - reconcile re-runs the readonly table-action plan, which is a SOURCE READ off the customer's
  *    system and, on a B2a-armed deployment, consumes an operation claim. Letting a customer operator
@@ -422,6 +422,20 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: 'stock-prep-material-rule-plan-apply',
   }),
   Object.freeze({
+    capability: 'defaultWarehouse.read',
+    code: STOCK_PREP_READ,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/default-warehouse',
+    control: 'stock-prep-default-warehouse-panel',
+  }),
+  Object.freeze({
+    capability: 'defaultWarehouse.set',
+    code: STOCK_PREP_ADMIN,
+    method: 'PUT',
+    path: '/api/integration/stock-preparation/default-warehouse',
+    control: 'stock-prep-default-warehouse-save',
+  }),
+  Object.freeze({
     // 批次标识 BI-1b (design §8.7; register R-65): the pull-batch STATUS read of one project sheet — whether its two batch
     // columns are present / locked / visible, its ledger state and its values-free row classes. ADMIN (the install it
     // reports on is an owner-gated production write). `control: null` is deliberate: no web control renders this read yet
@@ -722,6 +736,27 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target/remnant-acknowledgements/:acknowledgementId/revoke',
     control: null,
+  }),
+  Object.freeze({
+    capability: 'shortage.read',
+    code: STOCK_PREP_READ,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/shortage',
+    control: 'stock-prep-shortage',
+  }),
+  Object.freeze({
+    capability: 'inventory.status',
+    code: PLATFORM_ADMIN_GATE,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/inventory/status',
+    control: null,
+  }),
+  Object.freeze({
+    capability: 'inventory.refresh',
+    code: PLATFORM_ADMIN_GATE,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/inventory/refresh',
+    control: 'stock-prep-shortage-refresh-inventory',
   }),
   Object.freeze({
     capability: 'confirmationQueue.ensure',
@@ -1121,6 +1156,7 @@ const STOCK_PREP_RAIL_GROUPS = Object.freeze([
       Object.freeze({ key: 'home', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'project-board', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'confirmation-queue', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
+      Object.freeze({ key: 'shortage', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
       // 物料变更确认 (PR-7, R-62 ①) — the puller's holds of a governed project. The PULL tier re-tiers this one rail
       // item (R-33's "the pull code re-tiers no rail item" no longer holds); appended LAST so every existing
       // item keeps its position.

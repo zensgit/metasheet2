@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict')
 
+const { generateStockPreparationMvp } = require('../lib/stock-preparation-mvp-generation.cjs')
 const canonicalCodec = require('../lib/sealed-export/canonical-json.cjs')
 const {
   PAYLOAD_FIELDS,
@@ -87,6 +88,19 @@ assert.deepEqual([...PAYLOAD_FIELDS].sort(), Object.keys(payload()).sort())
   assert.throws(() => {
     result.intake.bomSnapshotLines[0].designQty = 99
   }, TypeError)
+}
+
+{
+  const { intake } = decodeStockPreparationSealedSnapshotRows(input([
+    row(1, { parentDrawingNo: null, parentVersion: null, pathKey: '1' }),
+  ]))
+  const material = { erpMaterialCode: 'M', erpMaterialInternalId: 'I', issueUnit: 'EA' }
+  const result = generateStockPreparationMvp({
+    ...intake.bomSnapshotBatches[0], bomSnapshotLines: intake.bomSnapshotLines, erpMaterials: [material],
+    materialMappings: [{ ...material, plmDrawingNo: 'CHILD-1', matchStatus: 'matched' }],
+    unitConversionRules: [{ plmUnit: 'EA', erpIssueUnit: 'EA', conversionFactor: 1 }],
+  })
+  assert.deepEqual(result.lines.map(line => line.issueQtyFinal), [1.25])
 }
 
 refuses(

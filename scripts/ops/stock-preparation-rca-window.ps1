@@ -45,8 +45,8 @@ $script:Pm2EnvironmentAllowlist = @(
 # R5 (route-coverage 22/33 -> 33/33) re-pinned the extended smoke's digest below; the other two
 # frozen helpers are untouched by R5 and keep their prior digests.
 $script:FrozenHelperSha256 = [ordered]@{
-  'stock-preparation-prep-line-extended-smoke.mjs' = '24c147bc262dfbac73433826197036db3312e9ebf962307b8dea292bf0fa4aa2'
-  'stock-preparation-mvp-postdeploy-smoke.mjs' = '0e08de24b12142805b0527b5fff093a37a92f6fa79ba91ad5674f39a18239afd'
+  'stock-preparation-prep-line-extended-smoke.mjs' = '9945be6daf2778785d4d96f53fa7c66807fa0762c2932ca1e14367edfce394a6'
+  'stock-preparation-mvp-postdeploy-smoke.mjs' = '83dd6e5d0f47d20f2d58fdb183300f48fd91019f886be094198ba01f8ceee899'
   'stock-preparation-rca-window-pm2-sample.mjs' = '09cc76024bd98fd4ce86cfa834eea3b94680482d0d0970600da008a19a6731ec'
 }
 
