@@ -25,9 +25,10 @@ describe('dingtalk group delivery service', () => {
       ],
     }))
 
-    const deliveries = await listAutomationDingTalkGroupDeliveries(queryFn, 'rule_1', 500)
+    const deliveries = await listAutomationDingTalkGroupDeliveries(queryFn, 'rule_1', 'user_1', 500)
 
-    expect(queryFn).toHaveBeenCalledWith(expect.stringContaining('FROM dingtalk_group_deliveries d'), ['rule_1', 200])
+    expect(queryFn).toHaveBeenCalledTimes(1)
+    expect(queryFn).toHaveBeenCalledWith(expect.stringContaining('FROM dingtalk_group_deliveries d'), ['rule_1', 'user_1', 200])
     expect(deliveries).toEqual([
       {
         id: 'dgd_1',

@@ -56,9 +56,17 @@ function mapDeliveryRow(row: DeliveryRow): DingTalkGroupDelivery {
   }
 }
 
+/**
+ * Send history of one automation rule, newest first, as `viewerUserId` may see it: a delivery to an
+ * organization's group is listed only for an active member of that organization, administrators included
+ * (same meaning of "active member" as `requireOrgMemberAccess` in routes/api-tokens.ts). Deliveries to
+ * sheet-level and private groups are listed for every caller the route admits. The rule is part of the
+ * statement so that the limit counts only rows the viewer may see.
+ */
 export async function listAutomationDingTalkGroupDeliveries(
   queryFn: QueryFn,
   ruleId: string,
+  viewerUserId: string,
   limit = 50,
 ): Promise<DingTalkGroupDelivery[]> {
   const normalizedLimit = Math.min(Math.max(limit, 1), 200)
@@ -79,11 +87,23 @@ export async function listAutomationDingTalkGroupDeliveries(
             d.created_at,
             d.delivered_at
        FROM dingtalk_group_deliveries d
-       LEFT JOIN dingtalk_group_destinations g ON g.id = d.destination_id
+       JOIN dingtalk_group_destinations g ON g.id = d.destination_id
       WHERE d.automation_rule_id = $1
+        AND (
+          g.org_id IS NULL
+          OR EXISTS (
+            SELECT 1
+              FROM user_orgs uo
+              JOIN users u ON u.id = uo.user_id
+             WHERE uo.user_id = $2
+               AND uo.org_id = g.org_id
+               AND uo.is_active = true
+               AND u.is_active = true
+          )
+        )
       ORDER BY d.created_at DESC
-      LIMIT $2`,
-    [ruleId, normalizedLimit],
+      LIMIT $3`,
+    [ruleId, viewerUserId, normalizedLimit],
   )
 
   return (result.rows as DeliveryRow[]).map(mapDeliveryRow)

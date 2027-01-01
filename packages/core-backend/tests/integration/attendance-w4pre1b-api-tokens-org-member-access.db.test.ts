@@ -13,6 +13,10 @@
  * same for every role: an organization's groups and delivery records need an active membership of
  * that organization, so requests with and without `role: 'admin'` all reach
  * `requireOrgMemberAccess`'s own `user_orgs`/`users` query.
+ *
+ * The second describe holds the same membership rule for the send history of one automation rule
+ * (`GET /sheets/:sheetId/automations/:ruleId/dingtalk-group-deliveries`), administrators included.
+ * The auth note above is about the first describe; the second sets the caller's role as well.
  */
 import express, { type Express } from 'express'
 import request from 'supertest'
@@ -31,7 +35,9 @@ vi.mock('../../src/middleware/auth', () => {
   return { authenticate, authMiddleware: authenticate, default: authenticate }
 })
 
+import { setAutomationServiceInstance, type AutomationService } from '../../src/multitable/automation-service'
 import { apiTokensRouter } from '../../src/routes/api-tokens'
+import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { query } from '../../src/db/pg'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
@@ -220,5 +226,169 @@ describeIfDatabase('W4-PRE-1b item E — api-tokens.ts requireOrgMemberAccess du
 
     expect(accepted.status).toBe(200)
     expect(await readDestination(destinationId)).toMatchObject({ name: 'Renamed group', org_id: OTHER_ORG })
+  })
+})
+
+type DeliverySeed = { key: string; destination: string; minutesAgo: number }
+type ListedDelivery = { id: string; destinationId: string; destinationName?: string; content: string }
+
+describeIfDatabase('automation rule DingTalk group send history — organization groups are listed for active members only (real DB, real endpoint)', () => {
+  const HNS = `${NS}-hist`
+  const ORG_A = `${HNS}-org-a`
+  const ORG_B = `${HNS}-org-b`
+  const SHEET = `${HNS}-sheet`
+  const MIXED_RULE = `${HNS}-rule-mixed`
+  const LOCAL_RULE = `${HNS}-rule-local`
+  const DEST = { orgA: `${HNS}-dest-org-a`, orgB: `${HNS}-dest-org-b`, sheet: `${HNS}-dest-sheet`, private: `${HNS}-dest-private` }
+  // Newest first. The organization rows are the newest, so a limit applied before the rule would use them up.
+  const MIXED: DeliverySeed[] = [
+    { key: 'a2', destination: DEST.orgA, minutesAgo: 1 },
+    { key: 'b1', destination: DEST.orgB, minutesAgo: 2 },
+    { key: 'a1', destination: DEST.orgA, minutesAgo: 3 },
+    { key: 'sheet1', destination: DEST.sheet, minutesAgo: 4 },
+    { key: 'private1', destination: DEST.private, minutesAgo: 5 },
+  ]
+  const LOCAL: DeliverySeed[] = [
+    { key: 'local-sheet', destination: DEST.sheet, minutesAgo: 1 },
+    { key: 'local-private', destination: DEST.private, minutesAgo: 2 },
+  ]
+  const USERS = {
+    memberA: `${HNS}-member-a`,
+    memberB: `${HNS}-member-b`,
+    noMembership: `${HNS}-no-membership`,
+    inactiveMembership: `${HNS}-inactive-membership`,
+    deactivatedAccount: `${HNS}-deactivated-account`,
+    adminMember: `${HNS}-admin-member`,
+    adminNoMembership: `${HNS}-admin-no-membership`,
+  }
+  type Caller = { id?: string; role?: string; perms: string[] }
+  const automationUser = (id: string): Caller => ({ id, perms: ['workflow:write'] })
+  const administrator = (id?: string): Caller => ({ ...(id ? { id } : {}), role: 'admin', perms: [] })
+
+  let app: Express
+  let caller: Caller
+
+  async function history(as: Caller, ruleId = MIXED_RULE, limit?: number): Promise<ListedDelivery[]> {
+    caller = as
+    const res = await request(app)
+      .get(`/api/multitable/sheets/${SHEET}/automations/${ruleId}/dingtalk-group-deliveries`)
+      .query(limit === undefined ? {} : { limit })
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ ok: true, data: { deliveries: expect.any(Array) } })
+    return res.body.data.deliveries
+  }
+
+  const keys = (rows: ListedDelivery[]) => rows.map((row) => row.id.slice(`${HNS}-dlv-`.length))
+
+  beforeAll(async () => {
+    for (const [userId, isActive, isAdmin] of [
+      [USERS.memberA, true, false],
+      [USERS.memberB, true, false],
+      [USERS.noMembership, true, false],
+      [USERS.inactiveMembership, true, false],
+      [USERS.deactivatedAccount, false, false],
+      [USERS.adminMember, true, true],
+      [USERS.adminNoMembership, true, true],
+    ] as const) {
+      await query(
+        `INSERT INTO users (id, email, username, name, password_hash, role, permissions, is_active, is_admin)
+         VALUES ($1, $2, $1, 'Fixture', 'x', $3, '[]'::jsonb, $4, $5)`,
+        [userId, `${userId}@example.test`, isAdmin ? 'admin' : 'user', isActive, isAdmin],
+      )
+    }
+    for (const [userId, orgId, isActive] of [
+      [USERS.memberA, ORG_A, true],
+      [USERS.memberB, ORG_B, true],
+      [USERS.inactiveMembership, ORG_A, false],
+      [USERS.deactivatedAccount, ORG_A, true],
+      [USERS.adminMember, ORG_A, true],
+    ] as const) {
+      await query(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, $3)`, [userId, orgId, isActive])
+    }
+
+    await query(`INSERT INTO meta_sheets (id, name) VALUES ($1, 'Send history sheet')`, [SHEET])
+    for (const ruleId of [MIXED_RULE, LOCAL_RULE]) {
+      await query(
+        `INSERT INTO automation_rules (id, sheet_id, trigger_type, action_type) VALUES ($1, $2, 'record.created', 'send_dingtalk_group_message')`,
+        [ruleId, SHEET],
+      )
+    }
+    for (const [id, sheetId, orgId] of [
+      [DEST.orgA, null, ORG_A],
+      [DEST.orgB, null, ORG_B],
+      [DEST.sheet, SHEET, null],
+      [DEST.private, null, null],
+    ] as const) {
+      await query(
+        `INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, sheet_id, org_id)
+         VALUES ($1, $2, 'https://example.test/robot', $3, $4, $5)`,
+        [id, `${id} name`, `${HNS}-creator`, sheetId, orgId],
+      )
+    }
+    for (const [ruleId, seeds] of [[MIXED_RULE, MIXED], [LOCAL_RULE, LOCAL]] as const) {
+      for (const seed of seeds) {
+        await query(
+          `INSERT INTO dingtalk_group_deliveries (id, destination_id, source_type, subject, content, success, automation_rule_id, created_at)
+           VALUES ($1, $2, 'automation', $3, $4, true, $5, NOW() - make_interval(mins => $6))`,
+          [`${HNS}-dlv-${seed.key}`, seed.destination, `subject ${seed.key}`, `content ${seed.key}`, ruleId, seed.minutesAgo],
+        )
+      }
+    }
+
+    // Only the rule lookup is supplied; the list itself is the route's own query on the real tables.
+    setAutomationServiceInstance({
+      getRule: async (ruleId: string) => (await query(`SELECT id, sheet_id FROM automation_rules WHERE id = $1`, [ruleId])).rows[0] ?? null,
+    } as unknown as AutomationService)
+
+    app = express()
+    app.use((req, _res, next) => {
+      Object.assign(req, { user: caller })
+      next()
+    })
+    app.use('/api/multitable', univerMetaRouter())
+  })
+
+  afterAll(async () => {
+    setAutomationServiceInstance(null)
+    await query(`DELETE FROM dingtalk_group_destinations WHERE id = ANY($1::text[])`, [Object.values(DEST)])
+    await query(`DELETE FROM automation_rules WHERE id = ANY($1::text[])`, [[MIXED_RULE, LOCAL_RULE]])
+    await query(`DELETE FROM meta_sheets WHERE id = $1`, [SHEET])
+    await query(`DELETE FROM user_orgs WHERE user_id = ANY($1::text[])`, [Object.values(USERS)])
+    await query(`DELETE FROM users WHERE id = ANY($1::text[])`, [Object.values(USERS)])
+  })
+
+  it.each([
+    ['an active member', automationUser(USERS.memberA), ['a2', 'a1', 'sheet1', 'private1']],
+    ['an active member of the other organization', automationUser(USERS.memberB), ['b1', 'sheet1', 'private1']],
+    ['a platform administrator who is an active member', administrator(USERS.adminMember), ['a2', 'a1', 'sheet1', 'private1']],
+  ])('%s sees the sends to groups of the own organization, and every sheet-level and private one', async (_who, as, expected) => {
+    expect(keys(await history(as))).toEqual(expected)
+  })
+
+  it.each([
+    ['no membership', automationUser(USERS.noMembership)],
+    ['an inactive membership', automationUser(USERS.inactiveMembership)],
+    ['an active membership on a deactivated account', automationUser(USERS.deactivatedAccount)],
+    ['the administrator role and no membership', administrator(USERS.adminNoMembership)],
+    ['no user id', administrator()],
+  ])('a caller with %s sees only sheet-level and private sends', async (_who, as) => {
+    const rows = await history(as)
+    expect(keys(rows)).toEqual(['sheet1', 'private1'])
+    expect(rows.map((row) => [row.destinationId, row.destinationName, row.content])).toEqual([
+      [DEST.sheet, `${DEST.sheet} name`, 'content sheet1'],
+      [DEST.private, `${DEST.private} name`, 'content private1'],
+    ])
+  })
+
+  it('the limit counts only the rows the caller may see', async () => {
+    expect(keys(await history(automationUser(USERS.memberA), MIXED_RULE, 2))).toEqual(['a2', 'a1'])
+    expect(keys(await history(automationUser(USERS.memberB), MIXED_RULE, 2))).toEqual(['b1', 'sheet1'])
+    expect(keys(await history(automationUser(USERS.noMembership), MIXED_RULE, 2))).toEqual(['sheet1', 'private1'])
+  })
+
+  it('a rule that sends only to sheet-level and private groups is listed the same for every caller', async () => {
+    for (const as of [automationUser(USERS.memberA), automationUser(USERS.noMembership), administrator(USERS.adminNoMembership), administrator()]) {
+      expect(keys(await history(as, LOCAL_RULE))).toEqual(['local-sheet', 'local-private'])
+    }
   })
 })
