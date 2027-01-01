@@ -14,7 +14,7 @@
     </div>
 
     <p v-if="inventoryNotice" :class="inventoryProblem ? 'sp-shortage__warning' : 'sp-shortage__updated'" role="status" data-testid="stock-prep-shortage-inventory-notice">
-      {{ inventoryNotice }}
+      {{ inventoryNoticeText }}
     </p>
 
     <p v-if="loading && !data" class="sp-shortage__muted" data-testid="stock-prep-shortage-loading">
@@ -277,6 +277,12 @@ const refreshing = ref(false)
 const dataUpdated = ref(false)
 const inventoryNotice = ref('')
 const inventoryProblem = ref(false)
+// Recomputing demand or changing pages doesn't replace the inventory snapshot.
+const failedRefreshSnapshot = ref<string | null>(null)
+const inventoryNoticeText = computed(() => {
+  if (data.value?.inventorySnapshot !== failedRefreshSnapshot.value) return inventoryNotice.value
+  return inventoryNotice.value + bi('下方显示最近一次有效的库存快照。', ' Showing the last valid inventory snapshot.')
+})
 const expandedRow = ref<string | null>(null)
 type Failure = { kind: 'forbidden' | 'denied' | 'disabled' | 'failed' } | { kind: 'conflict'; details: StockPrepShortageConflictDetails }
 const failure = ref<Failure | null>(null)
@@ -379,6 +385,10 @@ async function load(requestedPage: number, detectUpdate: boolean): Promise<void>
         return
       }
     }
+    if (failedRefreshSnapshot.value && result.inventorySnapshot !== failedRefreshSnapshot.value) {
+      failedRefreshSnapshot.value = null
+      inventoryNotice.value = ''
+    }
     data.value = result
     expandedRow.value = null
   } catch (error) {
@@ -403,18 +413,20 @@ async function load(requestedPage: number, detectUpdate: boolean): Promise<void>
   }
 }
 
-function goToPage(page: number): void {
-  if (loading.value || refreshing.value || page < 1 || page > totalPages.value) return
+function requestPage(page: number, detectUpdate: boolean): void {
+  if (loading.value || refreshing.value) return
   dataUpdated.value = false
-  inventoryNotice.value = ''
-  void load(page, true)
+  if (!failedRefreshSnapshot.value) inventoryNotice.value = ''
+  void load(page, detectUpdate)
+}
+
+function goToPage(page: number): void {
+  if (page < 1 || page > totalPages.value) return
+  requestPage(page, true)
 }
 
 function retry(): void {
-  if (loading.value || refreshing.value) return
-  dataUpdated.value = false
-  inventoryNotice.value = ''
-  void load(data.value?.page ?? 1, false)
+  requestPage(data.value?.page ?? 1, false)
 }
 
 function clearSummary(): void {
@@ -435,6 +447,7 @@ async function refreshInventory(): Promise<void> {
   loading.value = false
   refreshing.value = true
   inventoryProblem.value = false
+  failedRefreshSnapshot.value = null
   inventoryNotice.value = bi('正在刷新库存…', 'Refreshing inventory…')
   try {
     const result = await client.refreshInventory()
@@ -459,18 +472,18 @@ async function refreshInventory(): Promise<void> {
   } catch (error) {
     if (!current()) return
     inventoryProblem.value = true
-    const reason = error instanceof StockPreparationOrgShortageCallError ? error.refreshConflict : null
+    const refreshError = error instanceof StockPreparationOrgShortageCallError ? error : null
+    const reason = refreshError?.refreshConflict
     if (reason && reason !== 'updating') clearSummary()
-    if (error instanceof StockPreparationOrgShortageCallError && error.sourceReadFailed) {
-      inventoryNotice.value = bi('未能读取库存来源，请稍后重试。', 'Could not read the inventory source. Try again later.')
-    } else if (reason === 'updating') {
+    if (reason === 'updating') {
       inventoryNotice.value = bi('已有库存刷新任务在进行，请稍后重试。', 'An inventory refresh is already running. Try again later.')
     } else if (reason === 'source_changed') {
       inventoryNotice.value = bi('库存来源已变更，请重新刷新。', 'The inventory source changed. Refresh again.')
     } else if (reason) {
       inventoryNotice.value = conflictText(reason)
-    } else if (error instanceof StockPreparationOrgShortageCallError && error.status === 422
-      && error.code === 'STOCK_PREP_INVENTORY_REFRESH_FAILED') {
+    } else if (refreshError?.refreshFailure === 'read') {
+      inventoryNotice.value = bi('未能读取库存来源，请稍后重试。', 'Could not read the inventory source. Try again later.')
+    } else if (refreshError?.refreshFailure === 'validation') {
       inventoryNotice.value = bi('库存刷新失败，本次读取的数据未通过校验。', 'Inventory refresh failed. The source data did not pass validation.')
     } else {
       inventoryNotice.value = bi('库存刷新失败，请稍后重试。', 'Inventory refresh failed. Try again later.')
@@ -478,12 +491,10 @@ async function refreshInventory(): Promise<void> {
     // The previous snapshot may have expired since this tab opened. GET checks
     // the current local snapshot and permissions without issuing another K3 read.
     if (data.value) {
+      failedRefreshSnapshot.value = data.value.inventorySnapshot
       clearSummary()
       reloaded = true
       await load(1, false)
-      if (current() && data.value) {
-        inventoryNotice.value += bi('下方显示最近一次有效的库存快照。', ' Showing the last valid inventory snapshot.')
-      }
     }
   } finally {
     if (generation === scopeGeneration && ticket === refreshTicket) {
@@ -505,6 +516,7 @@ watch(
     loading.value = false
     refreshing.value = false
     inventoryNotice.value = ''
+    failedRefreshSnapshot.value = null
     void load(1, false)
   },
   { immediate: true },
