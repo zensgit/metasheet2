@@ -890,7 +890,9 @@ export class ApprovalMetricsService {
    * channel. Nothing else can be sent now, so it takes no place in the list.
    * The organizations take turns, each with its oldest breach first, and the
    * list has at least one place for each of them: every one of them is in every
-   * list, however many reminders of others wait or fail.
+   * list, however many reminders of others wait or fail. So with more such
+   * organizations than `limit`, or than the cap of 1,000, the list is as long as
+   * they are many, and one tick of the scheduler sends that many reminders.
    */
   async listBreachesPendingNotification(limit: number = 200, orgIds: readonly string[] = []): Promise<string[]> {
     const clamped = Math.max(1, Math.min(Number.isFinite(limit) ? limit : 200, 1000))

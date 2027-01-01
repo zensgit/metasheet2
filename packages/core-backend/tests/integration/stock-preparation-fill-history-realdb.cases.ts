@@ -5,7 +5,7 @@ import express from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ConnectionPool, poolManager } from '../../src/integration/db/connection-pool'
-import { APPROVAL_PROJECTION_BASE_ID, deriveProjectionFieldId } from '../../src/multitable/approval-projection-constants'
+import { APPROVAL_PROJECTION_BASE_ID, deriveProjectionFieldId, loadApprovalProjectionBaseIds } from '../../src/multitable/approval-projection-constants'
 import type { FieldPermissionScope } from '../../src/multitable/permission-derivation'
 import {
   loadDeniedRecordIds, loadFieldPermissionScopeMap, loadRowLevelReadDenyEnabled, rowLevelReadDenyEnabledForSheet, type QueryFn,
@@ -736,7 +736,8 @@ export function defineStockPreparationFillHistoryCases() {
         const metadata = await query(`SELECT id,base_id,row_level_read_permissions_enabled AS enabled
           FROM meta_sheets WHERE id=ANY($1::text[])`, [ids])
         const rows = metadata.rows as Array<{ id: string; base_id: string; enabled: boolean }>
-        const gated = rows.filter(rowLevelReadDenyEnabledForSheet).map(s => s.id)
+        const projections = await loadApprovalProjectionBaseIds(query, rows.map(row => row.base_id))
+        const gated = rows.filter(row => rowLevelReadDenyEnabledForSheet(row, projections)).map(s => s.id)
         expect(new Set(gated)).toEqual(new Set([source.id, target.id]))
         expect(await loadDeniedRecordIds(query, gated, actor, page)).toEqual(singleDenied)
       }))
