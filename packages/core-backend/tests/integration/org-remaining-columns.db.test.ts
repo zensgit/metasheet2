@@ -618,9 +618,10 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       // The new account belongs nowhere yet: its invitation is usable.
       expect((await preview(row.invite_token)).status).toBe(200)
       // Sending again within the organization is the same row.
-      const resent = await fx.call('aAdmin', 'POST', `/api/admin/invites/${row.id}/resend`)
+      const own = await invited(await accountOf(a), a)
+      const resent = await fx.call('aAdmin', 'POST', `/api/admin/invites/${own.id}/resend`)
       expect(resent.status, resent.text).toBe(200)
-      expect(resent.data.data.item.id).toBe(row.id)
+      expect(resent.data.data.item.id).toBe(own.id)
     })
 
     it('keeps an invitation with its organization when the account moves, and sends the new one its own row', async () => {
