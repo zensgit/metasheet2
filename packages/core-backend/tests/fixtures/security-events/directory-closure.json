@@ -3802,7 +3802,7 @@
       "symbol": "attendanceAuditMiddleware",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "6b80701b64b1c3170fe0095cb47243f35d8726c2af8086243b317f032ca01bd3",
+      "sha256": "869fe7c7f18806485cb91682974d749859ed74228488fe04cea2d95111406488",
       "coverage": "pending_other_source"
     },
     {
@@ -7668,7 +7668,7 @@
       "symbol": "univerMetaRouter",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "68729d37db8d86b8cd52d23a575865722caad2a16c595e2bcd90f3dc642a3326",
+      "sha256": "9114d33bcbd9e79cbd7f823646f24f1cfad4c32552659025b64b5811178ae437",
       "coverage": "pending_other_source"
     },
     {
@@ -7676,7 +7676,7 @@
       "symbol": "rows",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "5e5add30dddd30d066425a10e4c8a1f5e215701015d71ce15b99822ebfab1877",
+      "sha256": "d98576b7141d443fe33feb92f130339f29f155629c6f05b488eb1af0a2a5e6f5",
       "coverage": "pending_other_source"
     },
     {
@@ -7684,7 +7684,7 @@
       "symbol": "rows",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "8ed8ed75724a704d0536fbb01c5b7d2914458530bddbe746a2c58bef51ceace2",
+      "sha256": "ce16d2a0a58e7afb9df484f0367fc3acd44e957bab45bd9883ffb5252ff04282",
       "coverage": "pending_other_source"
     },
     {
@@ -10189,14 +10189,6 @@
       "category": "warning-or-error",
       "ordinal": 2,
       "sha256": "0f7857c818ad7e498e855fd87d8c806f4b0540dc11e8cb52c2fecf1d42c67aef",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/services/approval-instance-readability.ts",
-      "symbol": "readableApprovalInstances",
-      "category": "warning-or-error",
-      "ordinal": 1,
-      "sha256": "8e63c908b0b047239245d40fbf2568b4a6ec289535cd26d4f02c622aeec0a458",
       "coverage": "pending_other_source"
     },
     {

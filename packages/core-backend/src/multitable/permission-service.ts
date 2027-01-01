@@ -1014,12 +1014,9 @@ export async function loadFieldPermissionScopeMap(
   }
 }
 
-/**
- * For sheets whose metadata was read in a single batch. Without a look at the projection bases, a base that may be one
- * counts as one: reads are then narrowed by row.
- */
-export function rowLevelReadDenyEnabledForSheet(row?: { enabled?: boolean; base_id?: string }): boolean {
-  return isApprovalProjectionBaseIdCandidate(row?.base_id) || row?.enabled === true
+/** For sheets whose metadata was read in a single batch, with the projection bases among theirs (`loadApprovalProjectionBaseIds`). */
+export function rowLevelReadDenyEnabledForSheet(row: { enabled?: boolean; base_id?: string } | undefined, projectionBases: ReadonlySet<string>): boolean {
+  return row?.enabled === true || (row?.base_id !== undefined && projectionBases.has(row.base_id))
 }
 
 /**

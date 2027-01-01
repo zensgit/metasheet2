@@ -2945,6 +2945,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         annotateCcUnread: !isCsvExport && isApprovalCcUnreadBadgeEnabled(),
         // 我发起的 per-row new outcome: same rule — only while its own switch is on, never for CSV.
         annotateMineOutcomeUnseen: !isCsvExport && isApprovalMineOutcomeBadgeEnabled(),
+        requireActorRoles: isCsvExport,
       })
 
       if (isCsvExport) {
@@ -2961,7 +2962,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         // gates detail/history/metrics/comments/attachments (one statement builder for both) —
         // never a second predicate, never "trust the list scope". No resolvable actor id ⇒ admit
         // nothing (fail-closed, the same posture the list scope itself takes for an unresolved
-        // actor).
+        // actor). A lookup that fails throws into the `catch` below: no file, and no empty one.
         const exportViewerId = actorId || null
         const readableIds = exportViewerId && pool
           ? await readableApprovalInstances(pool, exportViewerId, result.data.map((dto) => dto.id), approvalSessionOrg(req))

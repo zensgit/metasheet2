@@ -41,7 +41,7 @@ import type {
 import { APPROVAL_ERROR_CODES } from './approval-bridge-types'
 import { collectRoutingDriverFieldIds } from './approval-routing-fields'
 import { lockApprovalInstance } from './approval-instance-org-loader'
-import { canAccessBoundHandoffOrg, handoffApprovalOrgCondition, isOrgPinEnabled, viewerActiveOrgIds, viewerRolesFailClosed } from './approval-instance-readability'
+import { canAccessBoundHandoffOrg, handoffApprovalOrgCondition, isOrgPinEnabled, viewerActiveOrgIds, viewerRoles, viewerRolesFailClosed } from './approval-instance-readability'
 import { approvalCcTabConditionSql, approvalCcUnreadConditionSql } from './approval-cc-predicate'
 import { attendanceRequestPartyExclusionCondition } from './approval-pending-query'
 import { approvalMineOutcomeUnseenConditionSql } from './approval-mine-outcome-predicate'
@@ -810,7 +810,10 @@ export class ApprovalBridgeService {
     // below is NOT wrapped: it is reached only while the dormant pin flag is on, so its failure
     // path is unreachable on the shipped default and adding an untested branch there would be a
     // behaviour change with no gate. Disclosed rather than silently differing.)
-    const scopeRoles = scopeActorId ? await viewerRolesFailClosed(pool, scopeActorId) : []
+    // An export is the exception (`requireActorRoles`): it fails.
+    const scopeRoles = scopeActorId
+      ? await (options?.requireActorRoles ? viewerRoles : viewerRolesFailClosed)(pool, scopeActorId)
+      : []
     const scopeRolesParamValue = scopeRoles.length > 0 ? scopeRoles : [APPROVAL_LIST_SCOPE_NO_MATCH]
     const scopePermissions = scopeActorId && options?.actorPermissions && options.actorPermissions.length > 0
       ? options.actorPermissions
