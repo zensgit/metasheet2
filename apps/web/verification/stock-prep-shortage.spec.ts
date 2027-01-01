@@ -1,0 +1,116 @@
+import { expect, test, type Page } from '@playwright/test'
+import { clickStockPrepTab, openStockPrepHarness, primaryFilledButtonCount, type StockPrepRouteLog } from './stock-prep-fixtures'
+
+// 物料缺口: what only a real browser can answer. Sideways scroll, button chrome, keyboard, blanks inside a unit.
+
+const ROOT = '[data-testid="stock-prep-shortage"]'
+const item = (componentCode: string | null, changes: object) => ({
+  componentCode, designUnit: '件', projectCount: 1, projects: [{ projectNo: 'SYN-PROJ-0001', quantity: '4' }],
+  status: 'review', demand: '4', shortage: null, ...changes,
+})
+const ANSWER = {
+  inventorySnapshot: 'syn-inventory-0001', dataAsOf: '2026-12-30T01:00:00.000Z', warehouseCode: 'SYN-W01',
+  warehouseInStock: false, projectCount: 2, excludedIssuedRowCount: 0, complete: false, incompleteProjectCount: 1,
+  incompleteProjects: [{ projectNo: 'SYN-PROJ-0002', reason: 'pull_required' }], computedAt: '2026-12-30T02:00:00.000Z',
+  total: 6, reviewCount: 4, projectDetailLimit: 200, page: 1, pageSize: 50,
+  codeMatch: { distinctCodes: 4, matchedCodes: 3, missingCodeRows: 2 },
+  items: [
+    item('SYN-PART-WITH-A-LONG-DRAWING-NUMBER-0001', {
+      status: 'ready', demand: '123456789012345678.125', netAvailable: '0', shortage: '123456789012345678.125', inTransit: '0',
+      projects: [{ projectNo: 'SYN-PROJ-0001', quantity: '123456789012345678.125' }],
+    }),
+    item('SYN-PART-0002', { status: 'ready', netAvailable: '0', shortage: '4', inTransit: '0' }),
+    item('SYN-PART-0003', { reason: 'code_not_in_stock' }),
+    item('SYN-PART-0004', { reason: 'unit_mismatch', designUnit: 'kg ' }),
+    item(null, { reason: 'missing_component_code', demand: null }),
+    item(null, { reason: 'missing_component_code', demand: null }),
+  ],
+}
+
+function expectNoUnmockedRoutes(log: StockPrepRouteLog): void {
+  expect(log.unmocked, 'every request is answered by synthetic data').toEqual([])
+}
+
+async function mockShortage(page: Page, status: number, json: object): Promise<void> {
+  await page.route(/^https?:\/\/[\w.:-]+\/api\/integration\/stock-preparation\/shortage(?:\?.*)?$/,
+    route => route.fulfill({ status, json }))
+}
+
+async function open(page: Page, width: number): Promise<StockPrepRouteLog> {
+  await page.setViewportSize({ width, height: 900 })
+  const log = await openStockPrepHarness(page, { actor: 'reader', scenario: 'ready', tab: 'help' })
+  await mockShortage(page, 200, { ok: true, data: ANSWER })
+  return log
+}
+
+test('平台管理员只刷新一次库存，成功后重新汇总', async ({ page }) => {
+  const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready', tab: 'shortage' })
+  await expect(page.getByTestId('stock-prep-shortage-table')).toBeVisible()
+  await page.getByTestId('stock-prep-shortage-refresh-inventory').click()
+  await expect(page.getByTestId('stock-prep-shortage-inventory-notice')).toHaveText('库存已刷新。')
+  expect(log.count('GET', '/shortage')).toBe(2)
+  expect(log.count('GET', '/inventory/status')).toBe(0)
+  expect(log.calls.filter(call => call.path.endsWith('/inventory/refresh')).map(call => [call.method, call.search]))
+    .toEqual([['POST', '']])
+  expectNoUnmockedRoutes(log)
+})
+
+test('没有默认仓库时，备料管理员可以直接打开仓库设置', async ({ page }) => {
+  const log = await openStockPrepHarness(page, { actor: 'stockadmin', scenario: 'ready', tab: 'help' })
+  await mockShortage(page, 409, {
+    ok: false,
+    error: {
+      code: 'STOCK_PREP_SHORTAGE_UNAVAILABLE',
+      details: { reason: 'default_warehouse_missing', projects: [], affectedProjectCount: 0, retryable: false },
+    },
+  })
+  await clickStockPrepTab(page, 'shortage')
+  await page.getByTestId('stock-prep-shortage-open-settings').click()
+  await expect(page.getByTestId('stock-prep-default-warehouse-panel')).toBeFocused()
+  await expect(page.getByTestId('stock-prep-default-warehouse-input')).toBeVisible()
+  expect(log.count('PUT', '/default-warehouse')).toBe(0)
+  expectNoUnmockedRoutes(log)
+})
+
+for (const width of [1440, 390]) {
+  test(`物料缺口 · ${width}px: warnings, exact figures and keyboard`, async ({ page }, info) => {
+    const log = await open(page, width)
+    await clickStockPrepTab(page, 'shortage')
+    await expect(page.getByTestId('stock-prep-shortage-table')).toBeVisible()
+    await expect(page.getByTestId('stock-prep-shortage-incomplete')).toContainText('1 个项目')
+    await expect(page.getByTestId('stock-prep-shortage-warehouse-missing')).toBeVisible()
+    await expect(page.getByTestId('stock-prep-shortage-code-match')).toContainText('75% (3 / 4)')
+    await expect(page.getByTestId('stock-prep-shortage-code-match')).toContainText('另有 2 行未填编码')
+    await expect(page.getByTestId('stock-prep-shortage-row').first()).toContainText('123456789012345678.125')
+    await expect(page.getByTestId('stock-prep-shortage-row').nth(1)).toContainText('有缺口')
+    await expect(page.getByTestId('stock-prep-shortage-review-row')).toHaveCount(4)
+    await expect(page.getByTestId('stock-prep-shortage-refresh-inventory')).toHaveCount(0)
+
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 'no sideways scroll').toBeLessThanOrEqual(0)
+    expect(await page.getByTestId('stock-prep-shortage-table').getByRole('columnheader').first()
+      .evaluate(cell => cell.clientWidth), 'room for a material code').toBeGreaterThanOrEqual(180)
+    const scroll = page.getByTestId('stock-prep-shortage-table-scroll')
+    if (width === 390) {
+      expect(await scroll.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+      await scroll.evaluate(el => { el.scrollLeft = el.scrollWidth })
+      await expect(page.getByTestId('stock-prep-shortage-review-row').first().locator('td').last()).toBeInViewport()
+      await scroll.evaluate(el => { el.scrollLeft = 0 })
+    }
+    expect(await primaryFilledButtonCount(page, ROOT), 'solid buttons').toBe(0)
+    expect(await page.locator(`${ROOT} button`).evaluateAll(buttons => buttons
+      .filter(button => ['outset', 'inset'].includes(getComputedStyle(button).borderTopStyle)).length), 'browser-default buttons').toBe(0)
+
+    // Two rows without a code open one at a time, from the keyboard.
+    const nameless = page.getByTestId('stock-prep-shortage-review-row').nth(2).getByRole('button')
+    await nameless.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('stock-prep-shortage-project-details')).toHaveCount(1)
+    await expect(nameless).toHaveAttribute('aria-expanded', 'true')
+    const path = info.outputPath(`shortage-${width}.png`)
+    await page.screenshot({ fullPage: true, path })
+    await info.attach(`shortage-${width}`, { path, contentType: 'image/png' })
+    await page.keyboard.press('Space')
+    await expect(page.getByTestId('stock-prep-shortage-project-details')).toHaveCount(0)
+    expectNoUnmockedRoutes(log)
+  })
+}

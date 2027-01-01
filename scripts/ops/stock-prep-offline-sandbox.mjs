@@ -124,7 +124,7 @@ async function fields(db, spec, objectId, extended) {
   const { target } = deriveTargetBinding({ ...spec, objectId, extensionFieldIds: extended ? spec.extensionFieldIds : [] })
   const result = await db.query('SELECT id,type,property FROM meta_fields WHERE sheet_id=$1', [target.sheetId])
   const byId = new Map(result.rows.map(row => [row.id, row]))
-  check(byId.size === (extended ? 37 : 35), 'FIELDS_COUNT_' + byId.size)
+  check(byId.size === (extended ? 38 : 36), 'FIELDS_COUNT_' + byId.size)
   for (const field of template.fields) {
     const row = byId.get(target.fieldIdMap[field.id])
     const stamp = row?.property?.stockPreparation

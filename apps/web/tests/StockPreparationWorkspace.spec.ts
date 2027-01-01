@@ -1062,24 +1062,24 @@ describe('StockPreparationWorkspace shell', () => {
     // 14 -> 13: 项目备料 is listed only while a project is open.
     // 13 -> 12: 项目查询 was merged into 项目列表 (2026-12-25).
     // 12 -> 10: 「物料映射确认」 and 「单位换算确认」 were retired on 2026-12-24.
-    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(10)
+    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(11)
   })
 
   // O2 / R-11: the operator tier. The tab strip is itself a control surface, so a tab whose panel
   // would 403 on every action must not be there — otherwise the page hands a customer operator seven
   // tabs of dead controls, which is the "visible but not actionable" failure in its purest form.
-  it('shows a stock-prep operator ONLY the confirmation queue — every legacy MVP tab is hidden', async () => {
+  it('shows a read-only operator the queue, shortage and help while hiding every legacy MVP tab', async () => {
     h.permissions = ['stock-prep:read']
     const root = await mountShell()
     expect(root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-tab-shortage"]')).not.toBeNull()
     for (const key of LEGACY_MVP_VIEW_KEYS) {
       expect(root.querySelector(`[data-testid="stock-prep-tab-${key}"]`), `${key} must be hidden`).toBeNull()
     }
-    // P1-1: 1 -> 2, and P2-1 leaves it at 2. 【帮助】 joined, and only 【帮助】: a `stock-prep:read`
-    // holder is still refused 今天要处理 / 项目备料 (value-bearing, operate tier) and
-    // the whole 【部署与接入】 group.
+    // The read holder keeps the queue and 【帮助】, and can open 物料缺口. It is still refused
+    // 今天要处理 / 项目备料 (operate tier) and the whole 【部署与接入】 group.
     expect(root.querySelector('[data-testid="stock-prep-tab-home"]'), '项目列表 is operate-tier').toBeNull()
-    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(2)
+    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(3)
     expect(root.querySelector('[data-testid="stock-prep-tab-help"]')).not.toBeNull()
     // ...and the panel really is the confirmation queue, not a legacy panel wearing its title.
     const panel = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
@@ -1116,8 +1116,8 @@ describe('StockPreparationWorkspace shell', () => {
     // 8 -> 9 is PR-7's 物料变更确认 (R-62 ①): PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
     // 10 -> 9: 项目备料 is listed only while a project is open.
     // 9 -> 8: 项目查询 was merged into 项目列表 (2026-12-25).
-    expect(adminRoot.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(8)
-    for (const key of ['home', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'confirmation-queue', 'help']) {
+    expect(adminRoot.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(9)
+    for (const key of ['home', 'shortage', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'confirmation-queue', 'help']) {
       expect(adminRoot.querySelector(`[data-testid="stock-prep-tab-${key}"]`), `${key} must be visible`).not.toBeNull()
     }
     for (const key of LEGACY_MVP_VIEW_KEYS) {
@@ -1272,7 +1272,7 @@ describe('StockPreparationWorkspace shell', () => {
     // 14 -> 13: 项目备料 is listed only while a project is open.
     // 13 -> 12: 项目查询 was merged into 项目列表 (2026-12-25).
     // 12 -> 10: 「物料映射确认」 and 「单位换算确认」 were retired on 2026-12-24.
-    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(10)
+    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(11)
     ;(root.querySelector('[data-testid="stock-prep-tab-install"]') as HTMLButtonElement).click()
     await flushUi()
 

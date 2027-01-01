@@ -88,7 +88,7 @@ const SYSTEM = {
   string: [
     'projectNo', 'idempotencyKey', 'componentSourceId', 'parentSourceId', 'parentComponentCode',
     'parentComponentName', 'path', 'componentCode', 'componentName', 'componentSpec', 'material',
-    'sourceVersion', 'lastPlmRefreshRunId', 'lastPlmConflictSummary', 'projectSpecModel',
+    'sourceVersion', 'lastPlmRefreshRunId', 'lastPlmConflictSummary', 'projectSpecModel', 'designUnit',
   ],
   number: ['depth', 'rawQuantity', 'totalQuantity'],
   boolean: ['active'],
@@ -107,7 +107,7 @@ const BASE_IDS = [...Object.values(SYSTEM).flat(), ...Object.values(HUMAN).flat(
 test('the provisioned sandbox matches the independent field, ownership and required contract', () => {
   const template = sandboxStockPreparationTemplate({ objectId: KNOWN.objectId })
   const { fields } = buildStockPreparationTargetDescriptor({ template })
-  assert.equal(fields.length, 35)
+  assert.equal(fields.length, 36)
   const byId = new Map(fields.map((field) => [field.id, field]))
   for (const [ownership, types] of Object.entries({ plm_system: SYSTEM, human_preserved: HUMAN })) {
     for (const [type, ids] of Object.entries(types)) {
@@ -135,7 +135,7 @@ function assertFieldMap(fieldIdMap, extensions = []) {
 
 test('binds every frozen template column', () => {
   const derived = deriveTargetBinding({ tenantId: KNOWN.tenantId, objectId: KNOWN.objectId })
-  assert.deepEqual(derived.counts, { templateFields: 35, extensionFields: 0, bound: 35 })
+  assert.deepEqual(derived.counts, { templateFields: 36, extensionFields: 0, bound: 36 })
   assert.equal(derived.target.keyField, 'idempotencyKey')
   assert.equal(derived.target.sheetId, KNOWN.sheetId)
   assert.equal(derived.target.objectId, KNOWN.objectId)
@@ -192,7 +192,7 @@ test('adds the pack ext_ columns to the map, in both file shapes', () => {
       objectId: KNOWN.objectId,
       extensionFieldIds: info.extensionFieldIds,
     })
-    assert.deepEqual(derived.counts, { templateFields: 35, extensionFields: 2, bound: 37 })
+    assert.deepEqual(derived.counts, { templateFields: 36, extensionFields: 2, bound: 38 })
     assertFieldMap(derived.target.fieldIdMap, info.extensionFieldIds)
     assert.equal(derived.target.fieldIdMap.projectNo, KNOWN.fields.projectNo)
   }
@@ -341,7 +341,7 @@ test('CLI diagnostics contain only counts or codes, even for invalid inputs and 
   const run = (...extra) => spawnSync(process.execPath, [SCRIPT, ...args, ...extra], { encoding: 'utf8' })
   const success = run()
   assert.equal(success.status, 0)
-  assert.equal(success.stderr, '[derive-target-binding] template=35 ext=0 bound=35\n')
+  assert.equal(success.stderr, '[derive-target-binding] template=36 ext=0 bound=36\n')
   assert.equal(JSON.parse(success.stdout).objectId, KNOWN.objectId)
   for (const [flag, code] of [['--typo', 'INPUT_INVALID'], ['--pack', 'PACK_FILE_UNREADABLE']]) {
     const result = run(flag, path.join(HERE, 'missing-pack-sentinel.json'))

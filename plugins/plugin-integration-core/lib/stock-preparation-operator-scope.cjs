@@ -329,10 +329,12 @@
 //       65. GET  …/default-warehouse  `stockPreparationDefaultWarehouseGet`
 //       66. PUT  …/default-warehouse  `stockPreparationDefaultWarehouseSet`
 //           READ returns the proven tenant's K3 warehouse code; ADMIN changes that tenant's one setting by CAS.
-//       65. GET  …/inventory/status  `stockPreparationInventoryStatus`
+//       67. GET  …/inventory/status  `stockPreparationInventoryStatus`
 //           Platform admin with a verified tenant claim. Reports snapshot metadata for that tenant's K3 source and ledger.
-//       66. POST …/inventory/refresh  `stockPreparationInventoryRefresh`
-//           Same identity requirements as item 65. Captures inventory through the K3 read authorization channel.
+//       68. POST …/inventory/refresh  `stockPreparationInventoryRefresh`
+//           Same identity requirements as item 67. Captures inventory through the K3 read authorization channel.
+//       69. GET  …/shortage  `stockPreparationShortage`
+//           READ and access to all active project sheets in the proven tenant, rechecked before delivery.
 //
 // A NEW surface of either kind must join this list, not invent another way to decide tenancy. The
 // static enumeration guard in __tests__/stock-preparation-tenant-scoped-write-guard.test.cjs pins

@@ -1545,9 +1545,9 @@ export class MetaSheetServer {
               offset,
             })
           },
-          readSheetChangeTimes: async ({ projectId, sheetIds }) => readSheetChangeTimes(
+          readSheetChangeTimes: async (input) => readSheetChangeTimes(
             (sql, params) => poolManager.get().query(sql, params),
-            { projectId, sheetIds },
+            input,
           ),
           createRecord: async ({ sheetId, data, writeFence }) => {
             return poolManager.get().transaction(async ({ query }) => {

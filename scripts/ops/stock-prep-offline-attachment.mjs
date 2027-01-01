@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Synthetic B4 check. Bind through the upload route to an existing project row,
-// without adding a 38th field or granting any new access.
+// without adding an attachment field or granting any new access.
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -24,7 +24,7 @@ export async function checkAttachment(command, config, owner, query, http) {
     FROM integration_stock_prep_project_target p JOIN meta_sheets s ON s.id=p.sheet_id
     WHERE p.tenant_id='default' AND p.project_no=$1 AND p.status='active' AND s.deleted_at IS NULL`, [config.project])
   const target = rows[0]
-  check(rows.length === 1 && target.record_id && target.fields === 37 && target.records === 9, 'PROJECT')
+  check(rows.length === 1 && target.record_id && target.fields === 38 && target.records === 9, 'PROJECT')
   const bytes = Buffer.from('MetaSheet offline attachment\n' + config.project + '\n')
   const name = 'offline-project.txt'
   const read = async () => (await query(`SELECT id,sheet_id,record_id,field_id,original_name,

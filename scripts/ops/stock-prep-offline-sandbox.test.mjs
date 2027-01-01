@@ -38,7 +38,8 @@ for (const id of ['alpha', 'beta']) {
     const action = normalizeStockPreparationActionConfig(raw[0])
     assert.equal(action.source.kind, 'data-source:sql-readonly')
     assert.equal(action.source.externalSystemId, spec.systemId)
-    assert.equal(Object.keys(action.target.fieldIdMap).length, 37)
+    assert.equal(Object.keys(action.target.fieldIdMap).length, 38)
+    assert.ok(action.target.fieldIdMap.designUnit)
     const packs = JSON.parse(await read('packs.json'))
     const mapping = JSON.parse(await read('mapping.json'))
     const normalized = createConfiguredExtFieldMapping({

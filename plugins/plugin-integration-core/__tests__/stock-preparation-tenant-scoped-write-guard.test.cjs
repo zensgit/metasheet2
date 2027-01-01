@@ -413,6 +413,7 @@ const PINNED_VALUE_BEARING_READ_HANDLERS = [
   // Both operations use the proven tenant for source selection and snapshot access.
   'stockPreparationInventoryStatus',
   'stockPreparationInventoryRefresh',
+  'stockPreparationShortage',
   // 批次标识 BI-1b (register R-65). The pull-batch status READ answers the caller's OWN tenant's project sheet state
   // (values-free, but WHOSE sheet is decided by the scope). It derives its staging project in the shared status-deps
   // helper (`pullBatchStatusDepsFor`, from the scope's tenant with no request projectId), not inline, so it is not in
@@ -516,6 +517,7 @@ check('the derived set equals the pinned set (a new value-bearing read must be p
 
 // The ones that derive their staging project inline.
 const VALUE_BEARING_READS_WITH_INLINE_STAGING = new Set([
+  'stockPreparationShortage',
   // The export's SHEET is the bound table action's deploy-time target, but it now derives the
   // staging project that sheet must belong to (its tenant wall, shared with the carry) — and that
   // derivation must come from the resolved scope with no request projectId, or a caller could name

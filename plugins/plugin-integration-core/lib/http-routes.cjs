@@ -303,6 +303,7 @@ const ROUTES = [
   // The tenant's default K3 warehouse code. READ may read it; ADMIN changes it by compare-and-set with an atomic audit.
   ['GET', '/api/integration/stock-preparation/default-warehouse', 'stockPreparationDefaultWarehouseGet'],
   ['PUT', '/api/integration/stock-preparation/default-warehouse', 'stockPreparationDefaultWarehouseSet'],
+  ['GET', '/api/integration/stock-preparation/shortage', 'stockPreparationShortage'],
   // 批次标识 BI-1b (design §8.7; register R-65) — THE PULL-BATCH STATUS of one project sheet: whether the two columns
   // 首次批次 / 本次拉取 are present (db mode), locked and visible in the fill / to-fill views, the ledger state and the
   // values-free row classes. stock-prep:admin; 404 DISABLED after the gate while the project-sheets switch is off. Reads
@@ -699,6 +700,7 @@ const { isHostWriteFenceError } = require('./stock-preparation-project-write-loc
 // writer's own logical -> physical field-id mapping for the four cells a repair writes.
 const stockPreparationSheetRepair = require('./stock-preparation-sheet-repair.cjs')
 const defaultWarehouse = require('./stock-preparation-default-warehouse.cjs')
+const { readOrgShortage } = require('./stock-preparation-org-shortage.cjs')
 const { __internals: { mapFieldName: stockPreparationPhysicalFieldIdOf } } = require('./stock-preparation-apply-writer.cjs')
 // 备料 batch identity — "物料创建日期(精确到小时)区分同一项目不同批次的物料". Pure and opt-in; see
 // stock-preparation-batch-identity.cjs for why the content-revision digest stays the default.
@@ -2892,6 +2894,7 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationProjectMaterialRulePlanApply',
   'stockPreparationDefaultWarehouseGet',
   'stockPreparationDefaultWarehouseSet',
+  'stockPreparationShortage',
   // 批次标识 BI-1b (R-65): the pull-batch status — modes, booleans, closed reason tokens, counts, a batch number and label.
   'stockPreparationProjectPullBatchGet',
   // 批次标识 BI-7 (R-65): the pull-batch settings — closed tokens, booleans, versions, ISO times, sheet handles and the
@@ -4786,6 +4789,13 @@ function largeBomExpansionOptionsForAction(action = {}) {
     if (options[key] === undefined || options[key] === null || options[key] === '') delete options[key]
   }
   return options
+}
+
+function assertLargeBomUnitStillWritable(fields, plan) {
+  if (fields?.designUnitWritable || !plan?.summary?.plmSystemFields?.includes('designUnit')) return
+  if (plan.decisions.some(d => d.record?.designUnit !== undefined || d.patch?.designUnit !== undefined)) {
+    throw new StockPreparationProjectWriteLockError(409, PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED, '单位列已变化，请重新拉取。', { reason: 'scope_changed' })
+  }
 }
 
 function assertApplyJobMatchesExpansion(applyJob, jobId) {
@@ -12150,6 +12160,10 @@ function requireStockPreparationAudit() {
         targetPurpose: 'write',
       })
       assertLargeBomJobTargetMatchesProjectTarget(action.target, planProjectAction, 'expansion')
+      // 项目表按登记的对象推导映射，显式配置不能自动补。
+      const projectUnitId = action.projectTarget && planProjectAction.projectTarget && !action.target.fieldIdMap.designUnit
+        && planProjectAction.target.fieldIdMap.designUnit
+      if (projectUnitId) action.target.fieldIdMap.designUnit = projectUnitId
       // PR B (L01): a pilot project is refused here — after the staleness check, before the field probe and
       // the existing-row read — by project number and by the snapshot's sheet.
       await assertLargeLaneAllowedForPilot({ tenantId: routeScope.tenantId, projectNo: job.parameters && job.parameters.projectNo, sheetId: action.target.sheetId }, 'large_plan')
@@ -12161,13 +12175,14 @@ function requireStockPreparationAudit() {
       // come back `undefined` and plan as lineage_mismatch (or not at all on the ADD branch).
       // 批次标识 BI-1b: the reader strip (always) and, while the pull-batch switch is on, the band ids as OPTIONAL probe ids.
       const planPullBatchLane = pullBatchContextFor(routeScope.tenantId, action.target)
-      const planPullBatchProbe = pullBatchLanes.pullBatchProbeStanza(planPullBatchLane, await tableActionInternals.assertTargetFieldsExist(action, targetFieldExistenceForTenant(routeScope.tenantId), pullBatchLanes.pullBatchProbeOptions(planPullBatchLane)))
+      const planFields = await tableActionInternals.assertTargetFieldsExist(action, targetFieldExistenceForTenant(routeScope.tenantId), pullBatchLanes.pullBatchProbeOptions(planPullBatchLane))
+      const planPullBatchProbe = pullBatchLanes.pullBatchProbeStanza(planPullBatchLane, planFields)
       const projectNo = job.parameters && job.parameters.projectNo
       const existingRows = await tableActionInternals.readExistingStockPreparationRows(
         getMultitableRecordsApi(),
         action.target,
         projectNo,
-        { pullBatchBand: planPullBatchLane.band },
+        { pullBatchBand: planPullBatchLane.band, unboundUnitId: planFields?.unboundUnitId },
       )
       // #5860 one sheet = one project: the large-BOM lane never plans through `computeDryRun`, so the
       // table-level foreign-project guard is called here the same way the existence probe above is —
@@ -12194,6 +12209,8 @@ function requireStockPreparationAudit() {
       const planWriteScope = stockPreparationProjectWriteLock ? sheetWriteScopeKey(action.target.sheetId) : null
       const planned = await planLargeBomBackgroundExpansionJob({
         storage: context.storage,
+        designUnitWritable: planFields?.designUnitWritable,
+        projectUnitId: planFields?.designUnitWritable && projectUnitId,
         ...routeScope,
         actionId,
         jobId,
@@ -12303,7 +12320,9 @@ function requireStockPreparationAudit() {
       // checkpoint job that would write to it exists.
       // 批次标识 BI-1b: while the pull-batch switch is on, the band ids ride this probe as OPTIONAL ids (never refusing).
       const approvePullBatchLane = pullBatchContextFor(routeScope.tenantId, snapshotAction.target)
-      const approvePullBatchProbe = pullBatchLanes.pullBatchProbeStanza(approvePullBatchLane, await tableActionInternals.assertTargetFieldsExist(snapshotAction, targetFieldExistenceForTenant(routeScope.tenantId), pullBatchLanes.pullBatchProbeOptions(approvePullBatchLane)))
+      const approveFields = await tableActionInternals.assertTargetFieldsExist(snapshotAction, targetFieldExistenceForTenant(routeScope.tenantId), pullBatchLanes.pullBatchProbeOptions(approvePullBatchLane))
+      assertLargeBomUnitStillWritable(approveFields, expansionJob.planArtifact?.planWithIdentityUpdates || expansionJob.planArtifact?.plan)
+      const approvePullBatchProbe = pullBatchLanes.pullBatchProbeStanza(approvePullBatchLane, approveFields)
       // #5860 at approval as well: a foreign project's active rows that landed between plan and
       // approval refuse here, before a checkpoint job that would write next to them exists.
       const { assertPlanFits } = await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
@@ -12426,11 +12445,13 @@ function requireStockPreparationAudit() {
       // 批次标识 BI-1b: while the pull-batch switch is on, the band ids ride this per-chunk probe (never refusing); the
       // ledger read happens in the chunk's gate, inside the lease.
       const chunkPullBatchLane = pullBatchContextFor(routeScope.tenantId, pendingJob.target)
-      const chunkPullBatchProbe = pullBatchLanes.pullBatchProbeStanza(chunkPullBatchLane, await tableActionInternals.assertTargetFieldsExist(
+      const chunkFields = await tableActionInternals.assertTargetFieldsExist(
         runSnapshotAction,
         targetFieldExistenceForTenant(routeScope.tenantId),
         pullBatchLanes.pullBatchProbeOptions(chunkPullBatchLane),
-      ))
+      )
+      assertLargeBomUnitStillWritable(chunkFields, pendingJob.plan)
+      const chunkPullBatchProbe = pullBatchLanes.pullBatchProbeStanza(chunkPullBatchLane, chunkFields)
       // FOS-4b-3-prod P2: the large-BOM checkpoint apply funnels through here. Shared apply gate before any
       // write — no production policy → sandbox gate (canonical rejected, fail-closed); a configured
       // production policy may authorize the canonical (large route) per the controlled exception.
@@ -14950,6 +14971,33 @@ function requireStockPreparationAudit() {
         })
       })
       return sendOk(res, stockPreparationRemnantAcknowledgement.acknowledgementAnswer(row, { created: false }))
+    },
+
+    async stockPreparationShortage(req, res) {
+      const user = requireAccess(req, STOCK_PREP_READ)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const input = normalizeStockPreparationConfirmBody(
+        requestQuery(req), new Set(['tenantId', 'page', 'pageSize']), 'STOCK_PREP_SHORTAGE_INVALID',
+      )
+      const scope = await resolveOperatorValueScope({
+        user, authenticatedTenantId: req.authenticatedTenantId, explicitTenantIds: collectExplicitTenantIds(req, input),
+        tenantPrincipalDirectory, requiredTier: STOCK_PREP_READ,
+      })
+      const { page = '1', pageSize = '50' } = input
+      if (![page, pageSize].every(value => typeof value === 'string' && /^[1-9]\d{0,8}$/.test(value)) || Number(pageSize) > 200) {
+        throw new HttpRouteError(400, 'STOCK_PREP_SHORTAGE_INVALID', '页码从 1 开始，每页最多 200 条。')
+      }
+      const data = await readOrgShortage({
+        context, scope, projectId: resolveIntegrationStagingProjectId(scope.tenantId, undefined),
+        registry: requireStockPreparationProjectTargets(), lock: requireStockPreparationProjectWriteLock(),
+        warehouse: requireStockPreparationDefaultWarehouseStore(), inventory: services.stockPreparationInventory,
+        provisioning: getMultitableProvisioning(), records: getMultitableRecordsApi(),
+        pullBatchBand: target => pullBatchBandFor(scope.tenantId, target),
+        refreshFacts: projects => directoryRefreshFactsFor(scope.tenantId, projects),
+        async recheckAccess() { await recheckOperatorAccess(req, scope) },
+      }, { page: Number(page), pageSize: Number(pageSize) })
+      return sendOk(res, data)
     },
 
     async stockPreparationDefaultWarehouseGet(req, res) {

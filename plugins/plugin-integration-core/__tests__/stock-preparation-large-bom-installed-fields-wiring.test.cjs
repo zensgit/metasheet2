@@ -335,7 +335,7 @@ function actionConfig(objectId = OBJECT_ID) {
   }
 }
 
-function mount({ ledger, records, sourceAdapter, objectId = OBJECT_ID, applyProduction } = {}) {
+function mount({ ledger, records, sourceAdapter, objectId = OBJECT_ID, applyProduction, action = actionConfig(objectId) } = {}) {
   const routes = new Map()
   const recordsApi = records || createRecordsApi()
   const context = {
@@ -353,7 +353,7 @@ function mount({ ledger, records, sourceAdapter, objectId = OBJECT_ID, applyProd
     // `durable: true` is what the large-BOM job store demands before it accepts a job.
     storage: consumableMap(),
     config: {
-      stockPreparationTableActions: [actionConfig(objectId)],
+      stockPreparationTableActions: [action],
       stockPreparationCustomerPacks: { [PACK_ID]: PACK },
       // Left in place even on the production mount below: with a production policy present the gate
       // never consults it, so a 403 carrying the SANDBOX code would prove the production branch was
@@ -937,7 +937,81 @@ async function testLargeRoundingWindow() {
   assert.equal(ran.body.data.counts.updated, 0)
 }
 
+async function testUnitRefresh() {
+  const base = require('../lib/stock-preparation-bom-expansion.cjs').PLM_STOCK_PREPARATION_BOM_READ_PLAN
+  const data = sourceData({ parts: ['A', 'B'] })
+  data.DN_PDM_OrderDetailInfo.pop()
+  data.DN_PDM_PartLibraryInfo[1].PartUnit = '件'
+  data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-A', bom_id: 'BOM-A', SysVer: 'V1', bom_able: true })
+  const detail = { bom_pid: 'BOM-A', part_id: 'PART-B', Bom_ExAttr1: '2', LineUnit: '箱' }
+  data.DN_PDM_BomDetailsInfo.push(detail)
+  const action = actionConfig()
+  action.source.readPlan = { ...base, part: { ...base.part, designUnitField: 'PartUnit' },
+    bomDetail: { ...base.bomDetail, designUnitField: 'LineUnit' } }
+  const { routes, context, records } = mount({ sourceAdapter: createSourceAdapter(data), action })
+  let installed = true
+  const resolve = ({ fieldIds }) => Object.fromEntries(fieldIds.map(id => [id, 'fld_' + id]))
+  Object.assign(context.api.multitable.provisioning, {
+    getObjectSheetId: () => SHEET_ID, resolveFieldIds: resolve,
+    resolveExistingObjectFieldIds(input) {
+      const ids = resolve(input)
+      if (!installed) delete ids.designUnit
+      return ids
+    },
+  })
+  const pull = async () => (await approveAndRunApply(routes, (await expandAndPlan(routes)).jobId)).ran.body.data.counts
+  await pull()
+  assert.equal(records.rows.find(row => row.data.fld_componentSourceId === 'PART-B').data.fld_designUnit, '箱')
+  records.rows.length = 0
+  installed = false
+  await pull()
+  assert.equal(records.rows.length, 2)
+  assert.ok(records.rows.every(row => !('fld_designUnit' in row.data || 'designUnit' in row.data)))
+  assert.equal((await pull()).updated, 0)
+  installed = true
+  const child = records.rows.find(row => row.data.fld_componentSourceId === 'PART-B')
+  const key = child.data.fld_idempotencyKey
+  for (const [unit, expected] of [['箱', '箱'], ['包', '包'], ['', '件'], [null, null]]) {
+    detail.LineUnit = unit
+    if (unit === null) delete data.DN_PDM_PartLibraryInfo[1].PartUnit
+    assert.equal((await pull()).updated, 1)
+    assert.equal(child.data.fld_designUnit, expected)
+    assert.equal(child.data.fld_idempotencyKey, key)
+    assert.deepEqual(JSON.parse(child.data.fld_lastPlmConflictSummary), { type: 'plm_system_refresh', changedFields: ['designUnit'] })
+  }
+  assert.equal((await pull()).updated, 0)
+  detail.LineUnit = '包'
+  const { jobId } = await expandAndPlan(routes)
+  const params = { actionId: ACTION_ID, jobId }
+  const approve = () => call(routes, 'POST', APPLY_START_ROUTE, {
+    user: ADMIN_USER, params, body: { confirm: { acceptManualConfirmHold: true } },
+  })
+  installed = false
+  assert.equal((await approve()).statusCode, 409)
+  installed = true
+  const started = await approve()
+  assert.equal(started.statusCode, 202)
+  installed = false
+  const chunk = await call(routes, 'POST', APPLY_RUN_ROUTE, {
+    user: ADMIN_USER, params: { ...params, applyJobId: started.body.data.jobId },
+  })
+  assert.equal(chunk.statusCode, 409)
+  assert.equal(child.data.fld_designUnit, null)
+
+  installed = true
+  assert.equal((await pull()).updated, 1)
+  assert.equal(child.data.fld_designUnit, '包')
+  const plain = mount({ sourceAdapter: createSourceAdapter(data), records })
+  Object.assign(plain.context.api.multitable.provisioning, context.api.multitable.provisioning)
+  const refresh = async () => (await approveAndRunApply(plain.routes, (await expandAndPlan(plain.routes)).jobId)).ran.body.data.counts
+  assert.equal((await refresh()).updated, 1)
+  assert.equal(child.data.fld_designUnit, null)
+  assert.equal(child.data.fld_idempotencyKey, key)
+  assert.equal((await refresh()).updated, 0)
+}
+
 async function main() {
+  await run('unit changes update one row only after the physical column exists', testUnitRefresh)
   await run('binary corrections alone use no production writes', testLargeRoundingWindow)
   await run('degraded resolution plans exactly what it always planned', degradedResolutionPlansExactlyWhatItAlwaysPlanned)
   await run('an installed pack widens the large-BOM plan band', installedPackWidensTheLargeBomPlanBand)

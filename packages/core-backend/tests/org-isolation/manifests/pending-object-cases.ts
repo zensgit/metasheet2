@@ -1001,6 +1001,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'GET /api/integration/stock-preparation/projects/:projectNo/target/sheet-repair/runs',
   'GET /api/integration/stock-preparation/pull-batch/settings',
   'GET /api/integration/stock-preparation/sandbox-target/readiness',
+  'GET /api/integration/stock-preparation/shortage',
   'GET /api/integration/stock-preparation/snapshot-batches',
   'GET /api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/changes',
   'GET /api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/diff',

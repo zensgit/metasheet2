@@ -738,6 +738,13 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: null,
   }),
   Object.freeze({
+    capability: 'shortage.read',
+    code: STOCK_PREP_READ,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/shortage',
+    control: 'stock-prep-shortage',
+  }),
+  Object.freeze({
     capability: 'inventory.status',
     code: PLATFORM_ADMIN_GATE,
     method: 'GET',
@@ -749,7 +756,7 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     code: PLATFORM_ADMIN_GATE,
     method: 'POST',
     path: '/api/integration/stock-preparation/inventory/refresh',
-    control: null,
+    control: 'stock-prep-shortage-refresh-inventory',
   }),
   Object.freeze({
     capability: 'confirmationQueue.ensure',
@@ -1149,6 +1156,7 @@ const STOCK_PREP_RAIL_GROUPS = Object.freeze([
       Object.freeze({ key: 'home', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'project-board', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'confirmation-queue', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
+      Object.freeze({ key: 'shortage', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
       // 物料变更确认 (PR-7, R-62 ①) — the puller's holds of a governed project. The PULL tier re-tiers this one rail
       // item (R-33's "the pull code re-tiers no rail item" no longer holds); appended LAST so every existing
       // item keeps its position.

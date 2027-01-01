@@ -48,6 +48,25 @@ function summary(source, snapshot) {
 function createStockPreparationInventoryRefresh({ db, lock, audit, externalSystems, queryExecutor, now }) {
   const snapshots = createStockPreparationInventoryStore({ db, now })
 
+  async function latest({ tenantId, headOnly = false }) {
+    return db.transaction(async trx => {
+      await trx.setTransactionIsolationLevel('repeatable read')
+      const source = await resolveSource(trx, tenantId)
+      if (source.reason) return { reason: source.reason }
+      const head = await snapshots.current(source, trx)
+      if (!head) return { reason: 'inventory_missing' }
+      if (!head.fresh) return { reason: 'inventory_expired' }
+      if (headOnly) return head
+      const reader = createStockPreparationInventoryStore({ db: trx, now })
+      const snapshot = await reader.load({ ...source, inventorySnapshot: head.inventorySnapshot })
+      if (!snapshot || snapshot.inventory.length !== head.count || snapshot.inventory.some(row =>
+        row.tenant !== tenantId || row.ledger !== source.ledger || row.inventorySnapshot !== head.inventorySnapshot)) {
+        return { reason: 'inventory_missing' }
+      }
+      return snapshot.fresh ? snapshot : { reason: 'inventory_expired' }
+    })
+  }
+
   async function status({ tenantId }) {
     try {
       // One local database snapshot, including when the source changes during this request.
@@ -138,7 +157,7 @@ function createStockPreparationInventoryRefresh({ db, lock, audit, externalSyste
     return refusal.reason === 'not_configured' ? { data: summary(refusal) } : refusal
   }
 
-  return { status, refresh }
+  return { status, refresh, latest }
 }
 
 module.exports = { createStockPreparationInventoryRefresh }

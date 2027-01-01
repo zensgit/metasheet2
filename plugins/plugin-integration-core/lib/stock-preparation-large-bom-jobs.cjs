@@ -45,7 +45,7 @@ const {
 } = require('./stock-preparation-project-write-lock.cjs')
 // 批次标识 BI-1b (design §6.4; register R-65): the stored pull-batch plan's shape and the job's values-free run summary.
 const { mergeLargePullBatchRun, normalizeStoredPullBatchPlan } = require('./stock-preparation-pull-batch-lanes.cjs')
-const { specSlotDeclaredFor } = require('./stock-preparation-refresh-lanes.cjs')
+const { specSlotDeclaredFor, pullActionForRevision } = require('./stock-preparation-refresh-lanes.cjs')
 
 const WRITE_BINDING_KEYS = Object.freeze(['writeScope', 'writeGeneration', 'writeGenerationToken'])
 
@@ -698,7 +698,7 @@ async function createLargeBomBackgroundExpansionJob(input = {}) {
     parameters,
     principal,
     actor,
-    actionSnapshot: cloneJson(action),
+    actionSnapshot: cloneJson(action.projectTarget ? pullActionForRevision(action) : action),
     sourceKind: safeEvidenceToken(action.source && action.source.kind, 'sourceKind') || undefined,
     progress: {
       rowsExpanded: 0,
@@ -876,7 +876,7 @@ function requireSourceAdapter(adapter) {
 
 function expansionArtifactRevision({ job, expansion }) {
   return hashJson({
-    action: job.actionSnapshot || { actionId: job.actionId },
+    action: pullActionForRevision(job.actionSnapshot || { actionId: job.actionId }),
     parameters: job.parameters || {},
     principal: job.principal,
     expansion: {
@@ -1214,6 +1214,7 @@ function largeBomPlanRevision({ job, plan, existingRows, conflictPolicyReview })
       valid: plan.valid === true,
       counts: plan.counts || {},
       conflictTypes: plan.summary && plan.summary.conflictTypes,
+      ...(plan.summary?.plmSystemFields?.includes('designUnit') ? { designUnitWritable: true } : {}),
       duplicateExpandedKeyDiagnostics: plan.summary && plan.summary.duplicateExpandedKeyDiagnostics,
       duplicateExpandedKeyResolution: plan.summary && plan.summary.duplicateExpandedKeyResolution,
     },
@@ -1488,7 +1489,7 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
     sourceJobId: sourceJob.jobId,
     status: 'queued',
     planRevision: sourceJob.planRevision || planArtifact.revision,
-    targetRevision: hashJson(target),
+    targetRevision: hashJson(pullActionForRevision(sourceJob.actionSnapshot, plan).target),
     approvalPresent: true,
     approval: {
       principal,
@@ -1866,6 +1867,7 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
   // refused by the route before this point). Pinned by the step-4 scan suite (SC-7) and the O-1 planner spy.
   const planWith = (acceptIdentityUpdates, plannedAt) => planStockPreparationConflicts({
     template: job.actionSnapshot && job.actionSnapshot.template,
+    designUnitWritable: input.designUnitWritable === true,
     targetObjectId: job.actionSnapshot?.target?.objectId,
     conflictStrategy: job.actionSnapshot && job.actionSnapshot.conflictStrategy,
     expandedRows,
@@ -1920,6 +1922,10 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
   const pullBatchPlan = typeof input.pullBatchPlanFor === 'function'
     ? normalizeStoredPullBatchPlan(await input.pullBatchPlanFor({ plan: writablePlan, artifactRows: expandedRows }))
     : null
+  // 未配置来源的项目只在清旧值时留存单位映射。
+  if (job.actionSnapshot?.projectTarget && input.projectUnitId && writablePlan.summary.plmSystemFields.includes('designUnit')) {
+    job.actionSnapshot.target.fieldIdMap.designUnit = input.projectUnitId
+  }
   job.planRevision = revision
   job.planArtifact = {
     revision,

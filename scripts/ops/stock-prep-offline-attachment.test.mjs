@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { checkAttachment } from './stock-prep-offline-attachment.mjs'
+import { projectTarget } from './stock-prep-offline-human.mjs'
+import { scenario } from './stock-prep-offline-sandbox.mjs'
 
-const config = { project: 'SYN-PROJ-0001' }
-const target = { sheet_id: 'sheet', record_id: 'record', fields: 37, records: 9 }
+const spec = scenario({ OFFLINE_CASE: 'alpha' })
+const config = { project: spec.projectNo }
+const target = {
+  sheet_id: 'sheet', record_id: 'record', fields: Object.keys(projectTarget(spec).fieldIdMap).length, records: 9,
+}
 const id = 'att_00000000-0000-0000-0000-000000000001'
 const bytes = Buffer.from('MetaSheet offline attachment\nSYN-PROJ-0001\n')
 const row = { ...target, id, created_by: 'owner', field_id: null, original_name: 'offline-project.txt',
@@ -48,7 +53,11 @@ test('verify never repairs missing, duplicate, misbound or foreign attachments',
     await assert.rejects(f.run('verify'))
     assert.deepEqual(f.calls, [])
   }
-  await assert.rejects(fixture({ target: { ...target, fields: 35 } }).run('seed'), /PROJECT/)
+  for (const fields of [35, 36, 37, 39]) {
+    const f = fixture({ target: { ...target, fields } })
+    await assert.rejects(f.run('seed'), /PROJECT/)
+    assert.deepEqual(f.calls, [])
+  }
   await assert.rejects(fixture({ target: { ...target, records: 8 } }).run('verify'), /PROJECT/)
   await assert.rejects(fixture({ items: [], uploadId: 'other' }).run('seed'), /UPLOAD/)
   await assert.rejects(fixture().run('other'), /COMMAND/)

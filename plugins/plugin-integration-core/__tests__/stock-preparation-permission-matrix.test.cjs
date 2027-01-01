@@ -343,6 +343,7 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
       resolutionAction: RESOLUTION_ACTIONS.KEEP_MULTIPLE_ROWS,
     },
   }),
+  'shortage.read': () => ({ query: {}, authenticatedTenantId: TENANT_ID }),
   'inventory.status': () => ({ query: {}, authenticatedTenantId: TENANT_ID }),
   'inventory.refresh': () => ({ body: {}, authenticatedTenantId: TENANT_ID }),
   'confirmationQueue.ensure': () => ({ body: {} }),
@@ -538,6 +539,7 @@ const MATRIX = Object.freeze({
     'projectTarget.pullBatchRead': 'gate',
     'defaultWarehouse.read': 'gate',
     'defaultWarehouse.set': 'gate',
+    'shortage.read': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -617,6 +619,7 @@ const MATRIX = Object.freeze({
     'projectTarget.pullBatchRead': 'gate',
     'defaultWarehouse.read': 'gate',
     'defaultWarehouse.set': 'gate',
+    'shortage.read': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -696,6 +699,7 @@ const MATRIX = Object.freeze({
     'projectTarget.pullBatchRead': 'gate',
     'defaultWarehouse.read': 'gate',
     'defaultWarehouse.set': 'gate',
+    'shortage.read': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -775,6 +779,7 @@ const MATRIX = Object.freeze({
     'projectTarget.pullBatchRead': 'gate',
     'defaultWarehouse.read': 'pass',
     'defaultWarehouse.set': 'gate',
+    'shortage.read': 'pass',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -854,6 +859,7 @@ const MATRIX = Object.freeze({
     'projectTarget.pullBatchRead': 'gate',
     'defaultWarehouse.read': 'pass',
     'defaultWarehouse.set': 'gate',
+    'shortage.read': 'pass',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -933,6 +939,7 @@ const MATRIX = Object.freeze({
     'projectTarget.pullBatchRead': 'gate',
     'defaultWarehouse.read': 'gate',
     'defaultWarehouse.set': 'gate',
+    'shortage.read': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -1012,6 +1019,7 @@ const MATRIX = Object.freeze({
     'projectTarget.pullBatchRead': 'pass',
     'defaultWarehouse.read': 'pass',
     'defaultWarehouse.set': 'pass',
+    'shortage.read': 'pass',
     'pullBatch.settingsRead': 'pass',
     'pullBatch.settingsSet': 'pass',
     'projectTarget.pullBatchSettingsSet': 'pass',
@@ -1091,6 +1099,7 @@ const MATRIX = Object.freeze({
     'projectTarget.pullBatchRead': 'pass',
     'defaultWarehouse.read': 'pass',
     'defaultWarehouse.set': 'pass',
+    'shortage.read': 'pass',
     'pullBatch.settingsRead': 'pass',
     'pullBatch.settingsSet': 'pass',
     'projectTarget.pullBatchSettingsSet': 'pass',
@@ -1174,6 +1183,7 @@ const MATRIX = Object.freeze({
     'projectTarget.pullBatchRead': 'gate',
     'defaultWarehouse.read': 'pass',
     'defaultWarehouse.set': 'gate',
+    'shortage.read': 'pass',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -1253,6 +1263,7 @@ const MATRIX = Object.freeze({
     'projectTarget.pullBatchRead': 'gate',
     'defaultWarehouse.read': 'gate',
     'defaultWarehouse.set': 'gate',
+    'shortage.read': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -1831,6 +1842,7 @@ async function orphanOperateGrantConfersNothing() {
       // registry list (both OPERATE); creating a sheet is PULL and is NOT here.
       'projectTarget.list',
       'projectTarget.read',
+      'shortage.read',
     ],
     'M-05: operate + read is the full operator tier',
   )
@@ -2392,6 +2404,7 @@ const TENANT_CLAIM_DOOR_CLOSES = Object.freeze([
 
 /** The capabilities the host-vouched operator scope already decides — the door adds nothing. */
 const TENANT_CLAIM_DOOR_LEAVES_ALONE = Object.freeze([
+  'shortage.read',
   'inventory.status',
   'inventory.refresh',
   'confirmationQueue.valueEntry',
@@ -2672,8 +2685,8 @@ function theRailVocabularyAndTheLandingRuleHold() {
   // six refresh routes' own `requireAccess(req, STOCK_PREP_PULL)`.
   assert.deepEqual(
     work.items.map((item) => item.key),
-    ['home', 'project-board', 'confirmation-queue', 'refresh-queue'],
-    'rail: 【工作】 lists 项目列表, 项目备料, 数据冲突确认, and 物料变更确认 last',
+    ['home', 'project-board', 'confirmation-queue', 'shortage', 'refresh-queue'],
+    'rail: 【工作】 lists 项目列表, 项目备料, 数据冲突确认, 物料缺口, and 物料变更确认 last',
   )
   assert.deepEqual(
     work.items.map((item) => item.gate),
@@ -2681,9 +2694,10 @@ function theRailVocabularyAndTheLandingRuleHold() {
       STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
       STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
       STOCK_PREP_RAIL_GATE_ROUTE,
+      STOCK_PREP_RAIL_GATE_ROUTE,
       STOCK_PREP_RAIL_GATE_PULL,
     ],
-    'rail: 项目列表 and 项目备料 ride the operator tier; 物料变更确认 rides PULL',
+    'rail: 项目列表 and 项目备料 ride the operator tier; 物料缺口 rides READ; 物料变更确认 rides PULL',
   )
   assert.equal(STOCK_PREP_RAIL_GATE_PULL, 'pull', 'rail: the PULL gate token')
 
