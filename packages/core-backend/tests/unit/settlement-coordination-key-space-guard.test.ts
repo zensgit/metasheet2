@@ -179,7 +179,7 @@ function registryValue(name: string): number | string | undefined {
   return 'literal' in entry.key1 ? entry.key1.literal : entry.key1.hashtext
 }
 
-// The acquire and unlock SQL both receive a local array outside their census windows.
+// The acquire, hand-over and unlock SQL all receive a local array outside their census windows.
 // Account for every use of that array and of its private namespace constant so neither
 // reassignment, a different bind, nor a comment standing in for a real bind can pass.
 function stockDeleteActivityBindingMatches(source: string): boolean {
@@ -190,7 +190,8 @@ function stockDeleteActivityBindingMatches(source: string): boolean {
     && text.split('\n').some(line => line.trim() === 'const key = [PROJECT_ACTIVITY_NAMESPACE, JSON.stringify([tenantId, projectNo])]')
     && text.includes('[PROJECT_ACTIVITY_NAMESPACE, JSON.stringify([tenantId, project])]')
     && (text.match(/\bPROJECT_ACTIVITY_NAMESPACE\b/g) ?? []).length === 3
-    && (text.match(/\bkey\b/g) ?? []).length === 3
+    && (text.match(/\bkey\b/g) ?? []).length === 4
+    && (text.match(/ AS (?:locked|released)', key\)/g) ?? []).length === 3
 }
 
 /** Arguments of every call `name(` in `text` that is not the function's own definition. */
@@ -269,11 +270,12 @@ describe('settlement coordination key space — guard ④ population (closed wor
       source.replace('NAMESPACE = 6991', 'NAMESPACE = 6991 + 10000'),
       source.replace('const key = [PROJECT_ACTIVITY_NAMESPACE,', 'const key = [16991,'),
       source.replace('return activity.withConnection', 'key[0] = 16991\n  return activity.withConnection'),
+      source.replace("xact_lock_shared($1::int, hashtext($2)) AS locked', key)", "xact_lock_shared($1::int, hashtext($2)) AS locked', [16991, key[1]])"),
     ]) expect(stockDeleteActivityBindingMatches(mutant)).toBe(false)
 
     const entries = ADVISORY_TWO_INT4_CENSUS_V1.filter(entry =>
       entry.registry?.some(name => name.startsWith('stock-preparation-delete-')))
-    expect(entries).toHaveLength(7)
+    expect(entries).toHaveLength(8)
     for (const entry of entries) {
       const sites = scan.sites.filter(site => censusEntryOwns(entry, site))
       expect(sites).toHaveLength(1)

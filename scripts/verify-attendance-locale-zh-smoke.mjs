@@ -549,6 +549,17 @@ export async function expandHistoryFilters(page, timeout = timeoutMs) {
   if (!opened) throw new Error('Expected [data-attendance-history-filters] to be open after clicking its summary')
 }
 
+// Check the rendered language without changing an account's saved preference.
+export async function verifyZhLocale(page) {
+  const picker = page.locator('nav.app-nav .nav-locale__select')
+  if (await picker.count()) {
+    if (await picker.inputValue() !== 'zh-CN') throw new Error('Expected locale select value zh-CN')
+    return
+  }
+  await page.locator('nav.app-nav [data-testid="nav-my-profile"]').waitFor({ state: 'attached', timeout: timeoutMs })
+  if (await page.locator('html').getAttribute('lang') !== 'zh-CN') throw new Error('Expected document language zh-CN')
+}
+
 async function writeSummaryJson(filePath, summary) {
   await fs.writeFile(filePath, `${JSON.stringify(summary, null, 2)}\n`, 'utf8')
 }
@@ -620,6 +631,7 @@ async function run() {
 
     browser = await chromium.launch({ headless })
     const context = await browser.newContext({
+      locale: 'zh-CN',
       viewport: { width: 1280, height: 800 },
     })
     page = await context.newPage()
@@ -635,16 +647,7 @@ async function run() {
     await page.goto(target, { waitUntil: 'domcontentloaded', timeout: timeoutMs })
     await page.waitForLoadState('networkidle', { timeout: timeoutMs })
 
-    // The language select lives inside the account menu, which is closed until someone opens
-    // it: the select is in the document but has no box. This probe only reads its value, so it
-    // waits for the element to be attached, not visible. (On a deployment that still has the
-    // select directly on the bar, attached is true as well.)
-    const localeSelect = page.locator('nav.app-nav .nav-locale__select')
-    await localeSelect.waitFor({ state: 'attached', timeout: timeoutMs })
-    const localeValue = await localeSelect.inputValue()
-    if (localeValue !== 'zh-CN') {
-      throw new Error(`Expected locale select value zh-CN, got ${localeValue || '<empty>'}`)
-    }
+    await verifyZhLocale(page)
 
     await expandHistoryFilters(page)
     await page.locator('#attendance-from-date').waitFor({ timeout: timeoutMs })

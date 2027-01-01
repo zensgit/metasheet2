@@ -509,6 +509,7 @@ describe('labels — key parity between the ZH and EN tables', () => {
 const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   replaceCreateDraft: ['Task One'],
   completedAt: ['2026-10-01 17:30'],
+  nudged: [2],
   membersRoleKept: [1],
   assigneeRemoveNamed: ['u2'],
   assigneeReplaceNamed: ['u2'],
@@ -518,6 +519,7 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   commentDeleteNamed: ['u2'],
   subtaskProgress: [2, 5],
   assigneeProgress: [2, 3],
+  listAssignees: [['Alex', 'Kim', 'Sam'], 4],
   assigneeProgressLabel: [2, 3],
   childToggleNamed: ['Part', false, 2],
   badgeUnavailable: ['X'],

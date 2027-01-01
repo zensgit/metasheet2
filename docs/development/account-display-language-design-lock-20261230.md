@@ -1,0 +1,13 @@
+# Account display language · design lock · 2026-12-30
+
+Scope is the web language preference of the signed-in person. It follows the account across browsers, devices and organizations. No other profile field is editable here. No translation expansion, administrative preference or external write is part of this change.
+
+| Gate | Acceptance |
+| --- | --- |
+| L1 | Before login and without an account choice, use the first supported browser language in order. Chinese variants use zh-CN, English variants use en, and no match uses English. Never import an unowned legacy browser choice into an account. |
+| L2 | With the new UI enabled, remove the picker from login and the account menu. Provide Personal profile at the exact authenticated path /profile, including focused modes. The only editor offers Follow browser, English and 简体中文. Explicitly saving the browser's current language must still pin it. |
+| L3 | GET and PUT /api/auth/me/locale are for the current authenticated subject only. Return {success:true,data:{locale}} with exactly en, zh-CN or null. PUT accepts exactly {locale} with the same domain. Null removes the preference. No actor override, implicit conversion, extra keys, query selectors or echo of user input. Reject malformed writes with 400 and a closed feature with 404. Preserve existing session, organization, forced-password, and authorization rules. |
+| L4 | Store one optional row in user_locale_preferences keyed by user_id. Use the verified active user only. No change to users, authority or credential tables, incoming foreign keys to users, identity repair snapshots or tokens. The final purge removes the preference. No backfill. A rollback with preferences present must refuse. |
+| L5 | Resolve before rendering an authenticated route, including a primed login and a restored session. Stale reads or writes cannot affect another session. On save failure, retain the last confirmed language and offer retry. Reset to the browser on logout. Ensure document language, titles and transport errors follow the same decision. |
+| L6 | ACCOUNT_LOCALE_ENABLED controls the self-service API and VITE_ACCOUNT_LOCALE_ENABLED controls the web build. Each requires the exact string true. With both off keep existing UI and storage behavior. In an independently approved rollout migrate first, then enable the API before the new web build. For reversal switch back the UI first, then disable the API and keep the data. No rollout in this task. |
+| L7 | Verify enabled and disabled paths with focused unit tests, isolated PostgreSQL, two browser contexts, two synthetic accounts, reload, failed saves, logout, narrow screens, and existing CI inventories. Keep this change separate from the narrow login layout patch. |

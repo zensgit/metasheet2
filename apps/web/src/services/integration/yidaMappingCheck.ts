@@ -1,16 +1,18 @@
 import type { YidaFormFieldDefinition } from './yidaInitialization'
-import { mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from './yidaSetupMapping'
+import { fitsYidaSetupControl, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField,
+  yidaComponentLabel, yidaControlOf, yidaIdentityBlocked, yidaIdentityHint, type YidaSetupMappingRow } from './yidaSetupMapping'
 
 /**
  * Issue #7092: 防止主要字段对错列. The YiDa field ID an operator picks or types must be the column they mean (备料
  * 「数量」 → 「申请数量」, not 「总数量」). Showing the YiDa title is one aid; this module also names what looks wrong, from
  * the field directory read from the current form only. Pure and values-free: titles and IDs only, no row value, no IO.
  *
- * Nothing here decides a mapping: every finding is a 「请核对」 prompt, and a field is always located by its ID, so
- * two fields with the same title stay two fields.
+ * Name findings are review prompts. Identity and required-field violations block the mapping.
  */
 export interface YidaMappingCheckField { readonly fieldId: string; readonly title: string; readonly usedBy: string | null }
 export type YidaMappingCheckFlag =
+  | { readonly code: 'YIDA_INITIALIZATION_IDENTITY_ALTERED' }
+  | { readonly code: 'YIDA_INITIALIZATION_REQUIRED_FIELD' }
   /** No field directory of the current form (switch off, not read yet, or inputs changed since the read). */
   | { readonly code: 'no-catalog' }
   /** The ID is not a field this contract can write on the current form. */
@@ -39,8 +41,8 @@ export interface YidaMappingCheck {
   readonly target: string
   readonly title: string | null
   readonly componentLabel: string | null
-  /** ok: nothing to look at; review: at least one finding; unchecked: no directory to check against. */
-  readonly level: 'ok' | 'review' | 'unchecked'
+  /** A blocked mapping must change. Other findings can be reviewed by the operator. */
+  readonly level: 'ok' | 'review' | 'unchecked' | 'blocked'
   readonly flags: readonly YidaMappingCheckFlag[]
 }
 
@@ -54,7 +56,7 @@ function otherOwner(title: string, own: string) {
 function claimedByOther(title: string, own: string): boolean { return otherOwner(title, own) !== undefined }
 
 /**
- * One check per row that has both a stock-prep field and a YiDa field ID. `fields` is the directory of the CURRENT
+ * Check mapped IDs and blocked identity matches. `fields` is the directory of the CURRENT
  * form, or null when there is none; a directory of another form must never be passed.
  */
 export function checkYidaMappings(rows: readonly YidaSetupMappingRow[], fields: readonly YidaFormFieldDefinition[] | null): YidaMappingCheck[] {
@@ -71,21 +73,32 @@ export function checkYidaMappings(rows: readonly YidaSetupMappingRow[], fields: 
   const checks: YidaMappingCheck[] = []
   rows.forEach((row, index) => {
     const source = stockPrepYidaSourceField(row.source), target = row.target.trim()
-    if (!source || !target) return
+    if (!source) return
     const base = { row: index, source: source.source, sourceLabel: source.label, key: source.identity || source.required, target }
+    const field = mappable.find(candidate => candidate.fieldId === target)
+    const identityBlocked = yidaIdentityBlocked(source, row, mappable)
+    if (identityBlocked || (field?.required === true && row.yidaRequired !== true)) {
+      checks.push(Object.freeze({ ...base, title: field?.label.trim() ?? null,
+        componentLabel: field ? yidaComponentLabel(field.componentName) : null, level: 'blocked',
+        flags: Object.freeze<YidaMappingCheckFlag[]>([{ code: identityBlocked
+          ? 'YIDA_INITIALIZATION_IDENTITY_ALTERED' : 'YIDA_INITIALIZATION_REQUIRED_FIELD' }]) }))
+      return
+    }
+    if (!target) return
     if (fields === null) {
       checks.push(Object.freeze({ ...base, title: null, componentLabel: null, level: 'unchecked', flags: Object.freeze<YidaMappingCheckFlag[]>([{ code: 'no-catalog' }]) }))
       return
     }
-    const field = mappable.find(candidate => candidate.fieldId === target)
     if (!field) {
       checks.push(Object.freeze({ ...base, title: null, componentLabel: null, level: 'review', flags: Object.freeze<YidaMappingCheckFlag[]>([{ code: 'not-on-form' }]) }))
       return
     }
     const flags: YidaMappingCheckFlag[] = []
     const title = field.label.trim()
-    const numeric = source.type === 'number'
-    const fits = (candidate: YidaFormFieldDefinition) => (yidaControlOf(candidate.componentName) === 'number') === numeric
+    const fits = (candidate: YidaFormFieldDefinition) => {
+      const control = yidaControlOf(candidate.componentName)
+      return control !== null && fitsYidaSetupControl(source, control)
+    }
     if (!fits(field)) flags.push({ code: 'control-mismatch' })
     const names = source.aliases
     const others = mappable.filter(candidate => candidate.fieldId !== target && fits(candidate))
@@ -122,6 +135,8 @@ function fieldList(fields: readonly YidaMappingCheckField[]): string {
 /** The plain-language line for one finding. */
 export function yidaMappingFlagText(check: YidaMappingCheck, flag: YidaMappingCheckFlag): string {
   switch (flag.code) {
+    case 'YIDA_INITIALIZATION_IDENTITY_ALTERED': return yidaIdentityHint(check.sourceLabel)
+    case 'YIDA_INITIALIZATION_REQUIRED_FIELD': return `「${check.sourceLabel}」对应的宜搭字段必填，请重新读表并保留必填勾选。`
     case 'no-catalog': return '还没有读到当前表单的字段目录，无法核对这个 ID 对应哪一列：请在第 1 步测试连接并读取表单字段。'
     case 'not-on-form': return '当前表单的字段目录里没有这个 ID（或它不是可写入的单行文本、多行文本、数字、下拉单选、单选字段）。'
     case 'untitled': return '宜搭没有返回这个字段的标题，只能按 ID 核对。'

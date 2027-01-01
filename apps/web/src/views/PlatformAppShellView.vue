@@ -31,7 +31,12 @@
         </div>
       </header>
 
-      <ElearningAppInstallationSection v-if="app.id === 'elearning'" @changed="load" />
+      <ElearningAppInstallationSection
+        v-if="app.id === 'elearning'"
+        :is-shell-session-current="isElearningSessionCurrent"
+        notifications-available
+        @changed="load"
+      />
 
       <section class="platform-app-shell__grid">
         <article class="platform-app-shell__panel">
@@ -174,6 +179,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { createElearningDraft } from '../composables/useElearningDraft'
 import {
   isPlatformAppAccessible,
   isPlatformAppFeatureEnabled,
@@ -209,6 +215,13 @@ const router = useRouter()
 const { apps, loading, error, fetchAppById } = usePlatformApps()
 
 const appId = computed(() => String(route.params.appId || ''))
+// Shared app loading can unmount the installation form. A remount must still
+// belong to the session that opened the project shown by this shell.
+let isElearningSessionCurrent: (() => boolean) | undefined
+watch(appId, id => {
+  isElearningSessionCurrent = id === 'elearning' ? createElearningDraft().isCurrent : undefined
+}, { immediate: true })
+
 /**
  * Same gate as the launcher and as the server. The detail route already 404s an app this caller
  * may not see (routes/platform-apps.ts `GET /:appId`), so `fetchAppById` yields null for it; this

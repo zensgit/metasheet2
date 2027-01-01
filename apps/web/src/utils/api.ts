@@ -3,7 +3,8 @@
  */
 
 import { normalizePreLoginRedirect, shouldSkipPreLoginRedirectQuery } from './authRedirect'
-import { explicitSessionOrg } from '../composables/authPrincipal'
+import { explicitSessionOrg, notifyAuthPrincipalChange } from '../composables/authPrincipal'
+import { accountLocaleEnabled } from './localePreference'
 import { clearExplicitSessionOrg } from './explicitSessionOrg'
 import { createNetworkUnavailableError } from './networkErrors'
 import { sendDelete } from './delete-fallback'
@@ -172,6 +173,7 @@ export function clearStoredAuthState(): void {
     localStorage.removeItem(key)
   }
   clearExplicitSessionOrg()
+  if (accountLocaleEnabled()) notifyAuthPrincipalChange()
 }
 
 /**

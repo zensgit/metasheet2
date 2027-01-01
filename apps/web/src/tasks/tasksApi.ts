@@ -18,6 +18,7 @@
  */
 import { apiFetch } from '../utils/api'
 import { todoSessionGuard } from '../todo/session'
+import { isCompletionInstant } from './tasksListQuery'
 
 export type TaskStatus = 'open' | 'done'
 export type CompletionMode = 'all' | 'any'
@@ -51,6 +52,7 @@ export interface TaskListItem {
   time_zone?: string | null
   subtask_progress?: SubtaskProgress
   readonly assignee_progress?: AssigneeProgress
+  assignees?: Array<TaskAssignee & { name: string | null }>
 }
 
 /** One row of `TaskDetail.assignees`. */
@@ -110,6 +112,9 @@ export interface TaskDetail {
   /** Optional: whether the viewer may leave (stop following) this task, when the backend provides
    *  it. When present it is the only input for showing the Leave control. */
   canLeave?: boolean
+  /** Present, `true`, when the viewer created the task, someone else has not finished, and work
+   *  notifications can be sent. */
+  canNudge?: boolean
   /** Optional row-level abilities (backend contract §3.2). When present, `false` hides the
    *  matching controls; when absent (an older body) the controls stay visible and the server's
    *  own check remains the only gate. `canEdit` covers completion mode, parent and the M4 editor
@@ -494,7 +499,7 @@ function parseTaskDetail(value: unknown): TaskDetail | null {
     if (typeof record.canLeave !== 'boolean') return null
     detail.canLeave = record.canLeave
   }
-  for (const flag of ['canEdit', 'canDelete', 'canComment', 'canManageMembers'] as const) {
+  for (const flag of ['canEdit', 'canDelete', 'canComment', 'canManageMembers', 'canNudge'] as const) {
     if (record[flag] === undefined) continue
     if (typeof record[flag] !== 'boolean') return null
     detail[flag] = record[flag]
@@ -1070,6 +1075,16 @@ export async function leaveTask(id: string): Promise<FollowersResult> {
   return followersCall(response)
 }
 
+/** `POST /api/tasks/:id/nudge`, for the creator. Codes (409): `TASK_NOT_OPEN` `NUDGE_NOBODY`
+ *  `NUDGE_UNAVAILABLE` `NUDGE_TOO_SOON`. */
+export async function nudgeTask(id: string): Promise<{ kind: 'ok'; notified: number } | WriteFailure> {
+  if (!isPathSafeSegment(id)) return { kind: 'not_found' }
+  const sent = await sendWrite(`/api/tasks/${encodeURIComponent(id)}/nudge`, 'POST')
+  if (!sent.ok) return sent.failure
+  const notified = (sent.body as { notified?: unknown } | null)?.notified
+  return isPositiveInteger(notified) ? { kind: 'ok', notified } : { kind: 'error', status: sent.status }
+}
+
 // ---- 3.6 comments -------------------------------------------------------------------------
 
 /** `toCommentView`'s shape (§3.6). A tombstone has `deleted: true` and `body: null`; a live
@@ -1481,7 +1496,7 @@ export interface TaskPatchRequest extends TaskPatch {
   expectedVersion: number
 }
 
-export type PatchTaskResult = { kind: 'ok'; id: string; version: number; remindAt?: string | null } | WriteFailure
+export type PatchTaskResult = { kind: 'ok'; id: string; version: number; remindAt?: string | null; reminderMissed?: true } | WriteFailure
 
 function isIdVersion(value: unknown): value is { id: string; version: number } {
   if (!value || typeof value !== 'object') return false
@@ -1508,7 +1523,10 @@ export async function patchTask(id: string, patch: TaskPatchRequest): Promise<Pa
     const { id: savedId, version } = sent.body
     // Older servers only return the version. The editor also reloads the detail after saving.
     if (!('remindAt' in sent.body)) return { kind: 'ok', id: savedId, version }
-    if (isNullableString(sent.body.remindAt)) return { kind: 'ok', id: savedId, version, remindAt: sent.body.remindAt }
+    if (isNullableString(sent.body.remindAt)) {
+      const missed = 'reminderMissed' in sent.body && sent.body.reminderMissed === true
+      return { kind: 'ok', id: savedId, version, remindAt: sent.body.remindAt, ...(missed ? { reminderMissed: true as const } : {}) }
+    }
   }
   return { kind: 'error', status: sent.status }
 }
@@ -1906,11 +1924,23 @@ function isTaskListItem(value: unknown): value is TaskListItem {
  *  in offset mode, fewer items than total signals an incomplete read. */
 export async function listTaskListItems(id: string, options: ReadAllOptions & { cursor?: string } = {}): Promise<CollectionResult<TaskListItem>> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
-  return collectPages(
+  const result = await collectPages(
     (offset, cursor) => readCollection(`${listPath(id, '/items')}?${taskPageQuery(cursor === undefined ? { offset } : { cursor })}`, isTaskListItem, true),
     (item) => item.id,
     { ...options, withCursor: true },
   )
+  if (result.kind !== 'ok') return result
+  // An incomplete roster must not look like an unassigned task.
+  result.items = result.items.map(item => {
+    const people = item.assignees
+    if (people === undefined || (Array.isArray(people) && people.every(person =>
+      isTaskAssignee(person) && isPeopleId(person.userId) && isNullableString(person.name)
+      && (person.completedAt === null || isCompletionInstant(person.completedAt)),
+    ))) return item
+    const { assignees: _invalid, ...row } = item
+    return row
+  })
+  return result
 }
 
 export type TaskListItemResult = { kind: 'ok'; listId: string; taskId: string } | WriteFailure
@@ -2062,10 +2092,12 @@ export async function listTaskListGroupItems(id: string, options: ReadAllOptions
 
 /** `PUT /api/task-lists/:id/group-items/:taskId` `{ groupId, position }` — `groupId: null` names
  *  the default group; `position` is the index in the target group's visible set. Codes:
- *  `INVALID_GROUP` `INVALID_POSITION`. The same group and index is a no-op, still 200. */
-export async function placeTaskInListGroup(id: string, taskId: string, groupId: string | null, position: number): Promise<PlaceTaskResult> {
+ *  `INVALID_GROUP` `INVALID_POSITION`. The same group and index is a no-op, still 200.
+ *  `expectedGroupId` names the group the page shows the task in; `TASK_GROUP_CHANGED` (409) when it
+ *  has left that group. An older server ignores the key. */
+export async function placeTaskInListGroup(id: string, taskId: string, groupId: string | null, position: number, expectedGroupId?: string | null): Promise<PlaceTaskResult> {
   if (!isPathSafeSegment(id) || !isPathSafeSegment(taskId)) return { kind: 'not_found' }
-  const sent = await sendWrite(listPath(id, `/group-items/${encodeURIComponent(taskId)}`), 'PUT', { groupId, position })
+  const sent = await sendWrite(listPath(id, `/group-items/${encodeURIComponent(taskId)}`), 'PUT', { groupId, position, expectedGroupId })
   return sent.ok ? placeResult(sent) : sent.failure
 }
 
@@ -2109,9 +2141,9 @@ export async function listUserGroupItems(options: ReadAllOptions = {}): Promise<
  *  default group; the 200 body's `groupId` is the real id once the default group's row exists. A
  *  task outside the caller's assigned view is a plain 404. Codes: `INVALID_GROUP`
  *  `INVALID_POSITION`. */
-export async function placeTaskInUserGroup(taskId: string, groupId: string | null, position: number): Promise<PlaceTaskResult> {
+export async function placeTaskInUserGroup(taskId: string, groupId: string | null, position: number, expectedGroupId?: string | null): Promise<PlaceTaskResult> {
   if (!isPathSafeSegment(taskId)) return { kind: 'not_found' }
-  const sent = await sendWrite(`/api/task-groups/items/${encodeURIComponent(taskId)}`, 'PUT', { groupId, position })
+  const sent = await sendWrite(`/api/task-groups/items/${encodeURIComponent(taskId)}`, 'PUT', { groupId, position, expectedGroupId })
   return sent.ok ? placeResult(sent) : sent.failure
 }
 

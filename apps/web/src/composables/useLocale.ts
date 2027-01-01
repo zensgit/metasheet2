@@ -4,6 +4,8 @@ import { computed, ref } from 'vue'
 // same answer (`utils/networkErrors.ts`, the router guard in `main.ts`) cannot drift from this one.
 import {
   LOCALE_STORAGE_KEY,
+  accountLocaleEnabled,
+  setSessionLocaleChoice,
   normalizeLocale,
   resolvePreferredLocale,
   type AppLocale,
@@ -27,6 +29,14 @@ function persistLocale(locale: AppLocale): void {
 
 function ensureStorageListener(): void {
   if (storageListenerBound || typeof window === 'undefined') return
+  if (accountLocaleEnabled()) {
+    window.addEventListener('languagechange', () => {
+      localeState.value = resolvePreferredLocale()
+      setDocumentLang(localeState.value)
+    })
+    storageListenerBound = true
+    return
+  }
   window.addEventListener('storage', (event) => {
     if (event.key !== LOCALE_STORAGE_KEY) return
     // Another tab changed (or removed) the explicit choice. A removed choice goes back to what the
@@ -47,6 +57,12 @@ export function useLocale() {
   const isZh = computed(() => localeState.value === 'zh-CN')
 
   function setLocale(nextLocale: unknown): void {
+    if (accountLocaleEnabled()) {
+      setSessionLocaleChoice(nextLocale === null ? null : normalizeLocale(nextLocale))
+      localeState.value = resolvePreferredLocale()
+      setDocumentLang(localeState.value)
+      return
+    }
     const normalized = normalizeLocale(nextLocale)
     if (localeState.value === normalized) return
     localeState.value = normalized

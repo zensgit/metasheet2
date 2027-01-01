@@ -146,6 +146,7 @@ const sheetCensusLib = require(path.join(PLUGIN_LIB, 'stock-preparation-sheet-ce
 const sheetRepairStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-sheet-repair-store.cjs')) as any
 // The tenant's shared material rule plans (migration zzzz20261224100000), drilled by G9-U03.
 const rulePlanStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-material-rule-plan-store.cjs')) as any
+const defaultWarehouseLib = require(path.join(PLUGIN_LIB, 'stock-preparation-default-warehouse.cjs')) as any
 // The MVP archive's four sheets (the p4 host's set); the batch sheet holds snapshotBatchId and syncRunId.
 const BATCH_OBJECT_ID = 'plm_stock_preparation_bom_snapshot_batch'
 const MVP_OBJECT_IDS = ['plm_stock_preparation_project', BATCH_OBJECT_ID, 'plm_stock_preparation_bom_snapshot_line', 'plm_stock_preparation_run']
@@ -1153,7 +1154,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
     g9Case(['G9-U03', 'G9-S65-U03'], '(U03; S6-5\'s census and remnant routes join it) every step-4/5/6 route and every 批次标识 route of the capability manifest, plus every pull step of the operator split: below its tier 403 with no audit row and nothing written; the pull / admin tiers admitted; a TENANTLESS platform admin and a cross-tenant puller / admin, sent THIS tenant\'s REAL hold / continuation / execution / change-plan ids with valid requests (no unlisted request-validation stops) and steering tenantId carriers, answer exactly what they answer for ids that exist nowhere, are refused at the tenant gate for supported carriers or by the pinned parser for closed carriers, never echo this tenant\'s ids, and those refusals write nothing; the OWNER-GATED legacy path (G9-U03-LEGACY-TENANTLESS-ADMIN, pre-existing) is PINNED, not certified: with the tenant-claim flag off the tenantless admin naming this tenant previews (200, a token) and APPLIES (200, written 1) into it, with the flag \'true\' it is refused 403 on every carrier and nothing is written while this tenant\'s own claimed puller still previews (ready, a token)', async () => {
       const drillDb = createDb({ database: createProductionPluginContext().api.database })
       const ledgerStore = pullBatchStoreLib.createStockPreparationPullBatchStore({ db: drillDb })
-      const st = await s3aStack('g9_u03', { pilot: true, serviceExtras: { stockPreparationPullBatchStore: ledgerStore, stockPreparationComponentRulingStore: rulingStore(), stockPreparationMaterialRulePlanStore: rulePlanStoreLib.createStockPreparationMaterialRulePlanStore({ db: drillDb }) } })
+      const st = await s3aStack('g9_u03', { pilot: true, serviceExtras: { stockPreparationPullBatchStore: ledgerStore, stockPreparationComponentRulingStore: rulingStore(), stockPreparationMaterialRulePlanStore: rulePlanStoreLib.createStockPreparationMaterialRulePlanStore({ db: drillDb }), stockPreparationDefaultWarehouseStore: defaultWarehouseLib.createStockPreparationDefaultWarehouseStore({ db: drillDb }) } })
       tenants.push(st.tenantId)
       // THE FIXTURE: this tenant owns one of every id kind the routes address — ledger batches (the band born empty, two
       // landed pulls), a continuation (the route confirm), executions, a change plan (the route confirm) and holds.
@@ -1232,11 +1233,16 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       ]
       const other = await s3aStack('g9_u03x', { pilot: true })
       // THE INDEPENDENT TIER ORACLE: every drilled capability's tier written out HERE (the ladder read < operate < pull <
-      // stock-prep admin), never read from the manifest. The handlers gate with their own literal requireAccess(...) calls,
+      // stock-prep admin < platform admin), never read from the manifest. The handlers gate with their own literal requireAccess(...) calls,
       // so a handler re-tiered without this table turns the drill red; the manifest must agree with this table too.
-      const RANK: Record<string, number> = { read: 1, operate: 2, pull: 3, admin: 4 }
+      const RANK: Record<string, number> = { read: 1, operate: 2, pull: 3, admin: 4, 'platform-admin': 5 }
       const EXPECTED_TIERS: Record<string, string> = {
         'confirmationQueue.export': 'operate',
+        'defaultWarehouse.read': 'read',
+        'defaultWarehouse.set': 'admin',
+        'shortage.read': 'read',
+        'inventory.status': 'platform-admin',
+        'inventory.refresh': 'platform-admin',
         'projectTarget.sharedRecreationStatus': 'pull',
         'projectTarget.sharedRecreate': 'pull',
         'projectTarget.pilotRead': 'admin',
@@ -1314,7 +1320,9 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         'members.read', 'members.customRoleCreate', 'members.customRoleUpdate', 'members.customRoleProjectTargets',
       ])
       const inScope = (entry: any) => !PRE_STEP_FOUR.has(entry.capability)
-      const manifestTiers = Object.fromEntries(access.STOCK_PREP_WORKBENCH_CAPABILITIES.filter(inScope).map((entry: any) => [entry.capability, String(entry.code).replace(/^stock-prep:/, '')]))
+      const manifestTiers = Object.fromEntries(access.STOCK_PREP_WORKBENCH_CAPABILITIES.filter(inScope).map((entry: any) => [
+        entry.capability, entry.code === access.PLATFORM_ADMIN_GATE ? 'platform-admin' : String(entry.code).replace(/^stock-prep:/, ''),
+      ]))
       for (const step of access.STOCK_PREP_OPERATOR_PULL_STEPS) manifestTiers[`pull.${step.step}`] = 'pull'
       // A capability a later PR adds fails THIS equality until it is added above (S6-5's four and S6-6's three are).
       expect(manifestTiers).toEqual(EXPECTED_TIERS)
@@ -1335,6 +1343,12 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         operator: { id: `u_g9_o_${TOKEN}`, tenantId: st.tenantId, permissions: [access.STOCK_PREP_READ, access.STOCK_PREP_OPERATE], rank: 2 },
         puller: { id: `u_g9_p_${TOKEN}`, tenantId: st.tenantId, permissions: [access.STOCK_PREP_READ, access.STOCK_PREP_OPERATE, access.STOCK_PREP_PULL], rank: 3 },
         spAdmin: { id: `u_g9_a_${TOKEN}`, tenantId: st.tenantId, permissions: [access.STOCK_PREP_ADMIN], rank: 4 },
+      }
+      st.routeServices.multitableSheetReadAuthority = {
+        async authorize({ userId, sheetId }: { userId: string; sheetId: string }) {
+          if (sheetId !== st.sheetId || !Object.values(callers).some(user => user.id === userId)) return null
+          return { readableFieldIds: Object.values(st.target.fieldIdMap), hiddenFieldIds: [] }
+        },
       }
       const foreign: Record<string, any> = {
         tenantless: { id: `u_g9_t_${TOKEN}`, roles: ['admin'], permissions: ['integration:admin'] },
@@ -1362,6 +1376,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           fingerprint: 'a'.repeat(64), allocations: [{ ...reference, reduceBy: 1 }] } }
         const apply = { ...reduction, confirmReduction: true, operationId: '00000000-0000-4000-8000-000000000001' }
         const bodies: Record<string, any> = {
+          'defaultWarehouse.set': { expectedVersion: staleVersion, warehouseCode: 'G9 synthetic' },
           // G9 uses project sheets. A qualified caller must reach the mode check even with a valid receipt.
           'projectTarget.sharedRecreate': { deletionId: '00000000-0000-4000-8000-000000000001' },
           'refresh.confirm': { confirmProjectNo, holdId: ids.holdId, holdFingerprint: fp, comparisonFingerprint: fp, evidenceFingerprint: fp, readReceipt: receipt },
@@ -1680,6 +1695,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       for (const [name, user] of Object.entries(callers)) {
         for (const entry of drilled.filter((route: any) => user.rank >= route.rank)) {
           const res = await send(entry, user, inert())
+          if (entry.id === 'shortage.read') expect(reasonOf(res)).toBe('default_warehouse_missing')
           if (res.statusCode === 401 || res.statusCode === 403) (admitted[name] ||= []).push(`${entry.id}:${answerOf(res)}`)
         }
       }
@@ -1700,6 +1716,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       // The listed body-validation stops, expanded per caller (the matrix list is exact both ways).
       const listedBodyStops = G9_MATRIX.u03BodyValidationStops.entries.flatMap((entry) => entry.callers.map((caller) => `${caller}:${entry.route}:${entry.leg}`))
       expect([...bodyStops].sort()).toEqual([...listedBodyStops].sort())
+      // Under the host's writer coordination these two resolve the caller's tenant before the body is parsed.
+      expect(['pull.apply', 'pull.reconcile'].map((id) => steering['tenantless:body'][id])).toEqual(['400:TENANT_REQUIRED', '400:TENANT_REQUIRED'])
       const decisionIds = ['refresh.confirm', 'refresh.end', 'refresh.changePlanConfirm', 'refresh.reviewComplete']
       const observed = {
         drilled: drilled.length,
@@ -1870,7 +1888,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         const before = await controls()
         expect(before).toHaveLength(2)
         const save = async ({ user, rules }: Edit, expectedVersion: number) => callRoute(st.routes, 'POST', route, {
-          user, params: { projectNo }, body: { expectedTargetId: targetId, expectedVersion, rules },
+          user, params: { projectNo },
+          body: { expectedTargetId: targetId, expectedVersion, rules, ...(expectedVersion > 0 ? { editorVersion: 2 } : {}) },
         })
         const check = async (commits: Edit[]) => {
           const version = commits.length

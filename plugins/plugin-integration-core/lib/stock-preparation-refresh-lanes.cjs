@@ -144,6 +144,19 @@ function specSlotDeclaredFor(action) {
   return isPlainObject(readPlan) && isPlainObject(readPlan.part) && nonBlankString(readPlan.part.specField)
 }
 
+function unitSlotDeclaredFor(action) {
+  const readPlan = action.source?.readPlan
+  return Boolean(readPlan?.part?.designUnitField || readPlan?.bomDetail?.designUnitField)
+}
+
+// 未使用单位时，补列和补映射不改变原有修订号。
+function pullActionForRevision(action, plan) {
+  if (unitSlotDeclaredFor(action) || plan?.summary?.plmSystemFields?.includes('designUnit')) return action
+  if (!action.target?.fieldIdMap?.designUnit) return action
+  const { designUnit: _unit, ...fieldIdMap } = action.target.fieldIdMap
+  return { ...action, target: { ...action.target, fieldIdMap } }
+}
+
 function refreshSourceIdentity({ action, tenantId }) {
   const externalSystemId = action && isPlainObject(action.source) ? action.source.externalSystemId : null
   return Object.freeze({
@@ -896,6 +909,8 @@ module.exports = {
   sourceBindingDisagreementOf,
   sourceBindingSplit,
   specSlotDeclaredFor,
+  unitSlotDeclaredFor,
+  pullActionForRevision,
   stockPreparationReadPlanDigest,
   stockPreparationSourceScopeDigest,
   __internals: {

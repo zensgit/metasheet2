@@ -187,6 +187,7 @@ function ownSheetIdFor(stagingProjectId, objectId) {
 
 function mount({
   mainTableProvisioned = true,
+  pullBatchStore = null,
   // PR-5: `false` mounts WITHOUT the refresh governance / continuation store (a deployment that has not wired them):
   // the board's `refresh` stanza must then say unreadable by name and its pending counts cannot be trusted.
   wireRefreshGovernance = true,
@@ -473,6 +474,7 @@ function mount({
       : {},
   }
   const services = baseServices()
+  if (pullBatchStore) services.stockPreparationPullBatchStore = pullBatchStore
   services.stockPreparationAuditStore = {
     async append(entry) {
       auditAppends.push(entry)
@@ -513,6 +515,7 @@ function mount({
     hostCallCount: () => hostCalls,
     queryCallCount: () => queryCalls,
     queryLog,
+    provisioning,
   }
 }
 
@@ -1204,6 +1207,15 @@ async function theBoundSheetsTenantModelHoldsFromBothSides() {
 async function tenancyIsProvedFromTheSheetNotTheBindingShape() {
   const CANONICAL_SHEET = ownSheetIdFor(STAGING_A, MAIN_OBJECT_ID)
 
+  for (const lookup of [async () => { throw new Error('lookup failed') }, async () => null, async () => 'false']) {
+    const { routes, provisioning, queryLog } = mount({ mainTableRows: [{ projectNo: PROJECT_A_NO }] })
+    provisioning.isSheetOwnedByProject = lookup
+    const res = await callBoard(routes, { user: OPERATOR_A, projectNo: PROJECT_A_NO })
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.body.data.fillTarget, null)
+    assert.equal(queryLog.some(q => q.sheetId === CANONICAL_SHEET), false)
+  }
+
   // 1. THE 222 WINDOW SHAPE: the action is rebound to a SANDBOX objectId, the sheetId is the one
   //    the deployment already had. The hash test fails; the registry says the sheet is ours.
   {
@@ -1266,8 +1278,8 @@ async function tenancyIsProvedFromTheSheetNotTheBindingShape() {
 
   // 5. …and with the registry silent, the ORDINARY canonical binding still works, because the hash
   //    proof still holds. A host too old for the port loses nothing it had.
-  {
-    const res = await callBoard(mount({ sheetOwners: null }).routes, { user: OPERATOR_A, projectNo: PROJECT_A_NO })
+  for (const sheetOwners of [null, {}]) {
+    const res = await callBoard(mount({ sheetOwners }).routes, { user: OPERATOR_A, projectNo: PROJECT_A_NO })
     assert.equal(res.statusCode, 200)
     assert.ok(res.body.data.fillTarget, 'B-12: the deterministic proof still stands on a host without the port')
     assert.equal(res.body.data.pullTargetReady, true)
@@ -1804,7 +1816,54 @@ async function assistantCapabilityIsOptIn() {
   }
 }
 
+async function archivedBoardWithResolvedBatchHistory() {
+  const previous = process.env.STOCK_PREP_PULL_BATCH_ENABLED
+  process.env.STOCK_PREP_PULL_BATCH_ENABLED = 'true'
+  try {
+    const { routes, provisioning, queryLog } = mount({
+      pullBatchStore: { async readSheetState() { return { sheet: { historyStatus: 'born_empty' }, batches: [] } } },
+    })
+    provisioning.getFieldId = physicalFieldId
+    provisioning.resolveExistingObjectFieldIds = provisioning.resolveFieldIds
+    const read = () => callBoard(routes, { user: OPERATOR_A, projectNo: PROJECT_A_NO })
+    const ready = await read()
+    assert.equal(ready.body.data.pullBatch.ready, true)
+    queryLog.length = 0
+    provisioning.isSheetOwnedByProject = async () => { throw new Error('lookup failed') }
+    const res = await read()
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.body.data.archivedSnapshotPresent, true)
+    assert.equal(queryLog.filter(q => q.sheetId === MAIN_SHEET_A).length, 0)
+    assert.equal(res.body.data.pullBatch.paused, 'not_installed')
+  } finally {
+    if (previous === undefined) delete process.env.STOCK_PREP_PULL_BATCH_ENABLED
+    else process.env.STOCK_PREP_PULL_BATCH_ENABLED = previous
+  }
+}
+
+async function boardSurvivesTargetLookupErrors() {
+  for (const sheetOwners of [undefined, null]) {
+    for (const method of ['findObjectSheet', 'getObjectSheetId']) {
+      const { routes, provisioning, queryLog } = mount({ sheetOwners })
+      const original = provisioning[method]
+      provisioning[method] = (...args) => {
+        if ((args[0]?.objectId ?? args[1]) !== MAIN_OBJECT_ID) return original(...args)
+        const error = Object.assign(new Error('SYN_PROBE_FAILURE'), { status: 503 })
+        if (method === 'findObjectSheet') return Promise.reject(error)
+        throw error
+      }
+      const res = await callBoard(routes, { user: OPERATOR_A, projectNo: PROJECT_A_NO })
+      assert.equal(res.statusCode, 200)
+      assert.equal(res.body.data.pullTargetReady, false)
+      assert.equal(JSON.stringify(res.body).includes('SYN_PROBE_FAILURE'), false)
+      assert.equal(queryLog.some(q => q.sheetId === MAIN_SHEET_A), false)
+    }
+  }
+}
+
 async function main() {
+  await archivedBoardWithResolvedBatchHistory()
+  await boardSurvivesTargetLookupErrors()
   await assistantCapabilityIsOptIn()
   await onlyTheOperatorTierReachesTheBoard()
   await anotherTenantsProjectIsIndistinguishableFromNoProject()

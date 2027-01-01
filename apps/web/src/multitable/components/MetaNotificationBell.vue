@@ -90,7 +90,7 @@ const l = (key: MetaRecordLabelKey) => recordLabel(key, isZh.value)
 const { notifications, unreadCount, loading, error, hasUnread, eventLabel, loadInbox, refreshUnreadCount, markRead, markAllRead, markingAllRead } =
   useNotificationInbox(props.apiClient, canUseInbox)
 
-// 催办站内通知点了跳审批详情；没有路由（如独立挂载）时只标已读。
+// 审批和合并多行消息使用站内链接。没有路由（如独立挂载）时只标已读。
 const router = inject(routerKey, null)
 
 const alignLeft = ref(false)
@@ -165,8 +165,23 @@ watch([unreadCount, isZh], () => {
   if (open.value) placePanel()
 }, { flush: 'post' })
 
+function inboxLink(n: MetaRecordSubscriptionNotification) {
+  // The regular route guard rechecks course or admin access in the current organisation.
+  if (n.eventType === 'notification.sent' && !n.sheetId && n.message
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(n.recordId)) {
+    for (const path of ['/learn', '/admin/elearning']) {
+      const suffix = '\n' + path
+      if (n.message.endsWith(suffix)) return {
+        text: n.message.slice(0, -suffix.length).trim(),
+        path: path === '/admin/elearning' ? '/admin/elearning#onboarding-title' : path,
+      }
+    }
+  }
+  return parseApprovalNotificationLink(n)
+}
+
 function displayMessage(n: MetaRecordSubscriptionNotification): string {
-  return parseApprovalNotificationLink(n)?.text ?? n.message ?? ''
+  return inboxLink(n)?.text ?? n.message ?? ''
 }
 
 function onBellKeydown(e: KeyboardEvent): void {
@@ -216,9 +231,8 @@ async function onItemClick(n: MetaRecordSubscriptionNotification, event: MouseEv
   if (n.sheetId && n.sheetId.trim() && n.recordId && n.recordId.trim()) {
     emit('navigate', { sheetId: n.sheetId, recordId: n.recordId })
   } else {
-    // 催办站内通知（不挂表、不挂记录，正文末行是审批详情路径）：跳到审批详情。
-    const approvalLink = parseApprovalNotificationLink(n)
-    if (approvalLink && router) void router.push(approvalLink.path).catch(() => undefined)
+    const link = inboxLink(n)
+    if (link && router) void router.push(link.path).catch(() => undefined)
   }
   open.value = false
 }

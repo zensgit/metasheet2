@@ -131,6 +131,7 @@ const OVERVIEW_ARCHIVED_VIEW = 'view_syn_overview_archived_s3'
 const SYN_OWNER = '合成负责人甲'
 const SYN_NOTE = '合成备注一'
 const SYN_DAY = '2026-11-30'
+const REGISTRATION_VERSION = 'a'.repeat(64)
 const COUNTS_AT = '2026-10-09T06:07:00.000Z'
 
 const FLOOR = ['stock-prep:read', 'stock-prep:operate']
@@ -165,6 +166,7 @@ function targetState(overrides: Partial<StockPrepProjectTargetState> = {}): Stoc
 function fieldsState(status: 'active' | 'archived' = 'active', overrides: Partial<StockPrepProjectFieldsState> = {}): StockPrepProjectFieldsState {
   return {
     status,
+    registrationVersion: REGISTRATION_VERSION,
     fields: { responsibleLabel: SYN_OWNER, note: SYN_NOTE, plannedFinishOn: SYN_DAY },
     updatedAt: '2026-10-09T05:00:00.000Z',
     may: { update: status === 'active' },
@@ -371,7 +373,7 @@ describe('PO-CLIENT — the project-fields and overview-refresh routes', () => {
     }])
     // Absent: fields null. Archived: `may.update` forced false whatever the payload says.
     expect(clampStockPrepProjectFieldsState({ status: 'absent', fields: null, updatedAt: null, may: { update: false } }))
-      .toEqual({ status: 'absent', fields: null, updatedAt: null, may: { update: false } })
+      .toEqual({ status: 'absent', registrationVersion: null, fields: null, updatedAt: null, may: { update: false } })
     expect(clampStockPrepProjectFieldsState({ ...fieldsState('archived'), may: { update: true } })?.may.update).toBe(false)
     // Strict: an unknown status, a non-boolean `may.update`, or an existing sheet without fields is not a state.
     expect(clampStockPrepProjectFieldsState({ ...fieldsState(), status: 'deleted' })).toBeNull()
@@ -382,18 +384,20 @@ describe('PO-CLIENT — the project-fields and overview-refresh routes', () => {
       .toEqual({ responsibleLabel: null, note: null, plannedFinishOn: null })
   })
 
-  it('PATCH project-fields: NO query, the body carries ONLY the keys in the patch (trimmed; empty = null)', async () => {
+  it('PATCH project-fields: NO query, send only edited keys and their originals, including null on first edit', async () => {
     h.apiFetch.mockImplementation(async () => ok({ projectNo: PROJECT, status: 'active', fields: { responsibleLabel: SYN_OWNER, note: 'n2', plannedFinishOn: null }, updatedAt: '2026-10-09T05:30:00.000Z', changed: ['note', 'plannedFinishOn'] }))
     const api = createStockPreparationProjectTargetApi(SCOPE)
-    const saved = await api.updateProjectFields!(PROJECT, { note: '  n2 ', plannedFinishOn: '' })
+    const saved = await api.updateProjectFields!(PROJECT, { note: '  n2 ', plannedFinishOn: '' }, fieldsState())
     expect(saved).toEqual({ status: 'active', fields: { responsibleLabel: SYN_OWNER, note: 'n2', plannedFinishOn: null }, updatedAt: '2026-10-09T05:30:00.000Z', changed: ['note', 'plannedFinishOn'] })
-    await api.updateProjectFields!(PROJECT, { responsibleLabel: SYN_OWNER })
+    await api.updateProjectFields!(PROJECT, { responsibleLabel: SYN_OWNER }, fieldsState('active', {
+      fields: { responsibleLabel: null, note: null, plannedFinishOn: null },
+    }))
     // A key outside the whitelist never leaves the browser.
-    await api.updateProjectFields!(PROJECT, { note: null, sneaky: 'x' } as never)
+    await api.updateProjectFields!(PROJECT, { note: null, sneaky: 'x' } as never, fieldsState())
     expect(callsOf('/project-fields')).toEqual([
-      { path: `/api/integration/stock-preparation/projects/${PROJECT}/target/project-fields`, method: 'PATCH', body: JSON.stringify({ note: 'n2', plannedFinishOn: null }) },
-      { path: `/api/integration/stock-preparation/projects/${PROJECT}/target/project-fields`, method: 'PATCH', body: JSON.stringify({ responsibleLabel: SYN_OWNER }) },
-      { path: `/api/integration/stock-preparation/projects/${PROJECT}/target/project-fields`, method: 'PATCH', body: JSON.stringify({ note: null }) },
+      { path: `/api/integration/stock-preparation/projects/${PROJECT}/target/project-fields`, method: 'PATCH', body: JSON.stringify({ note: 'n2', plannedFinishOn: null, expected: { note: SYN_NOTE, plannedFinishOn: SYN_DAY }, expectedRegistrationVersion: REGISTRATION_VERSION }) },
+      { path: `/api/integration/stock-preparation/projects/${PROJECT}/target/project-fields`, method: 'PATCH', body: JSON.stringify({ responsibleLabel: SYN_OWNER, expected: { responsibleLabel: null }, expectedRegistrationVersion: REGISTRATION_VERSION }) },
+      { path: `/api/integration/stock-preparation/projects/${PROJECT}/target/project-fields`, method: 'PATCH', body: JSON.stringify({ note: null, expected: { note: SYN_NOTE }, expectedRegistrationVersion: REGISTRATION_VERSION }) },
     ])
     // The write only ever lands on an ACTIVE sheet; `changed` is clamped to the whitelist.
     expect(clampStockPrepProjectFieldsSaved({ status: 'archived', fields: {}, changed: [] })).toBeNull()
@@ -410,7 +414,7 @@ describe('PO-CLIENT — the project-fields and overview-refresh routes', () => {
     expect(stockPrepProjectFieldsChangedPatch(null, { responsibleLabel: 'a', note: '', plannedFinishOn: '' })).toEqual({ responsibleLabel: 'a' })
     // Unchanged → NOTHING is sent.
     const update = vi.fn()
-    const outcome = await saveStockPreparationProjectFields({ updateProjectFields: update } as unknown as StockPreparationProjectTargetApi, PROJECT, original, draft)
+    const outcome = await saveStockPreparationProjectFields({ updateProjectFields: update } as unknown as StockPreparationProjectTargetApi, PROJECT, fieldsState(), draft)
     expect(outcome).toEqual({ kind: 'unchanged' })
     expect(update).not.toHaveBeenCalled()
   })
@@ -463,17 +467,17 @@ describe('PO-CLIENT — the project-fields and overview-refresh routes', () => {
   it('all three answer the switch-off 404 as DISABLED; a 422 names the FIELD (whitelisted) and never carries the value', async () => {
     h.apiFetch.mockImplementation(async () => refused(404, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED'))
     const api = createStockPreparationProjectTargetApi(SCOPE)
-    for (const call of [() => api.getProjectFields!(PROJECT), () => api.updateProjectFields!(PROJECT, { note: 'x' }), () => api.refreshOverview!(), () => api.ensureOverview!()]) {
+    for (const call of [() => api.getProjectFields!(PROJECT), () => api.updateProjectFields!(PROJECT, { note: 'x' }, fieldsState()), () => api.refreshOverview!(), () => api.ensureOverview!()]) {
       const error = await call().catch((caught) => caught)
       expect(isStockPrepProjectSheetsDisabled(error)).toBe(true)
     }
     h.apiFetch.mockImplementation(async () => refused(422, 'STOCK_PREPARATION_PROJECT_FIELDS_INVALID', { field: 'plannedFinishOn' }))
-    const invalid = await api.updateProjectFields!(PROJECT, { plannedFinishOn: '2026-02-30' }).catch((caught) => caught) as StockPreparationProjectTargetCallError
+    const invalid = await api.updateProjectFields!(PROJECT, { plannedFinishOn: '2026-02-30' }, fieldsState()).catch((caught) => caught) as StockPreparationProjectTargetCallError
     expect([invalid.status, invalid.code, invalid.field]).toEqual([422, 'STOCK_PREPARATION_PROJECT_FIELDS_INVALID', 'plannedFinishOn'])
     expect(invalid.message).not.toContain(SYN_OWNER)
     expect(invalid.message).not.toContain('2026-02-30')
     h.apiFetch.mockImplementation(async () => refused(422, 'STOCK_PREPARATION_PROJECT_FIELDS_INVALID', { field: 'password' }))
-    const foreign = await api.updateProjectFields!(PROJECT, { note: 'x' }).catch((caught) => caught) as StockPreparationProjectTargetCallError
+    const foreign = await api.updateProjectFields!(PROJECT, { note: 'x' }, fieldsState()).catch((caught) => caught) as StockPreparationProjectTargetCallError
     expect(foreign.field).toBeNull()
   })
 
@@ -500,6 +504,7 @@ describe('PO-CLIENT — the project-fields and overview-refresh routes', () => {
   it('every S3 refusal code is in the project-sheet code list and has its own two-line zh + en sentence', () => {
     for (const code of [
       'STOCK_PREPARATION_PROJECT_FIELDS_INVALID',
+      'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT',
       'STOCK_PREPARATION_PROJECT_OVERVIEW_NOT_STAMPED',
       'STOCK_PREPARATION_PROJECT_OVERVIEW_SCHEMA_INCOMPLETE',
       'STOCK_PREPARATION_PROJECT_OVERVIEW_PROVISIONING_UNAVAILABLE',
@@ -641,11 +646,11 @@ describe('PO-MIRROR — the web posture and the plugin\'s `projectOverviewPostur
     expect(word('failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED')).toBe('上次没有写完')
     // The rows of a write that broke off may not have been counted yet.
     expect(word('failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED', 0)).toBe('上次没有写完')
-    expect(word('failed', 'SELECT_OPTION_NOT_FOUND')).toBe('有些行没有写进去')
+    expect(word('failed', 'SELECT_OPTION_NOT_FOUND')).toBe('写入结果待核对')
     expect(word('previewed', 'STOCK_PREP_PULL_HELD')).toBe('上次拉取未写入')
     // A first pull that reached nothing is not 「还没拉过」.
     expect(word('previewed', 'STOCK_PREP_PULL_HELD', 0)).toBe('上次拉取未写入')
-    expect(word('failed', 'SELECT_OPTION_NOT_FOUND', 0)).toBe('有些行没有写进去')
+    expect(word('failed', 'SELECT_OPTION_NOT_FOUND', 0)).toBe('写入结果待核对')
     expect(word('previewed', null, 0)).toBe('还没拉过')
     // A preview the person did not write, a finished pull, and a project from before the codes existed.
     expect(word('previewed', null)).toBe('可以导出')
@@ -926,12 +931,103 @@ describe('PO-BOARD — 项目备料页\'s project-level fields', () => {
     await type(root, 'stock-prep-project-fields-note', 'n2')
     expect(disabled(root, 'stock-prep-project-fields-save')).toBe(false)
     await press(root, 'stock-prep-project-fields-save')
-    expect(putBody).toEqual({ note: 'n2' })
-    expect(callsOf('/project-fields').filter((call) => call.method === 'PATCH').map((call) => call.body)).toEqual([JSON.stringify({ note: 'n2' })])
+    const expectedBody = { note: 'n2', expected: { note: SYN_NOTE }, expectedRegistrationVersion: REGISTRATION_VERSION }
+    expect(putBody).toEqual(expectedBody)
+    expect(callsOf('/project-fields').filter((call) => call.method === 'PATCH').map((call) => call.body)).toEqual([JSON.stringify(expectedBody)])
     const result = testid(root, 'stock-prep-project-fields-result')
     expect(result?.dataset.result).toBe('saved')
     expect(result?.textContent).toContain('已保存')
     expect(disabled(root, 'stock-prep-project-fields-save'), 'saved = nothing left to save').toBe(true)
+  })
+
+  it('asks for a refresh before saving from an incomplete read', async () => {
+    for (const state of [fieldsState('active', { registrationVersion: null }), { ...fieldsState(), fields: { responsibleLabel: null, plannedFinishOn: null } }]) {
+      h.apiFetch.mockReset()
+      routeBoardApi({ fieldsGet: () => ok(state) })
+      const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT })
+      await flush()
+      await type(root, 'stock-prep-project-fields-note', 'draft')
+      await press(root, 'stock-prep-project-fields-save')
+      expect(callsOf('/project-fields').map(call => call.method)).toEqual(['GET'])
+      expect(testid(root, 'stock-prep-project-fields-result')?.textContent).toContain('刷新')
+      unmountAll()
+    }
+  })
+
+  it('keeps the draft on its original project when a conflict read finds a replacement', async () => {
+    let reads = 0
+    routeBoardApi({
+      fieldsGet: () => ok(++reads === 1 ? fieldsState() : fieldsState('active', { registrationVersion: 'b'.repeat(64) })),
+      fieldsPut: () => refused(409, 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT'),
+    })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT })
+    await flush()
+    await type(root, 'stock-prep-project-fields-note', 'draft')
+    await press(root, 'stock-prep-project-fields-save')
+    expect(callsOf('/project-fields').map(call => call.method)).toEqual(['GET', 'PATCH', 'GET'])
+    expect(testid(root, 'stock-prep-project-fields-result')?.textContent).toContain('重新建立')
+    expect((testid(root, 'stock-prep-project-fields-note') as HTMLInputElement).value).toBe('draft')
+    expect(disabled(root, 'stock-prep-project-fields-save')).toBe(true)
+  })
+
+  it('409 on a first edit: read the latest values, resolve each conflict, then save only the retained draft', async () => {
+    const empty = fieldsState('active', { fields: { responsibleLabel: null, note: null, plannedFinishOn: null }, updatedAt: null })
+    const patches: unknown[] = []
+    routeBoardApi({
+      fieldsGet: () => ok(patches.length ? fieldsState() : empty),
+      fieldsPut: (body) => {
+        patches.push(body)
+        if (patches.length === 1) return refused(409, 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT')
+        return ok({ ...fieldsState(), fields: { ...fieldsState().fields, note: 'draft' }, changed: ['note'] })
+      },
+    })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT })
+    await flush()
+    await type(root, 'stock-prep-project-fields-note', 'draft')
+    await type(root, 'stock-prep-project-fields-responsible', 'draft owner')
+    await press(root, 'stock-prep-project-fields-save')
+    expect(callsOf('/project-fields').map((call) => call.method)).toEqual(['GET', 'PATCH', 'GET'])
+    expect(patches).toEqual([{ note: 'draft', responsibleLabel: 'draft owner', expected: { note: null, responsibleLabel: null }, expectedRegistrationVersion: REGISTRATION_VERSION }])
+    const conflict = testid(root, 'stock-prep-project-fields-conflict')
+    expect(conflict?.textContent).toContain(SYN_NOTE)
+    expect(conflict?.textContent).toContain(SYN_OWNER)
+    expect((testid(root, 'stock-prep-project-fields-note') as HTMLInputElement).value).toBe('draft')
+    expect((testid(root, 'stock-prep-project-fields-responsible') as HTMLInputElement).value).toBe('draft owner')
+    expect(disabled(root, 'stock-prep-project-fields-save')).toBe(true)
+    await press(root, 'stock-prep-project-fields-use-latest-responsibleLabel')
+    expect(disabled(root, 'stock-prep-project-fields-save')).toBe(true)
+    await press(root, 'stock-prep-project-fields-keep-draft-note')
+    expect((testid(root, 'stock-prep-project-fields-responsible') as HTMLInputElement).value).toBe(SYN_OWNER)
+    expect((testid(root, 'stock-prep-project-fields-planned-finish') as HTMLInputElement).value).toBe(SYN_DAY)
+    expect(patches).toHaveLength(1)
+    await press(root, 'stock-prep-project-fields-save')
+    expect(patches[1]).toEqual({ note: 'draft', expected: { note: SYN_NOTE }, expectedRegistrationVersion: REGISTRATION_VERSION })
+    expect(testid(root, 'stock-prep-project-fields-result')?.dataset.result).toBe('saved')
+  })
+
+  it('a failed conflict read can be retried without writing or losing an unrelated edit', async () => {
+    let reads = 0
+    routeBoardApi({
+      fieldsGet: () => {
+        if (++reads === 1) return ok(fieldsState())
+        if (reads === 2) return refused(503, 'UNAVAILABLE')
+        return ok(fieldsState('active', { fields: { ...fieldsState().fields!, note: 'latest' } }))
+      },
+      fieldsPut: () => refused(409, 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT'),
+    })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT })
+    await flush()
+    await type(root, 'stock-prep-project-fields-note', 'draft')
+    await type(root, 'stock-prep-project-fields-planned-finish', '')
+    await press(root, 'stock-prep-project-fields-save')
+    expect((testid(root, 'stock-prep-project-fields-note') as HTMLInputElement).value).toBe('draft')
+    expect(disabled(root, 'stock-prep-project-fields-save')).toBe(true)
+    await press(root, 'stock-prep-project-fields-retry')
+    await press(root, 'stock-prep-project-fields-use-latest-note')
+    expect(callsOf('/project-fields').map((call) => call.method)).toEqual(['GET', 'PATCH', 'GET', 'GET'])
+    expect((testid(root, 'stock-prep-project-fields-note') as HTMLInputElement).value).toBe('latest')
+    expect((testid(root, 'stock-prep-project-fields-planned-finish') as HTMLInputElement).value).toBe('')
+    expect(disabled(root, 'stock-prep-project-fields-save')).toBe(false)
   })
 
   it('LAZY: no fields read on an absent sheet, nor with the switch off', async () => {

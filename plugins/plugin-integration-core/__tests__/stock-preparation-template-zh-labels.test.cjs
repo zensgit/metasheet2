@@ -106,6 +106,7 @@ const MAIN_LABELS_ZH = Object.freeze({
   // Appended after the departmental band, so no deployed grid column moves.
   issueConfirmDate: '发料确认日期',
   projectSpecModel: '项目规格型号',
+  designUnit: '单位',
 })
 
 const LEDGER_LABELS_ZH = Object.freeze({
@@ -158,7 +159,8 @@ const BASE_BUILT_DIGESTS = Object.freeze({
   // 198fc818…be0385dd, 605c3f1c…87aeb77e): R-71 ⑦.4 PR-4 appended `issueConfirmDate` (发料确认日期) and
   // `projectSpecModel` (项目规格型号), both plm_system, after `actualArrivalDate`. Only these three digests moved
   // (the ledger and the nine MVP tables did not); every pre-existing column keeps its id, name, type and order.
-  mainStructure: '7ae27ad67d19c12015821e4f1cbfa8bca8b5c05a6bbf503555bb5b8ba5ca8591',
+  // The same three structures now append designUnit.
+  mainStructure: '6f171b68b67e13b2f8ee7e7da2283447d3909588ad02596d0c636947a8463393',
   // UNCHANGED by that edit, and that is itself evidence: the confirmation-decision
   // ledger and the nine MVP tables were not touched.
   ledgerStructure: 'afaf79ff5ebefaa7d64d3d75e3e0c46b53f1eb0e11d8d70ae539106f1317c4e2',
@@ -173,8 +175,8 @@ const BASE_BUILT_DIGESTS = Object.freeze({
   // and for the same single reason (five appended human_preserved columns). Recomputed the
   // same way; the zh negative control below still fails against them, so they remain
   // capable of failing rather than being a rubber stamp.
-  canonicalDescriptor: 'a0f0ab309904c17a2d18c185bd2af069ef075b4076313a44038e7ea384bf56bd',
-  sandboxDescriptor: '5f659701a4116fb9aca9c063c48a5b5cd48313fb38fcc35daf7d62aafc85f5ff',
+  canonicalDescriptor: '6059055c040865d1f8c2d41cb51a534e98e3748eacf1af85918acda194266247',
+  sandboxDescriptor: '6d1894b3c5fedf5286f04000eedf797d2d58e5c54827bfe7a3bb77e9db3c9e84',
 })
 
 const SANDBOX_OBJECT_ID = 'plm_stock_preparation_sandbox_demo'
@@ -224,7 +226,7 @@ async function withLocaleEnvAsync(value, fn) {
 // 0. 规格 P (owner 2026-09-15) -- the five main-table fields the customer saw in ENGLISH on
 //    222 (父组件图号 / 父组件名称 / PLM 物料ID / BOM 路径 / 组件规格), pinned BY NAME so that
 //    dropping or re-wording any one of them fails with a message that names the field.
-//    assertCompletenessAndFrozenIds below already covers all 35; this is the readable M3
+//    assertCompletenessAndFrozenIds below already covers all 36; this is the readable M3
 //    tripwire for the five the ruling is about. The parent pair keeps the strings it has had
 //    since #5446 -- 222 showed English for a rename-collision reason, not a missing labelZh.
 //    M3 (drop or change one of the five zh labels) => this function is red.
@@ -270,13 +272,14 @@ function assertCompletenessAndFrozenIds() {
   assert.deepEqual(
     STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((f) => f.id),
     MAIN_IDS,
-    'main table field ids are frozen (35), in order',
+    'main table field ids are frozen (36), in order',
   )
   // 25 -> 28 (#5446: 父组件图号 / 父组件名称 / 规格, plm_system) -> 33: 自制/外购 plus the four
   // departmental response columns (采购完成 / 采购回复日期 / 仓库完成 / 实际到货日期), all
   // human_preserved and APPENDED, so no pre-existing column changed id, type, label or order.
   // -> 35 (R-71 ⑦.4 PR-4): 发料确认日期 / 项目规格型号, both plm_system and APPENDED last.
-  assert.equal(MAIN_IDS.length, 35, 'main table has exactly 35 fields')
+  assert.equal(MAIN_IDS.length, 36, 'main table has exactly 36 fields')
+  assert.equal(STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.at(-1).label, 'Design Unit')
   assert.deepEqual(
     STOCK_PREPARATION_CONFIRMATION_DECISION_TABLE_TEMPLATE.fields.map((f) => f.id),
     LEDGER_IDS,
@@ -392,7 +395,7 @@ function assertChineseLeg() {
   withLocaleEnv('zh-CN', () => {
     assert.equal(resolveTemplateLabelLocale(), 'zh-CN')
 
-    // MAIN TABLE -- the sheet and all 25 columns are created readable.
+    // MAIN TABLE -- the sheet and all columns are created readable.
     const descriptor = buildStockPreparationTargetDescriptor()
     assert.equal(descriptor.name, MAIN_SHEET_LABEL_ZH, 'main sheet is created as 备料主表')
     for (const field of descriptor.fields) {

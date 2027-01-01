@@ -319,6 +319,7 @@ function optionSyncPayload(calls) {
     packId: 'factory-a',
     packVersion: 1,
     fieldId: 'ext_standard',
+    installedOptions: patch.propertyPatch.options,
   })
 }
 
@@ -913,8 +914,9 @@ function couplingIsNarrow() {
       './field-option-sync-runtime.cjs',
       './stock-preparation-customer-pack.cjs',
       './stock-preparation-templates.cjs',
+      'node:util',
     ],
-    'installer must require exactly the pack contract, the frozen template and the shared option kernel',
+    'installer dependencies are limited to the pack, template, option kernel and comparison utility',
   )
   // `ensureObject` may appear only in prose, never as a call.
   assert.equal(/\.ensureObject\s*\(/.test(source), false, 'the installer source must contain no ensureObject call')
