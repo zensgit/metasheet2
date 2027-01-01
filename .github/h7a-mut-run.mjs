@@ -79,6 +79,7 @@ function readVitest(logName) {
   }
   let passed = 0
   let failedCount = 0
+  let skipped = 0
   const failed = []
   for (const suite of report.testResults || []) {
     if (suite.message) failed.push(String(suite.message).replace(/\s+/g, ' ').slice(0, 400))
@@ -89,10 +90,12 @@ function readVitest(logName) {
         failed.push(`${test.fullName}: ${message}`)
       } else if (test.status === 'passed') {
         passed += 1
+      } else {
+        skipped += 1
       }
     }
   }
-  return { passed, failed: failedCount, total: passed + failedCount, names: failed.slice(0, 6) }
+  return { passed, failed: failedCount, skipped, total: passed + failedCount, names: failed.slice(0, 6) }
 }
 
 function classify(report, output, timedOut) {
@@ -126,9 +129,9 @@ async function runLane(lane, logName) {
 }
 
 function show(label, report) {
-  console.log(`H7A ${label} status=${report.status} passed=${report.passed} failed=${report.failed} total=${report.total} reason=${report.reason || ''}`)
+  console.log(`H7A ${label} status=${report.status} passed=${report.passed} failed=${report.failed} total=${report.total} skipped=${report.skipped || 0} reason=${report.reason || ''}`)
   for (const name of report.names || []) console.log(`H7A ${label} failure ${name}`)
-  record({ label, status: report.status, passed: report.passed, failed: report.failed, total: report.total, reason: report.reason || '', names: report.names })
+  record({ label, status: report.status, passed: report.passed, failed: report.failed, skipped: report.skipped || 0, total: report.total, reason: report.reason || '', names: report.names })
   return report.status
 }
 
@@ -199,22 +202,27 @@ for (const mutant of selectedMutants()) {
     continue
   }
   let status = 'green'
-  let passed = 0
-  let failed = 0
-  let total = 0
-  const names = []
   let laneName = ''
   let reason = ''
+  const names = []
+  const laneReports = []
   try {
     for (let index = 0; index < mutant.lanes.length; index += 1) {
       const lane = mutant.lanes[index]
       laneName = lane.testFile.split('/').pop()
       const report = await runLane(lane, `m-${mutant.id}-${index}.json`)
-      passed = report.passed
-      failed = report.failed
-      total = report.total
       reason = report.reason || ''
       names.splice(0, names.length, ...(report.names || []))
+      laneReports.push({
+        lane: laneName,
+        status: report.status,
+        passed: report.passed,
+        failed: report.failed,
+        skipped: report.skipped || 0,
+        total: report.total,
+        reason,
+        names: report.names || [],
+      })
       if (report.status === 'red') {
         status = 'red'
         break
@@ -227,11 +235,26 @@ for (const mutant of selectedMutants()) {
   } finally {
     restore(mutant)
   }
+  const last = laneReports[laneReports.length - 1] || { passed: 0, failed: 0, total: 0 }
   const line = lineOf(mutant.file, mutant.edits[0].old)
   const sec = Math.round((Date.now() - started) / 1000)
-  console.log(`H7A id=${mutant.id} line=${line} lane=${laneName} status=${status} passed=${passed} failed=${failed} total=${total} sec=${sec} reason=${reason}`)
+  console.log(`H7A id=${mutant.id} line=${line} lane=${laneName} status=${status} passed=${last.passed} failed=${last.failed} total=${last.total} sec=${sec} reason=${reason}`)
   for (const name of names) console.log(`H7A id=${mutant.id} failure ${name}`)
-  record({ id: mutant.id, line, lane: laneName, status, passed, failed, total, sec, reason, names, check: mutant.check, file: mutant.file })
+  record({
+    id: mutant.id,
+    line,
+    lane: laneName,
+    status,
+    passed: last.passed,
+    failed: last.failed,
+    total: last.total,
+    sec,
+    reason,
+    names,
+    lanes: laneReports,
+    check: mutant.check,
+    file: mutant.file,
+  })
 }
 
 console.log(`H7A batch done count=${selectedMutants().length}`)
