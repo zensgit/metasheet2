@@ -3,10 +3,10 @@
     <div class="sp-shortage__heading">
       <h2>{{ bi('物料缺口', 'Shortage') }}</h2>
       <button
-        v-if="canRefreshInventory && (!failure || failure.kind === 'conflict' || failure.kind === 'failed')"
+        v-if="showRefreshInventory"
         type="button"
         data-testid="stock-prep-shortage-refresh-inventory"
-        :disabled="refreshing"
+        :disabled="refreshDisabled"
         @click="refreshInventory"
       >
         {{ refreshing ? bi('刷新中…', 'Refreshing…') : bi('刷新库存', 'Refresh inventory') }}
@@ -285,6 +285,9 @@ let loadTicket = 0
 let refreshTicket = 0
 
 const canRefreshInventory = computed(() => holdsPlatformAdmin(auth.getAccessSnapshot()))
+const showRefreshInventory = computed(() => canRefreshInventory.value
+  && (!failure.value || failure.value.kind === 'conflict' || failure.value.kind === 'failed'))
+const refreshDisabled = computed(() => refreshing.value || (loading.value && !data.value))
 const canManageSettings = computed(() => canOpenStockPrepInstallView(auth.getAccessSnapshot()))
 const api = computed(() => createStockPreparationOrgShortageApi({ ...props.scope }))
 const totalPages = computed(() => data.value ? Math.max(1, Math.ceil(data.value.total / STOCK_PREP_SHORTAGE_PAGE_SIZE)) : 1)
@@ -348,6 +351,15 @@ function toggleProjects(rowIndex: number): void {
   expandedRow.value = expandedRow.value === id ? null : id
 }
 
+function resultChanged(previous: StockPrepOrgShortagePage, next: StockPrepOrgShortagePage): boolean {
+  if (previous.warehouseCode !== next.warehouseCode || previous.inventorySnapshot !== next.inventorySnapshot
+    || previous.total !== next.total) return true
+  // Cache expiry can change computedAt without changing the underlying result.
+  return previous.resultVersion && next.resultVersion
+    ? previous.resultVersion !== next.resultVersion
+    : previous.computedAt !== next.computedAt
+}
+
 async function load(requestedPage: number, detectUpdate: boolean): Promise<void> {
   const generation = scopeGeneration
   const ticket = ++loadTicket
@@ -358,8 +370,7 @@ async function load(requestedPage: number, detectUpdate: boolean): Promise<void>
   try {
     const result = await client.getPage(requestedPage)
     if (!current()) return
-    if (detectUpdate && data.value && (result.computedAt !== data.value.computedAt
-      || result.inventorySnapshot !== data.value.inventorySnapshot || result.total !== data.value.total)) {
+    if (detectUpdate && data.value && resultChanged(data.value, result)) {
       dataUpdated.value = true
       if (requestedPage !== 1) {
         data.value = null
@@ -413,7 +424,7 @@ function clearSummary(): void {
 }
 
 async function refreshInventory(): Promise<void> {
-  if (!canRefreshInventory.value || refreshing.value) return
+  if (!showRefreshInventory.value || refreshDisabled.value) return
   const generation = scopeGeneration
   const ticket = ++refreshTicket
   const client = api.value

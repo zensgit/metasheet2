@@ -100,6 +100,7 @@ export interface StockPrepOrgShortagePage {
   incompleteProjectCount: number
   incompleteProjects: StockPrepShortageIncompleteProject[]
   computedAt: string
+  resultVersion?: string
   total: number
   reviewCount: number
   codeMatch: StockPrepCodeMatch | null
@@ -235,6 +236,7 @@ function clampPage(raw: unknown, requestedPage: number): StockPrepOrgShortagePag
   if (!isRecord(raw) || !isText(raw.inventorySnapshot) || !isDate(raw.dataAsOf) || !isText(raw.warehouseCode)
     || typeof raw.warehouseInStock !== 'boolean' || !isCount(raw.projectCount) || !isCount(raw.excludedIssuedRowCount)
     || typeof raw.complete !== 'boolean' || !isCount(raw.incompleteProjectCount) || !Array.isArray(raw.incompleteProjects)
+    || (raw.resultVersion !== undefined && (typeof raw.resultVersion !== 'string' || !/^[a-f0-9]{64}$/.test(raw.resultVersion)))
     || !isDate(raw.computedAt) || !isCount(raw.total) || !isCount(raw.reviewCount) || !isCount(raw.projectDetailLimit)
     || raw.projectDetailLimit < 1 || raw.page !== requestedPage || raw.pageSize !== STOCK_PREP_SHORTAGE_PAGE_SIZE
     || !Array.isArray(raw.items) || raw.items.length > STOCK_PREP_SHORTAGE_PAGE_SIZE || raw.items.length > raw.total
@@ -279,6 +281,7 @@ function clampPage(raw: unknown, requestedPage: number): StockPrepOrgShortagePag
     incompleteProjectCount: raw.incompleteProjectCount,
     incompleteProjects,
     computedAt: raw.computedAt,
+    resultVersion: raw.resultVersion,
     total: raw.total,
     reviewCount: raw.reviewCount,
     codeMatch,
