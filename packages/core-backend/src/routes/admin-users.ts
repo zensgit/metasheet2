@@ -1117,7 +1117,7 @@ const INVITE_SEND_REFUSALS = {
 
 type InviteSent =
   | { refused: keyof typeof INVITE_SEND_REFUSALS }
-  | { refused?: undefined; invite: AdminInviteLedgerRow; inviteToken: string }
+  | { invite: AdminInviteLedgerRow; inviteToken: string }
 
 /** The new row was not written: thrown so that the revoke before it is rolled back. */
 class InviteNotRecorded extends Error {}
@@ -5155,7 +5155,7 @@ export function adminUsersRouter(): Router {
         if (!made) throw new InviteNotRecorded()
         return { invite: inviteLedgerRowOf(made), inviteToken }
       })
-      if (sent.refused) {
+      if ('refused' in sent) {
         const [status, code, sentence] = INVITE_SEND_REFUSALS[sent.refused]
         return jsonError(res, status, code, sentence)
       }
