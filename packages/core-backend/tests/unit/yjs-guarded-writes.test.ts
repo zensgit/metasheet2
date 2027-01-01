@@ -712,6 +712,36 @@ describe('strict organization checks on the record editing namespace', () => {
     expect(s.harness!.connections.size()).toBe(0)
   })
 
+  it('keeps every relayed change checked when the protection calls itself the baseline', async () => {
+    const s = await open()
+    const writer = await editor(s, 'writer')
+    const reader = await editor(s, 'reader')
+    const revoked = await editor(s, 'revoked')
+    vi.spyOn(s.harness!.protection, 'mode').mockReturnValue('baseline')
+    s.harness!.facts.revokedUsers.add('revoked')
+    sendUpdate(writer, change(writer, 'f1', 'checked'))
+    await until(() => reader.fields().f1 === 'checked')
+    await settle()
+    expect(revoked.fields().f1).not.toBe('checked')
+    expect(revoked.received).toEqual([])
+  })
+
+  it('takes no note of the field of somebody who may no longer read the record', async () => {
+    const s = await open()
+    const former = await editor(s, 'writer')
+    const other = await editor(s, 'other')
+    const snapshots = collect<{ users: Array<{ id: string; fieldIds: string[] }> }>(other.socket, 'yjs:presence')
+    const noted = vi.spyOn(s.adapter as unknown as { upsertPresence: (...args: unknown[]) => void }, 'upsertPresence')
+    // The permission it got when it opened the record is still cached; the record is read again before anything is noted.
+    s.adapter.setAuthChecker(async user => (user === 'writer' ? null : { canRead: true, canWrite: true }))
+    former.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f1' })
+    await until(() => former.errors.length > 0)
+    other.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f2' })
+    await until(() => snapshots.some(snapshot => snapshot.users.some(user => user.fieldIds.includes('f2'))))
+    expect(noted.mock.calls.map(([, , userId, fieldId]) => [userId, fieldId])).toEqual([['other', 'f2']])
+    expect(snapshots.every(snapshot => snapshot.users.every(user => !user.fieldIds.includes('f1')))).toBe(true)
+  })
+
   it('ends existing subscriptions and refuses pending writes when revalidation is turned off', async () => {
     const s = await open()
     const writer = await editor(s, 'writer')

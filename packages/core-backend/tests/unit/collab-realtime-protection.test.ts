@@ -788,6 +788,40 @@ describe('strict organization admission', () => {
     expect(s.baselineVerifierCalls).toEqual([])
   })
 
+  it('refuses the handshake by what is decided now, without asking whether the credential is good', async () => {
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const admit = vi.spyOn(s.harness.protection, 'admit')
+    const decided = s.harness.protection.decision()
+    expect(decided.established).toBe('revalidate')
+    const decision = vi.spyOn(s.harness.protection, 'decision').mockReturnValue({ ...decided, established: 'suspend' })
+    const refused = collect(client(s, 'strict:a:9999999999'), 'connect_error')
+    await until(() => refused.length > 0)
+    expect(refused).toMatchObject([{ data: { code: 'REALTIME_UNAVAILABLE', retry: true } }])
+    expect(admit).not.toHaveBeenCalled()
+    decision.mockRestore()
+    await connected(s, 'strict:a:9999999999')
+    expect(admit).toHaveBeenCalled()
+  })
+
+  it('keeps every delivery checked when the protection calls itself the baseline', async () => {
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const kept = await connected(s, 'strict:kept:9999999999')
+    const revoked = await connected(s, 'strict:revoked:9999999999')
+    await joinSheet(kept, 'sheet-1')
+    await joinSheet(revoked, 'sheet-1')
+    const [heard, leaked] = [collect(kept, 'later'), collect(revoked, 'later')]
+    vi.spyOn(s.harness.protection, 'mode').mockReturnValue('baseline')
+    s.harness.facts.revokedUsers.add('revoked')
+    s.collab.broadcastTo('sheet:sheet-1', 'later', { n: 1 })
+    await until(() => heard.length === 1)
+    await settle()
+    expect(leaked).toEqual([])
+  })
+
   it('refuses anonymous and organization-less connections before a plugin sees them', async () => {
     const s = await open()
     const plugin = vi.fn()
