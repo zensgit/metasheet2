@@ -11,6 +11,13 @@ vi.mock('../../src/multitable/permission-service', () => ({
   resolveBaseWritable: vi.fn(),
 }))
 
+const strict = vi.hoisted(() => ({ on: false }))
+vi.mock('../../src/org/multi-org-mode', async (original) => ({
+  ...await original<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => strict.on,
+}))
+
+import { CrossOrgReferenceError } from '../../src/org/reference-wall'
 import { resolveCrossBaseWriteAuthority } from '../../src/multitable/cross-base-write-authority'
 import { resolveBaseWritable } from '../../src/multitable/permission-service'
 import type { QueryFn } from '../../src/multitable/permission-service'
@@ -54,6 +61,21 @@ describe('resolveCrossBaseWriteAuthority (C1 shared primitive)', () => {
     mockWritable.mockResolvedValue(true)
     const r = await resolveCrossBaseWriteAuthority({ sourceSheetId: 'sheetB', actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: 'baseA', queryFn: qf })
     expect(r).toEqual({ ok: true })
+  })
+
+  it('strict mode refuses a base beside the organization of the source sheet, however writable it is', async () => {
+    mockWritable.mockResolvedValue(true)
+    const decide = (found: unknown[]) => resolveCrossBaseWriteAuthority({
+      sourceSheetId: 'sheetB', actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: 'baseA', queryFn: async () => ({ rows: found }),
+    })
+    expect(await decide([])).toEqual({ ok: true })
+    strict.on = true
+    try {
+      await expect(decide([])).rejects.toBeInstanceOf(CrossOrgReferenceError)
+      expect(await decide([{ id: 'baseA' }])).toEqual({ ok: true })
+    } finally {
+      strict.on = false
+    }
   })
 
   it('forwards a null actorId through to resolveBaseWritable (fail-closed handled downstream)', async () => {
