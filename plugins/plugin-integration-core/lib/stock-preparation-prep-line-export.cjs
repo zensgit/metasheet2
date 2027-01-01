@@ -1057,6 +1057,9 @@ function resolveExportFieldBindings(target) {
   // false. An unbound order key simply does not participate (sortExportRows treats it as absent).
   for (const fieldId of SORT_FIELD_IDS) {
     const physical = target.fieldIdMap[fieldId]
+    // 手配表若把单位绑到其他字段的列，按旧表缺单位处理。反向映射不能覆盖 active 等既有字段。
+    if (fieldId === 'designUnit' && physical
+      && Object.entries(target.fieldIdMap).some(([id, column]) => id !== fieldId && column === physical)) continue
     if (physical) map[fieldId] = physical
     else if (!explicit) map[fieldId] = fieldId
   }

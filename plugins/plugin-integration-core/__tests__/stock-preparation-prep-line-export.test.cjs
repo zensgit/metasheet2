@@ -537,8 +537,9 @@ function tableActionConfigFor(target) {
   }
 }
 
-function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false, seedOrder } = {}) {
+function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false, seedOrder, unitAlias } = {}) {
   const { records, target } = moduleSubstrate({ boundSheet, seedOrder })
+  if (unitAlias) target.fieldIdMap.designUnit = target.fieldIdMap[unitAlias]
   const routes = new Map()
   const auditAppends = []
   const xlsxExport = fakeXlsxExport()
@@ -759,6 +760,20 @@ async function routeZeroActiveRowsYieldsHeadersOnlyNotAnError() {
   const built = decodedBody(res)
   assert.deepEqual(built.headers, EXPORT_COLUMNS.map((c) => c.label))
   assert.deepEqual(built.rows, [])
+}
+
+async function routeUnitAliasCannotHideExistingFields() {
+  async function workbook(unitAlias) {
+    const { routes } = mount({ unitAlias })
+    const res = await call(routes, 'GET', EXPORT_PATH, { user: OPERATOR, query: { tenantId: TENANT_ID, projectNo: PROJECT_A } })
+    assert.equal(res.statusCode, 200)
+    return decodedBody(res)
+  }
+  const expected = await workbook()
+  assert.equal(expected.rows.length, 2, '只导出两条有效件')
+  for (const field of ['active', 'projectNo', 'componentCode', 'totalQuantity']) {
+    assert.deepEqual(await workbook(field), expected, `单位误绑到 ${field} 时保留原列和有效行筛选`)
+  }
 }
 
 async function routeUnknownProjectIsTheFamiliarNotFoundShape() {
@@ -2594,6 +2609,7 @@ async function main() {
   await routeScopingProofOtherProjectRowsNeverAppear()
   await routeRefusesUnderPrivilegedPrincipals()
   await routeZeroActiveRowsYieldsHeadersOnlyNotAnError()
+  await routeUnitAliasCannotHideExistingFields()
   await routeUnknownProjectIsTheFamiliarNotFoundShape()
   await routeAuditEntryIsValuesFree()
   await routeExportsAndAuditsAFreeTextProjectNumber()
