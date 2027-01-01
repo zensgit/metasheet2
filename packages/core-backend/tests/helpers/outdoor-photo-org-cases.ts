@@ -104,7 +104,7 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
       const member = (org: string, active: boolean) =>
         db.query('UPDATE user_orgs SET is_active = $3 WHERE user_id = $1 AND org_id = $2', [users.aMember, org, active])
       const send = (photoFileId: string) => punch(photoFileId, 'b', {
-        body: how.operation ? { operationId: `photo-${randomUUID()}` } : {}, headers: how.named ? { 'x-tenant-id': orgs.a } : {},
+        body: how.operation ? { operationId: randomUUID() } : {}, headers: how.named ? { 'x-tenant-id': orgs.a } : {},
       })
       const [old, current] = [await photo('a'), await photo('b')]
       if (how.optional) await requirePhoto(false)
@@ -114,9 +114,8 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
         const unknown = await send(randomUUID())
         const refused = await send(old)
         expect.soft({ status: refused.status, text: refused.text }).toEqual({ status: unknown.status, text: unknown.text })
-        expect.soft(unknown.status).toBeGreaterThanOrEqual(400)
+        expect.soft([unknown.status, unknown.code]).toEqual([422, 'OUTDOOR_PHOTO_INVALID'])
         expect.soft(await requests()).toEqual([])
-        if (how.operation) return
         const reply = await send(current)
         expect(reply.status, reply.text).toBe(202)
         expect(reply.data.data.request.org_id).toBe(orgs.b)
