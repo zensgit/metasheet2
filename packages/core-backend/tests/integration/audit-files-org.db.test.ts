@@ -111,13 +111,23 @@ describe.skipIf(!url)('audit and file ownership', () => {
     expect((await fx.call('bAdmin', 'GET', admin + '?q=' + marker)).data.data.total).toBe(5)
   })
 
-  it('rejects invalid audit shapes on both live tables', async () => {
+  it('rejects invalid audit shapes on both live tables and in the archive', async () => {
     for (const [attribution, org] of [['org', null], ['org', '  '], ['platform', fx.orgs.a], ['other', null]]) {
       await expect(fx.db.query('INSERT INTO operation_audit_logs (action, org_attribution, org_id) VALUES (\'test\', $1, $2)',
         [attribution, org])).rejects.toMatchObject({ code: '23514' })
       await expect(fx.db.query(`INSERT INTO audit_logs (event_type, event_category, action, org_attribution, org_id)
         VALUES ('UPDATE', 'SYSTEM', 'test', $1, $2)`, [attribution, org])).rejects.toMatchObject({ code: '23514' })
     }
+    // The archive takes whole rows of the live table.
+    const archive = (attribution: string | null, org: string | null) => fx.db.query(`INSERT INTO audit_logs_archive
+      SELECT (jsonb_populate_record(NULL::audit_logs_archive, to_jsonb(a) || jsonb_build_object('org_attribution', $1::text, 'org_id', $2::text))).*
+        FROM audit_logs a ORDER BY a.id LIMIT 1 RETURNING id`, [attribution, org])
+    for (const [attribution, org] of [['org', null], ['org', '  '], ['platform', fx.orgs.a], ['other', null]] as const) {
+      await expect(archive(attribution, org)).rejects.toMatchObject({ code: '23514' })
+    }
+    const { rows } = await archive('platform', null)
+    expect(rows).toHaveLength(1)
+    await fx.db.query('DELETE FROM audit_logs_archive WHERE id = $1', [rows[0].id])
   })
 
   it('has no database function that writes an audit row of its own', async () => {
@@ -274,4 +284,27 @@ describe.skipIf(!url)('audit and file ownership', () => {
     expect(unreachable).toEqual({ status: 1, output: expect.stringContaining('ECONNREFUSED') })
     expect(unreachable.output).not.toContain('127.0.0.1')
   }, 60_000)
+
+  // The last one: a closed registry stays closed.
+  it('records the platform for a new organization and for the switches that hold for all of them', async () => {
+    const { CLOSE_REGISTRY_CONFIRMATION, CREATE_ORGANIZATION_CONFIRMATION } = await import('../../src/org/org-registry')
+    for (const name of ['MULTI_ORG_ENABLED', 'MULTI_ORG_DIRECTORY_SOURCES_ENABLED']) vi.stubEnv(name, 'true')
+    // Both rules are on, as if the database had been ready for them, and are switched back by the command.
+    await fx.db.query('ALTER TABLE org_isolation_rules DISABLE TRIGGER USER')
+    await fx.db.query("UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule IN ('single_home', 'directory_sources')")
+    await fx.db.query('ALTER TABLE org_isolation_rules ENABLE TRIGGER USER')
+    const orgId = 'made-' + randomUUID().slice(0, 8)
+    for (const [route, body, type, action, resource] of [
+      ['/orgs/rules/single-home', { mode: 'shadow' }, 'single-home-enforcement', 'switch', 'single_home'],
+      ['/directory/sources/enforcement', { mode: 'shadow' }, 'directory-sources-enforcement', 'switch', 'directory_sources'],
+      ['/orgs', { orgId, confirmOrgId: orgId, confirmation: CREATE_ORGANIZATION_CONFIRMATION, name: 'Made' }, 'organization', 'create', orgId],
+      ['/orgs/registry/close', { confirmation: CLOSE_REGISTRY_CONFIRMATION }, 'organization-registry', 'close', 'registry'],
+    ] as const) {
+      const reply = await fx.call('bAdmin', 'POST', '/api/admin' + route, { body })
+      expect(reply.status, reply.text).toBe(action === 'create' ? 201 : 200)
+      const { rows } = await fx.db.query(
+        'SELECT org_id, org_attribution FROM audit_logs WHERE resource_type = $1 AND action = $2 AND resource_id = $3', [type, action, resource])
+      expect(rows, route).toEqual([{ org_id: null, org_attribution: 'platform' }])
+    }
+  })
 })
