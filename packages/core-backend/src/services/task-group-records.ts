@@ -28,6 +28,7 @@ import {
   applyDeleteGroup,
   applyMoveItem,
   applyRenameGroup,
+  parseExpectedGroupId,
   parseTargetGroupId,
   parseTaskGroupName,
   planGroupItemOrder,
@@ -517,7 +518,9 @@ async function insertPlacement(
  * missing, not `null` or an id string, or no group of this container) → `position` (422
  * INVALID_POSITION) → the plan. [own-12] `groupId: null` is the default group; a container without
  * a default row (the personal scope before its first write) gets it here, at position 0, when the
- * placement writes. [own-50] a task without a row is in the default group, so placing it there is
+ * placement writes. With `expectedGroupId` (422 INVALID_GROUP like `groupId`), a task that sits in
+ * another group by now is 409 TASK_GROUP_CHANGED, before `position`: an order chosen on an old page
+ * must not take the task back out of the group a colleague gave it. [own-50] a task without a row is in the default group, so placing it there is
  * not a move between groups.
  *
  * A change writes, in one transaction: the task's rows in the container's other groups are deleted
@@ -535,6 +538,8 @@ async function placeTask(
   await requireVisibleTask(db, container, input.taskId)
   const target = parseTargetGroupId(input.body)
   if (target.ok === false) fail(422, 'INVALID_GROUP')
+  const expected = parseExpectedGroupId(input.body)
+  if (expected.ok === false) fail(422, 'INVALID_GROUP')
   const groups = await loadGroups(db, container)
   const defaultGroup = groups.find((row) => row.isDefault)
   let toGroupId: string
@@ -552,6 +557,11 @@ async function placeTask(
     toGroupId = named.id
   }
   const current = await loadTaskGroupIds(db, container, input.taskId)
+  if (expected.expected) {
+    const shown = expected.expected.groupId ?? defaultGroup?.id ?? null
+    const actual = current.length > 0 ? current : [defaultGroup?.id ?? null]
+    if (!actual.includes(shown)) fail(409, 'TASK_GROUP_CHANGED')
+  }
   const rows = await loadGroupRows(db, container, toGroupId)
   const order = planGroupItemOrder({
     visibleOrderedIds: rows.visible,

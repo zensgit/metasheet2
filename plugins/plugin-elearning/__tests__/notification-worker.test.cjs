@@ -66,6 +66,7 @@ function claimedRow(over) {
     channel: 'platform',
     payload: {},
     status: 'sending',
+    dispatch_state: 'idle',
     attempt_count: 1,
     claim_worker_id: 'worker-a',
     ...over,
@@ -77,6 +78,7 @@ function fenceSql(sql) {
   assert.match(sql, /status = 'sending'/)
   assert.match(sql, /claim_worker_id = \$2/)
   assert.match(sql, /attempt_count = \$3::int/)
+  assert.match(sql, /claim_expires_at > clock_timestamp\(\)/)
 }
 
 async function main() {
@@ -102,8 +104,10 @@ async function main() {
   assert.match(CLAIM_SQL, /next_attempt_at <= now\(\)/)
   assert.match(CLAIM_SQL, /status = 'sending'/)
   assert.match(CLAIM_SQL, /claim_expires_at <= now\(\)/)
+  assert.match(CLAIM_SQL, /RETURNING delivery\.id[\s\S]+delivery\.dispatch_state/)
   assert.match(CLAIM_SQL, /attempt_count = delivery\.attempt_count \+ 1/)
   assert.match(CLAIM_SQL, /claim_worker_id = btrim\(\$3::text\)/)
+  assert.match(CLAIM_SQL, /tenant.org_id = elearning_notification_deliveries.org_id AND tenant.status = 'active'/)
   assert.equal(CLAIM_SQL.includes("'sent'"), false)
   assert.equal(CLAIM_SQL.includes("'failed'"), false)
   assert.equal(CLAIM_SQL.includes("'outcome_unknown'"), false)
@@ -118,7 +122,10 @@ async function main() {
   }
   assert.match(FINALIZE_SENT_SQL, /status = 'sent'/)
   assert.match(FINALIZE_RETRYING_SQL, /status = 'retrying'/)
-  assert.match(FINALIZE_FAILED_SQL, /status = 'failed'/)
+  assert.match(FINALIZE_FAILED_SQL, /status = CASE WHEN dispatch_state = 'idle'/)
+  assert.match(FINALIZE_FAILED_SQL, /\$4 = 'ELEARNING_ORG_SUSPENDED' AND tenant.status IN \('active', 'suspended'\)/)
+  assert.match(FINALIZE_FAILED_SQL, /tenant.status = 'suspended'\)\)\) THEN 'pending' ELSE 'failed' END/)
+  assert.match(FINALIZE_FAILED_SQL, /THEN NULL ELSE \$4 END/)
   assert.match(FINALIZE_OUTCOME_UNKNOWN_SQL, /status = 'outcome_unknown'/)
   assert.match(RELEASE_PENDING_SQL, /status = 'pending'/)
   assert.equal(RELEASE_PENDING_SQL.includes('attempt_count = attempt_count - 1'), false)
@@ -209,6 +216,50 @@ async function main() {
     assert.equal(result.claimed, 0, 'blank workerId must not claim')
   }
 
+  for (const [state, counter, finalize, code] of [
+    ['claimed', 'outcomeUnknown', FINALIZE_OUTCOME_UNKNOWN_SQL, 'NOTIFICATION_EFFECT_UNKNOWN'],
+    ['sent', 'sent', FINALIZE_SENT_SQL, null],
+    ['failed', 'failed', FINALIZE_FAILED_SQL, 'NOTIFICATION_EFFECT_REJECTED'],
+  ]) {
+    const database = createFakeDatabase(sql => sql === CLAIM_SQL
+      ? [claimedRow({ kind: 'onboarding_due', dispatch_state: state, attempt_count: 2 })]
+      : [{ id: DELIVERY_A }])
+    const calls = []
+    const result = await runNotificationDeliveryBatch({
+      isEnabled: true, database, workerId: 'worker-a', maxAttempts: 1,
+      checkEligibility: async () => { calls.push('ineligible'); return false },
+      dispatch: async () => { calls.push('dispatch'); return { outcome: 'sent' } },
+    })
+    assert.deepEqual(calls, [], 'an existing effect must bypass both eligibility and dispatch')
+    assert.equal(result.claimed, 1)
+    assert.equal(result[counter], 1)
+    assert.equal(result.retrying, 0)
+    assert.deepEqual(database.queries.slice(1), [{
+      sql: finalize, params: [DELIVERY_A, 'worker-a', 2, ...(code ? [code] : [])],
+    }])
+  }
+
+  {
+    let enabled = true
+    const database = createFakeDatabase((sql, params) => {
+      if (sql === CLAIM_SQL) {
+        enabled = false
+        return [claimedRow(), claimedRow({ id: DELIVERY_B, dispatch_state: 'claimed', attempt_count: 2 })]
+      }
+      return [{ id: params[0] }]
+    })
+    const result = await runNotificationDeliveryBatch({
+      isEnabled: () => enabled, database, workerId: 'worker-a',
+      checkEligibility: async () => false, dispatch: async () => ({ outcome: 'sent' }),
+    })
+    assert.equal(result.released, 1)
+    assert.equal(result.outcomeUnknown, 1)
+    assert.deepEqual(database.queries.slice(1).map(q => [q.sql, q.params[0]]), [
+      [FINALIZE_OUTCOME_UNKNOWN_SQL, DELIVERY_B],
+      [RELEASE_PENDING_SQL, DELIVERY_A],
+    ])
+  }
+
   {
     let eligibility = 0
     let dispatched = 0
@@ -238,7 +289,7 @@ async function main() {
     assert.equal(result.failed, 1)
     assert.equal(
       database.queries.some((entry) => (
-        entry.sql.includes("status = 'failed'")
+        entry.sql === FINALIZE_FAILED_SQL
         && Array.isArray(entry.params)
         && entry.params[0] === DELIVERY_A
         && entry.params[1] === 'worker-a'
@@ -247,6 +298,33 @@ async function main() {
       )),
       true,
     )
+  }
+
+  {
+    let dispatched = 0
+    const database = createFakeDatabase((sql, params) => {
+      if (sql === CLAIM_SQL) return [claimedRow({ attempt_count: 8 }), claimedRow({ id: DELIVERY_B })]
+      assert.equal(sql, FINALIZE_FAILED_SQL)
+      assert.equal(params[3], 'ELEARNING_ORG_SUSPENDED')
+      return [{ id: params[0], status: 'pending' }]
+    })
+    const result = await runNotificationDeliveryBatch({
+      isEnabled: true,
+      database,
+      workerId: 'worker-a',
+      checkEligibility: async row => {
+        if (row.id === DELIVERY_A) throw Object.assign(new Error(), { code: 'ELEARNING_ORG_SUSPENDED' })
+        return true
+      },
+      dispatch: async () => {
+        dispatched += 1
+        return { outcome: 'failed', code: 'ELEARNING_ORG_SUSPENDED' }
+      },
+    })
+    assert.equal(dispatched, 1)
+    assert.equal(result.released, 2)
+    assert.equal(result.failed, 0)
+    assert.equal(result.retrying, 0)
   }
 
   {
@@ -311,7 +389,7 @@ async function main() {
     assert.equal(result.retrying, 0)
     assert.equal(
       database.queries.some((entry) => (
-        entry.sql.includes("status = 'failed'")
+        entry.sql === FINALIZE_FAILED_SQL
         && Array.isArray(entry.params)
         && entry.params[3] === ATTEMPTS_EXHAUSTED
       )),
@@ -392,7 +470,7 @@ async function main() {
     assert.equal(result.failed, 1)
     assert.equal(
       database.queries.some((entry) => (
-        entry.sql.includes("status = 'failed'")
+        entry.sql === FINALIZE_FAILED_SQL
         && Array.isArray(entry.params)
         && entry.params[3] === 'CHANNEL_REJECTED'
       )),
@@ -484,7 +562,7 @@ async function main() {
     assert.equal(result.retrying, 0)
     assert.equal(
       database.queries.some((entry) => (
-        entry.sql.includes("status = 'failed'")
+        entry.sql === FINALIZE_FAILED_SQL
         && Array.isArray(entry.params)
         && entry.params[3] === ATTEMPTS_EXHAUSTED
       )),

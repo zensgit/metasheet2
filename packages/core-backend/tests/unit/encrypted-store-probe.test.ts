@@ -175,7 +175,7 @@ type YidaFixtureModule = {
   createYidaDraftPlanStore(options: unknown): { createDraft(input: unknown): Promise<{ operationId: string; rows: Array<{ rowKey: string }> }> }
   createYidaApprovedTargetStore(options: unknown): { register(input: unknown): Promise<{ targetRef: string }> }
   createYidaProtocolExample(): { config: unknown; text: string }
-  compileYidaDraft(input: unknown): { planDigest: string; rowSpecs: Array<{ businessKeyDigest: string; payloadDigest: string }>; source: unknown; plan: unknown }
+  compileYidaStoredDraft(input: unknown): { planDigest: string; rowSpecs: Array<{ businessKeyDigest: string; payloadDigest: string }>; source: unknown; plan: unknown }
 }
 const importYidaFixture = (specifier: string): Promise<YidaFixtureModule> => import(/* @vite-ignore */ specifier)
 
@@ -188,7 +188,7 @@ async function yidaWriterFixtures(): Promise<Record<string, string>> {
   return under(MATERIAL_A, async () => {
     const lib = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../plugins/plugin-integration-core/lib')
     const [draftModule, targetModule, planner, compiler] = await Promise.all(
-      ['yida-draft-plan-store.mjs', 'yida-approved-target-store.mjs', 'yida-static-plan.mjs', 'yida-draft-plan.mjs']
+      ['yida-draft-plan-store.mjs', 'yida-approved-target-store.mjs', 'yida-static-plan.mjs', 'yida-draft-compiler.mjs']
         .map((name) => importYidaFixture(pathToFileURL(path.join(lib, name)).href)),
     )
     type Row = Record<string, unknown>
@@ -234,7 +234,7 @@ async function yidaWriterFixtures(): Promise<Record<string, string>> {
       operationId: draft.operationId, credentialRef: credential.credentialRef, credentialGeneration: credential.credentialGeneration,
       attestation: { kind: 'owner-reviewed-target', reviewRef: M('yida-review'), organizationId: M('yida-organization'), executionIdentity: M('yida-executor') },
     })
-    const compiled = compiler.compileYidaDraft(input)
+    const compiled = compiler.compileYidaStoredDraft(input)
     const selection: YidaSendAuthoritySelection = Object.freeze({
       ...context, operationId: draft.operationId, rowKey: draft.rows[0].rowKey, targetRef: target.targetRef,
       targetRevision: 'evidence-1', planRevision: compiled.planDigest, planDigest: compiled.planDigest,

@@ -250,9 +250,17 @@ describe('gate 3 surviving completion cells', () => {
     await expect(reopenTask({ ...send, actorId: creator, taskId: theirs })).rejects.toMatchObject(unconfirmed)
     await reopenTask({ ...send, taskId: theirs })
 
-    // In all mode each write covers the part of the caller alone.
+    // In all mode only reopening for everyone reaches the part of someone else.
     const parts = await make([a, b], 'all')
     await expect(completeTask({ ...send, taskId: parts })).resolves.toMatchObject({ done: false })
     await reopenTask({ ...send, taskId: parts, scope: 'self' })
+    await completeTask({ ...send, taskId: parts })
+    await completeTask({ ...send, actorId: b, taskId: parts })
+    before = await snapshot(parts)
+    await expect(reopenTask({ ...send, taskId: parts, scope: 'all' })).rejects.toMatchObject(unconfirmed)
+    expect(await snapshot(parts)).toEqual(before)
+    await reopenTask({ ...send, taskId: parts, scope: 'self' })
+    await reopenTask({ ...send, taskId: parts, scope: 'all', wholeTaskConfirmed: true })
+    expect((await snapshot(parts)).rows).toMatchObject([{ completed_at: null }, { completed_at: null }])
   })
 })

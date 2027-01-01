@@ -42,7 +42,7 @@ function projectBindings(target, scope, record) {
   return Object.fromEntries(ids.map(id => [id, bindings[id]]))
 }
 
-function addRecord(plan, source, recordKey, operationId, plannedAt) {
+function addRecord(plan, source, target, recordKey, operationId, plannedAt) {
   const { line, occurrence } = source
   const path = occurrence?.path ?? line.pathKey
   const tokens = pathTokensOf({ path })
@@ -50,13 +50,14 @@ function addRecord(plan, source, recordKey, operationId, plannedAt) {
     || (line.bomLevel !== undefined && line.bomLevel !== tokens.length - 1)) return null
 
   // Closed projection from the verified snapshot alone. designQty can fall back to total
-  // quantity in the mapper, so it cannot prove rawQuantity. Unit lives in the receipt.
+  // quantity in the mapper, so it cannot prove rawQuantity.
   const row = {
     projectNo: plan.source.projectNo, idempotencyKey: recordKey, active: true,
     path, depth: tokens.length - 1, componentSourceId: tokens.at(-1), parentSourceId: tokens.at(-2),
     componentCode: line.childDrawingNo, sourceVersion: line.childVersion,
     totalQuantity: plan.create.fields.totalQuantity, componentSpec: plan.create.fields.componentSpec,
   }
+  if (Object.hasOwn(target?.fieldIdMap ?? {}, 'designUnit')) row.designUnit = line.designUnit
   for (const [id, value] of [
     ['componentName', line.childName], ['material', line.material],
     ['parentComponentName', line.parentName], ['parentComponentCode', line.parentDrawingNo],
@@ -108,7 +109,7 @@ function buildSelectedAppendData(input) {
   const demandId = plan.mode === 'independent' ? 'demand:v1:' + digest : priorDemandId
   if (plan.mode === 'independent' && demandId === priorDemandId) return refuse('DEMAND_ID_CONFLICT')
 
-  const record = addRecord(plan, source, recordKey, operationId, plannedAt)
+  const record = addRecord(plan, source, target, recordKey, operationId, plannedAt)
   if (!record) return refuse('APPEND_SOURCE_INVALID')
   const fieldIdMap = projectBindings(target, scope, record)
   if (!fieldIdMap) return refuse('APPEND_TARGET_INVALID')

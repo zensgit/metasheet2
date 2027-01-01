@@ -15,6 +15,7 @@ import { TASK_DESCRIPTION_MAX_CODEPOINTS } from '../../src/tasks/task-edit'
 import { decodeTaskQueryCursor, encodeTaskQueryCursor, TASK_DUE_FILTERS, withDueFilter } from '../../src/tasks/task-list-query'
 import { dropTaskM4Fixtures, runSourceMutant, seedOrgMembers, seedTaskActor, signTaskToken, type SeededTaskActor } from '../helpers/task-m4-fixtures'
 import { startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * M4 PR-3a S4 (design task-m4-pr3a-backend-design-20260930.md §5, §10.5, §10.6).
@@ -163,6 +164,9 @@ afterAll(async () => {
 // ---------------------------------------------------------------------------------------------
 // POST /api/tasks with dates (design §5.2, §10.6).
 // ---------------------------------------------------------------------------------------------
+
+/** The daylight-saving cases use past dates, so their reminder time has gone by. */
+const missed = (remindAt: string | null) => remindAt !== null && Date.parse(remindAt) < Date.now() ? { reminderMissed: true } : {}
 
 describe('POST /api/tasks dates', () => {
   it('m4dates|post|an all-day task is due at the local 23:59:59.999 and the body is { id, version: 1 }', async () => {
@@ -492,7 +496,7 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
     const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, ...changes })
     expect(response.status).toBe(200)
     expect((await taskRow(f.id)).remind_at).toBe(expected)
-    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: expected })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: expected, ...missed(expected) })
     expect((await events(f.id)).map((e) => [e.type, e.actor])).toEqual([
       ['created', f.me.userId], ['due_changed', f.me.userId], ['remind_changed', f.me.userId],
     ])
@@ -524,7 +528,7 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
       expect((await taskRow(f.id)).remind_at).toBe(before)
       const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, ...changes })
       expect(response.status).toBe(200)
-      expect(response.body).toEqual({ id: f.id, version: 2, remindAt: after })
+      expect(response.body).toEqual({ id: f.id, version: 2, remindAt: after, ...(after === before ? {} : missed(after)) })
       expect((await taskRow(f.id)).remind_at).toBe(after)
     }
   })
@@ -595,7 +599,7 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
     const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({
       expectedVersion: 1, dueDate: isoDue.slice(0, 10), dueTime: isoDue.slice(11, 16), timeZone: 'UTC',
     })
-    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: expected.toISOString() })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: expected.toISOString(), reminderMissed: true })
     const history = await events(f.id)
     const floors = history.filter((e) => e.type === 'created' || e.type === 'remind_changed')
     expect(floors.map((e) => e.type)).toEqual(['created', 'remind_changed'])
@@ -615,6 +619,28 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
       })
     })
     expect(scan).toEqual({ ran: true, pages: 1, candidates: 1, due: 0, written: 0 })
+  })
+
+  it('m4dates|reschedule|an edit says so only when it is what set a reminder already past', async () => {
+    const f = await fixture('remsay', SCHEDULED)
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
+    const due = (minutes: number) => ({ dueDate: at(minutes).slice(0, 10), dueTime: at(minutes).slice(11, 16), timeZone: 'UTC' })
+    let version = 1
+    const edit = async (body: object) => {
+      const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: version, ...body })
+      expect(response.status).toBe(200)
+      assertTaskResponse('PATCH', '/api/tasks/{id}', 200, response.body)
+      version = response.body.version
+      return response.body
+    }
+    expect(await edit(due(10))).toMatchObject({ reminderMissed: true })
+    // The reminder is still past, but this edit does not touch it.
+    expect(await edit({ title: '改名' })).not.toHaveProperty('reminderMissed')
+    expect(await edit(due(40))).not.toHaveProperty('reminderMissed')
+    expect(await edit({ remindAt: '2020-01-01T00:00:00Z' })).toMatchObject({ reminderMissed: true })
+    // A reminder set by hand stays as it is when the due time moves.
+    expect(await edit(due(10))).not.toHaveProperty('reminderMissed')
+    expect(await edit({ remindAt: null })).not.toHaveProperty('reminderMissed')
   })
 
   it('m4dates|patch|moving the due date without remindAt moves a matching default reminder', async () => {
@@ -642,7 +668,7 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
       expectedVersion: 1, dueDate, dueTime, timeZone: 'America/New_York', remindAt,
     })
     expect(response.status).toBe(200)
-    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: storedReminder })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: storedReminder, ...missed(storedReminder) })
     const saved = await taskRow(f.id)
     expect([saved.due_at, saved.remind_at, saved.version]).toEqual([dueAt, storedReminder, 2])
     expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'due_changed', 'remind_changed'])

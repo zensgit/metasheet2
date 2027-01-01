@@ -458,7 +458,7 @@ function everyMethod(h: Harness, actorId: string): Array<[string, () => Promise<
   return [
     ['describe', () => h.port.describe({ actorId })],
     ['createCustomRole', () => h.port.createCustomRole({ actorId, name: '新角色', permissionCodes: ['stock-prep:read'] })],
-    ['updateCustomRole', () => h.port.updateCustomRole({ actorId, roleId: CUSTOM, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })],
+    ['updateCustomRole', () => h.port.updateCustomRole({ actorId, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })],
     ['grantCustomRoleProjectSheets', () => h.port.grantCustomRoleProjectSheets({ actorId, roleId: CUSTOM, resolveTargets: async () => targets([SHEET_A]).list })],
   ]
 }
@@ -524,7 +524,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
       const h = harness()
       const create = await refusal(h.port.createCustomRole({ actorId: PLATFORM_ADMIN, name: 'x', permissionCodes: ['stock-prep:read', code] }))
       expect([create.status, create.code], `create ${code}`).toEqual([400, 'STOCK_PREP_CUSTOM_ROLE_PLATFORM_CODE_FORBIDDEN'])
-      const update = await refusal(h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, permissionCodes: [code] }))
+      const update = await refusal(h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: [code] }))
       expect([update.status, update.code], `update ${code}`).toEqual([400, 'STOCK_PREP_CUSTOM_ROLE_PLATFORM_CODE_FORBIDDEN'])
       expect(h.depCallCount(), `${code}: zero IO`).toBe(0)
       expect(JSON.stringify(create.details)).not.toContain(code === 'stock-prep' ? '"stock-prep"' : code)
@@ -547,7 +547,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
     h.world.effective.set(DELEGATED, ['stock-prep:read'])
     const error = await refusal(h.port.createCustomRole({ actorId: DELEGATED, name: 'x', permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
     expect([error.status, error.code]).toEqual([403, 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'])
-    const update = await refusal(h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, permissionCodes: ['stock-prep:pull'] }))
+    const update = await refusal(h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:pull'] }))
     expect([update.status, update.code]).toEqual([403, 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'])
     expect(h.calls.transaction).toBe(0)
     // ...and exactly what they hold still goes through.
@@ -637,12 +637,12 @@ describe('stock-prep members port (S5b, R-39)', () => {
 
   it('SM-09: update — the role\'s stock-prep:* rows move; members re-read on an add AND on a removal; 404 when absent', async () => {
     const h = harness()
-    const result = await h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, name: '改名', permissionCodes: ['stock-prep:operate', 'stock-prep:read', 'stock-prep:pull'] })
+    const result = await h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, name: '改名', expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:operate', 'stock-prep:read', 'stock-prep:pull'] })
     expect(result).toMatchObject({ roleId: CUSTOM, name: '改名', added: ['stock-prep:operate', 'stock-prep:pull'], removed: [] })
     expect(h.world.rolePermissions.filter((row) => row.role_id === CUSTOM).map((row) => row.permission_code).sort())
       .toEqual(['stock-prep:operate', 'stock-prep:pull', 'stock-prep:read'])
     expect(h.invalidated).toEqual([MEMBER_IN])
-    const narrowed = await h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, permissionCodes: [] })
+    const narrowed = await h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, expectedPermissionCodes: result.permissionCodes, permissionCodes: [] })
     expect(narrowed).toMatchObject({ removed: ['stock-prep:operate', 'stock-prep:pull', 'stock-prep:read'], added: [] })
     expect(h.world.rolePermissions.filter((row) => row.role_id === CUSTOM)).toEqual([])
     // S4: a removal-only change drops the members' memo too (a narrowed member must not keep the
@@ -655,6 +655,87 @@ describe('stock-prep members port (S5b, R-39)', () => {
     expect([missing.status, missing.code]).toEqual([404, 'STOCK_PREP_CUSTOM_ROLE_NOT_FOUND'])
     const empty = await refusal(h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM }))
     expect([empty.status, empty.code]).toEqual([400, 'STOCK_PREP_CUSTOM_ROLE_PATCH_EMPTY'])
+  })
+
+  it('SM-09: checks concurrent role edits under the role lock', async () => {
+    const h = harness()
+    const expectedPermissionCodes = ['stock-prep:read']
+    const first = [...expectedPermissionCodes, 'stock-prep:operate', 'stock-prep:pull']
+    const saved = await h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, permissionCodes: first, expectedPermissionCodes })
+    expect(saved).toEqual({ roleId: CUSTOM, name: h.world.roles.get(CUSTOM)?.name, permissionCodes: first, added: first.slice(1), removed: [] })
+    const start = h.txStatements.length
+    const error = await refusal(h.port.updateCustomRole({
+      actorId: DELEGATED, roleId: CUSTOM, name: '另一个名字', permissionCodes: ['stock-prep:read', 'stock-prep:operate'], expectedPermissionCodes,
+    }))
+    expect([error.status, error.code, error.details]).toEqual([409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT', {}])
+    const statements = h.txStatements.slice(start)
+    const lock = statements.indexOf(norm(STOCK_PREP_MEMBERS_ROLE_ROW_LOCK_SQL))
+    expect(lock).toBeGreaterThanOrEqual(0)
+    expect(statements.indexOf(norm(STOCK_PREP_MEMBERS_CUSTOM_ROLE_STATE_SQL))).toBeGreaterThan(lock)
+    expect(statements.some((sql) => /^(INSERT|UPDATE|DELETE)/.test(sql))).toBe(false)
+    expect(h.world.rolePermissions.filter((row) => row.role_id === CUSTOM).map((row) => row.permission_code)).toEqual(first)
+    expect(h.world.roles.get(CUSTOM)?.name).toBe(saved.name)
+    expect(h.invalidated).toEqual([MEMBER_IN])
+    expect(h.audits).toHaveLength(1)
+  })
+
+  it('SM-09: validates permission updates and accepts a rename separately', async () => {
+    const h = harness()
+    const input = { actorId: DELEGATED, roleId: CUSTOM }
+    const full = ['stock-prep:read', 'stock-prep:pull']
+    h.world.effective.set(DELEGATED, ['stock-prep:read'])
+    h.world.rolePermissions.push({ role_id: CUSTOM, permission_code: full[1] })
+    const before = h.world.roles.get(CUSTOM)?.name
+    for (const [expectedPermissionCodes, status, code] of [
+      [full.slice(0, 1), 409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT'],
+      [full, 403, 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'],
+    ] as const) {
+      const error = await refusal(h.port.updateCustomRole({ ...input, name: '不应写入', permissionCodes: [], expectedPermissionCodes }))
+      expect([error.status, error.code]).toEqual([status, code])
+    }
+    expect(h.world.roles.get(CUSTOM)?.name).toBe(before)
+    expect(h.audits).toHaveLength(0)
+    expect(h.invalidated).toEqual([])
+    await expect(h.port.updateCustomRole({ ...input, name: '仅改名' })).resolves.toMatchObject({ name: '仅改名' })
+    expect(h.world.rolePermissions.filter((row) => row.role_id === CUSTOM).map((row) => row.permission_code)).toEqual(full)
+  })
+
+  it('SM-09: validates the role form before opening a transaction', async () => {
+    const h = harness()
+    for (const patch of [{ permissionCodes: [] }, { name: '采购', permissionCodes: ['stock-prep:operate'] }]) {
+      const error = await refusal(h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, ...patch }))
+      expect([error.status, error.code, error.details]).toEqual([400, 'STOCK_PREP_CUSTOM_ROLE_CODES_INVALID', { field: 'expectedPermissionCodes' }])
+      expect(error.message).toMatch(/refresh/i)
+    }
+    expect(h.depCallCount()).toBe(0)
+    expect(h.audits).toEqual([])
+    expect(h.invalidated).toEqual([])
+  })
+
+  it('SM-09: compares permission sets regardless of order or duplicates', async () => {
+    const h = harness()
+    const input = { actorId: PLATFORM_ADMIN, roleId: CUSTOM }
+    const read = 'stock-prep:read'
+    const pull = 'stock-prep:pull'
+    for (const expectedPermissionCodes of [[], [pull]]) {
+      const stale = await refusal(h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes }))
+      expect([stale.status, stale.code]).toEqual([409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT'])
+    }
+    // A role the page may not change keeps its own explanation, also when its codes are sent back as the baseline.
+    const admin = { role_id: CUSTOM, permission_code: 'stock-prep:admin' }
+    h.world.rolePermissions.push(admin)
+    const protectedRole = await refusal(h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes: [read, 'stock-prep:admin'] }))
+    expect([protectedRole.status, protectedRole.code]).toEqual([409, 'STOCK_PREP_CUSTOM_ROLE_HAS_PLATFORM_CODES'])
+    h.world.rolePermissions.splice(h.world.rolePermissions.indexOf(admin), 1)
+    for (const value of [null, [null], [false], [{}], ['  '], Array(17).fill(read)]) {
+      const malformed = await refusal(h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes: value }))
+      expect([malformed.status, malformed.details]).toEqual([400, { field: 'expectedPermissionCodes' }])
+    }
+    await h.port.updateCustomRole({ ...input, expectedPermissionCodes: [read], permissionCodes: [read, pull] })
+    const cleared = await h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes: [read, pull, read] })
+    expect(cleared.removed).toEqual([pull, read])
+    const restored = await h.port.updateCustomRole({ ...input, permissionCodes: [read], expectedPermissionCodes: [] })
+    expect(restored.added).toEqual([read])
   })
 
   it('SM-10: grant — one G1 call per sheet, in order; an absent role is 404 before any target is resolved', async () => {
@@ -685,7 +766,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
       resourceId: roleId,
       meta: { adminUserId: DELEGATED, delegated: true, delegableNamespaces: ['stock-prep'], source: 'stock-prep-members', roleId, name: '甲组', permissions: ['stock-prep:read'] },
     }])
-    await h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })
+    await h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })
     expect(h.audits[1]).toEqual({
       actorId: PLATFORM_ADMIN,
       actorType: 'user',
@@ -841,7 +922,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
 
   it('SM-15 [recovery-census:stock-prep-members:role-write]: a recovery-authority conflict on a role write is the uniform retryable 409', async () => {
     const h = harness({ transactionThrows: new RecoveryConflictError(undefined) })
-    const error = await refusal(h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, permissionCodes: ['stock-prep:read'] }))
+    const error = await refusal(h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read'] }))
     expect([error.status, error.code, error.details]).toEqual([409, 'RECOVERY_AUTHORITY_BUSY', { retryable: true }])
     expect(h.audits).toEqual([])
     census.record('stock-prep-members:role-write')
@@ -856,7 +937,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
   it('SM-17: a delegated admin may not change what a role grants while it has members outside their scope', async () => {
     const h = harness()
     h.world.userRoles.push({ user_id: MEMBER_OUT, role_id: CUSTOM })
-    const update = await refusal(h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
+    const update = await refusal(h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
     expect([update.status, update.code, update.details]).toEqual([403, 'STOCK_PREP_CUSTOM_ROLE_MEMBERS_OUT_OF_SCOPE', { outOfScopeCount: 1 }])
     const t = targets([SHEET_A])
     const grant = await refusal(h.port.grantCustomRoleProjectSheets({ actorId: DELEGATED, roleId: CUSTOM, resolveTargets: async () => t.list }))
@@ -868,10 +949,10 @@ describe('stock-prep members port (S5b, R-39)', () => {
     // A rename changes nobody's access and stays possible.
     await expect(h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, name: '改名' })).resolves.toMatchObject({ name: '改名' })
     // The platform admin is unbounded here, exactly as on the delegation routes.
-    await expect(h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })).resolves.toMatchObject({ added: ['stock-prep:operate'] })
+    await expect(h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })).resolves.toMatchObject({ added: ['stock-prep:operate'] })
     // Members all in scope: the delegated admin may change it.
     const inScope = harness()
-    await expect(inScope.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })).resolves.toBeTruthy()
+    await expect(inScope.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })).resolves.toBeTruthy()
   })
 
   it('SM-18: at most STOCK_PREP_CUSTOM_ROLE_MAX custom roles — the 101st is 409 before any write', async () => {
@@ -941,7 +1022,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
       expect(byId(view.builtInRoles, 'stock-prep_admin')).toMatchObject({ locked: false, appointable: false })
       const writes: Array<[string, () => Promise<unknown>]> = [
         ['rename', () => h.port.updateCustomRole({ actorId, roleId: LOCKED, name: '改名' })],
-        ['codes', () => h.port.updateCustomRole({ actorId, roleId: LOCKED, permissionCodes: ['stock-prep:read'] })],
+        ['codes', () => h.port.updateCustomRole({ actorId, roleId: LOCKED, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read'] })],
         ['admin-coded rename', () => h.port.updateCustomRole({ actorId, roleId: ADMIN_CODED, name: '改名' })],
       ]
       for (const [what, run] of writes) {
@@ -997,7 +1078,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
     const roleRow = norm(STOCK_PREP_MEMBERS_ROLE_ROW_LOCK_SQL)
     const writes: Array<[string, (h: Harness) => Promise<unknown>, string[]]> = [
       ['create', (h) => h.port.createCustomRole({ actorId: DELEGATED, name: '甲', permissionCodes: ['stock-prep:read'] }), [timeout, norm(STOCK_PREP_MEMBERS_ADVISORY_LOCK_SQL), activationLock, ...grantor]],
-      ['update', (h) => h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }), [timeout, roleRow, activationLock, ...grantor]],
+      ['update', (h) => h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }), [timeout, roleRow, activationLock, ...grantor]],
       ['rename', (h) => h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, name: '乙' }), [timeout, roleRow, activationLock, ...grantor]],
       ['grant', (h) => h.port.grantCustomRoleProjectSheets({ actorId: DELEGATED, roleId: CUSTOM, resolveTargets: async () => targets([SHEET_A]).list }), [timeout, roleRow, activationLock, ...grantor, norm(STOCK_PREP_MEMBERS_GRANTOR_SHEET_LOCK_SQL)]],
     ]
@@ -1068,7 +1149,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
       expect([created.status, created.code]).toEqual([403, 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'])
       expect(Array.from(c.world.roles.keys()).filter((id) => STOCK_PREP_CUSTOM_ROLE_ID_PATTERN.test(id))).toEqual([CUSTOM])
       const u = harness({ onTxStatement: revoke })
-      const updated = await refusal(u.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
+      const updated = await refusal(u.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
       expect([updated.status, updated.code]).toEqual([403, 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'])
       expect(u.world.rolePermissions.filter((row) => row.role_id === CUSTOM).map((row) => row.permission_code)).toEqual(['stock-prep:read'])
       expect([...c.audits, ...u.audits]).toEqual([])
@@ -1090,7 +1171,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
     {
       const appoint = at((world) => { if (!world.userRoles.some((row) => row.user_id === MEMBER_OUT && row.role_id === CUSTOM)) world.userRoles.push({ user_id: MEMBER_OUT, role_id: CUSTOM }) })
       const u = harness({ onTxStatement: appoint })
-      const updated = await refusal(u.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
+      const updated = await refusal(u.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
       expect([updated.status, updated.code]).toEqual([403, 'STOCK_PREP_CUSTOM_ROLE_MEMBERS_OUT_OF_SCOPE'])
       expect(u.world.rolePermissions.filter((row) => row.role_id === CUSTOM).map((row) => row.permission_code)).toEqual(['stock-prep:read'])
       const g = harness({ onTxStatement: appoint })
@@ -1136,7 +1217,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
     for (const codes of [Array(17).fill('stock-prep:read'), Array(100_000).fill('stock-prep:read'), Array.from({ length: 17 }, (_, i) => `x:${i}`)]) {
       const create = await refusal(h.port.createCustomRole({ actorId: PLATFORM_ADMIN, name: '甲', permissionCodes: codes }))
       expect([create.status, create.code, create.details], `create ×${codes.length}`).toEqual([400, 'STOCK_PREP_CUSTOM_ROLE_CODES_INVALID', { field: 'permissionCodes', max: 16 }])
-      const update = await refusal(h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, permissionCodes: codes }))
+      const update = await refusal(h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: codes }))
       expect([update.status, update.code], `update ×${codes.length}`).toEqual([400, 'STOCK_PREP_CUSTOM_ROLE_CODES_INVALID'])
     }
     expect(h.depCallCount(), 'zero IO').toBe(0)
@@ -1216,7 +1297,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
   it('SM-27: every in-lock decision runs on the transaction\'s own query — nothing touches the pool while a write\'s transaction is open', async () => {
     const writes: Array<[string, string, (h: Harness, actorId: string) => Promise<unknown>, string[]]> = [
       ['create', DELEGATED, (h, a) => h.port.createCustomRole({ actorId: a, name: '甲', permissionCodes: ['stock-prep:read'] }), ['isPlatformAdmin', 'hasEffectiveNamespaceAdmission', 'listEffectivePermissions']],
-      ['update', DELEGATED, (h, a) => h.port.updateCustomRole({ actorId: a, roleId: CUSTOM, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }), ['isPlatformAdmin', 'hasEffectiveNamespaceAdmission', 'listEffectivePermissions']],
+      ['update', DELEGATED, (h, a) => h.port.updateCustomRole({ actorId: a, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }), ['isPlatformAdmin', 'hasEffectiveNamespaceAdmission', 'listEffectivePermissions']],
       ['rename', DELEGATED, (h, a) => h.port.updateCustomRole({ actorId: a, roleId: CUSTOM, name: '乙' }), ['isPlatformAdmin', 'hasEffectiveNamespaceAdmission']],
       ['grant', DELEGATED, (h, a) => h.port.grantCustomRoleProjectSheets({ actorId: a, roleId: CUSTOM, resolveTargets: async () => targets([SHEET_A, SHEET_B]).list }), ['isPlatformAdmin', 'hasEffectiveNamespaceAdmission', 'resolveWritableSheetIds']],
       ['grant (platform admin)', PLATFORM_ADMIN, (h, a) => h.port.grantCustomRoleProjectSheets({ actorId: a, roleId: CUSTOM, resolveTargets: async () => targets([SHEET_A]).list }), ['isPlatformAdmin', 'resolveWritableSheetIds']],
@@ -1242,6 +1323,35 @@ describe('stock-prep members port (S5b, R-39)', () => {
     expect(h.boundCalls).toEqual([STOCK_PREP_MEMBERS_LOCK_TIMEOUT_MS, STOCK_PREP_MEMBERS_LOCK_TIMEOUT_MS])
     expect(t.bounded).toEqual([true, true])
     expect(t.granted).toEqual([SHEET_A, SHEET_B])
+  })
+
+  it('returns busy when the registry wait times out or exhausts the remaining budget', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const timeout of [true, false]) {
+        const h = harness()
+        const error = await refusal(h.port.grantCustomRoleProjectSheets({
+          actorId: DELEGATED,
+          roleId: CUSTOM,
+          resolveTargets: async () => [{
+            sheetId: SHEET_A,
+            grant: async (checkBudget: () => number) => {
+              expect(checkBudget()).toBe(5000)
+              if (timeout) throw Object.assign(new Error('timeout'), { code: '55P03' })
+              vi.advanceTimersByTime(14000)
+              expect(checkBudget()).toBe(1000)
+              vi.advanceTimersByTime(1000)
+              checkBudget()
+              return { granted: true }
+            },
+          }],
+        }))
+        expect([error.status, error.code, error.details]).toEqual([409, 'STOCK_PREP_MEMBERS_BUSY', { retryable: true }])
+        expect(h.audits).toEqual([])
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('SM-29: no further G1 call starts once the grant budget has passed — 409 BUSY (retryable), the landed calls audited', async () => {
@@ -1310,7 +1420,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
     // (a) one deadlock, then the re-run lands: every lock and every check ran again, one audit row.
     {
       const h = harness({ transactionThrows: deadlock(), transactionThrowsTimes: 1 })
-      await expect(h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })).resolves.toMatchObject({ added: ['stock-prep:operate'] })
+      await expect(h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })).resolves.toMatchObject({ added: ['stock-prep:operate'] })
       expect(h.calls.transaction, 'the update re-ran its transaction once').toBe(2)
       expect(h.txStatements[0], 'the re-run took its locks again first').toBe(norm(STOCK_PREP_MEMBERS_LOCK_TIMEOUT_SQL))
       expect(h.txStatements[1]).toBe(norm(STOCK_PREP_MEMBERS_ROLE_ROW_LOCK_SQL))
@@ -1319,7 +1429,7 @@ describe('stock-prep members port (S5b, R-39)', () => {
     // (b) a second deadlock is the retryable 409, nothing written, no audit.
     {
       const h = harness({ transactionThrows: deadlock(), transactionThrowsTimes: 2 })
-      const error = await refusal(h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
+      const error = await refusal(h.port.updateCustomRole({ actorId: DELEGATED, roleId: CUSTOM, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
       expect([error.status, error.code, h.calls.transaction]).toEqual([409, 'STOCK_PREP_MEMBERS_BUSY', 2])
       expect(h.audits).toEqual([])
     }

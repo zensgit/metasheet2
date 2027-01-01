@@ -1985,7 +1985,7 @@ describe('task detail source', () => {
 
   it('strict detail omits a foreign sheet or base while keeping the task and links to deleted records', async () => {
     const input = { orgId: 'org_a', actorId: 'owner', taskId: 'tsk_a' }
-    const source = { sheet_id: 'sheet_b', base_id: 'base_b', record_id: 'old_record' }
+    const source: Record<string, string | null> = { sheet_id: 'sheet_b', base_id: 'base_b', record_id: 'old_record' }
     vi.mocked(query).mockImplementation(async (sql: string) => {
       if (sql.includes('FROM tasks WHERE')) return { rows: [{ id: input.taskId, created_by: input.actorId }] } as never
       if (sql.includes('FROM task_source_links')) return { rows: [source] } as never
@@ -2002,6 +2002,14 @@ describe('task detail source', () => {
     expect(await getTask(input)).not.toHaveProperty('source')
     source.base_id = 'base_a'
     expect(await getTask(input)).toMatchObject({ source: { sheetId: 'sheet_a', recordId: 'old_record' } })
+    // The sheet is asked for by itself: an own base, or none, does not vouch for a foreign one.
+    source.sheet_id = 'sheet_b'
+    for (const base of ['base_a', null]) {
+      source.base_id = base
+      expect(await getTask(input), String(base)).not.toHaveProperty('source')
+    }
+    source.sheet_id = 'sheet_a'
+    expect(await getTask(input)).toMatchObject({ source: { sheetId: 'sheet_a' } })
   })
 })
 
@@ -2023,7 +2031,7 @@ describe('cursor page service reads', () => {
     const result = kind === 'personal'
       ? await listTasksPage({ orgId: 'org', actorId: 'actor', view: 'created', status: 'open', q: 'title', page: parseTaskPage({ limit: 1, cursor }) })
       : await listTaskListItems({ orgId: 'org', actorId: 'actor', listId: 'list', query: { limit: 1, cursor } })
-    expect(result).toEqual({ items: [{ id: 'b' }], total: 20, nextCursor: encodeTaskCursor({ updatedAt: at, id: 'b' }) })
+    expect(result).toEqual({ items: [kind === 'named' ? { id: 'b', assignees: [] } : { id: 'b' }], total: 20, nextCursor: encodeTaskCursor({ updatedAt: at, id: 'b' }) })
     const read = state.calls.find((call) => call.sql.includes(' FROM tasks WHERE '))!
     expect(read.sql).toContain('(tasks.updated_at, tasks.id) < ($4::timestamptz, $5::text)')
     expect(read.sql).toContain("to_char(tasks.updated_at AT TIME ZONE 'UTC'")
@@ -2035,6 +2043,10 @@ describe('cursor page service reads', () => {
       expect(read.sql).toContain("tasks.status = 'open'")
       expect(read.sql).toContain('tasks.title ILIKE $3')
       expect(counts[0].params).toEqual(['actor', 'org', '%title%'])
-    } else expect(counts[0].params).toEqual(['list', 'org'])
+    } else {
+      expect(counts[0].params).toEqual(['list', 'org'])
+      // One read for the names of the whole page, without the extra row.
+      expect(state.calls.filter((call) => call.sql.includes('FROM task_assignees ta')).map((call) => call.params)).toEqual([[['b'], 'org']])
+    }
   })
 })

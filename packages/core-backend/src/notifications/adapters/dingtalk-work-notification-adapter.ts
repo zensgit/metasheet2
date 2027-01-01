@@ -39,7 +39,7 @@ function unavailable(error: unknown): PrepareFailure {
   return { ok: false, retryable: true, code: 'routed_credentials_unavailable' }
 }
 
-function sameTarget(first: ResolvedTarget, second: ResolvedTarget): boolean {
+export function sameTarget(first: ResolvedTarget, second: ResolvedTarget): boolean {
   return first.connectionId === second.connectionId && first.provider === second.provider
     && first.transport === second.transport && first.addressKind === second.addressKind
     && first.proofKind === second.proofKind && first.proofId === second.proofId

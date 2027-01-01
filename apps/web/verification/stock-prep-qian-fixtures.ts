@@ -38,6 +38,7 @@ export function qianBoard(projectNo: string): StockPreparationProjectBoard {
 export const completedHandoff = {
   configured: true,
   projectNo: qianProjects.first,
+  expectedTargetId: 'syn-registration',
   currentStepKey: null,
   stepIndex: 6,
   stepCount: 6,

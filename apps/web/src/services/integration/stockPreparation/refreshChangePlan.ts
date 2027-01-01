@@ -365,6 +365,7 @@ interface ReductionPreflight {
 }
 
 interface ReductionSummary extends ReductionCounts {
+  independent?: true
   preflight?: ReductionPreflight
   requestedReduction: number
   designUnit: string
@@ -543,6 +544,10 @@ function validExecutionSignals(value: unknown): value is ReductionExecutionSigna
     && new Set(value).size === value.length
 }
 
+function isIndependentDemand(selection: StockPrepSelectedDispatchComparison): boolean {
+  return selection.demandId.startsWith('demand:v1:')
+}
+
 // Every active row must retain at least one unit. The server caps both the
 // model totals and the combined total at the same requested reduction.
 function dispatchReduction(value: unknown, basis: number, requested: number, selection: StockPrepSelectedDispatchComparison): ReductionSummary | null {
@@ -587,9 +592,12 @@ function dispatchReduction(value: unknown, basis: number, requested: number, sel
   if (total !== basis || protectedTotal !== summary.protectedQuantity
     || unknownTotal !== summary.unknownQuantity || summary.maxReduction !== Math.min(requested, capTotal)) return null
   const incomingModel = reductionLabel(summary.incomingModel) ? summary.incomingModel : undefined
-  const preflight = hasPreflight && (!hasIncomingModel || incomingModel) && requested === summary.maxReduction
+  // An older server may still include a preflight for a separately dispatched demand.
+  const independent = isIndependentDemand(selection)
+  const preflight = !independent && hasPreflight && (!hasIncomingModel || incomingModel) && requested === summary.maxReduction
     ? readReductionPreflight(summary.preflight, selection, models, requested) : null
-  return { ...(preflight ? { preflight } : {}), requestedReduction: requested, protectedQuantity: protectedTotal, unknownQuantity: unknownTotal,
+  return { ...(independent ? { independent: true as const } : {}), ...(preflight ? { preflight } : {}),
+    requestedReduction: requested, protectedQuantity: protectedTotal, unknownQuantity: unknownTotal,
     maxReduction: summary.maxReduction, designUnit: summary.designUnit, models, ...(incomingModel ? { incomingModel } : {}) }
 }
 
@@ -758,7 +766,7 @@ export function buildReductionPreflightBody(
   const echo = selectedDecisionEcho(page, receipt, offer, confirmProjectNo)
   const choice = offer.choices.find(entry => entry.id === choiceId)
   if (!echo || !keepModels || choice?.mode !== 'supplement' || choice.unavailable !== 'review_reduction'
-    || !choice.reduction?.preflight) return null
+    || !choice.reduction?.preflight || isIndependentDemand(choice.selection)) return null
   const { rows, fingerprint } = choice.reduction.preflight
   if (amounts.length !== rows.length) return null
   const allocations: ReductionAllocation[] = []
@@ -779,7 +787,8 @@ export function buildReductionPreflightBody(
 export function reductionPreflightVerified(result: unknown, body: StockPrepReductionPreflightBody): boolean {
   const data = objectValue(result)
   const { holdId, fingerprint, comparisonSelection, allocations } = body.disposition
-  if (!data || Object.keys(data).length !== (data.applyEnabled === true ? 8 : 7) || data.status !== 'verified' || data.canApply !== false
+  if (isIndependentDemand(comparisonSelection) || !data || Object.keys(data).length !== (data.applyEnabled === true ? 8 : 7)
+    || data.status !== 'verified' || data.canApply !== false
     || data.holdId !== holdId || data.fingerprint !== fingerprint || data.demandId !== comparisonSelection.demandId
     || data.requestedReduction !== allocations.reduce((sum, row) => sum + row.reduceBy, 0)
     || !Array.isArray(data.allocations) || data.allocations.length !== allocations.length) return false

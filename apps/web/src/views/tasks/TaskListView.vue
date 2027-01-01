@@ -116,6 +116,21 @@
             <button type="button" data-testid="tasks-list-detail-items-retry" :disabled="pending" @click="retryItems">{{ t.listItemsRetry }}</button>
           </template>
           <template v-else>
+            <div class="tasks-list-page__summary">
+              <button
+                v-for="entry in summary"
+                :key="entry.key"
+                type="button"
+                :data-testid="'tasks-list-summary-' + entry.key"
+                :aria-pressed="overdueOnly ? entry.key === 'overdue' : statusFilter === entry.key"
+                :aria-describedby="itemsResult.truncated ? 'tasks-list-summary-scope' : undefined"
+                @keydown.enter="$event.repeat && $event.preventDefault()"
+                @click="$event.detail < 2 && filterSummary(entry.key)"
+              >{{ entry.label }} {{ entry.count }}</button>
+              <small v-if="itemsResult.truncated" id="tasks-list-summary-scope" data-testid="tasks-list-summary-scope">
+                {{ t.listSummaryLoadedOnly }}
+              </small>
+            </div>
             <button v-if="narrow" v-bind="filtersPanel.button">{{ filterCount ? `${t.filters} (${filterCount})` : t.filters }}</button>
             <div v-bind="filtersPanel.panel" class="tasks-list-page__filters">
               <div>
@@ -138,11 +153,35 @@
                   id="tasks-list-detail-status"
                   v-model="statusFilter"
                   data-testid="tasks-list-detail-status"
+                  @change="statusFilter === 'done' && (overdueOnly = false)"
                   :aria-describedby="itemsResult.truncated ? 'tasks-list-detail-filter-scope' : undefined"
                 >
                   <option value="open">{{ t.statusFilterOpen }}</option>
                   <option value="done">{{ t.statusFilterDone }}</option>
                   <option value="all">{{ t.statusFilterAll }}</option>
+                </select>
+              </div>
+              <label>
+                <input
+                  v-model="overdueOnly"
+                  type="checkbox"
+                  data-testid="tasks-list-detail-overdue"
+                  :aria-describedby="itemsResult.truncated ? 'tasks-list-detail-filter-scope' : undefined"
+                  @change="overdueOnly && statusFilter === 'done' && (statusFilter = 'all')"
+                />
+                {{ t.settingsBadgeScopeOverdue }}
+              </label>
+              <div v-if="hasAssignees">
+                <label for="tasks-list-detail-assignee">{{ t.createAssigneesLabel }}</label>
+                <select
+                  id="tasks-list-detail-assignee"
+                  v-model="assigneeFilter"
+                  data-testid="tasks-list-detail-assignee"
+                  :aria-describedby="itemsResult.truncated ? 'tasks-list-detail-filter-scope' : undefined"
+                >
+                  <option :value="null">{{ t.listAllAssignees }}</option>
+                  <option v-for="[id, name] in assigneeNames" :key="id" :value="id">{{ personLabel(id, name, assigneesByName) }}</option>
+                  <option value="">{{ t.listUnassigned }}</option>
                 </select>
               </div>
               <div>
@@ -206,6 +245,7 @@
               :list-id="listId"
               :items="displayedItems"
               :rows-filtered="rowsFiltered"
+              :drag-disabled="filtering"
               :groups="!byDue && groupsResult.kind === 'ok' ? groupsResult.groups : null"
               :placements="!byDue && placementsResult.kind === 'ok' ? placementsResult.placements : null"
               :unavailable="!byDue && (groupsResult.kind === 'unavailable' || placementsResult.kind === 'unavailable')"
@@ -226,6 +266,9 @@
                   @click.capture="rememberOrigin($event, item.id)"
                 >{{ item.title }}</router-link>
                 <span data-testid="tasks-list-detail-item-status">{{ item.status === 'done' ? t.statusDone : t.statusOpen }}</span>
+                <span v-if="item.assignees" class="tasks-list-page__assignees" data-testid="tasks-list-detail-item-assignees">
+                  {{ assigneeText(item.assignees) }}
+                </span>
                 <TaskSubtaskProgress v-if="!collapsed" :progress="item.subtask_progress" />
                 <TaskRowDue :row="item" :overdue="overdueIds.has(item.id)" prefix="tasks-list-detail-item" />
                 <template v-if="canManage && !collapsed">
@@ -554,7 +597,7 @@ function rememberOrigin(event: MouseEvent, taskId: string): void {
   // The search text belongs to the account that typed it.
   if (!actorNames.identityHolds()) return
   const href = `/tasks/${encodeURIComponent(taskId)}`
-  rememberTaskListOrigin(href, listId.value, byDue.value ? 'due' : 'list', searchInput.value, statusFilter.value)
+  rememberTaskListOrigin(href, listId.value, sortOrder.value, searchInput.value, statusFilter.value, overdueOnly.value, assigneeFilter.value)
 }
 
 const { isZh } = useLocale()
@@ -699,19 +742,71 @@ const searchField = ref<HTMLInputElement | null>(null)
 const searchInput = ref('')
 const searchTerm = computed(() => taskSearchTerm(searchInput.value))
 const statusFilter = ref<TaskStatusFilter>('all')
+const overdueOnly = ref(false)
+// Null includes all rows. Only an explicit empty array means unassigned.
+const assigneeFilter = ref<string | null>(null)
 const sortOrder = ref<'list' | 'due'>('list')
 const byDue = computed(() => sortOrder.value === 'due')
-const filtering = computed(() => statusFilter.value !== 'all' || searchTerm.value !== '')
-const filterCount = computed(() => [searchTerm.value !== '', statusFilter.value !== 'all', byDue.value].filter(Boolean).length)
+const activeFilters = computed(() => [
+  searchTerm.value !== '', statusFilter.value !== 'all', overdueOnly.value, assigneeFilter.value !== null,
+].filter(Boolean).length)
+const filtering = computed(() => activeFilters.value > 0)
+const filterCount = computed(() => activeFilters.value + Number(byDue.value))
 const hiddenCreatedId = ref<string | null>(null)
 const hiddenReopenId = ref<string | null>(null)
 
-function matchesFilters(item: Pick<TaskListItem, 'title' | 'status'>): boolean {
+function matchesFilters(item: TaskListItem): boolean {
+  const person = assigneeFilter.value
+  if (person === '' && item.assignees?.length !== 0) return false
+  if (person && !item.assignees?.some(entry => entry.userId === person)) return false
   return (statusFilter.value === 'all' || item.status === statusFilter.value)
+    && (!overdueOnly.value || overdueIds.value.has(item.id))
     && (!searchTerm.value || titleHoldsTaskSearch(item.title, searchTerm.value))
 }
 
 const loadedItems = computed(() => itemsResult.value.kind === 'ok' ? itemsResult.value.items : [])
+const hasAssignees = computed(() => loadedItems.value.some(item => item.assignees !== undefined))
+const assigneeNames = computed(() => {
+  const names = new Map<string, string>()
+  for (const item of loadedItems.value) {
+    for (const person of item.assignees ?? []) {
+      names.set(person.userId, person.name?.trim() || names.get(person.userId) || '')
+    }
+  }
+  return names
+})
+const assigneesByName = computed(() => peopleByName(assigneeNames.value))
+
+function assigneeText(people: NonNullable<TaskListItem['assignees']>): string {
+  if (!people.length) return t.value.listUnassigned
+  const names = [...people].sort((a, b) => Number(a.completedAt !== null) - Number(b.completedAt !== null))
+    .slice(0, 3).map(person => {
+      const label = personLabel(person.userId, person.name?.trim() ?? '', assigneesByName.value)
+      return person.completedAt === null ? label : `${label} ${t.value.statusDone}`
+    })
+  return fmt.value.listAssignees(names, people.length)
+}
+
+watch(loadedItems, () => {
+  const person = assigneeFilter.value
+  if (itemsResult.value.kind !== 'ok' || person === null) return
+  if (!hasAssignees.value || (person && !assigneeNames.value.has(person))) assigneeFilter.value = null
+})
+
+const summary = computed(() => {
+  const done = loadedItems.value.filter(item => item.status === 'done').length
+  return [
+    { key: 'done', label: t.value.statusFilterDone, count: done },
+    { key: 'open', label: t.value.statusFilterOpen, count: loadedItems.value.length - done },
+    { key: 'overdue', label: t.value.listSummaryOverdue, count: overdueIds.value.size },
+  ] as const
+})
+
+function filterSummary(key: 'open' | 'done' | 'overdue'): void {
+  statusFilter.value = key === 'overdue' ? 'all' : key
+  overdueOnly.value = key === 'overdue'
+}
+
 const visibleItems = computed(() => filtering.value ? loadedItems.value.filter(matchesFilters) : loadedItems.value)
 const displayedItems = computed(() => byDue.value ? sortTasksByDue(visibleItems.value) : visibleItems.value)
 const hiddenCount = computed(() => loadedItems.value.length - visibleItems.value.length)
@@ -725,6 +820,8 @@ const rowsFiltered = computed(() => {
 function resetFilters(): void {
   searchInput.value = ''
   statusFilter.value = 'all'
+  overdueOnly.value = false
+  assigneeFilter.value = null
 }
 
 function clearFilters(): void {
@@ -732,7 +829,7 @@ function clearFilters(): void {
   searchField.value?.focus()
 }
 
-watch([searchTerm, statusFilter], () => {
+watch([searchTerm, statusFilter, overdueOnly, assigneeFilter], () => {
   if (!actorNames.identityHolds()) return
   hiddenCreatedId.value = null
   hiddenReopenId.value = null
@@ -741,6 +838,7 @@ watch([searchTerm, statusFilter], () => {
 watch(visibleItems, async (rows) => {
   if (!filtering.value) return
   if (hiddenCreatedId.value && rows.some(item => item.id === hiddenCreatedId.value)) hiddenCreatedId.value = null
+  if (hiddenReopenId.value && rows.some(item => item.id === hiddenReopenId.value)) hiddenReopenId.value = null
   const isHidden = (id: string) => !rows.some(item => item.id === id) && loadedItems.value.some(item => item.id === id)
   if (confirmingRemoveId.value && isHidden(confirmingRemoveId.value)) confirmingRemoveId.value = null
   const row = document.activeElement?.closest<HTMLElement>('[data-task-id]')
@@ -881,10 +979,14 @@ function acceptItems(page: Extract<CollectionResult<TaskListItem>, { kind: 'ok' 
     confirmingRemoveId.value = null
   }
   if (lossesOnly) {
-    if (truncated || itemsResult.value.kind !== 'ok') return
-    const ids = new Set(page.items.map(item => item.id))
-    const retained = itemsResult.value.items.filter(item => ids.has(item.id))
-    itemsResult.value = { kind: 'ok', items: retained, truncated: retained.length < page.items.length }
+    if (itemsResult.value.kind !== 'ok') return
+    const fresh = new Map(page.items.map(item => [item.id, item]))
+    const retained = itemsResult.value.items.filter(item => truncated || fresh.has(item.id)).map(item => {
+      if (!item.assignees || fresh.get(item.id)?.assignees) return item
+      const { assignees: _withdrawn, ...row } = item
+      return row
+    })
+    itemsResult.value = { kind: 'ok', items: retained, truncated: truncated ? itemsResult.value.truncated : retained.length < page.items.length }
     return
   }
   if (filtering.value) {
@@ -1333,7 +1435,7 @@ async function refreshListItems(): Promise<void> {
 }
 
 async function runListTaskCreation(
-  action: (id: string, isCurrent: () => boolean) => Promise<string | null>,
+  action: (id: string, isCurrent: () => boolean) => Promise<string[] | null>,
 ): Promise<void> {
   if (pending.value || retryingItems.value || !canCreateInList.value || !actorNames.identityHolds()) return
   const id = listId.value
@@ -1346,12 +1448,12 @@ async function runListTaskCreation(
     && actorNames.identityHolds() && identity === actorNames.identitySwitches()
   pending.value = true
   try {
-    const taskId = await action(id, isCurrent)
-    if (!taskId || !isCurrent()) return
+    const taskIds = await action(id, isCurrent)
+    if (!taskIds || !isCurrent()) return
     await refreshListItems()
     if (!isCurrent()) return
-    const added = loadedItems.value.find(item => item.id === taskId)
-    if (added && !matchesFilters(added)) hiddenCreatedId.value = taskId
+    const hidden = loadedItems.value.find(item => taskIds.includes(item.id) && !matchesFilters(item))
+    if (hidden) hiddenCreatedId.value = hidden.id
   } finally {
     if (token === writeToken) pending.value = false
   }
@@ -1486,6 +1588,8 @@ async function loadPageContext(): Promise<void> {
   const returnState = takeTaskListState(listId.value)
   searchInput.value = returnState.search
   statusFilter.value = returnState.status
+  overdueOnly.value = returnState.overdueOnly
+  assigneeFilter.value = returnState.assignee
   sortOrder.value = returnState.sort
   void ensureCurrentUser()
   enterList()
@@ -1522,6 +1626,7 @@ onBeforeUnmount(() => {
 }
 
 .tasks-list-page__meta,
+.tasks-list-page__summary,
 .tasks-list-page__actions,
 .tasks-list-page__rename,
 .tasks-list-page__add-task,
@@ -1540,6 +1645,15 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.tasks-list-page__summary {
+  margin-bottom: 8px;
+}
+
+.tasks-list-page__summary button[aria-pressed="true"] {
+  font-weight: bold;
+  text-decoration: underline;
+}
+
 .tasks-list-page__filters {
   display: flex;
   flex-wrap: wrap;
@@ -1551,6 +1665,11 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
+}
+
+.tasks-list-page__assignees {
+  overflow-wrap: anywhere;
 }
 
 .tasks-list-page__filters small {

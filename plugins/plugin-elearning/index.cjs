@@ -12,6 +12,7 @@ const {
   stopStatsDailyProducerRuntime,
 } = require('./lib/stats-daily-producer-runtime.cjs')
 const { startNotificationRuntime, stopNotificationRuntime } = require('./lib/notification-runtime.cjs')
+const { startOnboardingRuntime, stopOnboardingRuntime } = require('./lib/onboarding-runtime.cjs')
 
 const CANONICAL_METHOD = 'GET'
 const CANONICAL_PATH = '/api/elearning/capabilities'
@@ -35,6 +36,7 @@ async function activate(context) {
   // when the re-run throws. Stop the prior timer before every subsequent exit.
   stopNotificationRuntime()
   stopStatsDailyProducerRuntime()
+  stopOnboardingRuntime()
   stopJobsWorker()
   clearJobHandlers()
   if (!isMasterEnabled()) {
@@ -72,10 +74,12 @@ async function activate(context) {
 
     startJobsWorker(context)
     startStatsDailyProducerRuntime(context)
+    startOnboardingRuntime(context)
     startNotificationRuntime(context)
   } catch (error) {
     stopNotificationRuntime()
     stopStatsDailyProducerRuntime()
+    stopOnboardingRuntime()
     stopJobsWorker()
     clearJobHandlers()
     throw error
@@ -86,6 +90,7 @@ async function deactivate() {
   stopNotificationRuntime()
   stopStatsDailyProducerRuntime()
   stopJobsWorker()
+  stopOnboardingRuntime()
   clearJobHandlers()
 }
 

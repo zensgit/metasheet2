@@ -31,7 +31,7 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-async function setup(extra: { holdsHistory?: () => boolean } = {}) {
+async function setup(extra: { holdsHistory?: () => boolean; onHistoryReplayFailed?: (message: string) => void } = {}) {
   const patchFetch = vi.fn(async (_init?: RequestInit): Promise<Response> => response(success))
   const client = new MultitableApiClient({
     fetchFn: vi.fn(async (input: string, init?: RequestInit) => {
@@ -595,6 +595,358 @@ function recordContext(record: MetaRecord, extras: Partial<MetaRecordContext> = 
     ...extras,
   }
 }
+
+describe('previous-entry batch undo and redo', () => {
+  beforeEach(() => useLocale().setLocale('en'))
+
+  async function prepare() {
+    const failed = vi.fn()
+    const state = await setup({ onHistoryReplayFailed: failed })
+    const { grid, patchRecords, client } = state
+    grid.fieldPermissions.value = {
+      f1: { visible: true, readOnly: false }, f2: { visible: true, readOnly: false },
+    }
+    grid.rows.value[1].data = {}
+    patchRecords.mockImplementation(async ({ changes }) => ({
+      updated: Array.from(new Map(changes.map(cell => [cell.recordId, cell.expectedVersion! + 1])),
+        ([recordId, version]) => ({ recordId, version })),
+    }))
+    const getRecord = vi.spyOn(client, 'getRecord').mockImplementation(async id => recordContext(id === 'r1'
+      ? { id, version: 6, data: { f1: 'old', f2: 0 } }
+      : { id, version: 10, data: { f1: 'changed remotely' }, locked: true }))
+    const fill = (changes: RangeChange[]) => grid.patchRange(changes, { mode: 'fill', current: () => true })
+    return { ...state, getRecord, failed, fill }
+  }
+
+  async function filled() {
+    const state = await prepare()
+    state.grid.rows.value[0].data.f2 = null
+    await state.fill([
+      { recordId: 'r1', fieldId: 'f2', value: 0, expectedVersion: 5 },
+      { recordId: 'r2', fieldId: 'f1', value: 'filled', expectedVersion: 8 },
+      { recordId: 'r2', fieldId: 'f2', value: 12, expectedVersion: 8 },
+    ])
+    state.patchRecords.mockClear()
+    return state
+  }
+
+  it.each([
+    [409, 'VERSION_CONFLICT'], [403, 'FORBIDDEN'], [400, 'FORBIDDEN'], [404, 'NOT_FOUND'],
+  ] as const)('drops a refused batch (%i %s) and dependent redos but keeps an earlier independent cell', async (status, code) => {
+    const { grid, getRecord, patchRecords, failed } = await filled()
+    // A future step overlaps only on the batch's second row. Its other cell has a later edit, too.
+    const linked = { recordId: 'r3', fieldId: 'f1', oldValue: null, newValue: 'later', version: 2 }
+    grid.editHistory.value.push(
+      { recordId: 'r2', fieldId: 'f2', oldValue: 12, newValue: 13, version: 9, additionalCells: [linked] },
+      { ...linked, oldValue: 'later', newValue: 'last', version: 3 },
+    )
+    patchRecords.mockRejectedValueOnce({ status, code })
+    await grid.undo()
+    expect(failed).toHaveBeenCalledWith(expect.stringContaining('removed'))
+    expect(grid.editHistory.value).toHaveLength(1)
+    expect(grid.historyIndex.value).toBe(0)
+    expect(grid.canRedo.value).toBe(false)
+    expect(getRecord.mock.calls.map(([id]) => id)).toEqual(['r1', 'r2'])
+    expect(grid.rows.value[1]).toMatchObject({ version: 10, locked: true, data: { f1: 'changed remotely' } })
+    await grid.undo()
+    expect(patchRecords.mock.calls[1][0].changes).toEqual([
+      { recordId: 'r1', fieldId: 'f1', value: 'older', expectedVersion: 6 },
+    ])
+    expect(grid.canUndo.value).toBe(false)
+  })
+
+  it('a later unapplied fill of A+B cannot invalidate an earlier independent clear of B', async () => {
+    const { grid, fill, getRecord, patchRecords } = await prepare()
+    grid.clearEditHistory()
+    await grid.patchCell('r1', 'f2', null, 5) // clear B
+    await fill([{ recordId: 'r2', fieldId: 'f1', value: 'A', expectedVersion: 8 }])
+    await grid.patchCell('r2', 'f1', null, 9)
+    await fill([
+      { recordId: 'r2', fieldId: 'f1', value: 'later A', expectedVersion: 10 },
+      { recordId: 'r1', fieldId: 'f2', value: 20, expectedVersion: 6 },
+    ])
+    await grid.undo()
+    await grid.undo()
+    patchRecords.mockRejectedValueOnce({ status: 409, code: 'VERSION_CONFLICT' })
+    getRecord.mockResolvedValueOnce(recordContext({ id: 'r2', version: 14, data: { f1: 'changed' } }))
+    await grid.undo()
+    expect(grid.editHistory.value).toHaveLength(1)
+    expect(grid.canRedo.value).toBe(false)
+    await grid.undo()
+    expect(patchRecords.mock.calls.at(-1)![0].changes).toEqual([
+      { recordId: 'r1', fieldId: 'f2', value: 10, expectedVersion: 8 },
+    ])
+  })
+
+  it.each(['undo', 'redo'] as const)('keeps %s retryable for a hidden column unless another one is denied', async direction => {
+    const { grid, patchRecords, failed } = await filled()
+    if (direction === 'redo') await grid.undo()
+    patchRecords.mockClear()
+    const before = grid.historyIndex.value
+    grid.hiddenFieldIds.value = ['f2']
+    await grid[direction]()
+    expect(failed).toHaveBeenCalledWith(expect.stringContaining('hidden columns'))
+    expect(grid.historyIndex.value).toBe(before)
+    expect(grid.editHistory.value).toHaveLength(2)
+    grid.fieldPermissions.value.f1.readOnly = true
+    await grid[direction]()
+    expect(grid.editHistory.value).toHaveLength(1)
+    expect(grid.canRedo.value).toBe(false)
+    expect(patchRecords).not.toHaveBeenCalled()
+  })
+
+  it.each(['page', 'record'])('keeps the earlier clear of B when the %s makes A read-only before redoing A+B', async source => {
+    const { grid, fill, getRecord, patchRecords } = await prepare()
+    grid.clearEditHistory()
+    await grid.patchCell('r1', 'f2', null, 5)
+    await fill([
+      { recordId: 'r2', fieldId: 'f1', value: 'A', expectedVersion: 8 },
+      { recordId: 'r1', fieldId: 'f2', value: 20, expectedVersion: 6 },
+    ])
+    await grid.undo()
+    patchRecords.mockClear()
+    const [first, second] = grid.rows.value
+    const permissions = { ...grid.fieldPermissions.value, f1: { visible: true, readOnly: true } }
+    if (source === 'page') grid.fieldPermissions.value = permissions
+    else grid.rows.value = [first]
+    getRecord.mockResolvedValueOnce(recordContext(second, { fieldPermissions: permissions }))
+      .mockResolvedValueOnce(recordContext(first, { fieldPermissions: permissions }))
+    await grid.redo()
+    expect(patchRecords).not.toHaveBeenCalled()
+    expect(grid.canRedo.value).toBe(false)
+    expect(grid.canUndo.value).toBe(true)
+    await grid.undo()
+    expect(patchRecords.mock.calls[0][0].changes).toEqual([
+      { recordId: 'r1', fieldId: 'f2', value: 10, expectedVersion: 8 },
+    ])
+  })
+
+  it.each([
+    'newer row', 'locked row', 'row denial', '403 then read-only field', '409 then newer row',
+  ] as const)('a refused redo of A+B (%s on A) keeps the earlier clear of B and drops its later dependent redo', async reason => {
+    const { grid, fill, getRecord, patchRecords } = await prepare()
+    grid.clearEditHistory()
+    await grid.patchCell('r1', 'f2', null, 5)
+    await fill([
+      { recordId: 'r2', fieldId: 'f1', value: 'A', expectedVersion: 8 },
+      { recordId: 'r1', fieldId: 'f2', value: 20, expectedVersion: 6 },
+    ])
+    await grid.patchCell('r1', 'f2', 30, 7)
+    await grid.undo()
+    await grid.undo()
+    expect(grid.historyIndex.value).toBe(0)
+    expect(grid.editHistory.value).toHaveLength(3)
+    patchRecords.mockClear()
+
+    const [rowB, rowA] = grid.rows.value
+    const newer = { ...rowA, version: rowA.version + 1, data: { f1: 'changed remotely' } }
+    const fieldPermissions = { ...grid.fieldPermissions.value }
+    if (reason === 'newer row') grid.rows.value[1] = newer
+    if (reason === 'locked row') rowA.locked = true
+    if (reason === 'row denial') grid.rowActionOverrides.value.r2 = { canEdit: false, canDelete: false, canComment: false }
+    if (reason === '403 then read-only field') {
+      patchRecords.mockRejectedValueOnce({ status: 403, code: 'FORBIDDEN' })
+      fieldPermissions.f1 = { visible: true, readOnly: true }
+    }
+    if (reason === '409 then newer row') patchRecords.mockRejectedValueOnce({ status: 409, code: 'VERSION_CONFLICT' })
+    const currentA = reason === '409 then newer row' ? newer : grid.rows.value[1]
+    getRecord.mockImplementation(async id => recordContext(id === 'r1' ? rowB : currentA, { fieldPermissions }))
+
+    await grid.redo()
+    const refusedByServer = reason === '403 then read-only field' || reason === '409 then newer row'
+    expect(patchRecords).toHaveBeenCalledTimes(refusedByServer ? 1 : 0)
+    if (refusedByServer) expect(getRecord).toHaveBeenCalledWith('r2', { sheetId: 's1', viewId: 'v1' })
+    expect(grid.canRedo.value).toBe(false)
+    expect(grid.canUndo.value).toBe(true)
+    await grid.undo()
+    expect(patchRecords.mock.calls.at(-1)![0].changes).toEqual([
+      { recordId: 'r1', fieldId: 'f2', value: 10, expectedVersion: 10 },
+    ])
+    expect(grid.rows.value[0].data.f2).toBe(10)
+  })
+
+  it.each(['deleted', 'denied', 'read-only'])('a %s row invalidates other fills involving it and their earlier cell dependencies', async reason => {
+    const { grid, fill, getRecord, patchRecords } = await prepare()
+    await grid.patchCell('r1', 'f2', null, 5)
+    await fill([
+      { recordId: 'r2', fieldId: 'f1', value: 'first', expectedVersion: 8 },
+      { recordId: 'r1', fieldId: 'f2', value: 12, expectedVersion: 6 },
+    ])
+    await fill([{ recordId: 'r2', fieldId: 'f2', value: 18, expectedVersion: 9 }])
+    patchRecords.mockRejectedValueOnce({ status: 403, code: 'FORBIDDEN' })
+    if (reason === 'read-only') {
+      getRecord.mockResolvedValueOnce(recordContext({ id: 'r2', version: 10, data: { f1: 'first', f2: 18 } }, {
+        rowActions: { canEdit: false, canDelete: false, canComment: false },
+      }))
+    } else {
+      getRecord.mockRejectedValueOnce(reason === 'deleted' ? { status: 404, code: 'NOT_FOUND' } : { status: 403, code: 'FORBIDDEN' })
+    }
+    await grid.undo()
+    expect(grid.editHistory.value).toHaveLength(1)
+    await grid.undo()
+    // The old clear must never jump over the first fill and overwrite its value of 12.
+    expect(patchRecords.mock.calls.at(-1)![0].changes).toEqual([
+      { recordId: 'r1', fieldId: 'f1', value: 'older', expectedVersion: 7 },
+    ])
+    expect(grid.rows.value[0].data.f2).toBe(12)
+  })
+
+  it.each(['local', 'reload'])('a read-only row (%s) does not strand an unrelated undo behind another cell in that row', async source => {
+    const { grid, fill, getRecord, patchRecords } = await prepare()
+    await grid.patchCell('r2', 'f1', 'prior', 8)
+    await fill([{ recordId: 'r2', fieldId: 'f2', value: 12, expectedVersion: 9 }])
+    const rowActions = { canEdit: false, canDelete: false, canComment: false }
+    if (source === 'local') {
+      grid.rowActionOverrides.value.r2 = rowActions
+      getRecord.mockRejectedValueOnce(new TypeError('network unavailable'))
+    } else {
+      patchRecords.mockRejectedValueOnce({ status: 403, code: 'FORBIDDEN' })
+      getRecord.mockResolvedValueOnce(recordContext({ id: 'r2', version: 10, data: { f1: 'prior', f2: 12 } }, { rowActions }))
+    }
+    await grid.undo()
+    await grid.undo()
+    expect(patchRecords.mock.calls.at(-1)![0].changes[0]).toMatchObject({ recordId: 'r1', fieldId: 'f1', value: 'older' })
+  })
+
+  it.each([
+    'visible', 'unknown', 'deleted', 'locked', 'version', 'value', 'another cell changed',
+  ])('checks an off-page row and retires only a confirmed conflict (%s)', async reason => {
+    const { grid, getRecord, patchRecords } = await filled()
+    const [first, second] = grid.rows.value
+    if (reason === 'deleted') grid.removeRemoteRecord('r2')
+    else if (reason === 'another cell changed') {
+      second.data.f1 = 'newer'
+      grid.rows.value = [second]
+    } else grid.rows.value = [first]
+    getRecord.mockResolvedValueOnce(recordContext(first))
+    if (reason === 'deleted') getRecord.mockRejectedValueOnce({ status: 404, code: 'NOT_FOUND' })
+    else if (reason === 'unknown') getRecord.mockRejectedValueOnce(new TypeError('network unavailable'))
+    else if (reason === 'locked') getRecord.mockResolvedValueOnce(recordContext({ ...second, locked: true }))
+    else if (reason === 'version') getRecord.mockResolvedValueOnce(recordContext({ ...second, version: second.version + 1 }))
+    else if (reason === 'value') getRecord.mockResolvedValueOnce(recordContext({ ...second, data: { ...second.data, f2: 3 } }))
+    else getRecord.mockResolvedValueOnce(recordContext(second))
+    await grid.undo()
+    expect(patchRecords).not.toHaveBeenCalled()
+    expect(getRecord).toHaveBeenCalledTimes(2)
+    const retryable = reason === 'visible' || reason === 'unknown'
+    expect(grid.historyIndex.value).toBe(retryable ? 1 : 0)
+    if (retryable) {
+      grid.rows.value = [first, second]
+      await grid.undo()
+      expect(patchRecords).toHaveBeenCalledOnce()
+    }
+  })
+
+  it.each([
+    ['undo', 'page'], ['redo', 'page'], ['undo', 'record'], ['redo', 'record'],
+  ] as const)('retires an off-page %s when the %s confirms a filled field became read-only', async (direction, source) => {
+    const { grid, client, fill, getRecord, patchRecords } = await prepare()
+    await fill([
+      { recordId: 'r2', fieldId: 'f1', value: 'filled', expectedVersion: 8 },
+      { recordId: 'r2', fieldId: 'f2', value: 12, expectedVersion: 8 },
+    ])
+    if (direction === 'redo') await grid.undo()
+    patchRecords.mockClear()
+    const [first, second] = grid.rows.value
+    const readOnly = { ...grid.fieldPermissions.value, f2: { visible: true, readOnly: true } }
+    const limit = grid.pageSize.value
+    vi.spyOn(client, 'loadView').mockResolvedValueOnce({
+      id: 'v1', fields: grid.fields.value, rows: [first],
+      page: { offset: limit, limit, total: limit + 1, hasMore: false },
+      meta: { permissions: {
+        fieldPermissions: source === 'page' ? readOnly : grid.fieldPermissions.value,
+        rowActions: { canEdit: true, canDelete: false, canComment: true },
+      } },
+    })
+    await grid.loadViewData(limit)
+    if (source === 'page') getRecord.mockRejectedValueOnce(new TypeError('network unavailable'))
+    else getRecord.mockResolvedValueOnce(recordContext(second, { fieldPermissions: readOnly }))
+
+    await grid[direction]()
+    expect(patchRecords).not.toHaveBeenCalled()
+    if (source === 'record') expect(getRecord).toHaveBeenCalledWith('r2', { sheetId: 's1', viewId: 'v1' })
+    expect(grid.editHistory.value).toHaveLength(1)
+    expect(grid.historyIndex.value).toBe(0)
+    expect(grid.canRedo.value).toBe(false)
+    await grid.undo()
+    expect(patchRecords.mock.calls[0][0].changes).toEqual([
+      { recordId: 'r1', fieldId: 'f1', value: 'older', expectedVersion: 5 },
+    ])
+  })
+
+  it('keeps an off-page batch retryable when only an unrelated field is read-only', async () => {
+    const { grid, fill, getRecord, patchRecords } = await prepare()
+    await fill([{ recordId: 'r2', fieldId: 'f1', value: 'filled', expectedVersion: 8 }])
+    patchRecords.mockClear()
+    const [first, second] = grid.rows.value
+    grid.rows.value = [first]
+    getRecord.mockResolvedValueOnce(recordContext(second, {
+      fieldPermissions: { ...grid.fieldPermissions.value, f2: { visible: true, readOnly: true } },
+    }))
+    await grid.undo()
+    expect(patchRecords).not.toHaveBeenCalled()
+    expect(grid.historyIndex.value).toBe(1)
+    grid.rows.value = [first, second]
+    await grid.undo()
+    expect(patchRecords.mock.calls[0][0].changes).toEqual([
+      { recordId: 'r2', fieldId: 'f1', value: null, expectedVersion: 9 },
+    ])
+  })
+
+  it.each(['version', 'value', 'locked', 'permission', 'redo'])('retires a local %s conflict without sending a patch', async reason => {
+    const { grid, getRecord, patchRecords } = await filled()
+    if (reason === 'redo') await grid.undo()
+    patchRecords.mockClear()
+    if (reason === 'version') grid.rows.value[1].version++
+    if (reason === 'value' || reason === 'redo') grid.rows.value[1].data.f1 = 'another value'
+    if (reason === 'locked') grid.rows.value[1].locked = true
+    if (reason === 'permission') grid.fieldPermissions.value.f1.readOnly = true
+    if (reason === 'redo') await grid.redo()
+    else await grid.undo()
+    expect(patchRecords).not.toHaveBeenCalled()
+    expect(grid.editHistory.value).toHaveLength(1)
+    expect(grid.historyIndex.value).toBe(0)
+    expect(grid.canRedo.value).toBe(false)
+    expect(getRecord).toHaveBeenCalledTimes(2)
+  })
+
+  it('removes a deleted row on read-back and ignores an older reply after a realtime update', async () => {
+    const { grid, getRecord, patchRecords } = await filled()
+    const pending = deferred<MetaRecordContext>()
+    patchRecords.mockRejectedValueOnce({ status: 404, code: 'NOT_FOUND' })
+    getRecord.mockReturnValueOnce(pending.promise).mockRejectedValueOnce({ status: 404, code: 'NOT_FOUND' })
+    const undo = grid.undo()
+    await vi.waitFor(() => expect(getRecord).toHaveBeenCalledTimes(2))
+    grid.mergeRemoteRecord({ id: 'r1', version: 8, data: { f2: 7 } })
+    pending.resolve(recordContext({ id: 'r1', version: 7, data: { f2: 6 } }))
+    await undo
+    expect(grid.rows.value).toEqual([{ id: 'r1', version: 8, data: { f2: 7 } }])
+  })
+
+  it.each([
+    ['undo', new TypeError('network unavailable')],
+    ['redo', { status: 408 }],
+    ['undo', { status: 504 }],
+    ['redo', { status: 403, code: 'GATEWAY_INTERFERENCE' }],
+    ['undo', { status: 409, code: 'RECOVERY_IN_PROGRESS' }],
+    ['redo', null],
+  ] as const)('keeps %s retryable after %j', async (direction, failure) => {
+    const { grid, getRecord, patchRecords, failed } = await filled()
+    if (direction === 'redo') await grid.undo()
+    patchRecords.mockClear()
+    const before = grid.historyIndex.value
+    if (failure) patchRecords.mockRejectedValueOnce(failure)
+    else patchRecords.mockResolvedValueOnce({ updated: [] }) // Malformed acknowledgement after sending.
+    await grid[direction]()
+    expect(failed).toHaveBeenCalledWith(expect.stringContaining('Could not confirm'))
+    expect(grid.historyIndex.value).toBe(before)
+    expect(grid.editHistory.value).toHaveLength(2)
+    expect(getRecord).not.toHaveBeenCalled()
+    await grid[direction]()
+    expect(patchRecords.mock.calls[1][0]).toEqual(patchRecords.mock.calls[0][0])
+    expect(grid.historyIndex.value).toBe(direction === 'redo' ? 1 : 0)
+  })
+})
 
 async function extendedWriter(type: MetaField['type'] = 'person') {
   const state = await setup()
