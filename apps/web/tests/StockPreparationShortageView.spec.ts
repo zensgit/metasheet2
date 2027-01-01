@@ -446,6 +446,44 @@ describe('StockPreparationShortageView', () => {
     expect(second.root.querySelector('[data-testid="stock-prep-shortage-open-settings"]')).toBeNull()
   })
 
+  it('keeps the requested page when the same result is recomputed after cache expiry', async () => {
+    const resultVersion = 'a1'.repeat(32)
+    const { root } = await mounted(page({ resultVersion, total: 51, items: materialItems(50) }))
+    const computedAt = '2026-12-30T03:00:00.000Z'
+    h.apiFetch.mockResolvedValueOnce(ok(page({
+      resultVersion, computedAt, page: 2, total: 51, items: [item({ componentCode: 'PAGE-2' })],
+    })))
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-next"]')!.click()
+    await flush()
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    expect(root.textContent).toContain('第 2 / 2 页')
+    expect(root.textContent).toContain('PAGE-2')
+    expect(root.querySelector(`time[datetime="${computedAt}"]`)).not.toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-data-updated"]')).toBeNull()
+  })
+
+  it.each([
+    ['result version', { resultVersion: 'b'.repeat(64) }],
+    ['warehouse', { warehouseCode: 'W-02' }],
+    ['inventory snapshot', { inventorySnapshot: 'snapshot-2' }],
+    ['total', { total: 52 }],
+    ['legacy computation time', { resultVersion: undefined, computedAt: '2026-12-30T03:00:00.000Z' }],
+  ] as const)('returns to page one when the %s changes', async (_field, change) => {
+    const original = { resultVersion: 'a'.repeat(64), total: 51 }
+    const updated = { ...original, ...change }
+    const { root } = await mounted(page({ ...original, items: materialItems(50, 'OLD') }))
+    h.apiFetch
+      .mockResolvedValueOnce(ok(page({ ...updated, page: 2, items: materialItems(updated.total - 50, 'PAGE-2') })))
+      .mockResolvedValueOnce(ok(page({ ...updated, items: materialItems(50, 'NEW') })))
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-next"]')!.click()
+    await flush()
+    expect(h.apiFetch.mock.calls.map(([url]) => new URL(url, 'https://local').searchParams.get('page')))
+      .toEqual(['1', '2', '1'])
+    expect(root.textContent).toContain('第 1 / 2 页')
+    expect(root.textContent).toContain('NEW-0')
+    expect(root.querySelector('[data-testid="stock-prep-shortage-data-updated"]')).not.toBeNull()
+  })
+
   it('returns to page one without pairing the update notice with stale numbers', async () => {
     const urls: string[] = []
     let finishReload!: (response: Response) => void
@@ -585,6 +623,27 @@ describe('StockPreparationShortageView', () => {
     expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/inventory/'))).toBe(false)
   })
 
+  it.each([
+    [403, 'STOCK_PREP_SHORTAGE_FORBIDDEN'],
+    [403, 'FORBIDDEN'],
+    [404, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED'],
+  ] as const)('blocks inventory refresh while awaiting the first read and after %s %s', async (status, code) => {
+    h.permissions = ['integration:admin']
+    let finishRead!: (response: Response) => void
+    h.apiFetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finishRead = resolve }))
+    const { root } = mount()
+    const button = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!
+    expect(button.disabled).toBe(true)
+    button.dispatchEvent(new Event('click'))
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+    finishRead(Response.json({ ok: false, error: { code } }, { status }))
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-error"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-refresh-inventory"]')).toBeNull()
+    button.dispatchEvent(new Event('click'))
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
   it('posts inventory refresh immediately, then reloads shortages and reports success', async () => {
     h.permissions = ['integration:admin']
     let finishRefresh!: (response: Response) => void
@@ -642,6 +701,19 @@ describe('StockPreparationShortageView', () => {
       expect(h.apiFetch).toHaveBeenCalledTimes(2)
     },
   )
+
+  it.each([422, 503])('distinguishes a failed stock query from invalid source data (%i)', async status => {
+    h.permissions = ['integration:admin']
+    const { root } = await mounted()
+    h.apiFetch.mockResolvedValueOnce(Response.json({
+      ok: false, error: { code: 'STOCK_PREP_INVENTORY_REFRESH_FAILED', details: { reason: 'source_read_failed' } },
+    }, { status })).mockResolvedValueOnce(ok(page()))
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-inventory-notice"]')?.textContent)
+      .toContain('未能读取库存来源，请稍后重试。')
+    expect(h.apiFetch.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(1)
+  })
 
   it.each([
     ['multiple_sources', '库存来源不止一个，请只保留一个。'],
@@ -799,6 +871,9 @@ describe('StockPreparationShortageView', () => {
   })
 
   it.each([
+    ['uppercase result version', page({ resultVersion: 'A'.repeat(64) })],
+    ['short result version', page({ resultVersion: 'a'.repeat(63) })],
+    ['null result version', page({ resultVersion: null })],
     ['numeric quantity', page({ items: [item({ demand: 3.25 })] })],
     ['missing items', page({ items: null })],
     ['review with zero shortage', page({ reviewCount: 1, items: [item({ status: 'review', reason: 'missing_unit', shortage: '0' })] })],
