@@ -1720,6 +1720,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
       'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED',
       'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
       'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
+      'DINGTALK_AUTH_REQUIRE_GRANT',
     ],
     conflictsWith: ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM', 'ENABLE_METRICS_STREAM'],
     danger: 'high',
@@ -1731,7 +1732,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
         kind: 'requires',
         id: 'multi-org-without-prerequisites',
         description:
-          'MULTI_ORG_ENABLED is on but the stock-preparation tenant claim, integration-scoped DingTalk credentials or realtime revalidation is not: strict mode would leave an organization selector or a shared credential in place.',
+          'MULTI_ORG_ENABLED is on but the stock-preparation tenant claim, integration-scoped DingTalk credentials, realtime revalidation or the DingTalk login permission requirement is not: strict mode would leave an organization selector or a shared credential in place, or let an account without a recorded permission sign in with DingTalk.',
       },
       {
         kind: 'conflicts',
@@ -1765,6 +1766,18 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       "DingTalk sign-in creates a local account for an unknown person. Default OFF; trimmed, case-folded 1/true/yes/on/enabled turn it on. Must be off under MULTI_ORG_ENABLED.",
     source: 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts#shouldAutoProvision',
+  },
+  {
+    key: 'DINGTALK_AUTH_REQUIRE_GRANT',
+    type: 'boolean',
+    activationValue: 'true',
+    activationValues: ['1', 'true', 'yes', 'on', 'enabled'],
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "DingTalk sign-in asks for a recorded login permission. Default OFF, where an account with no record signs in and one whose permission is off does not; trimmed, case-folded 1/true/yes/on/enabled turn it on. Must be on under MULTI_ORG_ENABLED. Turning it on refuses accounts that have no record yet, so switch their permission on first.",
+    source: 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts#shouldRequireGrant',
   },
   {
     key: 'DINGTALK_ALLOWED_CORP_IDS',

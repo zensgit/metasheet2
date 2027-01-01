@@ -43,7 +43,7 @@ import {
   resolveDingTalkLoginSource,
   type DingTalkLoginSource,
 } from './dingtalk-login-source'
-import { parseDingTalkBooleanEnv, shouldAutoLinkEmail, shouldAutoProvision } from './dingtalk-account-admission-flags'
+import { parseDingTalkBooleanEnv, shouldAutoLinkEmail, shouldAutoProvision, shouldRequireGrant } from './dingtalk-account-admission-flags'
 import { StrictLoginGrantError } from './strict-login-grant-store'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { AccessGraphTransactionClient } from '../directory/access-graph-mutex'
@@ -312,10 +312,6 @@ function readStringEnv(...keys: string[]): string {
     }
   }
   return ''
-}
-
-function shouldRequireGrant(): boolean {
-  return parseDingTalkBooleanEnv('DINGTALK_AUTH_REQUIRE_GRANT', false)
 }
 
 function buildRedisUrl(): string | null {

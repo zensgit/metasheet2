@@ -9,7 +9,7 @@
  */
 import { createRequire } from 'node:module'
 import { basename, resolve } from 'node:path'
-import { shouldAutoLinkEmail, shouldAutoProvision } from '../auth/dingtalk-account-admission-flags'
+import { shouldAutoLinkEmail, shouldAutoProvision, shouldRequireGrant } from '../auth/dingtalk-account-admission-flags'
 import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
 import { DirectoryWebLoginError, readDirectoryWebLogin } from '../auth/directory-web-login'
 import { DINGTALK_LOGIN_SOURCE_SQL, readDingTalkLoginAppEnv } from '../auth/dingtalk-login-source'
@@ -101,6 +101,8 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', requirement: 'on', enabled: () => isRealtimeRevalidationEnabled() },
   { key: 'DINGTALK_AUTH_AUTO_LINK_EMAIL', requirement: 'off', enabled: () => shouldAutoLinkEmail() },
   { key: 'DINGTALK_AUTH_AUTO_PROVISION', requirement: 'off', enabled: () => shouldAutoProvision() },
+  // With several organizations an account signs in with DingTalk only once its permission is on record.
+  { key: 'DINGTALK_AUTH_REQUIRE_GRANT', requirement: 'on', enabled: () => shouldRequireGrant() },
   { key: 'ENABLE_PLM', requirement: 'off', enabled: () => isPlmEnabled() },
   // The core reads it nowhere; the attendance plugin and the test setup take the exact 'true'.
   { key: 'RBAC_BYPASS', requirement: 'unset', enabled: () => process.env.RBAC_BYPASS === 'true' },
