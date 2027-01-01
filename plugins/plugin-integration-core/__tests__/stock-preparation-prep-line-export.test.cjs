@@ -2058,6 +2058,44 @@ async function modulePackedNameKeepsDistinctSpecifications() {
   }
 }
 
+// 同图号、同规格、同用量的两件只有单位不同，各自的独有子件也必须保留。
+async function moduleSiblingUnitsKeepDistinctSubtrees() {
+  const F = require('./support/stock-preparation-manual-rows-export-fixtures.cjs')
+  const physical = targetFor(SANDBOX_SHEET)
+  const sibling = { parentComponentCode: 'ROOT', componentCode: 'PART', ext_nameAndSpec: '螺栓 M8' }
+  async function check(target, firstUnit, secondUnit, collapse, staleUnit) {
+    const rows = [
+      F.plm('root', ['A'], { componentCode: 'ROOT' }),
+      F.plm('first', ['A', 'B'], { ...sibling, designUnit: firstUnit }),
+      F.plm('firstChild', ['A', 'B', 'E'], { parentComponentCode: 'PART', componentCode: 'NUT' }),
+      F.plm('second', ['A', 'C'], { ...sibling, designUnit: secondUnit }),
+      F.plm('child', ['A', 'C', 'D'], { parentComponentCode: 'PART', componentCode: 'WASHER' }),
+    ]
+    const records = target.fieldIdMap.projectNo
+      ? rows.map(({ id, data }) => physicalRow(STAGING, MAIN_OBJECT_ID, data, id)) : rows
+    if (staleUnit !== undefined) records.find(row => row.id === 'second').data.designUnit = staleUnit
+    const result = await exportStockPreparationPrepLines({
+      recordsApi: F.recordsApiOver(records), target, projectNo: F.PROJECT_NO, permission: 'admin',
+    })
+    assert.deepEqual(result.rows.map(row => row[columnIndex('componentCode')]),
+      collapse ? ['ROOT', 'PART', 'NUT'] : ['ROOT', 'PART', 'NUT', 'PART', 'WASHER'])
+    assert.equal(result.collapsedRowCount, collapse ? 2 : 0)
+    assert.deepEqual(result.headers, EXPORT_HEADERS_IN_ORDER)
+    assert.deepEqual(result.unresolvedColumns, [])
+  }
+  for (const target of [F.target(), physical]) {
+    await check(target, 'kg', 'kg', true)
+    await check(target, 'kg', 'pcs', false)
+    await check(target, 'kg', 'KG', false)
+    await check(target, 'kg', undefined, false)
+    await check(target, null, '  ', true)
+    await check(target, 1, 1, false)
+    await check(target, ' kg', ' kg', false)
+  }
+  await check(physical, 'kg', 'pcs', false, 'kg')
+  await check(targetWithout(physical, ['designUnit']), undefined, undefined, true, 'kg')
+}
+
 // ---------------------------------------------------------------------------
 // R23 — 树节点的身份是**行路径**,不是部件 id(终审 r1 blocker 1)。
 //
@@ -2576,6 +2614,7 @@ async function main() {
   await moduleSameDrawingDifferentSpecIsNotCollapsed()
   await moduleDeclaredSpecColumnNeverCollapsesTwoDifferentStandardParts()
   await modulePackedNameKeepsDistinctSpecifications()
+  await moduleSiblingUnitsKeepDistinctSubtrees()
 
   await moduleSharedSubassemblyPrintsUnderEveryParentRow()
   await moduleDedupeScopeIsTheParentRowNotTheParentPart()

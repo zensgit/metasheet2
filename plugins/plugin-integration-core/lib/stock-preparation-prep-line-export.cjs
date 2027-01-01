@@ -272,6 +272,8 @@ const SORT_FIELD_IDS = Object.freeze([
   // 单层用量:不是排序键,是展示层去重键的第五项(见 displayDedupeKey)。和 SORT_FIELD_IDS 里
   // 其它 id 一样,它是「解析出来供比较用」的,从不投影成单元格、也从不报进 unresolvedColumns。
   'rawQuantity',
+  // 用量单位也只用于同父去重。旧表可以缺列，正式工作簿不增加列。
+  'designUnit',
   'idempotencyKey',
 ])
 
@@ -631,7 +633,7 @@ function nameAndSpecDisplayKey(row) {
 }
 
 /**
- * 展示层去重键,或 `null` —— null 的意思是「这一行的 名称及规格 还原不出来,不许拿它跟任何行
+ * 展示层去重键,或 `null` —— null 的意思是「这一行的比较条件不可证,不许拿它跟任何行
  * 比」,不是「键为空」。调用方(`walk`)必须把 null 当作「永不合并」,而不是当作一个可以互相
  * 撞的普通键值。
  */
@@ -640,6 +642,9 @@ function displayDedupeKey(row) {
   if (!nameAndSpec.provable) return null
   // 名称及规格 全串相同,独立的 规格 列仍可能不同。按打印列取值,和展开层一样保留非空规格原文。
   const spec = columnSourceValue(row, COMPONENT_SPEC_ORDER_COLUMN)
+  // 与展开层逐字比较用量单位。两边都缺单位沿用旧规则，非空异常值不能证明是同一件。
+  const unit = isBlankCell(row.designUnit) ? null : row.designUnit
+  if (unit !== null && (typeof unit !== 'string' || unit.trim() !== unit || /[\u0000-\u001f\u007f]/.test(unit))) return null
   return JSON.stringify([
     orderText(columnSourceValue(row, PARENT_CODE_ORDER_COLUMN)),
     orderText(columnSourceValue(row, COMPONENT_CODE_ORDER_COLUMN)),
@@ -647,6 +652,7 @@ function displayDedupeKey(row) {
     orderText(row.material),
     orderText(row.rawQuantity),
     isBlankCell(spec) ? null : String(spec),
+    unit,
   ])
 }
 
@@ -1070,7 +1076,11 @@ function unmapRow(row, fieldIdMap, objectId = null) {
   const inverse = {}
   for (const [logical, physical] of Object.entries(fieldIdMap)) inverse[physical] = logical
   const out = {}
-  for (const [key, value] of Object.entries(data)) out[inverse[key] || key] = value
+  for (const [key, value] of Object.entries(data)) {
+    // 显式映射只认所绑定的单位列，避免残留的同名逻辑值覆盖物理值或冒充未绑定的列。
+    if (key === 'designUnit' && !inverse[key]) continue
+    out[inverse[key] || key] = value
+  }
   // The record's own id, carried alongside the cells for ONE purpose: the export's last order key
   // (sortExportRows). `queryRecords` returns it as a top-level `id` (LoadedMultitableRecord), i.e.
   // outside `data`, so it is not a cell and unmapping cannot have translated it. Only taken when the
