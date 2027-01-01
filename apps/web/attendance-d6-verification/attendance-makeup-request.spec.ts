@@ -24,6 +24,7 @@ test('D6 New York DST gap cannot reuse a valid Shanghai-browser draft', async ({
   }))
   await page.goto('/verification/attendance-makeup-request-harness.html')
   const card = page.locator('[data-attendance-leave-request-card]')
+  await expect(page.locator('[data-attendance-overview-greeting]')).toContainText('2026-03-08')
   await page.locator('[data-selfservice-action="leave"]').click()
   await card.locator('[data-leave-card-preset="full_day"]').click()
   await test.step('navigate across the month boundary without closing the leave picker', async () => {
