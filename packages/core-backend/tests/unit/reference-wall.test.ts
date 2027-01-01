@@ -49,3 +49,27 @@ it('exposes the same refusal status to plugin and backend route handlers', () =>
   const refusal = new CrossOrgReferenceError()
   expect(refusal).toMatchObject({ code: 'CROSS_ORG_REFERENCE', statusCode: 422, status: 422 })
 })
+
+describe('a refused reference where a route answers it itself', () => {
+  const error = new CrossOrgReferenceError()
+
+  it('is no failure of the learning results', async () => {
+    const { default: express } = await import('express')
+    const { default: request } = await import('supertest')
+    const { createElearningAssignmentResultsRouter } = await import('../../src/routes/elearning-assignment-results')
+    const router = createElearningAssignmentResultsRouter({
+      db: { transaction: async () => { throw error } },
+      env: { ELEARNING_ENABLED: 'true', ELEARNING_CONTENT_ENABLED: 'true', ELEARNING_ASSIGNMENT_ENABLED: 'true', ELEARNING_ASSIGNMENT_RESULTS_EXPORT_ENABLED: 'true' },
+    })
+    const reply = await request(express().use(router!)).get('/api/elearning/assignment-results/cohorts')
+    expect([reply.status, reply.body]).toEqual([422, { error: 'CROSS_ORG_REFERENCE' }])
+  })
+
+  it('is no failure of the drafts of the assistant', async () => {
+    const { assistantTableErrorResponse } = await import('../../src/routes/business-assistant-empty-table')
+    const answered: unknown[] = []
+    const res = { status: (code: number) => { answered.push(code); return res }, json: (body: unknown) => { answered.push(body); return res } }
+    assistantTableErrorResponse(res as never, error)
+    expect(answered).toEqual([422, { ok: false, error: { code: 'CROSS_ORG_REFERENCE', message: error.message } }])
+  })
+})
