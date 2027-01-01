@@ -1,5 +1,7 @@
 /** Delivery primitives shared between individual rule steps and merged messages. */
 import { Logger } from '../core/logger'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { actingForSheet } from '../org/object-org'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import type { DingTalkDestinationRow } from '../services/automation-dingtalk'
 import type { AutomationDeps } from './automation-executor'
@@ -339,14 +341,18 @@ export function resolveDingTalkGroupSources(
 }
 
 /** Authorize using the rule creator. Org destinations require both an active membership
- * at home and an active platform user (#4526). Both senders also require enabled=true. */
+ * at home and an active platform user (#4526). Both senders also require enabled=true.
+ * Strict mode finds the destinations of the organization of the sheet only. */
 export async function loadDingTalkDestinations(
   query: QueryFn, destinationIds: string[], sheetId: string, createdBy: string,
 ) {
+  const strict = isMultiOrgStrict()
+  const { actingOrgId } = await actingForSheet(query, sheetId)
+  const owner = strict ? ' AND dg.owner_org_id = $4 AND (dg.org_id IS NULL OR dg.org_id = $4)' : ''
   const destinationResult = await query(
     `SELECT id, name, webhook_url, secret, enabled
        FROM dingtalk_group_destinations dg
-      WHERE id = ANY($1)
+      WHERE id = ANY($1)${owner}
         AND (
           sheet_id = $2
           OR (sheet_id IS NULL AND org_id IS NULL AND created_by = $3)
@@ -365,7 +371,7 @@ export async function loadDingTalkDestinations(
             )
           )
         )`,
-    [destinationIds, sheetId, createdBy],
+    [destinationIds, sheetId, createdBy, ...(strict ? [actingOrgId ?? null] : [])],
   )
   const destinations = destinationResult.rows as DingTalkDestinationRow[]
   return new Map(destinations.map((destination) => [destination.id, destination]))

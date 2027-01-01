@@ -1,3 +1,4 @@
+import { actingForSheet, sheetsInsideFence } from '../org/object-org'
 import type { QueryFn } from './permission-service'
 import type { RecoveryArchiveDerivedWork } from './recovery-archive-derived-effects'
 import { acquireRecoveryAuthorityLease, type RecoverySheetAuthority } from './recovery-authorization-stability'
@@ -18,10 +19,15 @@ export async function runRecoveryArchiveDerivedTransaction(
       ...await discoverRecoveryAuthoritySheetIds(query, work.identity.sheetId),
       ...work.linkInvalidations.map(group => group.sheetId),
     ])
+    // Each queue entry is atomic. A target that no longer exists for this job retires just this
+    // entry without materializing values. A failed lookup still throws and keeps it retryable.
+    const org = await actingForSheet(query, work.identity.sheetId)
+    if ((await sheetsInsideFence(query, [...writeSheets], org)).size !== writeSheets.size) return true
     const scope = new Set<string>(writeSheets)
     for (const sheetId of writeSheets) {
       for (const id of await discoverRecoveryAuthoritySheetIds(query, sheetId)) scope.add(id)
     }
+    if (scope.size > writeSheets.size && (await sheetsInsideFence(query, [...scope], org)).size !== scope.size) return true
     return withFencedDerivedTransaction(query, [...scope], async scoped => {
       for (const sheetId of writeSheets) {
         const current = await discoverRecoveryAuthoritySheetIds(scoped, sheetId)
@@ -31,6 +37,8 @@ export async function runRecoveryArchiveDerivedTransaction(
         JOIN public.meta_bases base ON base.id=sheet.base_id
         WHERE sheet.id=ANY($1::text[]) AND sheet.deleted_at IS NULL AND base.deleted_at IS NULL
         ORDER BY base.id,sheet.id FOR SHARE OF base,sheet NOWAIT`, [[...scope].sort()])
+      // A sheet that is only in the trash can come back, so the entry waits for it. One outside the organization does not.
+      if ((await sheetsInsideFence(scoped, [...scope], org)).size !== scope.size) return true
       if (sheets.rows.length !== scope.size) throw new Error('RECOVERY_DERIVED_SCOPE_CHANGED')
       if (await acquireRecoveryAuthorityLease(scoped, [work.identity.actorId]) !== 'ready') {
         throw new Error('RECOVERY_DERIVED_AUTHORITY_UNAVAILABLE')

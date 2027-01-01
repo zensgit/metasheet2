@@ -4,7 +4,9 @@ import type { EventBus } from '../integration/events/event-bus'
 import { withAutomationEventId } from './automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from './automation-producer-emit'
 import type { TransactionalQueryable } from './pg-transaction-guard'
-import type { MultitableCapabilities } from './access'
+import type { MultitableCapabilities, ResolvedRequestAccess } from './access'
+import { fenceOrgOf, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   bindOwnDraftAttachments,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
@@ -73,7 +75,7 @@ import { pullBatchBandStampOf } from './stock-preparation-pull-batch-band'
 import { publishMultitableSheetRealtime } from './realtime-publish'
 import { mintOperation, sealOperation } from './operation-ledger'
 import { recordRecordRevision } from './record-history-service'
-import { isRetryableLiveLinkDatabaseConflict } from './live-link-projection-integrity'
+import { isRetryableLiveLinkDatabaseConflict, loadLinkTargetRows } from './live-link-projection-integrity'
 import {
   RecordLinkFencePlanChangedError,
   assertLinkWriterFencePlanMatchesFieldGuards,
@@ -91,7 +93,7 @@ import {
   notifyRecordSubscribersBestEffort,
   type NotifyRecordSubscribersInput,
 } from './record-subscription-service'
-import { ensureRecordWriteAllowed, requiresOwnWriteRowPolicy, type AccessInfo, type SheetPermissionScope } from './sheet-capabilities'
+import { ensureRecordWriteAllowed, requiresOwnWriteRowPolicy, type SheetPermissionScope } from './sheet-capabilities'
 import { ensureRecordNotLocked } from './record-lock'
 import {
   assertPlmRowDeletable,
@@ -318,6 +320,7 @@ export const COPY_SHEET_RECORD_CAPABILITIES: Readonly<MultitableCapabilities> = 
 })
 
 export type RecordCreateInput = {
+  access?: OrgBoundAccess
   sheetId: string
   data: Record<string, unknown>
   actorId: string | null
@@ -347,7 +350,7 @@ export type RecordDeleteInput = {
   recordId: string
   expectedVersion?: number
   actorId: string | null
-  access: AccessInfo
+  access: ResolvedRequestAccess
   resolveSheetAccess: (
     sheetId: string,
   ) => Promise<{ capabilities: MultitableCapabilities; sheetScope?: SheetPermissionScope }>
@@ -366,7 +369,7 @@ export type RecordPatchInput = {
   data: Record<string, unknown>
   expectedVersion?: number
   actorId?: string | null
-  access: AccessInfo
+  access: ResolvedRequestAccess
   capabilities: MultitableCapabilities
   sheetScope?: SheetPermissionScope
   /** OAPI-2a (§6): present only for a token write → committed audit row inserted IN-TXN (fail-closed). No-op for session. */
@@ -876,10 +879,7 @@ export class RecordService {
             }
 
             if (ids.length > 0) {
-              const exists = await query(
-                'SELECT id FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
-                [field.link.foreignSheetId, ids],
-              )
+              const exists = await loadLinkTargetRows(query, field.link.foreignSheetId, ids, input.access ?? {})
               const found = new Set(
                 (exists.rows as Array<Record<string, unknown>>)
                   .map((row) => (typeof row.id === 'string' ? row.id : ''))
@@ -1155,6 +1155,9 @@ export class RecordService {
 
     const recordRow = recordRes.rows[0] as Record<string, unknown>
     const sheetId = typeof recordRow.sheet_id === 'string' ? recordRow.sheet_id : ''
+    if (isMultiOrgStrict() && !await isSheetInsideFence(this.pool.query.bind(this.pool), sheetId, access)) {
+      throw new RecordNotFoundError(`Record not found: ${recordId}`)
+    }
     const createdBy = typeof recordRow.created_by === 'string' ? recordRow.created_by : null
     // Captured for the trash row so restore preserves original timestamps (pg returns Date|string).
     const originalCreatedAt = (recordRow.created_at as Date | string | null) ?? null
@@ -1332,7 +1335,7 @@ export class RecordService {
   // (whoever may delete may view/restore the trash). Returns empty if the trash table predates migration.
   async listDeletedRecords(input: {
     sheetId: string
-    access: AccessInfo
+    access: ResolvedRequestAccess
     resolveSheetAccess: RecordDeleteInput['resolveSheetAccess']
     limit?: number
     offset?: number
@@ -1442,16 +1445,17 @@ export class RecordService {
   async restoreRecord(input: {
     recordId: string
     actorId: string | null
-    access: AccessInfo
+    access: ResolvedRequestAccess
     resolveSheetAccess: RecordDeleteInput['resolveSheetAccess']
   }): Promise<{ recordId: string; sheetId: string; inbound?: InboundReplayResult & { recoverable: boolean } }> {
     const { recordId, actorId, access, resolveSheetAccess } = input
     // 4c-3: SELECT * so the read is schema-tolerant — on a pre-migration DB `delete_revision_id`
     // is simply absent (→ undefined → no inbound replay, honest), instead of a 42703 failure.
+    const orgId = fenceOrgOf(access)
     const trashRes = await this.pool
       .query(
-        `SELECT * FROM meta_records_trash WHERE record_id = $1 ORDER BY deleted_at DESC LIMIT 1`,
-        [recordId],
+        `SELECT * FROM meta_records_trash WHERE record_id = $1${orgId === undefined ? '' : ' AND sheet_id IN (SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE b.org_id = $2)'} ORDER BY deleted_at DESC LIMIT 1`,
+        orgId === undefined ? [recordId] : [recordId, orgId],
       )
       .catch((err: unknown) => {
         if (isUndefinedTableError(err, 'meta_records_trash')) return { rows: [] as Array<Record<string, unknown>> }
@@ -1801,10 +1805,7 @@ export class RecordService {
           continue
         }
         if (ids.length > 0) {
-          const exists = await this.pool.query(
-            'SELECT id FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
-            [field.link.foreignSheetId, ids],
-          )
+          const exists = await loadLinkTargetRows(this.pool.query.bind(this.pool), field.link.foreignSheetId, ids, access)
           const found = new Set(
             (exists.rows as Array<Record<string, unknown>>)
               .map((row) => (typeof row.id === 'string' ? row.id : ''))
@@ -1912,10 +1913,7 @@ export class RecordService {
         await enterLinkWriterFencePlan(query, linkWriterFencePlan)
         for (const [fieldId, { ids, cfg }] of linkUpdates.entries()) {
           if (ids.length === 0) continue
-          const exists = await query(
-            'SELECT id FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
-            [cfg.foreignSheetId, ids],
-          )
+          const exists = await loadLinkTargetRows(query, cfg.foreignSheetId, ids, access)
           const found = new Set(
             (exists.rows as Array<Record<string, unknown>>)
               .map((row) => (typeof row.id === 'string' ? row.id : ''))

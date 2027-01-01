@@ -76,7 +76,7 @@ export default function plmEmbedRouter(): Router {
 
       let adapter: unknown
       try {
-        adapter = getDataSourceManager().getDataSource(dataSourceId)
+        adapter = getDataSourceManager().getDataSource(dataSourceId, claims.tenant_id)
       } catch {
         return res.status(503).json({ ok: false, error: { code: 'EMBED_UNAVAILABLE', message: 'embed data source unavailable' } })
       }

@@ -83,7 +83,7 @@ export async function resolveAssistantProcurementContext(
   const viewCache = new Map()
   const fillView = await tryResolveView(query, getObjectViewId(projectId, object, 'prep-fill'), viewCache)
   const sharedView = fillView ?? await tryResolveView(query, getObjectViewId(projectId, object, 'default'), viewCache)
-  const sheet = await loadSheetRow(query, sheetId)
+  const sheet = await loadSheetRow(query, sheetId, undefined, session)
   if (!sheet?.baseId || sharedView?.sheetId !== sheetId || sharedView.id !== viewId) unavailable()
   const viewScope = await loadViewPermissionScopeMap(query, [viewId], session.userId)
   const viewPermission = deriveViewPermissions([sharedView], capabilities, viewScope)[viewId]
@@ -91,7 +91,7 @@ export async function resolveAssistantProcurementContext(
   const overlay = isPersonalViewsEnabled()
     ? (await fetchPersonalViewConfigsForViews(query, [viewId], session.userId)).get(viewId) : undefined
   const view = applyPersonalViewOverlay(sharedView, overlay)
-  const fields = await loadFieldsForSheet(query, sheetId)
+  const fields = await loadFieldsForSheet(query, sheetId, undefined, session)
   const scope = await loadFieldPermissionScopeMap(query, sheetId, session.userId)
   const security = deriveFieldPermissions(fields, capabilities, { hiddenFieldIds: [], fieldScopeMap: scope })
   const display = deriveFieldPermissions(fields, capabilities, { hiddenFieldIds: view.hiddenFieldIds ?? [], fieldScopeMap: scope })

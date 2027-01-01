@@ -194,7 +194,7 @@ function projectionScalarIdentity(value) {
   return JSON.stringify([typeof value, value])
 }
 
-async function applyLookupProjection({ api, dataSourceId, principal, projection, records, armed, b2aAuthorization }) {
+async function applyLookupProjection({ api, dataSourceId, principal, tenantId, projection, records, armed, b2aAuthorization }) {
   const enriched = []
   const seenLocalKeys = new Set()
   const seenMaterialCodes = new Set()
@@ -234,6 +234,7 @@ async function applyLookupProjection({ api, dataSourceId, principal, projection,
         // silently off. Floor 2 is a no-op here (offset is 0), so a legitimate armed lookup is
         // unaffected; floor 1 now covers this leg too.
         armed,
+        tenantId,
       )
     } catch (error) {
       // Floor 1's refusal takes precedence over the lookup catch-all, exactly as it does on the base
@@ -557,6 +558,7 @@ function mapObjects(schemaInfo) {
 
 function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, b2aAuthorization, cellsAsShown, deadlineMs, columns } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
+  const { tenantId } = system
   const config = normalizedSystem.config || {}
   // The integration row carries only the reference to the data source — NEVER its credentials.
   const dataSourceId = requiredString(config.dataSourceId, 'config.dataSourceId')
@@ -571,7 +573,7 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
       // The read-only-source guard lives in the host facade: a writable data source fails closed in
       // authorize() on EVERY read method (test/listObjects/getSchema/read), not just here — so the
       // dry-run / pipeline read paths that never call testConnection() are covered too.
-      const result = await api.test(dataSourceId, principal)
+      const result = await api.test(dataSourceId, principal, tenantId)
       const ok = Boolean(result && result.success === true)
       return {
         ok,
@@ -583,7 +585,7 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
 
     async listObjects() {
       const api = getDataSourcesApi(context)
-      const schemaInfo = await api.getSchema(dataSourceId, principal, schema)
+      const schemaInfo = await api.getSchema(dataSourceId, principal, schema, tenantId)
       return mapObjects(schemaInfo)
     },
 
@@ -593,7 +595,7 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
       // A schema-qualified object (e.g. `public.items`, as listObjects emits) is split back into
       // table + schema for getTableInfo, which takes them separately; a bare object keeps config.schema.
       const { schema: effectiveSchema, table } = splitQualifiedObject(object, schema)
-      const tableInfo = await api.getTableInfo(dataSourceId, table, principal, effectiveSchema)
+      const tableInfo = await api.getTableInfo(dataSourceId, table, principal, effectiveSchema, tenantId)
       return {
         object,
         fields: mapColumns(tableInfo && tableInfo.columns),
@@ -633,7 +635,8 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
           request.object,
           selectOptions,
           principal,
-          armed
+          armed,
+          tenantId,
         )
       } catch (error) {
         // Floor 1's refusal takes precedence over the lookup-projection catch-all below: an operator
@@ -654,7 +657,7 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
       }
       const baseRecords = rows.map((row) => (isPlainObject(row) ? { ...row } : row))
       const records = lookupProjection
-        ? await applyLookupProjection({ api, dataSourceId, principal, projection: lookupProjection, records: baseRecords, armed, b2aAuthorization })
+        ? await applyLookupProjection({ api, dataSourceId, principal, tenantId, projection: lookupProjection, records: baseRecords, armed, b2aAuthorization })
         : baseRecords
       const fullPage = records.length >= request.limit
       const nextCursor = watermarkPlan && fullPage

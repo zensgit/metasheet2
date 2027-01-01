@@ -201,6 +201,11 @@ function createFakePool() {
     sqlLog.push({ sql: flat, params })
     const p = (i: number) => String(params?.[i] ?? '')
 
+    if (flat.startsWith('SELECT b.org_id FROM meta_sheets')) return { rows: [{ org_id: 'form-org' }] }
+    if (flat.startsWith('SELECT s.id FROM meta_sheets s JOIN meta_bases')) {
+      return { rows: p(1) === 'form-org' ? [{ id: SHEET_LIVE }] : [] }
+    }
+
     // THE RESOLVER'S OWN READ — answered from the modelled `deleted_at`, so `deleted` and `absent`
     // stay distinguishable exactly as the product distinguishes them.
     if (flat.includes(LIVENESS_SQL)) {
@@ -307,6 +312,7 @@ const ACTOR: Record<Exclude<ActorId, 'ANON'>, { id: string; roles: string[]; per
  */
 let currentActor: ActorId = 'ANON'
 let app: Express
+let sessionOrg: string | undefined
 
 async function buildApp(): Promise<Express> {
   vi.resetModules()
@@ -325,7 +331,10 @@ async function buildApp(): Promise<Express> {
   const built = express()
   built.use(express.json())
   built.use((req, _res, next) => {
-    if (currentActor !== 'ANON') (req as any).user = { ...ACTOR[currentActor] }
+    if (currentActor !== 'ANON') {
+      (req as any).user = { ...ACTOR[currentActor] }
+      req.authenticatedTenantId = sessionOrg
+    }
     next()
   })
   built.use('/api/multitable', univerMetaRouter())
@@ -385,6 +394,29 @@ describe('#5839 B5 — sheet-existence oracle on POST /views/:viewId/submit and 
   describe('(a) POST /views/:viewId/submit — public form entry', () => {
     const submit = (actor: ActorId, viewId: string, body: Record<string, unknown> = {}) =>
       on(actor).post(`/api/multitable/views/${viewId}/submit`).send({ data: { [FLD_TEXT]: 'x' }, ...body })
+
+    it('uses a verified public form for anonymous work and keeps an authenticated visitor in their session organization', async () => {
+      const mode = await import('../../src/org/multi-org-mode')
+      const strict = vi.spyOn(mode, 'isMultiOrgStrict').mockReturnValue(true)
+      const token = { publicToken: PUBLIC_TOKEN }
+      try {
+        sessionOrg = 'other-org'
+        const foreign = await submit('EDITOR', VIEW_ON_LIVE, token)
+        expect(foreign.status).toBe(404)
+        expect(foreign.body).toEqual(SHEET_ABSENT_BODY)
+        expectNoSheetRowRead()
+        const context = await on('EDITOR').get('/api/multitable/form-context').query({ viewId: VIEW_ON_LIVE, ...token })
+        expect(context.status).toBe(404)
+        expect(context.body).toEqual(SHEET_ABSENT_BODY)
+        sessionOrg = 'form-org'
+        expect((await submit('EDITOR', VIEW_ON_LIVE, token)).status).toBe(200)
+        expect((await submit('ANON', VIEW_ON_LIVE, token)).status).toBe(200)
+        expect(sqlLog.some(({ params }) => params[1] === 'form-org')).toBe(true)
+      } finally {
+        sessionOrg = undefined
+        strict.mockRestore()
+      }
+    })
 
     /**
      * ① ANONYMOUS, no usable token. The handler answers 401 BEFORE it looks at any capability, so the

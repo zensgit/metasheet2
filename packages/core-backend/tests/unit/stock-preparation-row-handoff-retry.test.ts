@@ -1,7 +1,10 @@
 import type { Request, Response } from 'express'
 import { describe, expect, it, vi } from 'vitest'
 import type { QueryFn } from '../../src/multitable/record-write-service'
-import type { HandoffFlowView } from '../../src/multitable/stock-preparation-handoff-flow'
+import * as orgMode from '../../src/org/multi-org-mode'
+import { SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
+import { SHEET_ROW_LOCK_LIVENESS_SQL } from '../../src/multitable/sheet-liveness'
+import { reconcileHandoffFlows, type HandoffFlowView } from '../../src/multitable/stock-preparation-handoff-flow'
 import { stockPreparationRowHandoffsRouter } from '../../src/routes/stock-preparation-row-handoffs'
 
 // Exercise the registered routes and both authorization passes without a listener or a database.
@@ -251,6 +254,38 @@ it('allows completion only when the handler can still act on every processed act
     status: 200,
     body: { ok: true, data: { canComplete: true } },
   })
+})
+
+it('blocks only the foreign and deleted flows and continues the pending handoff queue', async () => {
+  const strict = vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
+  const candidates = ['foreign', 'deleted', 'live'].map(id => ({
+    id, sheet_id: id, tenant_id: 'source', status: 'pending', instance_id: id,
+  }))
+  const blocked: unknown[][] = []
+  const locked: unknown[] = []
+  const query: QueryFn = async (sql, params = []) => {
+    if (sql === SHEETS_OF_ORG_SQL) {
+      const [id] = params[0] as string[]
+      return { rows: id === 'foreign' || params[1] !== 'source' ? [] : [{ id }] }
+    }
+    if (sql === SHEET_ROW_LOCK_LIVENESS_SQL) {
+      locked.push(params[0])
+      return { rows: [{ deleted_at: params[0] === 'deleted' ? 'yesterday' : null }] }
+    }
+    if (sql.includes('ORDER BY f.next_check_at')) return { rows: candidates }
+    if (sql.includes('SET status=CASE')) blocked.push(params.slice(0, 4))
+    return { rows: [] }
+  }
+  try {
+    await reconcileHandoffFlows({ query, transaction: run => run(query), authorize: vi.fn(), release: vi.fn() })
+    expect(blocked).toEqual([
+      ['foreign', 'pending', true, 'NOT_FOUND'],
+      ['deleted', 'pending', true, 'SHEET_DELETED'],
+    ])
+    expect(locked).toEqual(['deleted', 'live'])
+  } finally {
+    strict.mockRestore()
+  }
 })
 
 describe('material version under the handoff row lock', () => {

@@ -20,6 +20,7 @@
  * Not having the value is the only way not to leak it.
  */
 import type { Response } from 'express'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   SHEET_DELETED_CODE,
   SHEET_DELETED_MESSAGE,
@@ -27,8 +28,23 @@ import {
   type SheetLiveness,
 } from './sheet-liveness'
 
-/** The authority refusal. 403 — the actor may not act; the sheet is not the problem. */
-export function sendForbidden(res: Response, message = 'Insufficient permissions') {
+/**
+ * MO-H1: true for a sheet that strict mode does not let the caller's organization see. Its resolvers answer "no such
+ * sheet" together with no capability at all, so a route that asks for a capability first would say 403 about a sheet
+ * that, for this organization, does not exist. Never true in compatibility mode, where the order of the routes stands.
+ */
+export function isSheetOutsideFence(sheetLiveness: SheetLiveness): boolean {
+  return sheetLiveness === 'absent' && isMultiOrgStrict()
+}
+
+/**
+ * The authority refusal. 403 — the actor may not act; the sheet is not the problem. A route that refuses for want of a
+ * capability of a sheet hands over the liveness it resolved with it: outside the fence the sheet IS the problem, and
+ * the answer is the 404 of a sheet that does not exist.
+ */
+export function sendForbidden(res: Response, about: string | { message?: string; sheetLiveness?: SheetLiveness } = {}) {
+  const { message = 'Insufficient permissions', sheetLiveness } = typeof about === 'string' ? { message: about, sheetLiveness: undefined } : about
+  if (sheetLiveness !== undefined && isSheetOutsideFence(sheetLiveness)) return sendSheetNotLive(res, sheetLiveness)
   return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message } })
 }
 

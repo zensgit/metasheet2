@@ -691,8 +691,9 @@ describe('W — writers bump FIRST', () => {
     // #6833 moved the member-group route and syncLegacyAdminProfile into transactions behind the
     // access-graph mutex (lockSharedAccessSubjects: namespace-admission advisory → subject version
     // rows, sorted → users FOR UPDATE; W-01), so the bump comes first by construction there.
+    // With an organization its members are asked for again in between: a read that takes no lock.
     const adminUsers = readFileSync(path.join(SRC, 'routes', 'admin-users.ts'), 'utf8')
-    expect(adminUsers).toMatch(/await transaction\(async \(client\) => \{\s*const subjects = await lockSharedAccessSubjects\(client, \[userId, adminUserId\]\)\s*requireWritableTarget\(subjects, userId\)\s*await assertPlatformActorAuthority\(client, subjects\.get\(adminUserId\)\)\s*if \(action === 'assign'\) \{\s*await client\.query\(\s*`INSERT INTO platform_member_group_members/)
+    expect(adminUsers).toMatch(/await transaction\(async \(client\) => \{\s*const subjects = await lockSharedAccessSubjects\(client, \[userId, adminUserId\]\)\s*requireWritableTarget\(subjects, userId\)\s*await assertPlatformActorAuthority\(client, subjects\.get\(adminUserId\)\)\s*(?:if \(orgId && [^{]*\{(?:(?!await client\.query\(|FOR (?:UPDATE|SHARE)|\n {8}\})[\s\S])*\n {8}\}\s*)?if \(action === 'assign'\) \{\s*await client\.query\(\s*`INSERT INTO platform_member_group_members/)
     expect(adminUsers).not.toMatch(/await query\(\s*`(INSERT INTO|DELETE FROM) platform_member_group_members/)
     // #6938 moved syncLegacyAdminProfile into admin/legacy-admin-profile.ts (still only the caller's
     // runQuery). Its callers: the two member-group/role routes below (transaction + mutex), the two

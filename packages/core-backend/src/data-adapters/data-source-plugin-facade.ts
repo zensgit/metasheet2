@@ -1,3 +1,4 @@
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { DataSourceManager } from './DataSourceManager'
 import type { DataSourceScopeKind } from './DataSourceManager'
 import {
@@ -96,9 +97,7 @@ export interface DataSourceReadOnlyFacade {
   /**
    * Resolve a data source id to its display descriptor, for the 对接总览 hub screen.
    *
-   * AUTHORITY (aligned with #5401's visibility model): OWNER-ONLY. `principal` is passed to
-   * `assertAccess` as a bare user-id string, which `normalizeActor` treats as the DATA-PLANE shape
-   * — strictly owner-scoped, NO platform-admin bypass. This is deliberate and load-bearing: the
+   * OWNER-ONLY. The principal carries no platform-admin bypass, including in an organization. The
    * overview shows a NON-admin the connection name a system points at, and #5401 made non-admin
    * data-plane access owner-only, so `describe` must NOT become a side channel that reveals a
    * connection name the same non-admin could not see on `/data-sources`. A non-owner (admin or not)
@@ -110,7 +109,7 @@ export interface DataSourceReadOnlyFacade {
    * NOT decrypt, and never touches `adapter.getConfig()` — the only object in this layer that
    * carries `connection` and `credentials`. Returns only {id, name, type, status}.
    */
-  describe(dataSourceId: string, principal: string | undefined): Promise<DataSourceDescriptor>
+  describe(dataSourceId: string, principal: string | undefined, tenantId?: string): Promise<DataSourceDescriptor>
   /**
    * BIND-TIME ownership probe (referential-delete guard, P2-A): asserts that
    * `principal` may reference this data source in a persisted binding
@@ -122,14 +121,15 @@ export interface DataSourceReadOnlyFacade {
    * source to be read-only: write-gated target bindings reference writable
    * sources.
    */
-  assertReferenceable(dataSourceId: string, principal: string | undefined): Promise<void>
-  test(dataSourceId: string, principal: string | undefined): Promise<DataSourceReadOnlyFacadeTestResult>
-  getSchema(dataSourceId: string, principal: string | undefined, schema?: string): Promise<SchemaInfo>
+  assertReferenceable(dataSourceId: string, principal: string | undefined, tenantId?: string): Promise<void>
+  test(dataSourceId: string, principal: string | undefined, tenantId?: string): Promise<DataSourceReadOnlyFacadeTestResult>
+  getSchema(dataSourceId: string, principal: string | undefined, schema?: string, tenantId?: string): Promise<SchemaInfo>
   getTableInfo(
     dataSourceId: string,
     object: string,
     principal: string | undefined,
-    schema?: string
+    schema?: string,
+    tenantId?: string
   ): Promise<TableInfo>
   select(
     dataSourceId: string,
@@ -143,7 +143,8 @@ export interface DataSourceReadOnlyFacade {
     // before opening any connection, and force the existing (#5243) strict-offset-ordering check on
     // for this one read. The facade decides nothing about WHO gets to ask for `true` — that policy
     // lives at the integration-core seam that resolves an armed B2a read's source config.
-    strict?: boolean
+    strict?: boolean,
+    tenantId?: string
   ): Promise<QueryResult<Record<string, DbValue>>>
 }
 
@@ -167,34 +168,38 @@ export interface DataSourceWriteOperationResult {
 }
 
 export interface DataSourceWriteFacade {
-  test(dataSourceId: string, principal: string | undefined): Promise<DataSourceWriteFacadeTestResult>
-  getSchema(dataSourceId: string, principal: string | undefined, schema?: string): Promise<SchemaInfo>
+  test(dataSourceId: string, principal: string | undefined, tenantId?: string): Promise<DataSourceWriteFacadeTestResult>
+  getSchema(dataSourceId: string, principal: string | undefined, schema?: string, tenantId?: string): Promise<SchemaInfo>
   getTableInfo(
     dataSourceId: string,
     object: string,
     principal: string | undefined,
-    schema?: string
+    schema?: string,
+    tenantId?: string
   ): Promise<TableInfo>
   lookupByKey(
     dataSourceId: string,
     object: string,
     key: Record<string, DbValue>,
     policy: DataSourceWriteFieldPolicy,
-    principal: string | undefined
+    principal: string | undefined,
+    tenantId?: string
   ): Promise<QueryResult<Record<string, DbValue>>>
   insertRows(
     dataSourceId: string,
     object: string,
     rows: Array<Record<string, DbValue>>,
     policy: DataSourceWriteFieldPolicy,
-    principal: string | undefined
+    principal: string | undefined,
+    tenantId?: string
   ): Promise<QueryResult<Record<string, DbValue>>>
   updateRows(
     dataSourceId: string,
     object: string,
     rows: Array<Record<string, DbValue>>,
     policy: DataSourceWriteFieldPolicy,
-    principal: string | undefined
+    principal: string | undefined,
+    tenantId?: string
   ): Promise<DataSourceWriteOperationResult>
 }
 
@@ -342,11 +347,11 @@ function unavailable(message: string, reason: DataSourceRefusalReason): DataSour
 // The ONE load-state lookup of a resolution: a Map read inside the manager, no database, no promise.
 // Guarded, because it is diagnostics: a manager without the accessor, or an accessor that throws,
 // costs the word and never the refusal.
-function readLoadState(manager: DataSourceManager, dataSourceId: string): unknown {
+function readLoadState(manager: DataSourceManager, dataSourceId: string, tenantId: string): unknown {
   try {
     const accessor = (manager as { getLoadState?: unknown }).getLoadState
     if (typeof accessor !== 'function') return undefined
-    return accessor.call(manager, dataSourceId)
+    return accessor.call(manager, dataSourceId, ...workOrg(tenantId))
   } catch {
     return undefined
   }
@@ -383,6 +388,15 @@ function requirePrincipal(principal: string | undefined, reason?: DataSourceRefu
     throw reason === undefined ? refusal : withRefusalReason(refusal, reason)
   }
   return principal
+}
+
+function ownerActor(userId: string, tenantId?: string) {
+  return isMultiOrgStrict() ? { userId, tenantId: tenantId ?? null } : userId
+}
+
+// Keep the existing manager method signatures for compatibility-mode adapters.
+function workOrg(tenantId?: string): [] | [string | undefined] {
+  return isMultiOrgStrict() ? [tenantId] : []
 }
 
 function normalizeOrderBy(orderBy: QueryOptions['orderBy'] | undefined): QueryOptions['orderBy'] | undefined {
@@ -599,8 +613,9 @@ export function createDataSourcePluginFacade(
     // The three refusals below are decided from caller input alone. They carry a reason, look
     // nothing up and do not resolve the manager — their cost cannot depend on the id.
     const principal = requirePrincipal(options?.principal, 'principal_missing')
-    const requestedTenant = typeof options?.tenantId === 'string' ? options.tenantId.trim() : ''
-    if (!requestedTenant) {
+    const tenant = typeof options?.tenantId === 'string' ? options.tenantId : ''
+    const requestedTenant = isMultiOrgStrict() ? tenant : tenant.trim()
+    if (!requestedTenant.trim()) {
       throw unavailable(`Data source with id '${dataSourceId}' not found`, 'tenant_missing')
     }
     const runAs = options?.runAs ?? 'service'
@@ -610,15 +625,15 @@ export function createDataSourcePluginFacade(
     const manager = getManager()
     // ONE lookup, here, for every path that reaches the manager — before any branch on the id, so
     // no refusal below does more or less than another. Only the access step reads its result.
-    const loadState = readLoadState(manager, dataSourceId)
+    const loadState = readLoadState(manager, dataSourceId, requestedTenant)
     let scope
     let adapter
     let accessGranted = false
     try {
-      manager.assertAccess(dataSourceId, principal)
+      manager.assertAccess(dataSourceId, ownerActor(principal, requestedTenant))
       accessGranted = true
-      scope = manager.getScope(dataSourceId)
-      adapter = manager.getDataSource(dataSourceId)
+      scope = manager.getScope(dataSourceId, requestedTenant)
+      adapter = manager.getDataSource(dataSourceId, requestedTenant)
     } catch (err) {
       throw unavailable(
         err instanceof Error ? err.message : String(err),
@@ -640,7 +655,9 @@ export function createDataSourcePluginFacade(
     return { adapter, manager, scope }
   }
 
-  async function authorize(dataSourceId: string, principal: string | undefined, strict = false, requireSql = false) {
+  async function authorize(
+    dataSourceId: string, principal: string | undefined, tenantId?: string, strict = false, requireSql = false,
+  ) {
     const owner = requirePrincipal(principal)
     const manager = getManager()
     // A dangling / not-visible binding (deleted row OR owner mismatch) is a CONFIG error, not a
@@ -651,8 +668,8 @@ export function createDataSourcePluginFacade(
     let adapter
     try {
       // Throws the uniform "not found" on owner mismatch — no existence leak.
-      manager.assertAccess(dataSourceId, owner)
-      adapter = manager.getDataSource(dataSourceId)
+      manager.assertAccess(dataSourceId, ownerActor(owner, tenantId))
+      adapter = manager.getDataSource(dataSourceId, tenantId)
     } catch (err) {
       throw new DataSourceUnavailableError(err instanceof Error ? err.message : String(err))
     }
@@ -686,7 +703,7 @@ export function createDataSourcePluginFacade(
     }
     if (requireSql && !adapter.isSqlDialect()) throw new TypeError('Read deadlines require a SQL adapter')
     if (!adapter.isConnected()) {
-      await manager.connectDataSource(dataSourceId)
+      await manager.connectDataSource(dataSourceId, ...workOrg(tenantId))
     }
     return { manager, adapter }
   }
@@ -701,12 +718,7 @@ export function createDataSourcePluginFacade(
         scopeKind: scope.scopeKind,
       }
     },
-    async describe(dataSourceId, principal) {
-      // OWNER-ONLY (see the interface doc): `owner` is a bare principal string, so #5401's
-      // normalizeActor treats this as the data-plane shape — no platform-admin bypass. A non-owner
-      // gets the uniform not-found and the hub renders 已配置(他人管理); describe is never a side
-      // channel for a connection name the caller could not see on /data-sources.
-      //
+    async describe(dataSourceId, principal, tenantId) {
       // Deliberately NOT routed through `authorize`: that helper connects the adapter and enforces
       // the read-only-source guard, both of which are wrong here. Describing a connection must not
       // open one (a summary screen listing ten bridges would otherwise dial ten databases), and a
@@ -717,8 +729,8 @@ export function createDataSourcePluginFacade(
       const manager = getManager()
       let adapter
       try {
-        manager.assertAccess(dataSourceId, owner)
-        adapter = manager.getDataSource(dataSourceId)
+        manager.assertAccess(dataSourceId, ownerActor(owner, tenantId))
+        adapter = manager.getDataSource(dataSourceId, tenantId)
       } catch (err) {
         throw new DataSourceUnavailableError(err instanceof Error ? err.message : String(err))
       }
@@ -729,43 +741,43 @@ export function createDataSourcePluginFacade(
         status: adapter.isConnected() ? 'connected' : 'disconnected',
       }
     },
-    async assertReferenceable(dataSourceId, principal) {
+    async assertReferenceable(dataSourceId, principal, tenantId) {
       // Existence + ownership ONLY — the same two throws authorize() wraps, with the same uniform
       // message. No read-only requirement (write-gated target bindings use writable sources), no
       // connect (binding metadata must not dial the customer system).
       const owner = requirePrincipal(principal)
       const manager = getManager()
       try {
-        manager.assertAccess(dataSourceId, owner)
-        manager.getDataSource(dataSourceId)
+        manager.assertAccess(dataSourceId, ownerActor(owner, tenantId))
+        manager.getDataSource(dataSourceId, tenantId)
       } catch (err) {
         throw new DataSourceUnavailableError(err instanceof Error ? err.message : String(err))
       }
     },
-    async test(dataSourceId, principal) {
-      const { adapter } = await authorize(dataSourceId, principal)
+    async test(dataSourceId, principal, tenantId) {
+      const { adapter } = await authorize(dataSourceId, principal, tenantId)
       const healthy = await adapter.testConnection()
       // A writable source already failed closed in authorize(); reaching here means read-only.
       return { success: healthy === true }
     },
-    async getSchema(dataSourceId, principal, schema) {
-      const { adapter } = await authorize(dataSourceId, principal)
+    async getSchema(dataSourceId, principal, schema, tenantId) {
+      const { adapter } = await authorize(dataSourceId, principal, tenantId)
       // Names only, a fixed pair of queries: reading the columns too costs four more per table, and such a
       // listing has timed out on a customer's database. Every entry says `columnsLoaded: false`; a caller
       // reads the columns of the one table it needs with getTableInfo().
       return adapter.getSchema(schema)
     },
-    async getTableInfo(dataSourceId, object, principal, schema) {
-      const { adapter } = await authorize(dataSourceId, principal)
+    async getTableInfo(dataSourceId, object, principal, schema, tenantId) {
+      const { adapter } = await authorize(dataSourceId, principal, tenantId)
       return adapter.getTableInfo(object, schema)
     },
-    async select(dataSourceId, table, options, principal, strict) {
+    async select(dataSourceId, table, options, principal, strict, tenantId) {
       const deadline = options.deadlineMs === undefined ? undefined : readDeadline(options.deadlineMs)
       let authorized: Awaited<ReturnType<typeof authorize>>
       try {
         authorized = deadline === undefined
-          ? await authorize(dataSourceId, principal, strict === true)
-          : await waitForRead(authorize(dataSourceId, principal, strict === true, true), deadline)
+          ? await authorize(dataSourceId, principal, tenantId, strict === true)
+          : await waitForRead(authorize(dataSourceId, principal, tenantId, strict === true, true), deadline)
       } catch (error) {
         if (error instanceof SqlReadTimeout) return { data: [], error }
         throw error
@@ -801,7 +813,7 @@ export function createDataSourcePluginFacade(
       }
       if (deadline !== undefined) {
         // manager.select would reconnect a disconnected adapter outside this budget.
-        if (manager.getDataSource(dataSourceId) !== adapter || !adapter.isConnected()) {
+        if (manager.getDataSource(dataSourceId, ...workOrg(tenantId)) !== adapter || !adapter.isConnected()) {
           throw new Error('SQL connection changed during authorization')
         }
         try {
@@ -811,7 +823,7 @@ export function createDataSourcePluginFacade(
           throw error
         }
       }
-      return manager.select<Record<string, DbValue>>(dataSourceId, table, queryOptions)
+      return manager.select<Record<string, DbValue>>(dataSourceId, table, queryOptions, ...workOrg(tenantId))
     },
   }
 }
@@ -947,7 +959,7 @@ export function createDataSourceSealedSnapshotConnectionFacade(
       }
       let adapter
       try {
-        adapter = getManager().getDataSource(dataSourceId)
+        adapter = getManager().getDataSource(dataSourceId, options.tenantId)
       } catch (err) {
         throw unavailable(err instanceof Error ? err.message : String(err), 'sealed_adapter_unavailable')
       }
@@ -976,13 +988,13 @@ export function createDataSourceSealedSnapshotConnectionFacade(
 export function createDataSourceWritePluginFacade(
   getManager: () => DataSourceManager
 ): DataSourceWriteFacade {
-  async function authorize(dataSourceId: string, principal: string | undefined) {
+  async function authorize(dataSourceId: string, principal: string | undefined, tenantId?: string) {
     const owner = requirePrincipal(principal)
     const manager = getManager()
     let adapter
     try {
-      manager.assertAccess(dataSourceId, owner)
-      adapter = manager.getDataSource(dataSourceId)
+      manager.assertAccess(dataSourceId, ownerActor(owner, tenantId))
+      adapter = manager.getDataSource(dataSourceId, tenantId)
     } catch (err) {
       throw new DataSourceUnavailableError(err instanceof Error ? err.message : String(err))
     }
@@ -1002,7 +1014,7 @@ export function createDataSourceWritePluginFacade(
       )
     }
     if (!adapter.isConnected()) {
-      await manager.connectDataSource(dataSourceId)
+      await manager.connectDataSource(dataSourceId, ...workOrg(tenantId))
     }
     return {
       manager,
@@ -1016,54 +1028,56 @@ export function createDataSourceWritePluginFacade(
   }
 
   return {
-    async test(dataSourceId, principal) {
-      const { adapter, capabilityState } = await authorize(dataSourceId, principal)
+    async test(dataSourceId, principal, tenantId) {
+      const { adapter, capabilityState } = await authorize(dataSourceId, principal, tenantId)
       const healthy = await adapter.testConnection()
       return { success: healthy === true, capabilityState }
     },
-    async getSchema(dataSourceId, principal, schema) {
-      const { adapter } = await authorize(dataSourceId, principal)
+    async getSchema(dataSourceId, principal, schema, tenantId) {
+      const { adapter } = await authorize(dataSourceId, principal, tenantId)
       // An adapter lists names only unless asked. This facade asks for the columns as well, without the time
       // budget, which belongs to `GET /:id/schema?includeColumns=1`.
       return adapter.getSchema(schema, { includeColumns: true, budgetMs: SCHEMA_DETAIL_BUDGET_DISABLED })
     },
-    async getTableInfo(dataSourceId, object, principal, schema) {
-      const { adapter } = await authorize(dataSourceId, principal)
+    async getTableInfo(dataSourceId, object, principal, schema, tenantId) {
+      const { adapter } = await authorize(dataSourceId, principal, tenantId)
       return adapter.getTableInfo(object, schema)
     },
-    async lookupByKey(dataSourceId, object, key, policy, principal) {
+    async lookupByKey(dataSourceId, object, key, policy, principal, tenantId) {
       const normalizedObject = normalizeObjectName(object, 'object')
       const normalizedPolicy = normalizeWritePolicy(policy)
       const where = normalizeKey(key, normalizedPolicy)
-      const { manager } = await authorize(dataSourceId, principal)
+      const { manager } = await authorize(dataSourceId, principal, tenantId)
       return manager.select<Record<string, DbValue>>(dataSourceId, normalizedObject, {
         limit: 2,
         where,
-      })
+      }, ...workOrg(tenantId))
     },
-    async insertRows(dataSourceId, object, rows, policy, principal) {
+    async insertRows(dataSourceId, object, rows, policy, principal, tenantId) {
       const normalizedObject = normalizeObjectName(object, 'object')
       const normalizedPolicy = normalizeWritePolicy(policy)
       const normalizedRows = normalizeWriteRows(rows, normalizedPolicy)
-      const { manager } = await authorize(dataSourceId, principal)
+      const { manager } = await authorize(dataSourceId, principal, tenantId)
       return manager.insert<Record<string, DbValue>>(
         dataSourceId,
         normalizedObject,
-        normalizedRows.map((entry) => entry.row)
+        normalizedRows.map((entry) => entry.row),
+        ...workOrg(tenantId)
       )
     },
-    async updateRows(dataSourceId, object, rows, policy, principal) {
+    async updateRows(dataSourceId, object, rows, policy, principal, tenantId) {
       const normalizedObject = normalizeObjectName(object, 'object')
       const normalizedPolicy = normalizeWritePolicy(policy)
       const normalizedRows = normalizeWriteRows(rows, normalizedPolicy)
-      const { manager } = await authorize(dataSourceId, principal)
+      const { manager } = await authorize(dataSourceId, principal, tenantId)
       const results: Array<QueryResult<Record<string, DbValue>>> = []
       for (const entry of normalizedRows) {
         results.push(await manager.update<Record<string, DbValue>>(
           dataSourceId,
           normalizedObject,
           entry.data,
-          entry.key
+          entry.key,
+          ...workOrg(tenantId)
         ))
       }
       return { rowCount: normalizedRows.length, results }

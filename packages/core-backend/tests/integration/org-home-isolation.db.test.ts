@@ -272,9 +272,9 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       const baseA = `base-a-${uid()}`
       const sheetA = `sheet-a-${uid()}`
       const recordA = `rec-a-${uid()}`
-      const groupA = String((await q(`INSERT INTO platform_member_groups (name) VALUES ($1) RETURNING id`, [`grp-a-${uid()}`]))[0].id)
+      const groupA = String((await q(`INSERT INTO platform_member_groups (name, org_id) VALUES ($1, $2) RETURNING id`, [`grp-a-${uid()}`, orgA]))[0].id)
 
-      await q(`INSERT INTO meta_bases (id, name, owner_id) VALUES ($1, 'OrgA Secret Base', $2)`, [baseA, ADMIN.id])
+      await q(`INSERT INTO meta_bases (id, name, owner_id, org_id) VALUES ($1, 'OrgA Secret Base', $2, $3)`, [baseA, ADMIN.id, orgA])
       await q(`INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, 'OrgA Secret Sheet', $2)`, [sheetA, baseA])
       await q(`INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, $3::jsonb)`, [
         recordA,
@@ -1208,7 +1208,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       ))[0].id)
       const baseA = `base-f2ap-${uid()}`
       const sheetA = `sheet-f2ap-${uid()}`
-      await q(`INSERT INTO meta_bases (id, name, owner_id) VALUES ($1, 'OrgA Base', $2)`, [baseA, ADMIN_ID])
+      await q(`INSERT INTO meta_bases (id, name, owner_id, org_id) VALUES ($1, 'OrgA Base', $2, $3)`, [baseA, ADMIN_ID, orgA])
       await q(`INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, 'OrgA Sheet', $2)`, [sheetA, baseA])
 
       const intBId = String((await q(
@@ -1686,7 +1686,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
 
       const aliceBaseId = `base-alice-${uid()}`
       const aliceSheetId = `sheet-alice-${uid()}`
-      await q(`INSERT INTO meta_bases (id, name, owner_id) VALUES ($1, 'Alice Base', $2)`, [aliceBaseId, alice.id])
+      await q(`INSERT INTO meta_bases (id, name, owner_id, org_id) VALUES ($1, 'Alice Base', $2, $3)`, [aliceBaseId, alice.id, orgSpaced])
       await q(`INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, 'Alice Sheet', $2)`, [aliceSheetId, aliceBaseId])
       await q(`INSERT INTO meta_fields (id, sheet_id, name, type, "order") VALUES ($1, $2, 'Title', 'string', 0)`, [`fld-${uid()}`, aliceSheetId])
 
@@ -1715,6 +1715,9 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         .delete(`/api/multitable/templates/${bobTplId}`)
         .set('Authorization', authHeader)
       const bobDeleted = (await q(`SELECT deleted_at FROM meta_multitable_custom_templates WHERE id = $1`, [bobTplId]))[0]?.deleted_at !== null
+
+      // This compatibility case deliberately creates a template without a tenant. Later cases enforce isolation in the same database.
+      if (savedTplId) await q(`DELETE FROM meta_multitable_custom_templates WHERE id = $1`, [savedTplId])
 
       expect({
         aliceListedBobTemplate: listedIds.includes(bobTplId),

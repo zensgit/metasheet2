@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { sheetsInsideFence } from '../org/object-org'
 import { getObjectSheetId } from './provisioning'
 import { createRecord, patchRecord, queryRecords, type MultitableRecordsQueryFn } from './records'
 import { refusePluginWriteFenceOnUnfencedSurface } from './plugin-write-fence'
@@ -60,6 +62,7 @@ export async function runSelectedArchiveWithin<T>(
   }
   async function validateSheets() {
     if (validated) return
+    if (isMultiOrgStrict() && (await sheetsInsideFence(query, sheets, { actingOrgId: tenantId })).size !== sheets.length) conflict()
     const registration = await query(
       `SELECT 1 FROM integration_stock_prep_project_target t
         WHERE tenant_id = $1 AND project_no = $2 AND sheet_id = $3 AND id = $4 AND object_id = $5 AND status = 'active' FOR SHARE`,

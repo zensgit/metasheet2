@@ -76,7 +76,7 @@ function createDataSourceSqlWriteGatedTargetAdapter({ system, context, principal
   const config = normalizeConfig(normalizedSystem)
 
   async function testConnection() {
-    return getDataSourceWritesApi(context).test(config.dataSourceId, principal)
+    return getDataSourceWritesApi(context).test(config.dataSourceId, principal, system.tenantId)
   }
 
   async function listObjects() {
@@ -99,7 +99,8 @@ function createDataSourceSqlWriteGatedTargetAdapter({ system, context, principal
       config.dataSourceId,
       config.object,
       principal,
-      optionalString(input.schema)
+      optionalString(input.schema),
+      system.tenantId,
     )
     return {
       object: config.object,

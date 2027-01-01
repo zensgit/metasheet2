@@ -2870,7 +2870,7 @@ describe('sheet-liveness closure over EVERY route file', () => {
     expect(scope).toMatch(/const access = await resolveRequestAccess\(req\);\s*const userId = access\.userId;\s*if \(userId\.trim\(\)\.length === 0\)\s*return \{ userId: '', scope: \{ sheetIds: \[\], rowDenySheets: \[\] \} \};/)
     expect(scope).not.toMatch(/\bgetUserId\(|x-user-id|req\.(headers|query|body|params)/)
     expect(scope).toMatch(/const candidateSheetIds = await commentService\.listInboxCandidateSheetIds\(userId\);/)
-    expect(scope).toMatch(/const liveness = await loadSheetLivenessBatch\(query, candidateSheetIds\);\s*const liveSheetIds = candidateSheetIds\.filter\(\(sheetId\) => liveness\.get\(sheetId\) === 'live'\);/)
+    expect(scope).toMatch(/const liveness = await loadSheetLivenessBatch\(query, candidateSheetIds, access\);\s*const liveSheetIds = candidateSheetIds\.filter\(\(sheetId\) => liveness\.get\(sheetId\) === 'live'\);/)
     expect(scope).toMatch(/const readableSheetIds = await resolveInboxReadableSheetIds\(query, access, liveSheetIds\);/)
     expect(scope).toMatch(/if \(!access\.isAdminRole\) \{/)
     // The flag: ONE batched lookup over the readable set (never a per-sheet loadRowLevelReadDenyEnabled loop),

@@ -8001,7 +8001,7 @@ function requireStockPreparationAudit() {
   // OPTIONAL — absent → every advance reports `notifyOutcome: 'not_configured'` and still moves the
   // turn. Turn state and notification are separate concerns and a deployment is allowed to want only
   // the first. Duck-typed to
-  //   { sendToDestinations({ destinationIds, title, body, initiatedBy }) => Promise<{ delivered, failed }> }.
+  //   { sendToDestinations({ destinationIds, title, body, tenantId }) => Promise<{ delivered, failed }> }.
   const stockPreparationHandoffNotifier = (services && services.stockPreparationHandoffNotifier) || null
   const handoffNotifierWired = () => typeof stockPreparationHandoffNotifier?.sendToDestinations === 'function'
 
@@ -8061,7 +8061,7 @@ function requireStockPreparationAudit() {
    *                       failure and returns both counts; the route used to discard `failed`.
    *   'failed'         —— the host threw, or every destination refused it.
    */
-  async function dispatchStockPreparationHandoffNotification(notification) {
+  async function dispatchStockPreparationHandoffNotification(notification, tenantId) {
     if (!notification || !Array.isArray(notification.destinationIds) || notification.destinationIds.length === 0) {
       return 'no_destination'
     }
@@ -8071,6 +8071,7 @@ function requireStockPreparationAudit() {
     try {
       const result = await stockPreparationHandoffNotifier.sendToDestinations({
         destinationIds: notification.destinationIds,
+        tenantId,
         title: notification.title,
         body: notification.body,
       })
@@ -9375,7 +9376,7 @@ function requireStockPreparationAudit() {
       )
       if (!dataSourceId) return
       try {
-        const described = await directory.describe(dataSourceId, principal)
+        const described = await directory.describe(dataSourceId, principal, system.tenantId)
         accessibility.set(system.id, Boolean(described && typeof described === 'object'))
       } catch {
         // Uniform refusal — see the note above. Never re-thrown: one unreadable candidate must not
@@ -10348,7 +10349,7 @@ function requireStockPreparationAudit() {
         const pointers = collectDataSourcePointers(systems)
         await Promise.all(pointers.map(async (dataSourceId) => {
           try {
-            const described = await dataSourceDirectory.describe(dataSourceId, principal)
+            const described = await dataSourceDirectory.describe(dataSourceId, principal, listScope.tenantId)
             if (!described || typeof described !== 'object') return
             dataSourceDescriptors.set(dataSourceId, {
               resolved: true,
@@ -16355,8 +16356,8 @@ function requireStockPreparationAudit() {
     // reads or writes anything. The plugin gate is therefore necessary and never sufficient: a
     // `stock-prep:admin` code holder who is not the delegated admin passes here and is refused there.
     //
-    // NO TENANT on three of the four: roles and memberships are platform-global, and the port decides
-    // its own visibility (the delegated scope). The project-sheet add DOES resolve the caller's tenant
+    // Roles and memberships are platform-global. The read and the project-sheet grant carry the
+    // verified session tenant for sheet decisions. The grant also resolves the caller's tenant
     // (the host-vouched operator scope, like every project-target route) because it names project
     // sheets, and only the caller's OWN tenant's registered, active sheets can be named.
 
@@ -16366,7 +16367,10 @@ function requireStockPreparationAudit() {
       return withMembersFailures(async () => {
         normalizeStockPreparationConfirmBody(requestQuery(req), VALID_EMPTY_REQUEST_KEYS, STOCK_PREP_MEMBERS_REQUEST_INVALID_CODE)
         const members = requireStockPreparationMembers()
-        return sendOk(res, await members.describe({ actorId: user.id }))
+        return sendOk(res, await members.describe({
+          actorId: user.id,
+          ...(req.authenticatedTenantId ? { authenticatedTenantId: req.authenticatedTenantId } : {}),
+        }))
       })
     },
 
@@ -16441,6 +16445,7 @@ function requireStockPreparationAudit() {
         const actor = user.id
         const result = await members.grantCustomRoleProjectSheets({
           actorId: actor,
+          ...(req.authenticatedTenantId ? { authenticatedTenantId: req.authenticatedTenantId } : {}),
           roleId,
           resolveTargets: async () => {
             const scope = await resolveOperatorValueScope({
@@ -17731,7 +17736,8 @@ function requireStockPreparationAudit() {
           actorLabel: applied.handoff.updatedBy,
           terminal,
         })
-        notifyOutcome = await dispatchStockPreparationHandoffNotification(notification)
+        // Only the verified session can name the sending organization, even when the cursor accepts a directory fallback.
+        notifyOutcome = await dispatchStockPreparationHandoffNotification(notification, req.authenticatedTenantId === tenantId ? tenantId : undefined)
       }
 
       const completed = applied.handoff.stepIndex >= chain.steps.length

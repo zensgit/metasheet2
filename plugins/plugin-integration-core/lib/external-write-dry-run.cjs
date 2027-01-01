@@ -801,7 +801,7 @@ async function computeExternalWritePlan(input = {}) {
   })
   const dataSourceWrites = requireDataSourceWritesApi(input.dataSourceWrites)
   const targetCapabilityState = profile.normalizeCapabilityState(
-    await dataSourceWrites.test(targetConfig.dataSourceId, input.dataSourceOwnerPrincipal),
+    await dataSourceWrites.test(targetConfig.dataSourceId, input.dataSourceOwnerPrincipal, pipeline.tenantId),
   )
   if (targetCapabilityState.success !== true) {
     throw new ExternalWriteDryRunError(422, 'C6_WRITE_TARGET_TEST_FAILED', 'C6 write target test did not pass')
@@ -893,6 +893,7 @@ async function computeExternalWritePlan(input = {}) {
       key,
       policy,
       input.dataSourceOwnerPrincipal,
+      input.pipeline.tenantId,
     )
     const existingRows = Array.isArray(lookup && lookup.data) ? lookup.data : []
     const writeRow = writeRowFromRecord(transformed.value, targetConfig)
@@ -1105,6 +1106,7 @@ async function preflightStrictAddOnlyLookups(plan, input = {}) {
         row.key,
         plan.policy,
         input.dataSourceOwnerPrincipal,
+        input.pipeline.tenantId,
       )
     } catch (_error) {
       reasons.push('lookup_error')
@@ -1238,6 +1240,7 @@ async function applyExternalWrite(input = {}) {
           [row.row],
           plan.policy,
           input.dataSourceOwnerPrincipal,
+          input.pipeline.tenantId,
         )
         // T-77 review P2: the multitable write-source inserted nothing for this row (after the machine write-back
         // columns of a stock-prep target were stripped, only its key was left): a skip, not a write — as for update.
@@ -1263,6 +1266,7 @@ async function applyExternalWrite(input = {}) {
           [row.row],
           plan.policy,
           input.dataSourceOwnerPrincipal,
+          input.pipeline.tenantId,
         )
         // D2 round 2 (F3): the multitable write-source sent nothing for this row (its only change was a machine
         // write-back column of a stock-prep target): a skip, not a write.

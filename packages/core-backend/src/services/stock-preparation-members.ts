@@ -137,6 +137,7 @@ import { randomBytes } from 'node:crypto'
 import { filterEnabledDelegationNamespaces } from '../admin/delegated-scope-activation'
 import type { AuditLogOptions } from '../audit/audit'
 import { classifyRecoveryConflict, RECOVERY_CONFLICT_HTTP_CODE, RECOVERY_CONFLICT_HTTP_MESSAGE } from '../db/recovery-conflict'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { deriveDelegatedAdminNamespace, lockNamespaceAdmissionReads, roleIdMatchesNamespace } from '../rbac/namespace-admission'
 
 // ── vocabulary ─────────────────────────────────────────────────────────────────────────────────
@@ -524,14 +525,14 @@ export interface StockPrepMembersDeps {
   /** namespace-admission.ts `userHasEffectiveNamespaceAccess`. */
   hasEffectiveNamespaceAdmission: (userId: string, namespace: string, query?: StockPrepMembersQueryFn) => Promise<boolean>
   /** The grid's own readability decision (permission-service.ts `resolveReadableSheetIds`), fresh. */
-  resolveReadableSheetIds: (userId: string, sheetIds: string[]) => Promise<Set<string>>
+  resolveReadableSheetIds: (userId: string, sheetIds: string[], authenticatedTenantId?: string) => Promise<Set<string>>
   /**
    * Of `sheetIds`, the ones the actor may FULLY write (create / edit / delete any record — not
    * write-own only) on a live sheet, decided by the grid's own capability resolver
    * (permission-service.ts `resolveSheetCapabilitiesForAccess`), fresh. The G1 grant hands out
    * `spreadsheet:write`, so this — not readability — is the grantor bound for a project sheet.
    */
-  resolveWritableSheetIds: (userId: string, sheetIds: string[], query?: StockPrepMembersQueryFn) => Promise<Set<string>>
+  resolveWritableSheetIds: (userId: string, sheetIds: string[], query?: StockPrepMembersQueryFn, authenticatedTenantId?: string) => Promise<Set<string>>
   /**
    * Runs ONE G1 call with every lock wait inside it bounded by `lockTimeoutMs` (host: the G1
    * service's `runWithStockPreparationProjectSheetGrantLockTimeout`). The G1 call opens its own
@@ -560,11 +561,12 @@ export interface StockPrepMembersGrantTarget {
 }
 
 export interface StockPrepMembersPort {
-  describe(input: { actorId: unknown }): Promise<Record<string, unknown>>
+  describe(input: { actorId: unknown; authenticatedTenantId?: string }): Promise<Record<string, unknown>>
   createCustomRole(input: { actorId: unknown; name: unknown; permissionCodes: unknown }): Promise<Record<string, unknown>>
   updateCustomRole(input: { actorId: unknown; roleId: unknown; name?: unknown; permissionCodes?: unknown; expectedPermissionCodes?: unknown }): Promise<Record<string, unknown>>
   grantCustomRoleProjectSheets(input: {
     actorId: unknown
+    authenticatedTenantId?: string
     roleId: unknown
     resolveTargets: () => Promise<StockPrepMembersGrantTarget[]>
   }): Promise<Record<string, unknown>>
@@ -829,10 +831,14 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
     return { name: typeof row.name === 'string' ? row.name : '', codes }
   }
 
-  async function assertSheetsWritable(caller: StockPrepMembersCaller, sheetIds: string[], txQuery?: StockPrepMembersQueryFn): Promise<void> {
-    const writable = txQuery
-      ? await deps.resolveWritableSheetIds(caller.actorId, sheetIds, txQuery)
-      : await deps.resolveWritableSheetIds(caller.actorId, sheetIds)
+  async function assertSheetsWritable(
+    caller: StockPrepMembersCaller, sheetIds: string[], authenticatedTenantId?: string, txQuery?: StockPrepMembersQueryFn,
+  ): Promise<void> {
+    const writable = isMultiOrgStrict()
+      ? await deps.resolveWritableSheetIds(caller.actorId, sheetIds, txQuery, authenticatedTenantId)
+      : txQuery
+        ? await deps.resolveWritableSheetIds(caller.actorId, sheetIds, txQuery)
+        : await deps.resolveWritableSheetIds(caller.actorId, sheetIds)
     const refused = sheetIds.filter((sheetId) => !writable.has(sheetId))
     if (refused.length > 0) {
       throw new StockPrepMembersError(403, 'STOCK_PREP_CUSTOM_ROLE_SHEET_NOT_WRITABLE', 'a custom role may be given only project sheets the grantor can write', { notWritableCount: refused.length })
@@ -1008,7 +1014,7 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
   }
 
   return {
-    async describe({ actorId }) {
+    async describe({ actorId, authenticatedTenantId }) {
       assertEnabled()
       const caller = await resolveCaller(actorId)
       const grantableCodes = await grantorSelectableCodes(caller)
@@ -1053,7 +1059,10 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       }
       const auditSheetIds = audit.entries.map((entry) => entry.sheetId).filter((id): id is string => typeof id === 'string')
       const allSheetIds = Array.from(new Set([...Array.from(sheetsByRole.values()).flat(), ...auditSheetIds]))
-      const readableSheets = allSheetIds.length > 0 ? await deps.resolveReadableSheetIds(caller.actorId, allSheetIds) : new Set<string>()
+      const readableSheets = allSheetIds.length === 0 ? new Set<string>()
+        : isMultiOrgStrict()
+          ? await deps.resolveReadableSheetIds(caller.actorId, allSheetIds, authenticatedTenantId)
+          : await deps.resolveReadableSheetIds(caller.actorId, allSheetIds)
 
       const roleView = (role: RoleRow | null, id: string, kind: 'builtin' | 'custom' | 'other') => {
         const members = memberRows.filter((row) => row.role_id === id)
@@ -1238,7 +1247,7 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       }
     },
 
-    async grantCustomRoleProjectSheets({ actorId, roleId, resolveTargets }) {
+    async grantCustomRoleProjectSheets({ actorId, authenticatedTenantId, roleId, resolveTargets }) {
       assertEnabled()
       const id = assertStockPrepCustomRoleIdWritable(roleId)
       if (typeof resolveTargets !== 'function') {
@@ -1262,7 +1271,7 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       // INVARIANT 1, table half: every sheet must be one the GRANTOR can fully write, decided by the
       // grid's own capability resolver. Refused as a whole, before any grant.
       const sheetIds = Array.from(seen)
-      await assertSheetsWritable(precheck, sheetIds)
+      await assertSheetsWritable(precheck, sheetIds, authenticatedTenantId)
       return withGrantSlot(STOCK_PREP_MEMBERS_LOCK_TIMEOUT_MS, async () => {
         // Every G1 call that LANDED, in order — audited below whether or not a later one fails.
         const landed: Array<{ sheetId: string; granted: boolean }> = []
@@ -1277,7 +1286,7 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
             // downgrade is not held off — see the header) — each bounded.
             await loadWritableCustomRole(query, id)
             await assertRoleMembersWithinScope(caller, id, query)
-            await assertSheetsWritable(caller, sheetIds, query)
+            await assertSheetsWritable(caller, sheetIds, authenticatedTenantId, query)
             const deadline = Date.now() + grantBudgetMs
             const checkBudget = () => {
               const remaining = deadline - Date.now()

@@ -2317,7 +2317,7 @@
       "symbol": "result",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "12ad0693936e01feef026036187ac80889817538eb89b2b33e90a159375bf3fd",
+      "sha256": "28dda271dd6ccf7edb447039d05dfdce4d217bf664960f286191a401c9260b26",
       "coverage": "pending_other_source"
     },
     {
@@ -3328,6 +3328,14 @@
       "category": "audit-sql-text",
       "ordinal": 1,
       "sha256": "e9a30034c11943e0640694c27737d76cf1597d12370f5c402d6355c8709867d0",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229232000_org_root_tables.ts",
+      "symbol": "EVIDENCE",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "7f6a37623bb0a25a979fe42dd305712ce2c21cc69593eb8402cda699b35a1aef",
       "coverage": "pending_other_source"
     },
     {
@@ -6659,7 +6667,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "6628b7f15bdc4e8830c16bb128851e5506627cb2ef3629bf64847be9d3b9968a",
+      "sha256": "967370d2f9af62c7911612049e988c889ef658e5f614dc2cfaabf4c1a3fdfbe2",
       "coverage": "pending_other_source"
     },
     {
@@ -6667,7 +6675,7 @@
       "symbol": "updated",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "130fbb306de931e953e6ad1289e79f0d01331afb4467f7adc58423c1fc2bc4f5",
+      "sha256": "7707c47cce7500336bfa916dabb3eb82f5693f9b13a699c4d0411b4cfd20d913",
       "coverage": "pending_other_source"
     },
     {
@@ -7019,7 +7027,7 @@
       "symbol": "createAutomationRoutes",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "ea38500e1a3fc1f68e2eea418a4fac0b5f80f6b3d2ca6e26c4851e1cee6da98b",
+      "sha256": "ebee1e84e76de360b23dac417f65285c7ef877d1b8ebc71ee5e791358ed39ef7",
       "coverage": "pending_other_source"
     },
     {
@@ -7555,7 +7563,7 @@
       "symbol": "univerMetaRouter",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "aeaa48d9dede5250a60636bce72eb3a806e3a42f4f05071a8fb5c4dbf19e2e5f",
+      "sha256": "68729d37db8d86b8cd52d23a575865722caad2a16c595e2bcd90f3dc642a3326",
       "coverage": "pending_other_source"
     },
     {

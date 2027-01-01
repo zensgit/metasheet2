@@ -5,6 +5,7 @@
  * keeping PLM as the source of truth.
  */
 
+import type { OrgBoundAccess } from '../org/object-org'
 import { attachBatchPostSummaries } from '../multitable/batch-posts'
 import { Logger } from '../core/logger'
 import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
@@ -926,7 +927,7 @@ export class ApprovalBridgeService {
     return parseInt(result.rows[0]?.count || '0', 10)
   }
 
-  async listApprovals(options?: ApprovalQueryOptions): Promise<{
+  async listApprovals(options?: ApprovalQueryOptions & OrgBoundAccess): Promise<{
     data: UnifiedApprovalDTO[]
     total: number
   }> {
@@ -1046,7 +1047,7 @@ export class ApprovalBridgeService {
       return dto
     })
 
-    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), data, options?.actorId)
+    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), data, options?.actorId, options)
     if (options?.attendanceOrgId && data.length) {
       const identities = await pool.query<{
         instance_id: string; user_id: string; user_name: string | null; delegate_id: string | null; delegate_name: string | null
@@ -1083,6 +1084,8 @@ export class ApprovalBridgeService {
         })),
         options?.actorId ?? null,
         queryFn,
+        undefined,
+        options,
       )
       for (let i = 0; i < data.length; i += 1) {
         data[i]!.formSnapshot = projected[i] ?? null
@@ -1108,6 +1111,7 @@ export class ApprovalBridgeService {
     id: string,
     viewerUserId?: string | null,
     viewerRoles?: readonly string[] | null,
+    org: OrgBoundAccess = {},
   ): Promise<UnifiedApprovalDTO | null> {
     if (!pool) throw new Error('Database not available')
 
@@ -1136,7 +1140,7 @@ export class ApprovalBridgeService {
       // The detail read is the one bridge carrier of `returnableNodeKeys` (the list never offers 退回).
       { withReturnableNodeKeys: true },
     )
-    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), [dto], viewerUserId)
+    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), [dto], viewerUserId, org)
     // Lock-7 OD-L7-10 — DETAIL-only actor-scoped per-field access map. Computed from the viewer's
     // ACTIVE user-typed seats (the same seats the write path claims), over the SAME
     // `resolveFieldAccessAtNodes` derivation as the write mask, so `editable` here ⊆ writable there
@@ -1269,6 +1273,7 @@ export class ApprovalBridgeService {
         dto.formSchema ?? null,
         viewerUserId,
         queryFn,
+        org,
       )
     }
     // Owner ruling 2026-09-20 — 「呈现默认值不能替代持久读取能力;修复应白名单投影业务字段,不能直接
@@ -1322,7 +1327,7 @@ export class ApprovalBridgeService {
   async dispatchAction(
     id: string,
     request: ApprovalActionRequest,
-    actor: { userId: string; userName?: string; ip?: string | null; userAgent?: string | null },
+    actor: OrgBoundAccess & { userId: string; userName?: string; ip?: string | null; userAgent?: string | null },
   ): Promise<UnifiedApprovalDTO> {
     if (!pool) throw new Error('Database not available')
 
@@ -1467,7 +1472,7 @@ export class ApprovalBridgeService {
       cleanup.release()
     }
 
-    const updated = await this.getApproval(id, actor.userId)
+    const updated = await this.getApproval(id, actor.userId, undefined, actor)
     if (!updated) {
       throw new ServiceError('Approval not found after action', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
     }

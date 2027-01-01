@@ -4,6 +4,10 @@ import type {
   MultitableRepairTransactionSurface,
   StockPreparationPersistUnitOfWorkInput,
 } from '../types/plugin'
+import { tenantContext } from '../db/sharding/tenant-context'
+import { isSheetInsideFence, sheetsInsideFence } from '../org/object-org'
+import { getObjectSheetId, pluginProjectAccess } from './provisioning'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { validateStockPreparationPersistUnitOfWorkInput } from './stock-preparation-persist-unit-of-work'
 import {
   assertStockPreparationReplacementFence,
@@ -273,6 +277,7 @@ export async function isSheetOwnedByProject(
   sheetId: string,
   projectId: string,
 ): Promise<boolean> {
+  if (isMultiOrgStrict() && !await isSheetInsideFence(query, sheetId, pluginProjectAccess(projectId))) return false
   const result = await query(
     `SELECT 1
      FROM plugin_multitable_object_registry
@@ -296,7 +301,10 @@ export async function readSheetChangeTimes(
   query: MultitableScopeQueryFn,
   input: SheetChangeInput,
 ) {
-  if (input.sheetIds.length === 0) return []
+  const sheetIds = isMultiOrgStrict()
+    ? [...await sheetsInsideFence(query, input.sheetIds, pluginProjectAccess(input.projectId))]
+    : input.sheetIds
+  if (sheetIds.length === 0) return []
   const stats = input.includeRowStats === true
   const registry = `FROM plugin_multitable_object_registry r
      WHERE r.project_id = $1 AND r.sheet_id = ANY($2::text[])`
@@ -322,7 +330,7 @@ export async function readSheetChangeTimes(
          END AS version_sum
        FROM registered r LEFT JOIN counts c ON c.sheet_id = r.sheet_id`
     : `SELECT r.sheet_id, ${changedAt} ${registry}`
-  const result = await query(sql, [input.projectId, input.sheetIds])
+  const result = await query(sql, [input.projectId, sheetIds])
   type Row = { sheet_id: string; changed_at: Date | string | null; row_count?: number; version_sum?: string | null }
   return (result.rows as Row[]).map((row) => ({
     sheetId: row.sheet_id,
@@ -337,19 +345,31 @@ export async function assertPluginOwnsSheet(
   input: AssertPluginSheetScopeInput,
 ): Promise<boolean> {
   const result = await query(
-    `SELECT plugin_name
+    `SELECT plugin_name${isMultiOrgStrict() ? ', project_id' : ''}
      FROM plugin_multitable_object_registry
      WHERE sheet_id = $1`,
     [input.sheetId],
   )
-  const row = (result.rows as Array<{ plugin_name?: unknown }>)[0]
+  const row = (result.rows as Array<{ plugin_name?: unknown; project_id?: string }>)[0]
   if (!row) return false
+  if (isMultiOrgStrict() && !await isSheetInsideFence(query, input.sheetId, pluginProjectAccess(row.project_id))) return false
 
   const ownerPluginName = typeof row.plugin_name === 'string' ? row.plugin_name : ''
   if (ownerPluginName && ownerPluginName !== input.pluginName) {
     throw new MultitableSheetScopeError(input.pluginName, input.sheetId, ownerPluginName)
   }
   return true
+}
+
+/**
+ * Strict mode, for a sheet the plugin does not own: an ordinary sheet (no plugin registered it) of the organization of
+ * the session can still be used, as far as the sheet-scope mode allows. Without a session nothing names the
+ * organization, and a sheet registered for a project of another one is refused although its base may be here.
+ */
+export async function isOrdinarySheetOfSession(query: MultitableScopeQueryFn, sheetId: string): Promise<boolean> {
+  if (!await isSheetInsideFence(query, sheetId, { authenticatedTenantId: tenantContext.getTenantId() })) return false
+  const { rows } = await query('SELECT 1 FROM plugin_multitable_object_registry WHERE sheet_id = $1', [sheetId])
+  return rows.length === 0
 }
 
 export async function assertPluginOwnsObject(
@@ -364,6 +384,8 @@ export async function assertPluginOwnsObject(
   )
   const row = (result.rows as Array<{ sheet_id?: unknown; plugin_name?: unknown }>)[0]
   if (!row) return false
+  if (isMultiOrgStrict() && (row.sheet_id !== getObjectSheetId(input.projectId, input.objectId)
+    || !await isSheetInsideFence(query, row.sheet_id, pluginProjectAccess(input.projectId)))) return false
 
   const ownerPluginName = typeof row.plugin_name === 'string' ? row.plugin_name : ''
   if (ownerPluginName && ownerPluginName !== input.pluginName) {
@@ -473,11 +495,8 @@ export function createPluginScopedMultitableApi(
       await hooks.assertSheetScope({ pluginName, sheetId })
       return
     }
-    // One scope is shared by every plugin-scoped API built inside it, so the key must carry BOTH
-    // halves. JSON of the 2-tuple is injective for any pair of strings — a hand-rolled separator
-    // would have to argue that the separator cannot appear in a plugin name or a sheet id, and
-    // getting that wrong would let one pair impersonate another.
-    const key = JSON.stringify([pluginName, sheetId])
+    // Nested operations can share this cache across plugins and organization contexts.
+    const key = JSON.stringify(isMultiOrgStrict() ? [pluginName, sheetId, tenantContext.getTenantId()] : [pluginName, sheetId])
     if (cache.assertedSheetScopes.has(key)) return
     const outcome = await hooks.assertSheetScope({ pluginName, sheetId })
     // `registered === false` is the host saying "no registry row, and this deployment tolerates
@@ -758,9 +777,13 @@ export function createPluginScopedMultitableApi(
       // getter hand the prefix check one id and the host another (refuter r2 minor).
       ...(typeof multitable.provisioning?.ensureSystemBase === 'function'
         ? {
-            ensureSystemBase: async (input: { baseId: string; name: string }) => {
+            ensureSystemBase: async (input: { baseId: string; name: string }, projectId?: string) => {
               const baseId = input.baseId
               assertBaseIdAllowedForPlugin(pluginName, baseId)
+              if (isMultiOrgStrict()) {
+                assertProjectIdAllowedForPlugin(pluginName, projectId ?? '')
+                return multitable.provisioning.ensureSystemBase!({ baseId, name: input.name }, projectId)
+              }
               return multitable.provisioning.ensureSystemBase!({ baseId, name: input.name })
             },
           }

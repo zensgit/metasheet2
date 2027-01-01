@@ -1,4 +1,5 @@
 import { notifyBatchPostInbox } from './approval-batch-inbox'
+import type { OrgBoundAccess } from '../org/object-org'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
 import type { InboxSession } from './approval-inbox-decision'
 import type { InboxDecisionBinding } from './inbox-decision-input'
@@ -379,7 +380,7 @@ interface ApprovalTemplateListQuery {
 type TemplateVersionPreference = 'active' | 'latest'
 const TEMPLATE_CLONE_KEY_ATTEMPTS = 3
 
-interface CreateApprovalActor {
+interface CreateApprovalActor extends OrgBoundAccess {
   userId: string
   userName?: string
   email?: string
@@ -7344,7 +7345,7 @@ export class ApprovalProductService {
     }
   }
 
-  async publishTemplate(id: string, request: PublishApprovalTemplateRequest): Promise<ApprovalTemplateVersionDetailDTO> {
+  async publishTemplate(id: string, request: PublishApprovalTemplateRequest & OrgBoundAccess): Promise<ApprovalTemplateVersionDetailDTO> {
     if (!pool) throw new Error('Database not available')
 
     const policy = assertRuntimePolicy(request.policy)
@@ -7414,6 +7415,7 @@ export class ApprovalProductService {
         formSchema,
         typeof request.actorUserId === 'string' ? request.actorUserId : '',
         client.query.bind(client),
+        request,
       )
       validateApprovalAssigneeSourcesAgainstFormSchema(approvalGraph, formSchema, STORED_GRAPH_CONTEXT)
       validateNodeFieldPermissionsAgainstFormSchema(approvalGraph, formSchema, STORED_GRAPH_CONTEXT)
@@ -7834,6 +7836,7 @@ export class ApprovalProductService {
     formSchema: FormSchema,
     creatorUserId: string,
     queryFn: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>,
+    org: OrgBoundAccess,
   ): Promise<void> {
     const recordLinkFields = (formSchema.fields ?? []).filter((field) => field.type === 'record-link')
     if (recordLinkFields.length === 0) return
@@ -7875,6 +7878,8 @@ export class ApprovalProductService {
       })
       for (const target of targets) {
         const auth = await resolveRecordLinkTargetAuthOnQuery(queryFn, {
+          authenticatedTenantId: org.authenticatedTenantId,
+          actingOrgId: org.actingOrgId,
           userId: creatorUserId,
           baseId: target.baseId,
           sheetId: target.sheetId,
@@ -7929,6 +7934,7 @@ export class ApprovalProductService {
     formData: Record<string, unknown>,
     fillerUserId: string,
     options: {
+      org?: OrgBoundAccess
       queryFn?: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
       lockTargetRows?: boolean
       /** Independent of lockTargetRows. Omit to default to lockTargetRows. */
@@ -8032,6 +8038,8 @@ export class ApprovalProductService {
         readable = await probeRecordLinkReadableForUser(
           queryFn,
           {
+            authenticatedTenantId: options.org?.authenticatedTenantId,
+            actingOrgId: options.org?.actingOrgId,
             userId: fillerUserId,
             baseId: link.baseId,
             sheetId: link.sheetId,
@@ -8544,6 +8552,7 @@ export class ApprovalProductService {
       formSchema,
       normalizedFormData,
       recordLinkFillerUserId,
+      { org: actor },
     )
     if (recordLinkAuthzError) {
       throw new ServiceError(
@@ -9142,6 +9151,7 @@ export class ApprovalProductService {
         normalizedFormData,
         actor.userId,
         {
+          org: actor,
           queryFn: (sqlText, params) => client!.query(sqlText, params),
           lockTargetRows: true,
           // Explicit independent authority lock (mutation surface: set false → race goldens RED).
@@ -9423,7 +9433,7 @@ export class ApprovalProductService {
     // a fresh detail GET says `true` and the door accepts them. Harmless before this field existed
     // (`nodeOperations` fails OPEN on a missing carrier); the new field fails CLOSED, so the
     // omission now costs a truthful answer.
-    const approval = await this.getApproval(instanceId, actor.userId, actor.roles)
+    const approval = await this.getApproval(instanceId, actor.userId, actor.roles, actor)
     if (!approval) {
       throw new ServiceError('Approval not found after creation', 500, 'APPROVAL_CREATE_FAILED')
     }
@@ -9458,7 +9468,7 @@ export class ApprovalProductService {
    */
   async createCancelRoundInstance(
     documentId: string,
-    actor: { userId: string; userName?: string },
+    actor: OrgBoundAccess & { userId: string; userName?: string },
     options: { reason?: string | null; settlementCoordinationHandover?: ApprovalSettlementCoordinationHandoverV1 } = {},
   ): Promise<UnifiedApprovalDTO> {
     if (!pool) throw new Error('Database not available')
@@ -10237,7 +10247,7 @@ export class ApprovalProductService {
     await this.projectApprovalOnCreate(instanceId)
     await this.emitApprovalTaskCreatedEventsPostCommit(instanceId, createdTaskEvents)
 
-    const approval = await this.getApproval(instanceId, actor.userId, [])
+    const approval = await this.getApproval(instanceId, actor.userId, [], actor)
     if (!approval) {
       throw new ServiceError('Cancel round approval not found after creation', 500, 'CANCEL_ROUND_CREATE_FAILED')
     }
@@ -11034,7 +11044,7 @@ export class ApprovalProductService {
     if (jumpEvent) {
       eventBus.emit('approval.admin_jumped', jumpEvent)
     }
-    const approval = await this.getApproval(id, actor.userId, actor.roles)
+    const approval = await this.getApproval(id, actor.userId, actor.roles, actor)
     if (!approval) {
       throw new ServiceError('Approval not found after jump', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
     }
@@ -12779,7 +12789,7 @@ export class ApprovalProductService {
           }
         }
         await commitTransaction()
-        return (await this.getApproval(id, actor.userId, actor.roles))!
+        return (await this.getApproval(id, actor.userId, actor.roles, actor))!
       }
 
       if (request.action === 'transfer') {
@@ -12828,7 +12838,7 @@ export class ApprovalProductService {
         await this.enqueueApprovalTaskCreatedEventsInTxn(client, id, createdTaskEvents)
         await commitTransaction()
         await this.emitApprovalTaskCreatedEventsPostCommit(id, createdTaskEvents) // A-2a
-        return (await this.getApproval(id, actor.userId, actor.roles))!
+        return (await this.getApproval(id, actor.userId, actor.roles, actor))!
       }
 
       // Lock-5 L5-B gate B-3 — the after-sign (后加签) plan. Set ONLY by an `add_sign` with
@@ -12938,7 +12948,7 @@ export class ApprovalProductService {
           await this.enqueueApprovalTaskCreatedEventsInTxn(client, id, createdTaskEvents)
           await commitTransaction()
           await this.emitApprovalTaskCreatedEventsPostCommit(id, createdTaskEvents) // A-2a
-          return (await this.getApproval(id, actor.userId, actor.roles))!
+          return (await this.getApproval(id, actor.userId, actor.roles, actor))!
         }
       }
 
@@ -13006,7 +13016,7 @@ export class ApprovalProductService {
           targetUserId: targetAssignmentUserId,
         }, actor)
         await commitTransaction()
-        return (await this.getApproval(id, actor.userId, actor.roles))!
+        return (await this.getApproval(id, actor.userId, actor.roles, actor))!
       }
 
       if (request.action === 'revoke') {
@@ -13114,7 +13124,7 @@ export class ApprovalProductService {
         await commitTransaction()
         emitApprovalCompletionEvent(completionEvent)
         this.emitTerminalMetric(id, 'revoked')
-        return (await this.getApproval(id, actor.userId, actor.roles))!
+        return (await this.getApproval(id, actor.userId, actor.roles, actor))!
       }
 
       if (instance.status !== 'pending') {
@@ -13196,7 +13206,7 @@ export class ApprovalProductService {
           throw new ServiceError('Independent handler round unavailable', 409, 'APPROVAL_HANDLER_ROUND_MISSING')
         }
         if (instance.metadata?.multitableBatchGroupId && !await batchResultsComplete(
-          client.query.bind(client), id, currentNodeKey, handlerNodeEpoch, independent ? actor.userId : undefined,
+          client.query.bind(client), id, currentNodeKey, handlerNodeEpoch, independent ? actor.userId : undefined, actor,
         )) {
           throw new ServiceError('Save the results for every batch record before completing handling', 422, 'BATCH_RESULTS_INCOMPLETE')
         }
@@ -13294,7 +13304,7 @@ export class ApprovalProductService {
             await this.insertFormFieldRevisions(client, id, currentNodeKey, actor.userId, handlerNodeEpoch, partialAuditId, handlerFieldWrite.revisions)
           }
           await commitTransaction()
-          return (await this.getApproval(id, actor.userId, actor.roles))!
+          return (await this.getApproval(id, actor.userId, actor.roles, actor))!
         }
 
         // Completion. 或签 'any' first-wins: cancel the remaining pending sibling seats (audit-preserved).
@@ -13432,7 +13442,7 @@ export class ApprovalProductService {
             nodeTimeoutForKey(runtimeGraph, resolution.currentNodeKey),
           )
         }
-        return (await this.getApproval(id, actor.userId, actor.roles))!
+        return (await this.getApproval(id, actor.userId, actor.roles, actor))!
       }
 
       if (request.action === 'return') {
@@ -13535,7 +13545,7 @@ export class ApprovalProductService {
         if (resolution.currentNodeKey) {
           await this.emitNodeActivationMetric(id, resolution.currentNodeKey, resolveCalendarSlaOrgId(toNullableRecord(instance.requester_snapshot)), nodeTimeoutForKey(runtimeGraph, resolution.currentNodeKey))
         }
-        return (await this.getApproval(id, actor.userId, actor.roles))!
+        return (await this.getApproval(id, actor.userId, actor.roles, actor))!
       }
 
       if (request.action === 'reject') {
@@ -13612,7 +13622,7 @@ export class ApprovalProductService {
         this.emitNodeDecisionMetric(id, currentNodeKey, actor.userId)
         emitApprovalCompletionEvent(completionEvent)
         this.emitTerminalMetric(id, 'rejected')
-        return (await this.getApproval(id, actor.userId, actor.roles))!
+        return (await this.getApproval(id, actor.userId, actor.roles, actor))!
       }
 
       // nodeEntryEpoch (§5): capture the current node's entry epoch NOW — while the resolving
@@ -13689,7 +13699,7 @@ export class ApprovalProductService {
           await commitTransaction()
           await this.emitApprovalTaskCreatedEventsPostCommit(id, queueAdvance.createdTasks)
           this.emitNodeDecisionMetric(id, currentNodeKey, actor.userId)
-          return (await this.getApproval(id, actor.userId, actor.roles))!
+          return (await this.getApproval(id, actor.userId, actor.roles, actor))!
         }
       } else if (approvalMode === 'all') {
         await this.deactivateActorAssignmentsAtNode(client, id, currentNodeKey, actor.userId, actorRoles)
@@ -13726,7 +13736,7 @@ export class ApprovalProductService {
             },
           }, actor)
           await commitTransaction()
-          return (await this.getApproval(id, actor.userId, actor.roles))!
+          return (await this.getApproval(id, actor.userId, actor.roles, actor))!
         }
       } else if (approvalMode === 'any') {
         // Deactivate actor's own assignment first.
@@ -13875,7 +13885,7 @@ export class ApprovalProductService {
             },
           }, actor)
           await commitTransaction()
-          return (await this.getApproval(id, actor.userId, actor.roles))!
+          return (await this.getApproval(id, actor.userId, actor.roles, actor))!
         }
         // Threshold reached on THIS approval (first-N-wins) — cancel the remaining pending
         // siblings, reusing the 'any' first-wins sibling-cancel path + audit metadata.
@@ -14080,7 +14090,7 @@ export class ApprovalProductService {
           // Same shape as `dispatchAction`'s own bottom return (lock §14.2 判据 IV 「return 一个与
           // `:11227-11231` 同形的 `UnifiedApprovalDTO`」) — the read-back, the 404 on a missing
           // row, the return; not the `!` non-null assertion the in-function branches above use.
-          const closedApproval = await this.getApproval(id, actor.userId, actor.roles)
+          const closedApproval = await this.getApproval(id, actor.userId, actor.roles, actor)
           if (!closedApproval) {
             throw new ServiceError('Approval not found after action', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
           }
@@ -14362,7 +14372,7 @@ export class ApprovalProductService {
       cleanup?.release()
     }
 
-    const approval = await this.getApproval(id, actor.userId, actor.roles)
+    const approval = await this.getApproval(id, actor.userId, actor.roles, actor)
     if (!approval) {
       throw new ServiceError('Approval not found after action', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
     }
@@ -14507,6 +14517,7 @@ export class ApprovalProductService {
     id: string,
     viewerUserId?: string | null,
     viewerRoles?: readonly string[] | null,
+    org: OrgBoundAccess = {},
   ): Promise<UnifiedApprovalDTO | null> {
     if (!pool) throw new Error('Database not available')
 
@@ -14562,7 +14573,7 @@ export class ApprovalProductService {
       frozenRuntimeGraph,
     )
 
-    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), [dto], viewerUserId)
+    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), [dto], viewerUserId, org)
     // FWB-0 Layer 2 P1-1: no viewer is a deny-all viewer. Every current HTTP path passes the
     // authenticated actor explicitly; making omission fail closed prevents a future call site from
     // exposing stored linked ids by accidentally using the one-argument form.
@@ -14574,6 +14585,7 @@ export class ApprovalProductService {
         frozenFormSchema,
         viewerUserId ?? null,
         queryFn,
+        org,
       )
     }
 

@@ -132,7 +132,7 @@ export function defineAuthzVersionDirectorySyncOrderRealDbCases(dingtalk?: Direc
       __directorySyncInternalsForTests.syncProjectedDepartmentMemberGroupsInTransaction(
         sync,
         [{ externalDepartmentId: f.department, name: `${f.groupId}_renamed`, marker: f.marker, memberUserIds }],
-        { defaultRoleIds: [], defaultNamespaces: [], heldUserIds: held },
+        { orgId: 'default', defaultRoleIds: [], defaultNamespaces: [], heldUserIds: held },
         'system:y5a-test',
       )
 

@@ -5,6 +5,7 @@
 import type { PendingItem } from './pending-source-registry'
 import { Logger } from '../core/logger'
 import { query, transaction } from '../db/pg'
+import { isBaseInsideFence, isSheetInsideFence } from '../org/object-org'
 import { coreMetrics } from '../integration/metrics/metrics'
 import { acquireTaskStructureLock, type TaskAdvisoryQuery } from '../db/task-advisory-locks'
 import {
@@ -794,6 +795,10 @@ export async function getTask(input: { orgId: string; actorId: string; taskId: s
     [input.taskId, input.orgId],
   )
   const sourceRow = sourceResult.rows[0]
+  // A link can outlive the record. Its sheet and optional base still have to belong to this organization.
+  const access = { actingOrgId: input.orgId }
+  const showSource = sourceRow && await isSheetInsideFence(plainDb.query, String(sourceRow.sheet_id), access)
+    && (sourceRow.base_id == null || await isBaseInsideFence(plainDb.query, String(sourceRow.base_id), access))
   const waiting = assignees.filter((entry) => entry.completedAt === null && entry.userId !== input.actorId).map((entry) => entry.userId)
   const canNudge = String(row.created_by) === input.actorId && row.status === 'open' && waiting.length > 0
     && await canNudgeAny(plainDb, input.orgId, waiting)
@@ -840,7 +845,7 @@ export async function getTask(input: { orgId: string; actorId: string; taskId: s
       taskListIds: await loadTaskListIds(plainDb, input.taskId),
       memberListIds: (memberships.get(input.taskId) ?? []).map((membership) => membership.listId),
     }),
-    ...(sourceRow
+    ...(showSource
       ? {
           source: {
             kind: TASK_SOURCE_TYPE_RECORD,

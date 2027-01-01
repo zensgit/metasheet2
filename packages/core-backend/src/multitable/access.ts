@@ -61,6 +61,8 @@ export type ResolvedRequestAccess = {
   permissions: string[]
   isAdminRole: boolean
   authenticatedTenantId?: string
+  /** Work without a session: the organization of the object it was started on (src/org/object-org.ts reads it, nothing else). */
+  actingOrgId?: string
 }
 
 /** Same actor as the permission resolver, without starting an RBAC lookup. */

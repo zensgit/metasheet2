@@ -68,6 +68,7 @@ import { AiProviderClient } from './ai-provider-client'
 import { runShortcutCore, type PoolLike, type ShortcutRequestContext } from './ai-bulk-shared'
 import type { AiUsageQueryFn } from './ai-usage-ledger'
 import { describeLivenessLookupError, loadSheetLiveness, type SheetLiveness } from '../multitable/sheet-liveness'
+import { isSheetInsideFence } from '../org/object-org'
 import type { WorkflowJobStatus, WorkflowJobSuspendReason } from '../multitable/workflow-job-contract'
 import type { QueueService } from '../types/plugin'
 
@@ -899,6 +900,7 @@ async function jobSheetIsLive(query: AiUsageQueryFn, jobId: string, sheetId: str
  */
 export interface BulkJobGenerationPlan {
   actorId: string
+  authenticatedTenantId?: string
   sheetId: string
   fieldId: string
   /** Per provider-bound row: the assembled prompt + the version captured at gating + masked flag. */
@@ -999,6 +1001,13 @@ export class BulkFillJobService {
       // does NOT fire on a hard process restart — the queue is empty then, so runJob is never
       // re-invoked; reconciling stale queued/running jobs after a restart is instead handled by
       // reconcileOrphanedBulkJobs, wired at boot (B-4 follow-up, implemented — no periodic sweep).
+      await markErroredIfRunning(query, jobId)
+      return
+    }
+
+    // The worker runs after the request. Check its original session scope before using the queued prompts.
+    if (!(await isSheetInsideFence(query, plan.sheetId, plan))) {
+      await markRemainingPendingNotGenerated(query, jobId)
       await markErroredIfRunning(query, jobId)
       return
     }

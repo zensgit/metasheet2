@@ -11,6 +11,7 @@ import {
 } from '../multitable/permission-service'
 import { deriveFieldPermissions, isFieldWriteForbidden, type FieldLike } from '../multitable/permission-derivation'
 import { deriveGrantNamespaces } from '../rbac/namespace-admission'
+import { isSheetInsideFence, sheetsInsideFence } from '../org/object-org'
 
 type QueryResult = { rows: unknown[]; rowCount?: number }
 export type AttendanceCleaningAuthorityQuery = (sql: string, params?: unknown[]) => Promise<QueryResult>
@@ -39,6 +40,8 @@ export async function readAttendanceCleaningSheetScope(
   const rows = result.rows as Array<{ object_id: string; sheet_id: string }>
   if (rows.length !== 2 || rows[0].object_id !== 'attendance_report_field_catalog'
     || rows[1].object_id !== 'attendance_report_records' || rows[0].sheet_id === rows[1].sheet_id) unavailable()
+  const inside = await sheetsInsideFence(query, rows.map(row => row.sheet_id), { authenticatedTenantId: orgId })
+  if (inside.size !== rows.length) unavailable()
   return Object.freeze({ orgId, projectionRecordId,
     catalogSheetId: nonEmpty(rows[0].sheet_id), projectionSheetId: nonEmpty(rows[1].sheet_id) })
 }
@@ -66,7 +69,7 @@ export async function assertAttendanceCleaningActor(
     await query('SELECT permission_code FROM user_permissions WHERE user_id = $1 ORDER BY permission_code FOR SHARE', [input.actorId])
     await query(`SELECT rp.permission_code FROM role_permissions rp JOIN user_roles ur ON ur.role_id = rp.role_id
       WHERE ur.user_id = $1 ORDER BY rp.role_id, rp.permission_code FOR SHARE OF rp`, [input.actorId])
-    const access = await loadDatabaseFreshRecoveryAccess(query, input.actorId)
+    const access = await loadDatabaseFreshRecoveryAccess(query, input.actorId, { authenticatedTenantId: input.orgId })
     if (!hasPermission(access.permissions, 'attendance:admin')) throw denied()
     const roles = await query(`SELECT ur.role_id, rp.permission_code FROM user_roles ur
       LEFT JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1`, [input.actorId])
@@ -78,7 +81,7 @@ export async function assertAttendanceCleaningActor(
         WHERE user_id = $1 AND namespace = 'attendance' AND enabled = true FOR SHARE`, [input.actorId])
       if (!controlled || admissions.rows.length !== 1) throw denied()
     }
-    return { ...access, authenticatedTenantId: input.orgId }
+    return access
   } catch {
     throw denied()
   }
@@ -100,6 +103,7 @@ export async function lockAttendanceCleaningProjectionAccess(
       FOR SHARE OF sheet, registry`, [input.projectionRecordId, `${input.orgId}:attendance`])
     if (ownership.rows.length !== 1) unavailable()
     const owner = ownership.rows[0] as { sheet_id: string; project_id: string }
+    if (!await isSheetInsideFence(query, owner.sheet_id, access)) unavailable()
     // The owning ACP wrapper's prefence also covers absent-to-deny insertions.
     await query('SELECT group_id FROM platform_member_group_members WHERE user_id = $1 ORDER BY group_id FOR SHARE', [input.actorId])
     await query('SELECT subject_type, subject_id, perm_code FROM spreadsheet_permissions WHERE sheet_id = $1 ORDER BY subject_type, subject_id, perm_code FOR SHARE', [owner.sheet_id])

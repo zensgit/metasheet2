@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { fenceOrgOf, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
 import type { BatchPost } from './batch-results'
 import { BatchPushError, type BatchField, type BatchSource, type BatchQuery } from './batch-push'
 import { loadDatabaseFreshRecoveryAccess } from './recovery-authorization-stability'
@@ -29,7 +30,7 @@ export interface PostSummary {
 
 /** Page-sized projection. Never expose a sheet's configured people to unrelated list viewers.
  * A seat only counts on an actual handle record in the most recent activation of that node. */
-export async function batchPostSummaries(query: BatchQuery, ids: string[], viewer?: string | null) {
+export async function batchPostSummaries(query: BatchQuery, ids: string[], viewer?: string | null, org: OrgBoundAccess = {}) {
   const summaries = new Map<string, PostSummary>()
   if (!viewer || !ids.length) return summaries
   const rows = (await query(`SELECT g.instance_id, p.sheet_id, post->>'label' AS label,
@@ -55,7 +56,9 @@ export async function batchPostSummaries(query: BatchQuery, ids: string[], viewe
     ORDER BY g.instance_id,idx`, [ids, viewer])).rows as Array<{
     instance_id: string; sheet_id: string; label: string; node: string; person: string; active: boolean; submitted: Date | string | null
   }>
+  const visible = await sheetsInsideFence(query, rows.map(row => row.sheet_id), org)
   for (const row of rows) {
+    if (!visible.has(row.sheet_id)) continue
     const summary: PostSummary = summaries.get(row.instance_id) ?? { sheetId: row.sheet_id, postProgress: [] }
     summary.postProgress.push({ nodeKey: row.node, userId: row.person, label: row.label,
       submittedAt: row.submitted ? new Date(row.submitted).toISOString() : null })
@@ -67,10 +70,11 @@ export async function batchPostSummaries(query: BatchQuery, ids: string[], viewe
 
 export async function attachBatchPostSummaries(
   query: BatchQuery, dtos: Array<{ id: string; multitableBatchGroupId?: string; batchPost?: PostSummary }>, viewer?: string | null,
+  org: OrgBoundAccess = {},
 ) {
   const items = dtos.filter(item => item.multitableBatchGroupId)
   if (!items.length) return
-  const summaries = await batchPostSummaries(query, items.map(item => item.id), viewer)
+  const summaries = await batchPostSummaries(query, items.map(item => item.id), viewer, org)
   for (const item of items) {
     const progress = summaries.get(item.id)
     if (progress) item.batchPost = progress
@@ -124,14 +128,22 @@ export async function postSourceActive(query: BatchQuery, sheet: string, actor: 
 }
 
 /** Caller holds the instance lock. Recheck live authority even if someone invokes /actions directly. */
-export async function postIsComplete(query: BatchQuery, instanceId: string, groupId: string, records: Row[], post: BatchPost, epoch: number) {
+export async function postIsComplete(
+  query: BatchQuery, instanceId: string, groupId: string, records: Row[], post: BatchPost, epoch: number, org?: OrgBoundAccess,
+) {
   const owner = (await query(`SELECT p.sheet_id, i.org_id FROM multitable_batch_push_groups g
     JOIN multitable_batch_pushes p ON p.id=g.push_id JOIN approval_instances i ON i.id=g.instance_id
     JOIN user_orgs m ON m.user_id=$3 AND m.org_id=i.org_id AND m.is_active
     WHERE g.id=$1 AND i.id=$2`, [groupId, instanceId, post.userId])).rows[0] as { sheet_id: string; org_id: string } | undefined
   if (!owner || !records.length || !post.fields.length) return false
   const sheet = owner.sheet_id
-  const actor = { ...await loadDatabaseFreshRecoveryAccess(query, post.userId), authenticatedTenantId: owner.org_id }
+  const source = org ?? { actingOrgId: owner.org_id }
+  const actingOrg = fenceOrgOf(source)
+  if (actingOrg !== undefined && actingOrg !== owner.org_id) return false
+  if (!await isSheetInsideFence(query, sheet, source)) return false
+  // Compatibility preserves the tenant check for project and mirror sheets.
+  const actor = await loadDatabaseFreshRecoveryAccess(query, post.userId,
+    actingOrg === undefined ? { authenticatedTenantId: owner.org_id } : source)
   if (!actor.userId || (!actor.isAdminRole && !hasPermission(actor.permissions, 'approvals:act'))) return false
   const { capabilities, sheetScope, sheetLiveness } = await resolveSheetCapabilitiesForAccess(query, sheet, actor)
   if (sheetLiveness !== 'live' || !capabilities.canRead || !capabilities.canEditRecord) return false

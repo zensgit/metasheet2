@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import * as multiOrg from "../../src/org/multi-org-mode";
+import { SHEETS_OF_ORG_SQL } from "../../src/org/object-org";
 
 import {
   __resetRecoveryWriterStateColumnProbe,
@@ -21,6 +23,20 @@ const input = {
 };
 
 describe("stock-preparation persist unit-of-work locks", () => {
+  it("checks every destination in the project organization before taking any lock", async ({ onTestFinished }) => {
+    const strict = vi.spyOn(multiOrg, "isMultiOrgStrict").mockReturnValue(true);
+    onTestFinished(() => { strict.mockRestore(); });
+    let inside = input.sheetIds.slice(1);
+    const query = vi.fn(async (sql: string) => ({
+      rows: sql === SHEETS_OF_ORG_SQL ? inside.map(id => ({ id })) : [],
+    }));
+    await expect(acquireStockPreparationPersistUnitOfWorkLocks(query, input))
+      .rejects.toBeInstanceOf(StockPreparationPersistUnitOfWorkError);
+    expect(query.mock.calls).toEqual([[SHEETS_OF_ORG_SQL, [input.sheetIds, input.tenantId]]]);
+    inside = input.sheetIds;
+    await expect(acquireStockPreparationPersistUnitOfWorkLocks(query, input)).resolves.toEqual(input);
+  });
+
   it("takes sorted canonical sheet fences, then project and batch locks in fixed namespaces", async () => {
     const calls: Array<{ sql: string; params: unknown[] }> = [];
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {

@@ -25,6 +25,8 @@
  */
 
 import express, { Router, type Request, type Response } from 'express'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import {
   AutomationTestRunRejectedError,
   runAutomationPreviewTransaction,
@@ -64,7 +66,7 @@ import { resolveSheetCapabilities } from '../multitable/permission-service'
 // The 403 body and the two liveness-404 bodies are a CLIENT CONTRACT (clients switch on
 // `error.code`), so they come from one shared module instead of being hand-copied per route. See
 // multitable/sheet-refusals.ts for the drift those copies used to invite.
-import { sendForbidden, sendSheetNotLive } from '../multitable/sheet-refusals'
+import { isSheetOutsideFence, sendForbidden, sendSheetNotLive } from '../multitable/sheet-refusals'
 import { poolManager } from '../integration/db/connection-pool'
 import {
   INBOUND_WEBHOOK_BODY_LIMIT,
@@ -322,23 +324,23 @@ async function safeGetPersistedExecution(
 }
 
 /**
- * B3-11 — batched ruleName/sheetName lookup for the monitoring LIST view, gated
- * the same way as `safeGetPersistedExecution`/`safeListJobs`: a lookup failure
- * (or a deleted rule/sheet, which just yields empty maps for that id) must never
- * 500 the executions list — it only means every row falls back to displaying its
- * raw id (via `executionDisplayNames`'s `?? id` fallback).
+ * Missing names fall back to the raw id. In strict mode the queries also check
+ * the organization, so an error must propagate.
  */
 async function safeResolveExecutionNameMaps(
   svc: AutomationService,
   executions: AutomationExecution[],
+  sessionOrgId: string,
 ): Promise<ExecutionNameMaps> {
   try {
     return await resolveExecutionNameMaps(
       svc.dbClient,
       executions.map((e) => e.ruleId),
       executions.map((e) => e.sheetId),
+      ...runScope(sessionOrgId),
     )
-  } catch {
+  } catch (err) {
+    if (isMultiOrgStrict()) throw err
     return { ruleNames: new Map(), sheetNames: new Map() }
   }
 }
@@ -361,10 +363,17 @@ function runsSessionOrgId(req: Request): string {
   return typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
 }
 
-/** May this session read a stored run of this sheet? No sheet (an older run) or not a mirror: yes. */
+function runScope(sessionOrgId: string): [] | [OrgBoundAccess] {
+  return isMultiOrgStrict() ? [{ authenticatedTenantId: sessionOrgId }] : []
+}
+
+/** A run without a sheet has no organization to verify in strict mode. */
 function runsSheetReadCheck(req: Request): AutomationStoredRunSheetCheck {
   const sessionOrgId = runsSessionOrgId(req)
   return async (sheetId) => {
+    if (isMultiOrgStrict()) {
+      if (!sheetId || !(await isSheetInsideFence(runsMirrorFenceQuery, sheetId, { authenticatedTenantId: sessionOrgId }))) return false
+    }
     const verdicts = await loadAttendanceMirrorVerdicts(runsMirrorFenceQuery, [sheetId])
     return isAttendanceMirrorReadable(typeof sheetId === 'string' ? verdicts.get(sheetId) : undefined, sessionOrgId)
   }
@@ -387,7 +396,8 @@ async function listReadableExecutions(
 ): Promise<AutomationExecution[]> {
   const readableBySheet = new Map<string, boolean>()
   const refused: string[] = []
-  let batch = await svc.logs.listExecutions(filter)
+  const scope = runScope(sessionOrgId)
+  let batch = await svc.logs.listExecutions(filter, ...scope)
   for (let round = 0; ; round += 1) {
     const unjudged = [...new Set(batch.map((e) => e.sheetId))]
       .filter((sheetId): sheetId is string => typeof sheetId === 'string' && !readableBySheet.has(sheetId))
@@ -401,7 +411,7 @@ async function listReadableExecutions(
     const page = batch.filter((e) => typeof e.sheetId !== 'string' || readableBySheet.get(e.sheetId) === true)
     if (newlyRefused.length === 0 || batch.length < filter.limit || round >= RUNS_LIST_REFILL_ROUNDS) return page
     refused.push(...newlyRefused)
-    batch = await svc.logs.listExecutions({ ...filter, excludeSheetIds: refused })
+    batch = await svc.logs.listExecutions({ ...filter, excludeSheetIds: refused }, ...scope)
   }
 }
 
@@ -501,7 +511,7 @@ export function createAutomationRoutes(
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
-        sendForbidden(res)
+        sendForbidden(res, { sheetLiveness })
         return null
       }
       if (sheetLiveness !== 'live') {
@@ -545,7 +555,10 @@ export function createAutomationRoutes(
       if (!svc) return undefined
 
       const rawBody = (req as RawBodyRequest).rawBody
-      const result = await svc.handleInboundWebhook(ruleId, rawBody ?? Buffer.alloc(0), req.body, req.headers as Record<string, unknown>)
+      const result = await svc.handleInboundWebhook(
+        ruleId, rawBody ?? Buffer.alloc(0), req.body, req.headers as Record<string, unknown>,
+        undefined, { authenticatedTenantId: runsSessionOrgId(req) },
+      )
       if (!result.accepted) {
         return res.status(401).json({ ok: false })
       }
@@ -579,7 +592,7 @@ export function createAutomationRoutes(
       const pool = poolManager.get()
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation || !capabilities.canManageSheetAccess) {
-        return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } })
+        return sendForbidden(res, { sheetLiveness })
       }
       authoringUserId = access.userId
       if (!authoringUserId) {
@@ -731,6 +744,7 @@ export function createAutomationRoutes(
         typeof targetBaseId !== 'string'
         || !targetBaseId
         || (derivedTarget && targetBaseId !== derivedTarget.baseId)
+        || !await isSheetInsideFence(pool.query.bind(pool), targetSheetId, { authenticatedTenantId: runsSessionOrgId(req) })
       ) {
         return res.status(404).json({
           ok: false,
@@ -740,7 +754,8 @@ export function createAutomationRoutes(
 
       if (targetSheetId !== sheetId) {
         const targetAccess = await resolveSheetCapabilities(req, pool.query.bind(pool), targetSheetId)
-        if (!targetAccess.capabilities.canManageSheetAccess) {
+        const absent = isMultiOrgStrict() && targetAccess.sheetLiveness === 'absent'
+        if (!absent && !targetAccess.capabilities.canManageSheetAccess) {
           return res.status(403).json({
             ok: false,
             error: { code: 'FORBIDDEN', message: 'Insufficient permissions' },
@@ -875,7 +890,7 @@ export function createAutomationRoutes(
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
-        return sendForbidden(res)
+        return sendForbidden(res, { sheetLiveness })
       }
       if (sheetLiveness !== 'live') {
         return sendSheetNotLive(res, sheetLiveness)
@@ -928,7 +943,7 @@ export function createAutomationRoutes(
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
-        return sendForbidden(res)
+        return sendForbidden(res, { sheetLiveness })
       }
       // #5803 follow-up: capability FIRST, then liveness — same order as authorizeRuleScopedRead, so
       // an unauthorized caller gets the same 403 for a live and a soft-deleted sheet (no liveness
@@ -1108,7 +1123,7 @@ export function createAutomationRoutes(
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
         res.set('Cache-Control', 'no-store')
-        sendForbidden(res)
+        sendForbidden(res, { sheetLiveness })
         return null
       }
       if (sheetLiveness !== 'live') {
@@ -1236,7 +1251,7 @@ export function createAutomationRoutes(
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
-        sendForbidden(res)
+        sendForbidden(res, { sheetLiveness })
         return null
       }
       if (sheetLiveness !== 'live') {
@@ -1390,7 +1405,11 @@ export function createAutomationRoutes(
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canEditRecord) return res.status(403).json(rowFillRefusal('DENIED'))
+      if (!capabilities.canEditRecord) {
+        return isSheetOutsideFence(sheetLiveness)
+          ? res.status(404).json(rowFillRefusal('NOT_FOUND'))
+          : res.status(403).json(rowFillRefusal('DENIED'))
+      }
       if (sheetLiveness !== 'live') {
         res.status(404).json(rowFillRefusal('NOT_FOUND'))
         return
@@ -1433,7 +1452,7 @@ export function createAutomationRoutes(
 
     try {
       const limit = Math.min(Math.max(parseInt(String(req.query.limit), 10) || 50, 1), 200)
-      const executions = await svc.logs.getByRule(ruleId, limit)
+      const executions = await svc.logs.getByRule(ruleId, limit, ...runScope(runsSessionOrgId(req)))
       // Client does parseJson<{ executions: AutomationExecution[] }>(res) — shape pinned; each row is
       // the rule-scoped view (no ruleSnapshot / triggerEvent), never the raw persisted row.
       return res.json({ executions: executions.map(toRuleScopedExecutionView) })
@@ -1455,7 +1474,7 @@ export function createAutomationRoutes(
     const { svc, ruleId } = authorized
 
     try {
-      const stats = await svc.logs.getStats(ruleId)
+      const stats = await svc.logs.getStats(ruleId, ...runScope(runsSessionOrgId(req)))
       // Flat shape — client does parseJson<AutomationStats>(res)
       return res.json(stats)
     } catch (err) {
@@ -1497,16 +1516,17 @@ export function createAutomationRoutes(
       const rawLimit = parseInt(String(req.query.limit), 10)
       const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? rawLimit : 50, 1), 200)
       // AOI-13: the mirror fence applies here, before the name lookup and the views.
+      const sessionOrgId = runsSessionOrgId(req)
       const executions = await listReadableExecutions(svc, {
         sheetId: typeof req.query.sheetId === 'string' ? req.query.sheetId : undefined,
         ruleId: typeof req.query.ruleId === 'string' ? req.query.ruleId : undefined,
         status: statusFilter.kind === 'legacy' ? statusFilter.value : undefined,
         limit,
-      }, runsSessionOrgId(req))
+      }, sessionOrgId)
       // B3-11: additive ruleName/sheetName for the monitoring list — batched (not
-      // N+1), and a lookup failure never masks the underlying execution list (see
-      // safeResolveExecutionNameMaps); each row degrades to its raw id on its own.
-      const nameMaps = await safeResolveExecutionNameMaps(svc, executions)
+      // N+1), and in compatibility mode a lookup failure never masks the underlying
+      // execution list (see safeResolveExecutionNameMaps); each row degrades to its raw id on its own.
+      const nameMaps = await safeResolveExecutionNameMaps(svc, executions, sessionOrgId)
       return res.json({
         executions: executions.map((e) => ({
           ...toRunView(e, { includeSnapshot: false }),
@@ -1515,6 +1535,7 @@ export function createAutomationRoutes(
         businessTimezone,
       })
     } catch (err) {
+      if (isMultiOrgStrict()) return sendFailClosedResolutionError(res, err, 'LOG_READ_FAILED', 'Failed to load execution logs')
       const message = err instanceof Error ? err.message : 'Failed to load runs'
       return res.status(500).json({ error: message })
     }

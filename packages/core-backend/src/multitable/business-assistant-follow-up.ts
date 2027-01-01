@@ -104,7 +104,7 @@ export async function commitFollowUp(query: Query, platform: EmptyTablePlatform,
       { name: '状态', type: 'select', options: [...statusValues] }, { name: '负责人', type: 'string' },
       { name: '复核意见', type: 'longText' }, { name: '跟进截止日', type: 'date' },
     ],
-  }, session.userId, draftId)
+  }, session, draftId)
   const fields = {
     status: result.fieldIds.get('状态'), owner: result.fieldIds.get('负责人'),
     note: result.fieldIds.get('复核意见'), dueDate: result.fieldIds.get('跟进截止日'),
@@ -166,7 +166,7 @@ async function targetAccess(query: Query, session: ResolvedRequestAccess, sheetI
     : overlay?.hiddenFieldIds ?? config.hidden_field_ids
   const rights: Array<{ access: ResolvedRequestAccess; capabilities: MultitableCapabilities;
     fields: ReturnType<typeof deriveFieldPermissions>; rowAction: ReturnType<typeof deriveRecordRowActions> }> = []
-  for (const access of [session, { ...fresh, authenticatedTenantId: session.authenticatedTenantId }]) {
+  for (const access of [session, fresh]) {
     const { capabilities, sheetScope, sheetLiveness } = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
     if (sheetLiveness !== 'live' || !deriveViewPermissions([{ id: viewId }], capabilities, viewScope)[viewId]?.canAccess) unavailable()
     rights.push({ access, capabilities, fields: deriveFieldPermissions(fields, capabilities, { fieldScopeMap: fieldScope, hiddenFieldIds }),

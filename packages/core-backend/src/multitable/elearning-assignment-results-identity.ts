@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 
 export const ASSIGNMENT_RESULTS_SYSTEM_KIND = 'elearning_assignment_results'
 export const ASSIGNMENT_RESULTS_SYSTEM_OWNER = 'system:elearning-assignment-results'
@@ -82,7 +83,7 @@ export async function loadAssignmentResultsBinding(
             binding.sheet_id, binding.learner_ids
        FROM elearning_assignment_result_sheets binding
        JOIN meta_bases base ON base.id = binding.base_id AND base.deleted_at IS NULL
-         AND base.owner_id = $2 AND base.workspace_id IS NULL
+         AND base.owner_id = $2 AND base.workspace_id IS NULL${isMultiOrgStrict() ? ' AND base.org_id = binding.org_id' : ''}
        JOIN meta_sheets sheet ON sheet.id = binding.sheet_id AND sheet.base_id = base.id
          AND sheet.deleted_at IS NULL AND sheet.system_kind = $3
       WHERE ${bySheet ? 'binding.sheet_id' : 'binding.base_id'} = $1`,

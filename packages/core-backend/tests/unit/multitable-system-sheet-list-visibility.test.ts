@@ -259,6 +259,15 @@ describe('#5825 — list visibility uses system_kind OR the People sentinel', ()
     })
   }
 
+  it('GET /bases leaves out a base without an id, however readable its sheet', async () => {
+    store.bases.push({ ...store.bases[0]!, id: '', name: 'Nameless' })
+    store.sheets.push(sheet('sheet_nameless', '2026-01-06T00:00:00.000Z', { base_id: '', name: 'Readable' }))
+    pinned.setApp(await buildApp(store))
+    const res = await request(pinned.url()).get('/api/multitable/bases')
+    expect(res.status).toBe(200)
+    expect((res.body.data.bases as Array<{ id: string }>).map((b) => b.id)).toEqual([BASE_ID])
+  })
+
   it('private learning exports do not consume the base or sheet listing limit', async () => {
     for (let index = 0; index < 200; index++) {
       const suffix = index.toString(16).padStart(32, '0')
@@ -379,5 +388,10 @@ describe('#5825 — list visibility uses system_kind OR the People sentinel', ()
     const listReads = code.match(/SELECT id, base_id, name, description, \(to_jsonb\(meta_sheets\) ->> 'system_kind'\) AS system_kind/g) ?? []
     expect(listReads).toHaveLength(4)
     expect(code).toMatch(/SELECT s\.id, s\.base_id, s\.name, s\.description, \(to_jsonb\(s\) ->> 'system_kind'\) AS system_kind,/)
+    // The strict lists have their statements in a module of their own; every one of them that reads sheets carries it too.
+    const batches = readFileSync(join(__dirname, '../../src/multitable/readable-batches.ts'), 'utf8')
+    expect(batches).toContain("const SYSTEM_KIND = `(to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind`")
+    expect(batches.match(/\bid, base_id, name, description, \$\{SYSTEM_KIND\}/g)).toHaveLength(3)
+    expect(batches.match(/(?:'|FROM )meta_sheets\s+WHERE/g)).toHaveLength(3)
   })
 })

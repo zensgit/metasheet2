@@ -24,6 +24,7 @@
  * `resolveSheetCapabilitiesForUser` as Q6 gate (4) explicitly demands (never a cached/global read).
  */
 import { createHash } from 'node:crypto'
+import { isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 
 import { canonicalizeConfig, deriveActionKey } from './automation-action-idempotency'
 import type { FwbFieldMapping } from './approval-form-value-mapping'
@@ -316,7 +317,7 @@ export function collectFwbActionConfigs(
 
 type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>
 
-export interface ProductionFwbGateDeps {
+export interface ProductionFwbGateDeps extends OrgBoundAccess {
   queryFn: QueryFn
   /** platform admin check (rbac/service.isAdmin in production wiring). */
   isAdminFn(userId: string): Promise<boolean>
@@ -350,11 +351,12 @@ export async function canUserWriteFwbTargetFields(
   sheetId: string,
   targetFieldIds: readonly string[],
   mode: FwbWriteMode = 'create',
+  org: OrgBoundAccess = {},
 ): Promise<boolean> {
   if (!userId || targetFieldIds.length === 0) return false
   const uniqueIds = [...new Set(targetFieldIds)]
   const [resolved, fieldScopeMap, fieldResult] = await Promise.all([
-    resolveSheetCapabilitiesForUserOnQuery(queryFn, sheetId, userId),
+    resolveSheetCapabilitiesForUserOnQuery(queryFn, sheetId, userId, undefined, undefined, org),
     loadFieldPermissionScopeMap(queryFn, sheetId, userId),
     queryFn(
       'SELECT id, type, property FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])',
@@ -411,6 +413,7 @@ export function buildProductionFwbGateChecks(deps: ProductionFwbGateDeps): FwbGa
       actions?: unknown
     } | undefined
     if (!row || typeof row.sheet_id !== 'string' || typeof row.base_id !== 'string') return null
+    if (!await isSheetInsideFence(deps.queryFn, row.sheet_id, deps)) return null
 
     const matches = collectPersistedFwbActions(
       typeof row.action_type === 'string' ? row.action_type : null,
@@ -461,7 +464,7 @@ export function buildProductionFwbGateChecks(deps: ProductionFwbGateDeps): FwbGa
       if (!derived) return null
       const membership = await deps.queryFn('SELECT base_id FROM meta_sheets WHERE id = $1', [derived.sheetId])
       const liveBase = (membership.rows[0] as { base_id?: unknown } | undefined)?.base_id
-      if (typeof liveBase !== 'string' || liveBase !== derived.baseId) return null
+      if (typeof liveBase !== 'string' || liveBase !== derived.baseId || !await isSheetInsideFence(deps.queryFn, derived.sheetId, deps)) return null
       targetBaseId = derived.baseId
       targetSheetId = derived.sheetId
       recordLinkFieldId = linkField.recordLinkFieldId
@@ -493,13 +496,13 @@ export function buildProductionFwbGateChecks(deps: ProductionFwbGateDeps): FwbGa
   return {
     isAdmin: (userId) => deps.isAdminFn(userId),
     canManageSheetAccess: async (userId, sheetId) => {
-      const resolved = await resolveSheetCapabilitiesForUserOnQuery(deps.queryFn, sheetId, userId)
+      const resolved = await resolveSheetCapabilitiesForUserOnQuery(deps.queryFn, sheetId, userId, undefined, undefined, deps)
       return resolved.capabilities.canManageSheetAccess
     },
     canReadTemplate: (userId, templateId) => deps.canReadTemplateFn(userId, templateId),
     canWriteSheet: async (userId, sheetId, mode = 'create') => {
       // FWB-1 = record CREATE (canCreateRecord). FWB-2 = record UPDATE (canEditRecord — not create).
-      const resolved = await resolveSheetCapabilitiesForUserOnQuery(deps.queryFn, sheetId, userId)
+      const resolved = await resolveSheetCapabilitiesForUserOnQuery(deps.queryFn, sheetId, userId, undefined, undefined, deps)
       return mode === 'update'
         ? resolved.capabilities.canEditRecord
         : resolved.capabilities.canCreateRecord
@@ -513,6 +516,7 @@ export function buildProductionFwbGateChecks(deps: ProductionFwbGateDeps): FwbGa
         sheetId,
         action.mappings.map((mapping) => mapping.targetFieldId),
         mode,
+        deps,
       )
     },
     hasRecordedConfirmation: async (ruleId, actionKey) => {

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { ApprovalProductService } from '../services/ApprovalProductService'
 import type { QueryFn } from './record-write-service'
-import { assertSheetLiveForUpdate } from './sheet-liveness'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence } from '../org/object-org'
+import { assertSheetLiveForUpdate, SheetNotLiveError } from './sheet-liveness'
 import { loadAuthorizedApprovalActor } from './automation-approval-bridge-service'
 import { lookupTemplateValue, renderAutomationTemplate } from './automation-executor'
-import { HandoffRefusal } from './stock-preparation-row-handoff'
+import { HandoffRefusal, missing } from './stock-preparation-row-handoff'
 
 export interface HandoffCompletionCc {
   templateId: string
@@ -274,6 +276,7 @@ async function buildHandoffFormData(
 }
 
 async function lockFlow(q: QueryFn, candidate: StoredFlow): Promise<StoredFlow | undefined> {
+  if (!await isSheetInsideFence(q, candidate.sheet_id, { actingOrgId: candidate.tenant_id })) missing()
   await assertSheetLiveForUpdate(q, candidate.sheet_id)
   await q('SELECT id FROM stock_prep_row_handoffs WHERE id=$1 AND project_sealed_at IS NULL FOR UPDATE', [
     candidate.batch_id,
@@ -286,7 +289,10 @@ async function lockFlow(q: QueryFn, candidate: StoredFlow): Promise<StoredFlow |
 class ConcurrentFlowChange extends Error {}
 
 async function createBoundFlow(deps: HandoffFlowDeps, flow: StoredFlow) {
-  const actor = await loadAuthorizedApprovalActor(flow.actor_id)
+  const actor = {
+    ...await loadAuthorizedApprovalActor(flow.actor_id),
+    ...(isMultiOrgStrict() ? { actingOrgId: flow.tenant_id } : {}),
+  }
   const product = new ApprovalProductService()
   // Re-render here as well so a queued attempt from an older package cannot publish material IDs.
   const formData = await buildHandoffFormData(deps.query, flow.batch_id, flow, flow.config)
@@ -416,7 +422,8 @@ async function retryOrBlock(q: QueryFn, flow: StoredFlow, err: unknown) {
     code?: string
   }
   const status = failure?.statusCode ?? failure?.status
-  const definitive = typeof status === 'number' && status >= 400 && status < 500
+  const definitive = (typeof status === 'number' && status >= 400 && status < 500)
+    || (isMultiOrgStrict() && err instanceof SheetNotLiveError)
   const code =
     typeof failure?.code === 'string' && /^[A-Z0-9_]{2,96}$/.test(failure.code)
       ? failure.code

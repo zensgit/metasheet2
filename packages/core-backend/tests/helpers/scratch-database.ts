@@ -212,6 +212,16 @@ export function assertSafeScratchDatabaseName(scratchName: string): void {
   }
 }
 
+export interface ScratchDatabaseOptions {
+  /** Use the exact PostgreSQL C / UTF8 profile reviewed for authorization operations. */
+  authorizationOperations?: boolean
+}
+
+/** template1 inherits the host locale. C.UTF-8 and C are distinct catalog profiles. */
+export function scratchDatabaseProfile({ authorizationOperations }: ScratchDatabaseOptions): string {
+  return authorizationOperations ? " TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'" : ''
+}
+
 /** Shared / system names that must never be drained or dropped via this helper. */
 const PROTECTED_SHARED_DATABASE_NAMES = new Set([
   'postgres',

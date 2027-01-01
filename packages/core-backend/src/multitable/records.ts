@@ -1,3 +1,5 @@
+import { actingForSheet } from '../org/object-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { randomUUID } from 'crypto'
 import { recordRecordRevision } from './record-history-service'
 import { mintOperation, sealOperation } from './operation-ledger'
@@ -38,7 +40,7 @@ import {
   resolveSheetBaseIdForTrash,
 } from './side-door-delete-trash'
 import { TombstoneCaptureCapExceededError } from './tombstone-capture'
-import { isRetryableLiveLinkDatabaseConflict } from './live-link-projection-integrity'
+import { isRetryableLiveLinkDatabaseConflict, loadLinkTargetRows } from './live-link-projection-integrity'
 import {
   assertFieldSchemaUnchangedAfterFence,
   fieldSchemaSnapshotFromFields,
@@ -336,6 +338,7 @@ function normalizeRecordData(value: unknown): Record<string, unknown> {
 
 async function validateLinkIds(
   query: MultitableRecordsQueryFn,
+  sourceSheetId: string,
   fieldId: string,
   config: LinkFieldConfig,
   ids: string[],
@@ -350,10 +353,8 @@ async function validateLinkIds(
   }
   if (ids.length === 0) return
 
-  const exists = await query(
-    'SELECT id FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
-    [config.foreignSheetId, ids],
-  )
+  const access = isMultiOrgStrict() ? await actingForSheet(query, sourceSheetId) : {}
+  const exists = await loadLinkTargetRows(query, config.foreignSheetId, ids, access)
   const found = new Set((exists.rows as any[]).map((row: any) => String(row.id)))
   const missing = ids.filter((id) => !found.has(id))
   if (missing.length > 0) {
@@ -368,6 +369,7 @@ async function validateLinkIds(
 
 async function buildNormalizedPatch(
   query: MultitableRecordsQueryFn,
+  sourceSheetId: string,
   fields: LoadedMultitableField[],
   data: Record<string, unknown>,
   fencePlanActive = false,
@@ -403,7 +405,7 @@ async function buildNormalizedPatch(
       if (cellHasNull(field.type, ids)) {
         throw new MultitableRecordValidationError(`Value contains a null character: ${fieldId}`)
       }
-      await validateLinkIds(query, fieldId, config, ids, fencePlanActive)
+      await validateLinkIds(query, sourceSheetId, fieldId, config, ids, fencePlanActive)
       patch[fieldId] = ids
       linkUpdates.set(fieldId, ids)
       continue
@@ -643,6 +645,7 @@ export async function patchRecord(
   await guardRecordNotLockedForPlugin(query, input.sheetId, input.recordId)
   const { patch, linkUpdates } = await buildNormalizedPatch(
     query,
+    input.sheetId,
     fields,
     input.changes,
     linkWriterFencePlan !== null,
@@ -776,6 +779,7 @@ export async function createRecord(
 
   const { patch, linkUpdates } = await buildNormalizedPatch(
     query,
+    input.sheetId,
     fields,
     input.data,
     linkWriterFencePlan !== null,

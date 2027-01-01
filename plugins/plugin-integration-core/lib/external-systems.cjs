@@ -553,7 +553,7 @@ function createExternalSystemRegistry({
       )
     }
     try {
-      await dataSourceBinder.assertReferenceable(dataSourceId, principal)
+      await dataSourceBinder.assertReferenceable(dataSourceId, principal, rawInput.tenantId)
     } catch (err) {
       // Re-raise the facade's uniform wording verbatim (deleted vs not-yours
       // indistinguishable — no existence leak), as a validation error the

@@ -1,3 +1,4 @@
+import { directoryDepartmentInOrgSql, memberGroupInOrgSql } from '../org/object-org'
 import { createHash, randomUUID } from 'node:crypto'
 import { deriveDelegatedAdminNamespace } from '../rbac/namespace-admission'
 
@@ -49,17 +50,17 @@ export async function filterEnabledDelegationNamespaces(
 }
 
 /** A configured group is selected by ID. Its members remain a live audience. */
-async function hasConfiguredScope(query: Query, userId: string, namespace: string): Promise<boolean> {
+async function hasConfiguredScope(query: Query, userId: string, namespace: string, orgId?: string): Promise<boolean> {
   const { rows } = await query(
     `SELECT EXISTS (
        SELECT 1
          FROM delegated_role_admin_scopes s
          JOIN directory_departments d ON d.id = s.directory_department_id AND d.is_active
-        WHERE s.admin_user_id = $1 AND s.namespace = $2
+        WHERE s.admin_user_id = $1 AND s.namespace = $2${orgId ? ` AND ${directoryDepartmentInOrgSql('d.id', '$3')}` : ''}
        UNION ALL
-       SELECT 1 FROM delegated_role_admin_member_groups WHERE admin_user_id = $1 AND namespace = $2
+       SELECT 1 FROM delegated_role_admin_member_groups WHERE admin_user_id = $1 AND namespace = $2${orgId ? ` AND ${memberGroupInOrgSql('group_id', '$3')}` : ''}
      ) AS configured`,
-    [userId, namespace],
+    orgId ? [userId, namespace, orgId] : [userId, namespace],
   )
   return (rows[0] as { configured?: unknown } | undefined)?.configured === true
 }
@@ -69,6 +70,7 @@ export async function readDelegationActivations(
   actorId: string,
   userId: string,
   namespaces: readonly string[],
+  orgId?: string,
 ): Promise<ScopeActivation[]> {
   if (namespaces.length === 0) return []
   type ScopeActivationRow = {
@@ -80,6 +82,8 @@ export async function readDelegationActivations(
     groups: unknown[]
     configured: boolean
   }
+  const departmentFilter = orgId ? ` AND ${directoryDepartmentInOrgSql('s.directory_department_id', '$3')}` : ''
+  const groupFilter = orgId ? ` AND ${memberGroupInOrgSql('g.group_id', '$3')}` : ''
   const { rows } = await query(
     `SELECT n.namespace, a.enabled, a.revision::text,
             COALESCE((SELECT jsonb_agg(jsonb_build_array(ur.role_id, extract(epoch FROM ur.created_at)::text) ORDER BY ur.role_id)
@@ -87,20 +91,20 @@ export async function readDelegationActivations(
             ARRAY(SELECT ROW(s.id, s.directory_department_id, s.include_children, extract(epoch FROM s.updated_at), d.is_active)::text
                     FROM delegated_role_admin_scopes s
                     JOIN directory_departments d ON d.id=s.directory_department_id
-                   WHERE s.admin_user_id=$1 AND s.namespace=n.namespace ORDER BY s.id) AS departments,
+                   WHERE s.admin_user_id=$1 AND s.namespace=n.namespace${departmentFilter} ORDER BY s.id) AS departments,
             ARRAY(SELECT ROW(g.id, g.group_id, extract(epoch FROM g.updated_at))::text FROM delegated_role_admin_member_groups g
-                   WHERE g.admin_user_id=$1 AND g.namespace=n.namespace ORDER BY g.id) AS groups,
+                   WHERE g.admin_user_id=$1 AND g.namespace=n.namespace${groupFilter} ORDER BY g.id) AS groups,
             EXISTS (
               SELECT 1 FROM delegated_role_admin_scopes s
               JOIN directory_departments d ON d.id=s.directory_department_id AND d.is_active
-              WHERE s.admin_user_id=$1 AND s.namespace=n.namespace
+              WHERE s.admin_user_id=$1 AND s.namespace=n.namespace${departmentFilter}
               UNION ALL
-              SELECT 1 FROM delegated_role_admin_member_groups g WHERE g.admin_user_id=$1 AND g.namespace=n.namespace
+              SELECT 1 FROM delegated_role_admin_member_groups g WHERE g.admin_user_id=$1 AND g.namespace=n.namespace${groupFilter}
             ) AS configured
        FROM unnest($2::text[]) n(namespace)
        LEFT JOIN delegated_role_admin_activation a ON a.admin_user_id=$1 AND a.namespace=n.namespace
       ORDER BY n.namespace`,
-    [userId, namespaces],
+    orgId ? [userId, namespaces, orgId] : [userId, namespaces],
   )
   return (rows as ScopeActivationRow[]).map((row) => ({
     namespace: row.namespace,
@@ -119,6 +123,7 @@ export async function initializeDelegationActivation(
   query: Query,
   userId: string,
   namespace: string,
+  orgId?: string,
 ): Promise<boolean> {
   const current = await query(
     'SELECT enabled FROM delegated_role_admin_activation WHERE admin_user_id=$1 AND namespace=$2',
@@ -127,7 +132,7 @@ export async function initializeDelegationActivation(
   const row = current.rows[0] as { enabled: boolean } | undefined
   if (row) return row.enabled
   if (!isDelegatedScopeActivationEnabled()) return false
-  const enabled = await hasConfiguredScope(query, userId, namespace)
+  const enabled = await hasConfiguredScope(query, userId, namespace, orgId)
   const revision = randomUUID()
   const saved = await query(
     `INSERT INTO delegated_role_admin_activation (admin_user_id, namespace, enabled, revision)
@@ -145,8 +150,9 @@ export async function assertConfiguredActiveDelegation(
   userId: string,
   namespace: string,
   active: boolean,
+  orgId?: string,
 ): Promise<void> {
-  if (active && !await hasConfiguredScope(query, userId, namespace)) {
+  if (active && !await hasConfiguredScope(query, userId, namespace, orgId)) {
     throw new DelegationActivationConflict('ROLE_DELEGATION_ACTIVATION_SCOPE_REQUIRED')
   }
 }

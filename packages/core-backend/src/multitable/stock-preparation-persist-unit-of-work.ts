@@ -5,6 +5,8 @@ import {
   type FenceQuery,
 } from "./canonical-sheet-fence";
 import type { StockPreparationPersistUnitOfWorkInput } from "../types/plugin";
+import { isMultiOrgStrict } from "../org/multi-org-mode";
+import { sheetsInsideFence } from "../org/object-org";
 
 // Fixed, disjoint int4 namespaces. The two-argument advisory-lock form is also disjoint from the
 // canonical one-argument sheet fences. Keep project before batch everywhere.
@@ -78,6 +80,10 @@ export async function acquireStockPreparationPersistUnitOfWorkLocks(
   rawInput: StockPreparationPersistUnitOfWorkInput,
 ): Promise<StockPreparationPersistUnitOfWorkInput> {
   const input = validateStockPreparationPersistUnitOfWorkInput(rawInput);
+  if (isMultiOrgStrict()) {
+    const inside = await sheetsInsideFence(query, input.sheetIds, { actingOrgId: input.tenantId });
+    if (inside.size !== input.sheetIds.length) throw new StockPreparationPersistUnitOfWorkError();
+  }
   const orderedSheetIds = await acquireCanonicalSheetFencesInOrder(query, input.sheetIds);
   if (isWriterFenceEnabled()) {
     for (const sheetId of orderedSheetIds) {

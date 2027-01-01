@@ -16,6 +16,7 @@
  *
  * Any failed check refuses. A refusal is logged with its enum reason only (no ids, no values).
  */
+import { actingForSheet, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { Logger } from '../core/logger'
 import type { Kysely } from 'kysely'
 import type { Database } from '../db/types'
@@ -115,11 +116,12 @@ export async function evaluateWebhookOwnerSheetAccess(
   query: QueryFn,
   ownerId: string,
   sheetId: string,
-  options: { requireManageAutomation: boolean; refuseHiddenSheet: boolean },
+  options: OrgBoundAccess & { requireManageAutomation: boolean; refuseHiddenSheet: boolean },
 ): Promise<WebhookFloorResult> {
+  if (!await isSheetInsideFence(query, sheetId, options)) return { ok: false, reason: 'sheet_not_live' }
   if (options.refuseHiddenSheet && (await isBoundSheetHidden(query, sheetId))) return { ok: false, reason: 'sheet_hidden' }
 
-  const access = await loadDatabaseFreshRecoveryAccess(query, ownerId)
+  const access = await loadDatabaseFreshRecoveryAccess(query, ownerId, options)
   // '' is the loader's marker for a missing, inactive or disabled account.
   if (access.userId === '') return { ok: false, reason: 'owner_inactive' }
 
@@ -164,6 +166,7 @@ async function webhookDeliveryFloor(
   if (!boundSheetId) return { ok: false, reason: 'no_sheet_binding' }
   if (!eventSheetMatchesBinding(boundSheetId, payload)) return { ok: false, reason: 'sheet_mismatch' }
   return evaluateWebhookOwnerSheetAccess(query, webhook.createdBy, boundSheetId, {
+    ...await actingForSheet(query, boundSheetId),
     requireManageAutomation: true,
     refuseHiddenSheet: true,
   })
@@ -307,6 +310,7 @@ export async function authorizeWebhookDelivery(
 export async function authorizeWebhookOwnerCurrentAccess(
   db: Kysely<Database>,
   webhook: WebhookRuleTarget,
+  org: OrgBoundAccess = {},
 ): Promise<{ ok: true } | { ok: false; reason: WebhookRefusalReason }> {
   const boundSheetId = typeof webhook.sheetId === 'string' ? webhook.sheetId : ''
   if (!boundSheetId) return { ok: false, reason: 'no_sheet_binding' }
@@ -315,6 +319,7 @@ export async function authorizeWebhookOwnerCurrentAccess(
       db,
       (query) =>
         evaluateWebhookOwnerSheetAccess(query, webhook.createdBy, boundSheetId, {
+          ...org,
           requireManageAutomation: false,
           refuseHiddenSheet: false,
         }),

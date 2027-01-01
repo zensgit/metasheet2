@@ -1,3 +1,5 @@
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+
 export interface DingTalkGroupDelivery {
   id: string
   destinationId: string
@@ -56,11 +58,21 @@ function mapDeliveryRow(row: DeliveryRow): DingTalkGroupDelivery {
   }
 }
 
+const GROUP_SCOPE_MATCHES_OWNER = `(g.org_id IS NULL OR g.org_id = g.owner_org_id)
+        AND (g.sheet_id IS NULL OR EXISTS (
+          SELECT 1 FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
+          WHERE s.id = g.sheet_id AND b.org_id = g.owner_org_id
+        ))`
+
+/** Send history of one automation rule, newest first. In strict mode only what went to a group of the organization. */
 export async function listAutomationDingTalkGroupDeliveries(
   queryFn: QueryFn,
   ruleId: string,
   limit = 50,
+  sessionOrgId?: string,
 ): Promise<DingTalkGroupDelivery[]> {
+  const strict = isMultiOrgStrict()
+  if (strict && !sessionOrgId) return []
   const normalizedLimit = Math.min(Math.max(limit, 1), 200)
   const result = await queryFn(
     `SELECT d.id,
@@ -80,10 +92,10 @@ export async function listAutomationDingTalkGroupDeliveries(
             d.delivered_at
        FROM dingtalk_group_deliveries d
        LEFT JOIN dingtalk_group_destinations g ON g.id = d.destination_id
-      WHERE d.automation_rule_id = $1
+      WHERE d.automation_rule_id = $1${strict ? ` AND g.owner_org_id = $3 AND ${GROUP_SCOPE_MATCHES_OWNER}` : ''}
       ORDER BY d.created_at DESC
       LIMIT $2`,
-    [ruleId, normalizedLimit],
+    [ruleId, normalizedLimit, ...(strict ? [sessionOrgId] : [])],
   )
 
   return (result.rows as DeliveryRow[]).map(mapDeliveryRow)

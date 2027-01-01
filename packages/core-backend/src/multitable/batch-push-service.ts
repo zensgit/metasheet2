@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { query as poolQuery, transaction } from '../db/pg'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { actingForSheet, fenceOrgOf, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { lockRecordLinkMultiTargetCreatePathOnQuery } from '../services/approval-record-link-txn-auth'
 import { ApprovalProductService } from '../services/ApprovalProductService'
 import { loadReadableRecordFieldIdsForAccess } from '../routes/univer-meta'
@@ -22,7 +24,8 @@ import {
 } from './batch-push'
 
 // The request only identifies the actor and (when supplied) the tenant. All rights are read from PostgreSQL.
-type BatchAccess = Pick<ResolvedRequestAccess, 'userId' | 'authenticatedTenantId'>
+// A worker has no session: it names the organization of the sheet instead.
+type BatchAccess = Pick<ResolvedRequestAccess, 'userId'> & OrgBoundAccess
 interface AutomationBatchPushInput {
   planId: string
   sheetId: string
@@ -46,7 +49,10 @@ export const missing = () => { throw new BatchPushError(404, 'NOT_FOUND', '批�
 /** Current DB authority and the shared field mask, both on the caller's transaction.
  * Only handling an existing batch may omit unreadable deletions. Sender plans expose frozen IDs. */
 export async function loadBatchSources(query: BatchQuery, requestAccess: BatchAccess, sheetId: string, recordIds: string[], submit = true, allowDeleted = false) {
-  const access = { ...await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!), authenticatedTenantId: requestAccess.authenticatedTenantId }
+  const access = isMultiOrgStrict()
+    ? await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!, requestAccess)
+    : { ...await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!), authenticatedTenantId: requestAccess.authenticatedTenantId }
+  if (!await isSheetInsideFence(query, sheetId, access)) missing()
   if (!access.userId) denied()
   const auth = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
   if (!auth.capabilities.canRead || (submit && !auth.capabilities.canSubmitApproval)) denied()
@@ -223,6 +229,11 @@ export async function previewBatchPush(
   })
 }
 
+/** The rights of the actor, and the organization the approval is started in. */
+async function approvalRequester({ userId, authenticatedTenantId, actingOrgId }: BatchAccess) {
+  return { ...await loadAuthorizedApprovalActor(userId!), authenticatedTenantId, ...(actingOrgId ? { actingOrgId } : {}) }
+}
+
 export async function previewBatchPushRoute(
   product: ApprovalProductService, access: BatchAccess, pushId: string, input: z.infer<typeof routePreviewSchema>,
   automation?: AutomationBatchPushInput,
@@ -241,7 +252,7 @@ export async function previewBatchPushRoute(
     return { loaded, groups, overlaps }
   })
   const query = poolQuery
-  const requester = await loadAuthorizedApprovalActor(access.userId!)
+  const requester = await approvalRequester(access)
   const link = loaded.plan.workflow_config.templateLink
   const bindings = await resolveWorkflowLink(query, loaded.plan.sheet_id, access.userId!, loaded.source.fields, link)
   const labelFieldIds = bindings && batchLabelFields(loaded.source.fields, bindings.posts).map(field => field.id)
@@ -292,11 +303,14 @@ export async function sendBatchPushGroup(
   const chosen = effective ?? group.request
   if (!chosen) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程')
   await assertWorkflowReadable(query, chosen.templateId, access.userId!)
-  const requester = await loadAuthorizedApprovalActor(access.userId!)
+  const requester = await approvalRequester(access)
   return submitBatchGroup(query, group, effective, {
     automationOwned: !!automation,
     createApproval: (body, binding) => product.createApproval(body, requester, binding),
-    async validateCreated(q, instanceId, pinned) {
+    async validateCreated(q, { instanceId, orgId }, pinned) {
+      // The approval went to the organization its requester is a member of now. The access is that of the sheet.
+      const sheetOrg = fenceOrgOf(access)
+      if (sheetOrg !== undefined && orgId !== sheetOrg) throw new BatchPushError(403, 'FORBIDDEN', '发起人已不在数据表所属的组织')
       if (loaded.plan.workflow_config.templateLink) await assertFrozenWorkflowPosts(q, group.id, instanceId)
       const created = (await q('SELECT published_definition_id FROM approval_instances WHERE id=$1', [instanceId])).rows[0] as { published_definition_id: string }
       if (created.published_definition_id !== pinned.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新读取流程并预览后下推')
@@ -343,7 +357,7 @@ export async function sendBatchPushGroup(
 /** A worker has no form or grouping choices. Use the same plan, route preview and
  * versioned send as the sender page. All three must share the same operation id. */
 export async function runAutomationBatchPush(input: AutomationBatchPushInput): Promise<string> {
-  const access = { userId: input.actorId }
+  const access = { userId: input.actorId, ...await actingForSheet(poolQuery, input.sheetId) }
   const selection = planSchema.safeParse({
     operationId: input.planId, recordIds: input.recordIds, groupFieldIds: [], templateLink: input.templateLink,
   })

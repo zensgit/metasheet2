@@ -3,9 +3,10 @@
  * tickets. Each row is asked twice: with a credential nobody issued, which has to be refused for that reason, and with a
  * genuine one, which has to be taken. A refusal proves nothing about a credential the route never looks at.
  *
- * `taken` is as far as the suite can carry the genuine request. Tokens, forms, invites, sessions and both DingTalk
- * sign-ins (against a stand-in DingTalk) finish it. A playback ticket and an embed ticket are accepted and then stop for
- * want of course content or a PLM server, which is said next to each.
+ * `taken` is as far as the suite can carry the genuine request. Forms, invites, sessions and both DingTalk sign-ins
+ * (against a stand-in DingTalk) finish it. A playback ticket and an embed ticket are accepted and then stop for want of
+ * course content or a PLM server, which is said next to each. An API token is known and then reaches nothing: it names no
+ * organization until MO-H15.
  */
 import crypto from 'node:crypto'
 import type { MultiOrgFixture, Reply } from '../../helpers/multi-org-fixture'
@@ -64,15 +65,20 @@ interface Effect {
   change: 1 | -1
 }
 
-/** `done`, and the database says so too: a 2xx that wrote nothing is not a credential doing its work. */
-async function written(fx: MultiOrgFixture, url: string, effect: Effect, ask: () => Promise<Reply>): Promise<Asked> {
+/** The answer, and by how many the rows of the effect changed. */
+async function counted(fx: MultiOrgFixture, url: string, effect: Effect, ask: () => Promise<Reply>): Promise<{ reply: Reply; change: number }> {
   const count = async (): Promise<number> => {
     const [sql, params] = effect.rows(fx, url)
     return (await fx.db.query(sql, params)).rowCount ?? 0
   }
   const before = await count()
   const reply = await ask()
-  return { reply, taken: ok(reply) && await count() - before === effect.change }
+  return { reply, change: await count() - before }
+}
+/** `done`, and the database says so too: a 2xx that wrote nothing is not a credential doing its work. */
+async function written(fx: MultiOrgFixture, url: string, effect: Effect, ask: () => Promise<Reply>): Promise<Asked> {
+  const { reply, change } = await counted(fx, url, effect, ask)
+  return { reply, taken: ok(reply) && change === effect.change }
 }
 
 /** Records of `b`'s sheet, or its one fixture record, holding this value. */
@@ -97,17 +103,24 @@ const deletedRecord: Effect = {
 
 const FORGED_API_TOKEN = `mst_${'0'.repeat(48)}`
 
+type Answer = readonly [status: number, reason: string]
+/** A token without an organization is outside of every sheet's, also of the one its maker works on. */
+const OUTSIDE: Answer = [404, 'Sheet not found']
+const NO_RECORD: Answer = [404, 'Record not found']
+
 function apiToken(
   method: string,
   path: string,
   write: {
+    /** What the genuine token is answered; whatever `effect` counts stays as it was. */
+    answer?: Answer
     body?: (fx: MultiOrgFixture) => unknown
     effect?: Effect
     /** The object the genuine request spends, when it has to be one nothing else needs. */
     spend?: (fx: MultiOrgFixture) => Promise<string>
   } = {},
 ): CredentialCase {
-  const { body, effect, spend } = write
+  const { answer: [status, reason] = OUTSIDE, body, effect, spend } = write
   const ask = (fx: MultiOrgFixture, token: string, url: string): Promise<Reply> =>
     fx.call(null, method, url, { headers: { authorization: `Bearer ${token}` }, body: body?.(fx) })
   const url = (fx: MultiOrgFixture): string => probeUrl(path, fx.objects.b)!.url
@@ -117,7 +130,8 @@ function apiToken(
     genuine: async (fx) => {
       const target = spend ? await spend(fx) : url(fx)
       const genuine = (): Promise<Reply> => ask(fx, fx.objects.b.ids.apiTokenSecret!, target)
-      return effect ? written(fx, target, effect, genuine) : done(await genuine())
+      const { reply, change } = effect ? await counted(fx, target, effect, genuine) : { reply: await genuine(), change: 0 }
+      return { reply, taken: reply.status === status && reply.text.includes(reason) && change === 0 }
     },
   }
 }
@@ -147,11 +161,14 @@ const TOKEN_CASES: Readonly<Record<string, CredentialCase>> = {
     effect: recordHolds('patched-by-token'),
   }),
   'TOKEN GET /api/multitable/records': apiToken('GET', '/api/multitable/records'),
-  'TOKEN POST /api/multitable/records': apiToken('POST', '/api/multitable/records', { body: recordBody, effect: sheetHolds('written-by-token') }),
+  'TOKEN POST /api/multitable/records': apiToken('POST', '/api/multitable/records',
+    { body: recordBody, effect: sheetHolds('written-by-token') }),
   'TOKEN GET /api/multitable/records-summary': apiToken('GET', '/api/multitable/records-summary'),
-  'TOKEN DELETE /api/multitable/records/:recordId': apiToken('DELETE', '/api/multitable/records/:recordId', { effect: deletedRecord, spend: spareRecord }),
-  'TOKEN GET /api/multitable/records/:recordId': apiToken('GET', '/api/multitable/records/:recordId'),
-  'TOKEN PATCH /api/multitable/records/:recordId': apiToken('PATCH', '/api/multitable/records/:recordId', { body: recordBody, effect: recordHolds('written-by-token') }),
+  'TOKEN DELETE /api/multitable/records/:recordId': apiToken('DELETE', '/api/multitable/records/:recordId',
+    { answer: NO_RECORD, effect: deletedRecord, spend: spareRecord }),
+  'TOKEN GET /api/multitable/records/:recordId': apiToken('GET', '/api/multitable/records/:recordId', { answer: NO_RECORD }),
+  'TOKEN PATCH /api/multitable/records/:recordId': apiToken('PATCH', '/api/multitable/records/:recordId',
+    { answer: NO_RECORD, body: recordBody, effect: recordHolds('written-by-token') }),
   'TOKEN GET /api/multitable/sheets/:sheetId/view-aggregate': apiToken('GET', '/api/multitable/sheets/:sheetId/view-aggregate'),
   'TOKEN GET /api/multitable/view': apiToken('GET', '/api/multitable/view'),
 }

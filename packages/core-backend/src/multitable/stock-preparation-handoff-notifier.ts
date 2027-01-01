@@ -21,12 +21,13 @@ const logger = new Logger('StockPreparationHandoffNotifier')
 export interface StockPreparationHandoffDestinationSender {
   sendToDestination(
     id: string,
-    input: { subject?: string; content?: string; initiatedBy?: string | null },
+    input: { subject?: string; content?: string; initiatedBy?: string | null; tenantId?: string },
   ): Promise<{ ok: true }>
 }
 
 export interface StockPreparationHandoffNotification {
   destinationIds: string[]
+  tenantId?: string
   title: string
   body: string
 }
@@ -58,6 +59,7 @@ export async function sendStockPreparationHandoffNotificationToDestinations(
       await sender.sendToDestination(destinationId, {
         subject: notification.title,
         content: notification.body,
+        tenantId: notification.tenantId,
       })
       delivered += 1
     } catch (error) {

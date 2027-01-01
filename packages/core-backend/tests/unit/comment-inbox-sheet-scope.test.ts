@@ -391,6 +391,14 @@ describe('GET /api/comments/inbox and /unread-count list only readable, live, no
     expect(service.markCommentRead).not.toHaveBeenCalled()
   })
 
+  it('uses the same session scope for candidate liveness and readability, including for an administrator', async () => {
+    pinned.setApp(buildApp(service, { id: READER, admin: true, tenantId: 'org-reader' }))
+    await inboxPage(50, 0)
+    const access = mocks.filterReadableSheetRowsForAccess.mock.calls[0]![2]
+    expect(access).toMatchObject({ authenticatedTenantId: 'org-reader', isAdminRole: true })
+    expect(mocks.loadSheetLivenessBatch.mock.calls[0]![2]).toBe(access)
+  })
+
   it('the row deny is asked only for sheets that have it on, and only about their candidate rows', async () => {
     await inboxPage(50, 0)
     // The flag: ONE batched query over the readable live set, never the per-sheet helper.

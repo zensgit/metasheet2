@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { getObjectSheetId } from '../multitable/provisioning'
+import { sheetsInsideFence } from '../org/object-org'
 import { bumpSheetPermissionVersions, verifyAuthorizationVersionTriggerPosture } from '../multitable/authz-version-protocol'
 
 type RowTransaction = { query(sql: string, params?: unknown[]): Promise<Record<string, unknown>[]> }
@@ -38,6 +39,10 @@ export async function prepareProjectDeleteSheetWrites(
   const [session] = await tx.query("SELECT current_setting('session_replication_role') <> 'replica' AS origin")
   if (session?.origin !== true) refuse('UNAVAILABLE')
   const dedicated = plan.dedicatedSheetId
+  const client = { query: async (sql: string, args?: unknown[]) => ({ rows: await tx.query(sql, args) }) }
+  const selected = new Set(plan.selected.keys())
+  if (dedicated) selected.add(dedicated)
+  if ((await sheetsInsideFence(client.query, [...selected], { actingOrgId: tenantId })).size !== selected.size) refuse('AMBIGUOUS')
   const sheetIds: string[] = []
   const recordIds: string[] = []
   for (const [sheet, { recordIds: records }] of plan.selected) {
@@ -48,7 +53,6 @@ export async function prepareProjectDeleteSheetWrites(
   const affected = new Set(permissionSheets.map(row => String(row.sheet_id)))
   if (dedicated) affected.add(dedicated)
   if (affected.size) {
-    const client = { query: async (sql: string, args?: unknown[]) => ({ rows: await tx.query(sql, args) }) }
     if (!(await verifyAuthorizationVersionTriggerPosture(client)).ok) refuse('UNAVAILABLE')
     const stage = tenantId + ':integration-core'
     const objectId = 'plm_stock_preparation_sandbox_p_' + createHash('sha256').update(tenantId + ':' + projectNo).digest('hex').slice(0, 24)

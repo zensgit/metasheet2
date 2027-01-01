@@ -6,6 +6,7 @@
  * Refusals share one answer. Only automation deliveries can lose rows and report that with a flag.
  */
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
+import { isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { hasPermission, type ResolvedRequestAccess } from './access'
 import { BatchPushError, type BatchQuery } from './batch-push'
 import type { BatchHandlerResults, BatchPost } from './batch-results'
@@ -38,7 +39,8 @@ export function parseBatchRowsParam(raw: unknown): BatchRowsParse {
   return /^[a-zA-Z0-9_-]{1,128}$/.test(raw) ? { kind: 'present', instanceId: raw } : { kind: 'invalid' }
 }
 
-type AutomationReader = { userId: string; sheetId: string; viewId: string; authenticatedTenantId?: string }
+/** With the organization of the session that opens a link, or of the sheet a message is sent for. */
+type AutomationReader = OrgBoundAccess & { userId: string; sheetId: string; viewId: string }
 
 export interface AutomationBatchRows {
   authority: Awaited<ReturnType<typeof resolveSheetCapabilitiesForAccess>>
@@ -49,10 +51,9 @@ export interface AutomationBatchRows {
 
 /** Use the same current authority when counting for a message and opening its exact view. */
 async function readableAutomationRows(query: BatchQuery, input: AutomationReader, recordIds: readonly string[]) {
-  const { userId, sheetId, viewId, authenticatedTenantId } = input
-  const access = await loadDatabaseFreshRecoveryAccess(query, userId)
+  const { userId, sheetId, viewId } = input
+  const access = await loadDatabaseFreshRecoveryAccess(query, userId, input)
   if (!access.userId || access.userId !== userId) return null
-  if (authenticatedTenantId) access.authenticatedTenantId = authenticatedTenantId
   const authority = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
   if (!authority.capabilities.canRead || authority.sheetLiveness !== 'live') return null
   const view = await tryResolveView(query, viewId, new Map())
@@ -155,10 +156,8 @@ export async function loadBatchRowIds(
   query: BatchQuery, input: { instanceId: string; sheetId: string; access: ResolvedRequestAccess },
 ): Promise<string[] | null> {
   const { instanceId, sheetId } = input
-  const access = {
-    ...await loadDatabaseFreshRecoveryAccess(query, input.access.userId),
-    authenticatedTenantId: input.access.authenticatedTenantId,
-  }
+  const access = await loadDatabaseFreshRecoveryAccess(query, input.access.userId, input.access)
+  if (!await isSheetInsideFence(query, sheetId, access)) return null
   if (!access.userId || (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read'))) return null
   const db = { query: query as Parameters<typeof canReadApprovalInstance>[0]['query'] }
   if (!(await canReadApprovalInstance(db, access.userId, instanceId))) return null

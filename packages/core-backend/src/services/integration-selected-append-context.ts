@@ -29,6 +29,8 @@ import {
   runSelectedArchiveWithin, type SelectedArchiveScope, type SelectedArchiveRecords,
 } from '../multitable/stock-preparation-selected-archive'
 import { hasLiveRbacAdmin, readStrictPrincipal } from '../rbac/strict-principal'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence } from '../org/object-org'
 import { listUserPermissions } from '../rbac/service'
 import type { DatabaseAPI, DatabaseTransaction, MultitableRecordsAPI } from '../types/plugin'
 
@@ -329,6 +331,7 @@ export function createIntegrationSelectedAppendContext(
 async function authorizeSelectedDispatch(query: MultitableRecordsQueryFn, scope: ReadScope, archive = false): Promise<boolean> {
   const { actorId, tenantId } = scope
   if (![actorId, tenantId].every(id => typeof id === 'string' && id && id === id.trim() && !id.includes('\0'))) return false
+  if (isMultiOrgStrict() && !await isSheetInsideFence(query, scope.sheetId, { actingOrgId: tenantId })) return false
   const user = await readStrictPrincipal(query, actorId)
   if (!user || user.id !== actorId || user.role === 'disabled') return false
   const membership = await query(

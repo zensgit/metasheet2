@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Logger } from '../core/logger'
+import { actingForSheet } from '../org/object-org'
 import type { AutomationAction } from './automation-actions'
 import { batchMessageTitle, readMergeRowsConfig, safeBatchPath } from './automation-batch-config'
 import { insertBatchNotification, resolveBatchRecipients, sendBatchDingTalk, sendBatchDingTalkGroup } from './automation-batch-channels'
@@ -169,12 +170,13 @@ export class AutomationBatchWorker {
     const handled = new Set(deliveries.map(row => row.recipient_id))
     const publish: Array<(bus: AutomationDeps['eventBus']) => void> = []
     const inbox = type === 'send_notification'
+    const acting = await actingForSheet(query, sheetId)
     for (const recipient of targets.recipients) {
       const { userId, binding, group, failureReason } = recipient
       if (handled.has(userId)) continue
       handled.add(userId)
       const allowed = isGroup ? recipient.recordIds : recipient.skipReason ? [] : await loadReadableAutomationRows(query, {
-        userId, sheetId, viewId, recordIds: recipient.recordIds,
+        ...acting, userId, sheetId, viewId, recordIds: recipient.recordIds,
       })
       const reason = failureReason ?? recipient.skipReason ?? (!allowed?.length ? 'no_readable_rows' : null)
       const deliveryId = randomUUID()

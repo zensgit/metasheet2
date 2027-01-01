@@ -6,18 +6,23 @@ import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { Pool } from 'pg'
-import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from './scratch-database'
+import {
+  assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome, scratchDatabaseProfile,
+  type ScratchDatabaseOptions,
+} from './scratch-database'
 
 export interface MigratedScratchDatabase {
   url: string
   drop: () => Promise<void>
 }
 
-export async function createMigratedScratchDatabase(baseUrl: string, label: string): Promise<MigratedScratchDatabase> {
+export async function createMigratedScratchDatabase(
+  baseUrl: string, label: string, options: ScratchDatabaseOptions = {},
+): Promise<MigratedScratchDatabase> {
   const name = `ms2_${label}_${randomUUID().replace(/-/g, '').slice(0, 12)}`
   assertSafeScratchDatabaseName(name)
   const admin = new Pool({ connectionString: baseUrl, max: 2 })
-  await admin.query(`CREATE DATABASE ${name}`)
+  await admin.query(`CREATE DATABASE ${name}${scratchDatabaseProfile(options)}`)
   const drop = async (): Promise<void> => {
     try {
       console.info(formatScratchDropOutcome(label, await dropScratchDatabase(admin, name)))

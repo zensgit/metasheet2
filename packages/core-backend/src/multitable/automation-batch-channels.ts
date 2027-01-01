@@ -1,3 +1,4 @@
+import { actingForSheet } from '../org/object-org'
 import { classifyDingTalkPersonFailure, preflightDingTalkIntegrations } from '../services/automation-dingtalk'
 import {
   AUTOMATION_NOTIFICATION_ROSTER_UNAVAILABLE_ERROR,
@@ -55,6 +56,7 @@ type BatchRecipients = { ok: true; recipients: BatchRecipient[] } | { ok: false;
 export async function resolveBatchRecipients(query: QueryFn, input: BatchAudience): Promise<BatchRecipients> {
   const { sheetId, createdBy, config, rows } = input
   const creator = await evaluateWebhookOwnerSheetAccess(query, createdBy, sheetId, {
+    ...await actingForSheet(query, sheetId),
     requireManageAutomation: true,
     refuseHiddenSheet: true,
   })

@@ -2,6 +2,8 @@ import { randomUUID } from 'crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { AutomationBatchWorker } from './automation-batch-worker'
 import { sql, type Kysely } from 'kysely'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { actingForSheet, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
 import type { EventBus } from '../integration/events/event-bus'
 import { Logger } from '../core/logger'
 import {
@@ -84,7 +86,7 @@ import {
   type AutomationConditionField,
   type ConditionGroup,
 } from './automation-conditions'
-import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, normalizeNotificationRecipients, TARGET_RECORD_MISSING_SKIP_REASON, type AutomationRule as ExecutorRule, type AutomationExecution, type AutomationDeps, type ExecutionContext, type ActionJobLifecycle, type AutomationStepResult, type AutomationDispatchMode, type CrossBaseWriteTarget } from './automation-executor'
+import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, missingAutomationTargetMessage, normalizeNotificationRecipients, TARGET_RECORD_MISSING_SKIP_REASON, type AutomationRule as ExecutorRule, type AutomationExecution, type AutomationDeps, type ExecutionContext, type ActionJobLifecycle, type AutomationStepResult, type AutomationDispatchMode, type CrossBaseWriteTarget } from './automation-executor'
 // F9c: the save-time recipient gate resolves the SAME roster as the execution path and the button
 // route (one resolver, zero drift) — see assertNotificationRecipientsAtSave.
 import { loadSheetMemberUserIdSet } from './permission-service'
@@ -148,6 +150,7 @@ import {
 import {
   STOCK_PREP_OVERVIEW_AUTOMATION_REFUSAL,
   STOCK_PREP_OVERVIEW_READ_ONLY_CODE,
+  isStockPreparationOverviewSheetIdCandidate,
   loadStockPreparationOverviewSheetIds,
   type StockPreparationOverviewQueryFn,
 } from './stock-preparation-overview-contract'
@@ -1033,17 +1036,24 @@ export async function validateStockPrepOverviewResultWritebackTargets(
   actionType: string,
   actionConfig: Record<string, unknown> | null | undefined,
   actions: AutomationAction[] | null | undefined,
+  /** The sheet the rule is saved on. Its route has already checked it against the session. */
+  ruleSheetId?: string,
 ): Promise<string | null> {
   const candidates: string[] = []
   const collect = (type: string, config: unknown) => {
     if (type !== 'start_approval' || !isRecord(config) || !isRecord(config.resultWriteback)) return
     const targetSheetId = resultWritebackTargetId(config.resultWriteback, 'targetSheetId')
-    if (targetSheetId) candidates.push(targetSheetId)
+    if (isStockPreparationOverviewSheetIdCandidate(targetSheetId)) candidates.push(targetSheetId)
   }
   collect(actionType, actionConfig)
   for (const action of actions ?? []) collect(action.type, action.config)
   if (candidates.length === 0) return null
-  const overviews = await loadStockPreparationOverviewSheetIds(queryFn, candidates)
+  let visible = candidates
+  if (isMultiOrgStrict()) {
+    const scope = ruleSheetId ? await actingForSheet(queryFn, ruleSheetId) : {}
+    visible = [...await sheetsInsideFence(queryFn, candidates, scope)]
+  }
+  const overviews = await loadStockPreparationOverviewSheetIds(queryFn, visible)
   return overviews.size > 0 ? STOCK_PREP_OVERVIEW_RESULT_WRITEBACK_SAVE_REFUSAL : null
 }
 
@@ -1569,6 +1579,11 @@ export type AutomationRule = {
   execution_mode?: string | null
 }
 
+// Compatibility dispatch tolerates a missing sheet. In strict mode only a live, in-scope sheet can run.
+function skipRuleForSheet(liveness: SheetLiveness | undefined): boolean {
+  return liveness === 'deleted' || (isMultiOrgStrict() && liveness !== 'live')
+}
+
 export type AutomationQueryFn = (
   sql: string,
   params?: unknown[],
@@ -1840,7 +1855,8 @@ export class AutomationService {
       }),
       // FWB activation (§11 Q6): construct the REAL four-gate set from the CURRENT write
       // transaction. Pool/cached permission reads here would reopen a revoke-after-check race.
-      fwbGateChecksFactory: (transactionQuery) => buildProductionFwbGateChecks({
+      fwbGateChecksFactory: (transactionQuery, org) => buildProductionFwbGateChecks({
+        ...org,
         queryFn: transactionQuery,
         isAdminFn: (userId) => isAdminOnQuery(transactionQuery, userId),
         canReadTemplateFn: async (userId, templateId) => {
@@ -1910,14 +1926,15 @@ export class AutomationService {
         // `simulate` mode is contractually values-free (it must not touch the DB at all).
         let liveness: SheetLiveness
         try {
-          liveness = await loadSheetLiveness(this.queryFn, rule.sheetId)
+          const scope = await actingForSheet(this.queryFn, rule.sheetId)
+          liveness = await loadSheetLiveness(this.queryFn, rule.sheetId, scope)
         } catch (err) {
           console.warn('[automation] scheduled sheet liveness lookup failed', {
             ruleId: rule.id, sheetId: rule.sheetId, ...describeLookupError(err),
           })
           return 'retry'
         }
-        if (liveness === 'deleted') {
+        if (skipRuleForSheet(liveness)) {
           console.warn('[automation] skipping a scheduled rule on a sheet that is not live', {
             ruleId: rule.id,
             sheetId: rule.sheetId,
@@ -2107,6 +2124,7 @@ export class AutomationService {
       input.actionType,
       actionConfig,
       actionsForValidation,
+      sheetId,
     )
     if (overviewWritebackError) {
       throw new AutomationRuleValidationError(overviewWritebackError, STOCK_PREP_OVERVIEW_READ_ONLY_CODE)
@@ -2514,6 +2532,7 @@ export class AutomationService {
         nextActionType,
         normalizedNextActionConfig,
         actionsForValidation,
+        sheetId,
       )
       if (overviewWritebackError) {
         throw new AutomationRuleValidationError(overviewWritebackError, STOCK_PREP_OVERVIEW_READ_ONLY_CODE)
@@ -4102,7 +4121,9 @@ export class AutomationService {
       .where(sql<string>`trigger_config->'binding'->>'tenantId'`, '=', tenantId)
       .orderBy('created_at', 'asc')
       .execute()
-    return this.dropRulesOnDeletedSheets(rows.map((r) => this.mapRow(r)), INTEGRATION_RUN_FINISHED_TRIGGER)
+    return this.dropRulesOnDeletedSheets(
+      rows.map((r) => this.mapRow(r)), INTEGRATION_RUN_FINISHED_TRIGGER, {}, { actingOrgId: tenantId },
+    )
   }
 
   /**
@@ -4320,6 +4341,8 @@ export class AutomationService {
           : null)
         .filter((id): id is string => typeof id === 'string' && /[!-~]/.test(id)),
     )
+    const scope = await actingForSheet(this.queryFn, sheetId)
+    if (!(await isSheetInsideFence(this.queryFn, sheetId, scope))) return `${FWB_ACTION_TYPE} target sheet is unavailable`
     const ruleSheetResult = await this.queryFn('SELECT base_id FROM meta_sheets WHERE id = $1', [sheetId])
     const ruleBaseId = (ruleSheetResult.rows[0] as { base_id?: unknown } | undefined)?.base_id
     if (typeof ruleBaseId !== 'string' || !ruleBaseId) {
@@ -4373,6 +4396,7 @@ export class AutomationService {
         if (!derived) {
           return `${FWB_ACTION_TYPE} mapping invalid: unknown_record_link_field`
         }
+        if (!(await isSheetInsideFence(this.queryFn, derived.sheetId, scope))) return `${FWB_ACTION_TYPE} target sheet is unavailable`
         // Membership: pinned sheet must still live in the pinned base (no client-supplied override).
         const membership = await this.queryFn(
           'SELECT base_id FROM meta_sheets WHERE id = $1',
@@ -4443,10 +4467,14 @@ export class AutomationService {
     // Q6 gate 1 at save binds the authorization to the actor performing this create/modify/enable,
     // while the data-plane identity remains the persisted rule creator. Checked per resolved target.
     if (!authoringActorId) return `${FWB_ACTION_TYPE} rules require an authenticated authoring actor`
+    const targetAuthority = (targetId: string, userId: string) => {
+      const result = resolveSheetCapabilitiesForUser(this.queryFn, targetId, userId, undefined, scope)
+      return isMultiOrgStrict() ? result : result.catch(() => null)
+    }
     const authoringAdmin = await rbacIsAdmin(authoringActorId).catch(() => false)
     if (!authoringAdmin) {
       for (const target of resolvedTargets) {
-        const resolved = await resolveSheetCapabilitiesForUser(this.queryFn, target.targetSheetId, authoringActorId).catch(() => null)
+        const resolved = await targetAuthority(target.targetSheetId, authoringActorId)
         if (!resolved || !resolved.capabilities.canManageSheetAccess) {
           return `${FWB_ACTION_TYPE} rules require the creator, modifier, or enabler to be a platform admin or hold canManageSheetAccess on the target sheet (FWB0 §11 Q6 gate 1)`
         }
@@ -4485,7 +4513,7 @@ export class AutomationService {
     // The resolved target loop keeps creator authority mode-aware (create vs edit) and per target.
     if (!createdBy) return `${FWB_ACTION_TYPE} rules require an authenticated creator`
     for (const target of resolvedTargets) {
-      const creatorResolved = await resolveSheetCapabilitiesForUser(this.queryFn, target.targetSheetId, createdBy).catch(() => null)
+      const creatorResolved = await targetAuthority(target.targetSheetId, createdBy)
       if (target.mode === 'update') {
         if (!creatorResolved?.capabilities.canEditRecord) {
           return `${FWB_ACTION_TYPE} rules require the creator to hold target-sheet edit-record authority (FWB0 §11 Q6 gate 2)`
@@ -4499,6 +4527,7 @@ export class AutomationService {
         target.targetSheetId,
         target.targetFieldIds,
         target.mode,
+        scope,
       ).catch(() => false)
       if (!targetFieldsWritable) {
         return `${FWB_ACTION_TYPE} mappings contain one or more target fields that are not writable by the rule creator`
@@ -4650,8 +4679,8 @@ export class AutomationService {
    * declared exception to the global session gate (auth/api-path-policy.ts `GLOBAL_GATE_EXCEPTIONS`; the
    * gate is in index.ts) nor matched by its two request-shaped exceptions (public-form token, OAPI `mst_`
    * allowlist), so the request must carry a valid session JWT before it reaches this method. That
-   * session is then IGNORED: there is no table-permission check here, and possession of the per-rule secret
-   * (a verified signature) is the only thing that authorizes delivery. The request body is exposed as
+   * session is then IGNORED in compatibility mode. In strict mode its verified organization limits which
+   * rule sheets are reachable. Both modes require a verified signature. The request body is exposed as
    * `recordData`, but record context is intentionally synthetic (`recordId=''`, `actorId=null`):
    * caller-supplied `recordId` / `sheetId` / actor-shaped fields are data only and cannot retarget actions
    * or impersonate a user. Side effects run under the stored rule author, matching scheduled triggers.
@@ -4674,6 +4703,7 @@ export class AutomationService {
     parsedBody: unknown,
     headers: Record<string, unknown>,
     nowMs = Date.now(),
+    access: OrgBoundAccess = {},
   ): Promise<InboundWebhookDispatchResult> {
     if (!ruleId) return this.rejectInboundWebhook(ruleId, 'unknown_rule')
     if (rawBody.length === 0) return this.rejectInboundWebhook(ruleId, 'missing_body')
@@ -4696,8 +4726,8 @@ export class AutomationService {
     })
     if (verified.ok === false) return this.rejectInboundWebhook(ruleId, verified.reason)
 
-    // #5803: AFTER the signature check (see the doc above). Fail-OPEN on a failed lookup, like the siblings.
-    if (!(await this.ruleSheetLive(rule, WEBHOOK_RECEIVED_TRIGGER))) {
+    // Check the sheet only after signature verification.
+    if (!(await this.ruleSheetLive(rule, WEBHOOK_RECEIVED_TRIGGER, {}, access))) {
       return this.rejectInboundWebhook(ruleId, 'sheet_deleted')
     }
 
@@ -5013,7 +5043,7 @@ export class AutomationService {
       }
     }
     const rule = await this.getRule(original.ruleId)
-    if (!rule || !rule.enabled) {
+    if (!rule || !rule.enabled || (isMultiOrgStrict() && rule.sheet_id !== original.sheetId)) {
       return { status: 409, code: 'RULE_MISSING_OR_DISABLED', message: `Rule ${original.ruleId} is missing or disabled; cannot retry` }
     }
     const execRule = toExecutorRule(rule)
@@ -5044,7 +5074,20 @@ export class AutomationService {
     // the admin is): the original run is immutable (A5), and a refusal row would join the lineage — a later
     // retry of THAT row is never "first", so with the ledger families on and no evidence it would be refused
     // AND spend the marker — and it would count as a failed run in the rule's stats. The WARN carries the
-    // execution id. Fail-OPEN on a failed lookup, like every other lane in this file.
+    // execution id. A failed lookup: compatibility mode fails OPEN and the retry goes on, like every other lane
+    // in this file; strict mode throws, the request answers 500, and because nothing was run and the marker below
+    // was not spent, the same retry can be asked for again.
+    // A retry replays the stored event without passing through the template-keyed rule loader.
+    const storedEvent = original.triggerEvent
+    if (isMultiOrgStrict() && (rule.trigger_type === APPROVAL_COMPLETED_TRIGGER
+      || rule.trigger_type === APPROVAL_TASK_CREATED_TRIGGER
+      || (typeof storedEvent.eventType === 'string' && storedEvent.eventType.startsWith('approval.')))) {
+      const approval = isRecord(storedEvent.approval) ? storedEvent.approval : undefined
+      const instanceId = typeof approval?.instanceId === 'string' ? approval.instanceId : undefined
+      if (!(await this.sheetsForApproval(instanceId, [rule.sheet_id])).has(rule.sheet_id)) {
+        return { status: 409, code: SHEET_DELETED_CODE, message: RETRY_SHEET_DELETED_MESSAGE }
+      }
+    }
     if (!(await this.ruleSheetLive(rule, 'automation.retry', { executionId: original.id }))) {
       return { status: 409, code: SHEET_DELETED_CODE, message: RETRY_SHEET_DELETED_MESSAGE }
     }
@@ -5186,7 +5229,7 @@ export class AutomationService {
     const resumeCursor = suspension.resumeCursor // top_level | { condition_branch, cursor }
     // Re-load the CURRENT rule (D4); fail closed if missing/disabled (T7).
     const rule = await this.getRule(suspension.ruleId)
-    if (!rule || !rule.enabled) {
+    if (!rule || !rule.enabled || (isMultiOrgStrict() && rule.sheet_id !== suspension.sheetId)) {
       return { status: 409, code: 'RULE_MISSING_OR_DISABLED', message: `Rule ${suspension.ruleId} is missing or disabled; cannot resume` }
     }
     const execRule = toExecutorRule(rule)
@@ -5256,8 +5299,9 @@ export class AutomationService {
     // it, so it goes terminal; here the admin gets the reason synchronously and IS the re-driver. Recording
     // would need the claim first (an unclaimed write can clobber a concurrent resume's steps), and the claim
     // is terminal — it would mark the suspension `resumed` although nothing resumed, and forfeit the
-    // post-restore resume. The WARN carries the execution id (never the token). Fail-OPEN on a failed
-    // lookup, like every other lane in this file.
+    // post-restore resume. The WARN carries the execution id (never the token). A failed lookup: compatibility
+    // mode fails OPEN and the resume goes on, like every other lane in this file; strict mode throws, the request
+    // answers 500, and because the claim below was not made the token stays `pending` and the same resume works later.
     if (!(await this.ruleSheetLive(rule, 'automation.resume', { executionId: suspension.executionId }))) {
       return { status: 409, code: SHEET_DELETED_CODE, message: RESUME_SHEET_DELETED_MESSAGE }
     }
@@ -5429,7 +5473,9 @@ export class AutomationService {
     // outcome branch because the non-approved branch writes too (`resultWriteback.onNonApproved`).
     const bridgeSheetId = bridge.sheetId ?? execRule.sheetId
     const startApprovalConfig = execRule.actions[bridge.stepIndex]?.config ?? {}
-    if (!(await this.approvalBridgeSheetLive(bridge, bridgeSheetId, event.transition.toStatus))) {
+    const inside = await this.sheetsForApproval(event.approval.instanceId, [execRule.sheetId, bridgeSheetId])
+    if (!inside.has(execRule.sheetId) || !inside.has(bridgeSheetId)
+      || !(await this.approvalBridgeSheetLive(bridge, bridgeSheetId, event.transition.toStatus, execRule.sheetId))) {
       // The reason keeps the outcome and names exactly what was withheld (see bridgeSheetDeletedMessage).
       const reason = bridgeSheetDeletedMessage(event.transition.toStatus, {
         writeback: declaredApprovalResultWriteback(bridge, startApprovalConfig, event.transition.toStatus) !== null,
@@ -5752,10 +5798,19 @@ export class AutomationService {
     const writeback = declaredApprovalResultWriteback(bridge, startApprovalConfig, event.transition.toStatus)
     if (!writeback || !bridge.recordId || !bridge.sheetId) return null
 
+    // Judged here, for both legs below and before the target's base, quota and fields are read, so that no text about
+    // a sheet of another organization is stored on the run.
+    const target = isCrossBaseWriteback(writeback) ? resultWritebackTargetId(writeback, 'targetSheetId') : bridge.sheetId
+    const org = await actingForSheet(this.queryFn, bridge.sheetId)
+    if (target && !await isSheetInsideFence(this.queryFn, target, org)) {
+      if (isCrossBaseWriteback(writeback)) throw new Error(missingAutomationTargetMessage(target))
+      return { kind: 'same-base-missing' }
+    }
+
     // T3-5: a configured cross-base target routes the backwrite to the TARGET record in another base
     // (gated by the shared executor cross-base write gate). The SOURCE record is NOT mutated.
     if (isCrossBaseWriteback(writeback)) {
-      return this.writeApprovalResultBackCrossBase(bridge, writeback, event)
+      return this.writeApprovalResultBackCrossBase(bridge, writeback, event, org)
     }
 
     // ── same-base (W7-1): write onto the SOURCE record that started the approval ──
@@ -5802,6 +5857,7 @@ export class AutomationService {
     bridge: AutomationApprovalBridgeRow,
     writeback: Record<string, unknown>,
     event: ApprovalCompletionEventV1,
+    org: OrgBoundAccess,
   ): Promise<Extract<ApprovalBackwriteOutcome, { kind: 'cross-base' }> | null> {
     const targetBaseId = resultWritebackTargetId(writeback, 'targetBaseId')
     const targetSheetId = resultWritebackTargetId(writeback, 'targetSheetId')
@@ -5824,6 +5880,7 @@ export class AutomationService {
       bridge.sheetId,
       targetSheetId,
       targetBaseId,
+      ...(isMultiOrgStrict() ? [org] : []),
     )
     if (!gate.crossBase) {
       throw new Error('cross-base resultWriteback target must resolve to a different base')
@@ -6224,8 +6281,7 @@ export class AutomationService {
     // reads meta_sheets). Accepted residual, no lock: identical check-then-run shape to the webhook/retry/resume
     // lanes, and a soft-deleted sheet is restorable. Both modes, before input validation, any
     // execution and any persistence — nothing is run or recorded. Same helper and semantics as the other
-    // direct-execute lanes (#5803/#5810): refuse on EXACTLY 'deleted'; 'absent' passes; a THROWN lookup fails
-    // OPEN with the values-free WARN. `rule.sheet_id === sheetId` here, so this is the gated sheet. The body is
+    // direct-execute lanes. `rule.sheet_id === sheetId` here, so this is the gated sheet. The body is
     // the route's own SHEET_DELETED refusal, so the client cannot tell which layer answered.
     if (!(await this.ruleSheetLive(rule, 'automation.test_run'))) {
       throw new AutomationTestRunRejectedError(404, SHEET_DELETED_CODE, SHEET_DELETED_MESSAGE)
@@ -6316,9 +6372,8 @@ export class AutomationService {
    * triggering record write itself to be refused by its own route's liveness guard.
    */
   async loadEnabledRules(sheetId: string): Promise<AutomationRule[]> {
-    // `=== 'deleted'` for the same reason as the executor: this closes the soft-delete gap exactly,
-    // and an absent sheet cannot produce a record trigger in the first place.
-    if ((await loadSheetLiveness(this.queryFn, sheetId)) === 'deleted') {
+    const scope = await actingForSheet(this.queryFn, sheetId)
+    if (skipRuleForSheet(await loadSheetLiveness(this.queryFn, sheetId, scope))) {
       console.warn('[automation] skipping rules for a sheet that is not live', { sheetId })
       return []
     }
@@ -6351,18 +6406,8 @@ export class AutomationService {
    * `approvalCompletedConfiguredOutcomes` now costs ONE extra query — one, not one per sheet, which is
    * why the lookup is batched.
    *
-   * NOT scoped by base / workspace / tenant — that is #5780, and it is deliberately NOT fixed here: an
-   * enabled rule bound to this template fires wherever in the deployment it lives. What is missing is a
-   * RULING, not a column: ownership is already reachable on both sides in one join —
-   * `approval_instances.org_id` (written on every instance, and its resolution fail-closes with
-   * APPROVAL_ORG_UNRESOLVED) on the completion side, and `automation_rules.sheet_id` → `meta_sheets.
-   * base_id` → `meta_bases.workspace_id` / `owner_id` on the rule side. What nobody has decided is
-   * whether the org axis and the workspace/base axis are the SAME ownership, which pair is
-   * authoritative, and what a rule whose base has no workspace should do. That decision is the owner's
-   * (#5780); picking one inside a liveness fix would be inventing a tenancy model. The current
-   * (wrong-looking, deliberately unchanged) behaviour is pinned by the cross-base characterization case
-   * in tests/integration/automation-approval-completed-trigger.test.ts; when #5780 lands that assertion
-   * is expected to INVERT, and the inversion is the signal, not a regression.
+   * A template may be used in several organizations. In strict mode the approval instance names the one whose
+   * rules can run.
    */
   async loadEnabledApprovalCompletedRules(templateId: string, instanceId?: string): Promise<AutomationRule[]> {
     return this.loadApprovalTriggerRules(APPROVAL_COMPLETED_TRIGGER, templateId, instanceId)
@@ -6381,15 +6426,17 @@ export class AutomationService {
       .where('trigger_type', '=', trigger)
       .where('enabled', '=', true)
       .where(sql<string>`trigger_config->>'templateId'`, '=', templateId)
+    let actingOrgId: string | undefined
     if (instanceId) {
       // The marker is committed with the native instance. Reading it first keeps ordinary
       // deployments independent of the optional stock-preparation tables. A binding's FK
-      // requires a live instance row. If the row is absent, ordinary template routing lets
+      // requires a live instance row. In compatibility mode an absent row lets
       // the executor record the outcome (including FWB's instance_not_found refusal).
       const marker = (await this.queryFn(
-        "SELECT metadata ? 'stockPreparationFlowId' AS bound,metadata->>'stockPreparationFlowId' AS flow_id FROM approval_instances WHERE id=$1",
+        `SELECT ${isMultiOrgStrict() ? 'org_id,' : ''}metadata ? 'stockPreparationFlowId' AS bound,metadata->>'stockPreparationFlowId' AS flow_id FROM approval_instances WHERE id=$1`,
         [instanceId],
-      )).rows[0] as { bound: boolean; flow_id: string | null } | undefined
+      )).rows[0] as { bound: boolean; flow_id: string | null; org_id?: string | null } | undefined
+      actingOrgId = marker?.org_id ?? undefined
       if (marker?.bound) {
         select = select.where(sql<boolean>`EXISTS (SELECT 1 FROM stock_prep_row_handoff_flows f
           JOIN stock_prep_row_handoffs b ON b.id=f.batch_id AND b.project_sealed_at IS NULL
@@ -6400,7 +6447,16 @@ export class AutomationService {
       }
     }
     const rows = await select.orderBy('created_at', 'asc').execute()
-    return this.dropRulesOnDeletedSheets(rows.map((row) => this.mapRow(row)), trigger)
+    return this.dropRulesOnDeletedSheets(rows.map((row) => this.mapRow(row)), trigger, {}, { actingOrgId })
+  }
+
+  private async sheetsForApproval(instanceId: string | undefined, sheetIds: readonly string[]): Promise<ReadonlySet<string>> {
+    let actingOrgId: string | undefined
+    if (isMultiOrgStrict() && instanceId && sheetIds.length) {
+      const { rows } = await this.queryFn('SELECT org_id FROM approval_instances WHERE id = $1', [instanceId])
+      actingOrgId = (rows[0] as { org_id?: string | null } | undefined)?.org_id ?? undefined
+    }
+    return sheetsInsideFence(this.queryFn, sheetIds, { actingOrgId })
   }
 
   // ── Private helpers ─────────────────────────────────────────────────────
@@ -6409,7 +6465,15 @@ export class AutomationService {
    * SHEET LIVENESS (soft delete) for the TEMPLATE-keyed approval channels — and, one rule at a time through
    * `ruleSheetLive`, for the direct-execute lanes (inbound webhook, admin retry, admin resume; #5803).
    *
-   * ── Same definition of "live" — and TWO deliberate divergences, named ─────────────────────────
+   * STRICT MODE runs a rule only on proof: its sheet is live and inside the organization of the access. A lookup
+   * that THROWS is no proof, so nothing is kept and the error goes on to the caller, before any rule ran or was
+   * claimed. What happens to the work then is the caller's:
+   *   · the approval loaders: the handler rejects. Under durable delivery the consumer adapter answers a retryable
+   *     `adapter_error` and the event is delivered again; with it off (`AUTOMATION_DURABLE_DELIVERY_ENABLED`, the
+   *     default) the error is logged and this event starts no rule.
+   *   · the lanes that hold one rule (`ruleSheetLive`): the request fails, with nothing run or written.
+   *
+   * COMPATIBILITY MODE is what everything below describes.
    * The record lane refuses inside `loadEnabledRules` and the scheduled lane refuses in the scheduler
    * dispatch callback. All three read the same column through the same module
    * (src/multitable/sheet-liveness.ts) and suppress on EXACTLY `'deleted'`, so the VERDICT is one
@@ -6470,20 +6534,23 @@ export class AutomationService {
     // Extra VALUES-FREE identifiers for the log lines (the single-rule lanes pass the execution id). Spread
     // FIRST so it can never overwrite a field below. The loaders pass nothing: their log lines are unchanged.
     logContext: Readonly<Record<string, string>> = {},
+    access: OrgBoundAccess = {},
   ): Promise<AutomationRule[]> {
     if (rules.length === 0) return rules
-    // ONE round trip for the whole call, whatever the number of distinct sheets: this runs while the
+    // Batch each lookup across all distinct sheets. This runs while the
     // durable consumer's lease is ticking, and a serial per-sheet loop made an approval event's wall
     // time scale with the sheet count under exactly the pool pressure that makes each checkout slow.
     let livenessBySheet: Map<string, SheetLiveness> | null = null
     let lookupError: ReturnType<typeof describeLookupError> | null = null
     try {
-      livenessBySheet = await loadSheetLivenessBatch(this.queryFn, rules.map((rule) => rule.sheet_id))
+      livenessBySheet = await loadSheetLivenessBatch(this.queryFn, rules.map((rule) => rule.sheet_id), access)
     } catch (err) {
+      if (isMultiOrgStrict()) throw err
       lookupError = describeLookupError(err)
     }
 
     if (livenessBySheet === null) {
+      // Compatibility mode only: strict mode has thrown above.
       // FAIL-OPEN, reported ONCE for the call (the failure was one query, not one per rule).
       logger.warn(`${channel}: sheet liveness lookup failed, failing OPEN and keeping ${rules.length} rule(s)`, {
         ...logContext,
@@ -6509,7 +6576,8 @@ export class AutomationService {
     const kept: AutomationRule[] = []
     const droppedBySheet = new Map<string, string[]>()
     for (const rule of rules) {
-      if (livenessBySheet.get(rule.sheet_id) === 'deleted') {
+      const liveness = livenessBySheet.get(rule.sheet_id)
+      if (liveness === 'deleted') {
         const seen = droppedBySheet.get(rule.sheet_id)
         if (seen) seen.push(rule.id)
         else droppedBySheet.set(rule.sheet_id, [rule.id])
@@ -6522,7 +6590,7 @@ export class AutomationService {
         })
         continue
       }
-      kept.push(rule)
+      if (!skipRuleForSheet(liveness)) kept.push(rule)
     }
     // One WARN per distinct dead sheet — that is the actionable unit ("this sheet is deleted but still
     // has armed rules"), and it is bounded by sheets, not by rules × events.
@@ -6545,14 +6613,18 @@ export class AutomationService {
    * none of them passes through `loadEnabledRules`, the scheduler callback or the template-keyed loaders —
    * and the executor's same-sheet fast path never reads `meta_sheets`.
    *
-   * Deliberately a one-rule call of `dropRulesOnDeletedSheets`, not a new check: the same lookup (one
+   * Strict mode requires an in-scope live rule sheet. Compatibility mode uses the same lookup (one
    * batched round trip, here of one id), the same verdict (refuse on EXACTLY `'deleted'`; `absent` passes),
-   * the same FAIL-OPEN on a thrown lookup with the same values-free WARN (`describeLookupError`: class +
+   * in compatibility mode the same FAIL-OPEN on a thrown lookup with the same values-free WARN (`describeLookupError`: class +
    * driver code, never the text), and the same `sheet_deleted` WARN. `channel` names the lane in every log
    * line. `false` means positive proof of a soft delete and nothing else; each caller turns it into its own
    * refusal (webhook: the uniform 401; retry / resume: a coded 409 with nothing written).
    *
-   * Why fail-open holds on these lanes too, re-derived rather than copied:
+   * In strict mode a thrown lookup is thrown on: the request ends in a 500, not in a refusal. Every lane asks before its
+   * first write (no dedup claim, no first-retry marker, no token claim), so the sender or the admin can repeat the same
+   * request.
+   *
+   * Why fail-open holds on these lanes in compatibility mode too, re-derived rather than copied:
    *   · What a wrongly-kept run can touch is a soft-deleted sheet's records (hidden and restorable, not
    *     destroyed; the cross-base write gate downstream is unchanged and still refuses a deleted TARGET) or
    *     an outbound message — on retry / resume, one the admin explicitly confirmed (`confirmSideEffects`).
@@ -6571,15 +6643,17 @@ export class AutomationService {
     rule: AutomationRule,
     channel: string,
     logContext: Readonly<Record<string, string>> = {},
+    access?: OrgBoundAccess,
   ): Promise<boolean> {
-    return (await this.dropRulesOnDeletedSheets([rule], channel, logContext)).length > 0
+    const scope = access ?? await actingForSheet(this.queryFn, rule.sheet_id)
+    return (await this.dropRulesOnDeletedSheets([rule], channel, logContext, scope)).length > 0
   }
 
   /**
    * SHEET LIVENESS for the approval-bridge continuation (#5800) — the third `approval.*` lane, which is
    * driven by the bridge table and so never passes through `dropRulesOnDeletedSheets`.
    *
-   * Same definition as every other lane: `loadSheetLiveness` from sheet-liveness.ts, refuse on EXACTLY
+   * Strict mode requires a live bridge sheet in the rule's organization. In compatibility mode refuse on
    * `'deleted'`. `absent` (a successful lookup that found no row) proceeds as it does on the siblings.
    * `absent` is reachable: neither `automation_rules.sheet_id` nor the bridge table's `sheet_id` has a
    * foreign key to `meta_sheets`, so a hard-deleted (or never-existing) sheet id survives on both rows.
@@ -6595,11 +6669,19 @@ export class AutomationService {
    *   · record-less bridge (`recordId` null, e.g. a scheduled workflow_job_v1 rule) — NOT stopped: it
    *     skips the record read too, and on `approved` the remaining actions run.
    *
-   * Returns false ONLY on positive proof of a soft delete; the caller then fails the execution with
-   * `BRIDGE_SHEET_DELETED_MESSAGE` and the bridge goes terminal through its normal path.
+   * Returns false on positive proof of a soft delete and, in strict mode, also for a sheet that is not there or not
+   * in the rule's organization; the caller then fails the execution with `BRIDGE_SHEET_DELETED_MESSAGE` and the
+   * bridge goes terminal through its normal path.
    *
-   * FAIL-OPEN when the lookup THROWS — the same choice as `dropRulesOnDeletedSheets`, re-derived for
-   * THIS lane rather than copied, because this lane writes records:
+   * STRICT MODE, when the lookup THROWS: the error goes on, no writeback and no remaining action runs. Under durable
+   * delivery the bridge keeps its lease (`handleApprovalCompletionEvent` writes no terminal state), the event is
+   * delivered again and the continuation is tried again. With durable delivery off, `claimCompletion` has already
+   * made the bridge terminal: the error is logged, nothing drives the run again, and it stays suspended until someone
+   * deals with it by hand. That is the price of not writing into a sheet nobody could confirm; a deployment that turns
+   * strict mode on should have durable delivery on.
+   *
+   * COMPATIBILITY MODE, when the lookup THROWS: FAIL-OPEN — the same choice as `dropRulesOnDeletedSheets`,
+   * re-derived for THIS lane rather than copied, because this lane writes records:
    *   · PROPAGATE is a stranded run on the default path. With durable delivery OFF (the default),
    *     `claimCompletion` has already flipped the bridge to terminal `resumed` before this body runs, so a
    *     throw leaves the execution suspended forever under a consumed bridge — exactly "neither run nor
@@ -6617,11 +6699,15 @@ export class AutomationService {
    * (`describeLookupError`, shared with `dropRulesOnDeletedSheets`) — never the text, which can carry
    * connection details. One bridge per call, so there is nothing to aggregate.
    */
-  private async approvalBridgeSheetLive(bridge: AutomationApprovalBridgeRow, sheetId: string, outcome: unknown): Promise<boolean> {
+  private async approvalBridgeSheetLive(
+    bridge: AutomationApprovalBridgeRow, sheetId: string, outcome: unknown, ruleSheetId: string,
+  ): Promise<boolean> {
     let liveness: SheetLiveness
     try {
-      liveness = await loadSheetLiveness(this.queryFn, sheetId)
+      const scope = await actingForSheet(this.queryFn, ruleSheetId)
+      liveness = await loadSheetLiveness(this.queryFn, sheetId, scope)
     } catch (err) {
+      if (isMultiOrgStrict()) throw err
       logger.warn(`approval bridge ${bridge.id}: sheet liveness lookup failed, failing OPEN and resuming`, {
         bridgeId: bridge.id,
         ruleId: bridge.ruleId,
@@ -6631,6 +6717,7 @@ export class AutomationService {
       })
       return true
     }
+    if (isMultiOrgStrict() && liveness === 'absent') return false
     if (liveness === 'deleted') {
       // `outcome` rides on the WARN so a refusal that withheld an APPROVED result is told apart from one
       // that withheld nothing, straight from the log (a restore does not replay it).

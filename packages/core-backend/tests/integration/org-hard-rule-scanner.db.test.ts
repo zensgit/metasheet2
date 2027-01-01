@@ -249,15 +249,12 @@ suite('MO-H0 hard-rule scan', () => {
   const query = (sql: string, params?: unknown[]) => client.query(sql, params as unknown[])
 
   describe('the schema as shipped', () => {
-    it('runs the sheetless inbox checks but reports incomplete sheet attribution before MO-H1', async () => {
+    it('runs the inbox checks in full, now that a sheet has the organization of its base', async () => {
       const catalog = await readScanCatalog(query)
-      for (const id of ['p-live:meta_record_subscription_notifications.user_id', 'x:meta_record_subscription_notifications.record_id']) {
+      for (const id of ['p-live:meta_record_subscription_notifications.user_id',
+        ...['record_id', 'sheet_id', 'comment_id', 'revision_id'].map(column => `x:meta_record_subscription_notifications.${column}`)]) {
         const check = HARD_RULE_SPEC.checks.find(c => c.id === id)!
-        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)).toMatchObject({ state: 'ran', partial: true })
-      }
-      for (const column of ['sheet_id', 'comment_id', 'revision_id']) {
-        const check = HARD_RULE_SPEC.checks.find(c => c.id === `x:meta_record_subscription_notifications.${column}`)!
-        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)).toMatchObject({ state: 'pending', slice: 'MO-H1' })
+        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check), id).toMatchObject({ state: 'ran', partial: false })
       }
     })
 
@@ -268,7 +265,7 @@ suite('MO-H0 hard-rule scan', () => {
       // Only the slices that add an organization column (or compare through one) may be waited for.
       const slices = new Set([...COLUMNS_TO_ADD.map(c => c.slice), ...HARD_RULE_SPEC.checks.map(c => c.owner)])
       expect(Object.keys(report.pending).filter(slice => !slices.has(slice))).toEqual([])
-      expect(report.pending['MO-H1']).toBeGreaterThan(0)
+      expect(report.pending['MO-H1']).toBeUndefined()
       expect(report.clean).toBe(false)
       expect(report.violations).toBe(0)
     }, 120_000)
@@ -284,7 +281,7 @@ suite('MO-H0 hard-rule scan', () => {
     }, 120_000)
 
     it('is not clean when a check could compare only some kinds of object', async () => {
-      // `any` looks a value up in every object table; `meta_bases` has no organization column yet.
+      // `any` looks a value up in every object table, including those still awaiting an organization column.
       const spec: ScanSpec = { tables: HARD_RULE_SPEC.tables, anchors: {}, nothingToCompare: {}, checks: [
         { id: 'json:approval_instances.metadata', kind: 'json', table: 'approval_instances', column: 'metadata', owner: 'MO-H6a', paths: [['$.x', 'any']] },
       ] }
@@ -292,11 +289,11 @@ suite('MO-H0 hard-rule scan', () => {
     }, 60_000)
   })
 
-  describe('a chat destination of one sheet, before sheets have an organization', () => {
-    it('is pending, not zero', async () => {
+  describe('a chat destination of one sheet, now that a sheet has the organization of its base', () => {
+    it('is compared instead of waiting for a column', async () => {
       const check = HARD_RULE_SPEC.checks.find(one => one.id === 'x:dingtalk_group_deliveries.destination_id')!
       expect(await runHardRuleCheck(query, HARD_RULE_SPEC, await readScanCatalog(query), check))
-        .toMatchObject({ state: 'pending', slice: 'MO-H1' })
+        .toMatchObject({ state: 'ran', partial: false })
     }, 60_000)
   })
 
@@ -672,7 +669,7 @@ suite('MO-H0 hard-rule scan', () => {
       // the target's organization takes the organization of the plant.
       const spec = HARD_RULE_SPEC.tables[target.table]
       for (const [, remote] of pairs) if (!(spec?.via === 'column' && spec.column === remote)) over[remote] = seeder.value(catalog.get(target.table)!.get(remote)!)
-      const row = await seeder.row(target.table, org, over)
+      const row = target.table === 'orgs' ? { org_id: org } : await seeder.row(target.table, org, over)
       const values: Record<string, unknown> = {}
       for (const [local, remote] of pairs) values[local] = row[remote]
       values[column] ??= row[pairs[0][1]]
@@ -862,9 +859,9 @@ suite('MO-H0 hard-rule scan', () => {
         expected: { listed: 1 },
       },
       'v:V-37.scope-template-spanning-organizations': {
-        bad: async () => { await scopeTemplate([A, B]) },
-        good: async () => { await scopeTemplate([A, A]) },
-        expected: { violations: 1 },
+        bad: async () => { await scopeTemplate([A, B]); await scopeTemplate([A], B); await scopeTemplate([], A, B) },
+        good: async () => { await scopeTemplate([A, A], A); await scopeTemplate([], B, B) },
+        expected: { violations: 3 },
       },
       'v:V-44.legacy-audit-after-switch': {
         bad: async () => { await audit('legacy') },
@@ -949,11 +946,15 @@ suite('MO-H0 hard-rule scan', () => {
       const template = randomUUID()
       for (const org of orgs) await seeder.insert('approval_instances', { template_id: template, org_id: org })
     }
-    async function scopeTemplate(orgs: string[]): Promise<void> {
+    async function scopeTemplate(orgs: string[], ...groupOrgs: string[]): Promise<void> {
       const template = randomUUID()
       for (const org of orgs) {
         const department = await object('directory_departments', org)
         await seeder.insert('delegated_role_scope_template_departments', { template_id: template, directory_department_id: department })
+      }
+      for (const org of groupOrgs) {
+        const group = await object('platform_member_groups', org)
+        await seeder.insert('delegated_role_scope_template_member_groups', { template_id: template, group_id: group })
       }
     }
     async function audit(attribution: string): Promise<void> {
@@ -1242,7 +1243,6 @@ suite('MO-H0 hard-rule scan', () => {
       ['approval_instances', { id: 'plm:h0-mirror' }, { id: 'h0-unattributed' }],
       ['security_events', { scope_kind: 'system' }, { scope_kind: 'organization' }],
       ['directory_deprovision_effects', { effect_type: 'user_changed' }, { effect_type: 'membership_changed' }],
-      ['dingtalk_group_destinations', { sheet_id: 'h0-sheet' }, {}],
     ] as const)('%s: a row with no organization by design is listed, another one is unresolved', async (table, marked, other) => {
       const check = checkOf(`org:${table}.org_id`)
       const found = (row: Row) => planted(check, async () => { await seeder.insert(table, { ...row, org_id: null }) })
@@ -1313,30 +1313,15 @@ suite('MO-H0 hard-rule scan', () => {
       })).toMatchObject({ dangling: 1 })
     })
 
-    it('checks a sheetless crossing even with a pre-MO-H1 catalog and leaves ordinary notices pending', async () => {
-      const beforeH1 = new Map(catalog)
+    it('leaves the inbox checks pending when a base has no organization column, instead of counting nothing', async () => {
+      const without = new Map(catalog)
       const bases = new Map(catalog.get('meta_bases')!)
       bases.delete('org_id')
-      beforeH1.set('meta_bases', bases)
-      await client.query('BEGIN')
-      try {
-        const recipient = await seeder.person([A])
-        await seeder.insert('meta_record_subscription_notifications', {
-          sheet_id: '', record_id: await object('elearning_assignments', B), event_type: 'notification.sent',
-          message: '任务\n/learn', user_id: recipient,
-        })
-        await seeder.insert('meta_record_subscription_notifications', {
-          sheet_id: 'other-sheet', record_id: 'other-record', event_type: 'notification.sent', user_id: recipient,
-        })
-        const check = (id: string) => runHardRuleCheck(query, HARD_RULE_SPEC, beforeH1, checkOf(id))
-        expect(await check('p-live:meta_record_subscription_notifications.user_id')).toMatchObject({
-          state: 'ran', partial: true, counts: { violations: 1, unresolved: 0 },
-        })
-        expect(await check('x:meta_record_subscription_notifications.record_id')).toMatchObject({
-          state: 'ran', partial: true, counts: { dangling: 0, unresolved: 0 },
-        })
-      } finally {
-        await client.query('ROLLBACK')
+      without.set('meta_bases', bases)
+      for (const id of ['p-live:meta_record_subscription_notifications.user_id', 'x:meta_record_subscription_notifications.record_id']) {
+        const check = checkOf(id)
+        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, without, check))
+          .toEqual({ state: 'pending', slice: check.owner, missing: 'meta_bases.org_id' })
       }
     })
 
@@ -1631,7 +1616,7 @@ suite('MO-H0 hard-rule scan', () => {
       expect((await writer.query(`SELECT mode FROM org_isolation_rules WHERE rule = 'multi_org_data'`)).rows[0].mode).toBe('absent')
 
       const before = (await readMissingOrgCounts(writer)).dingtalk_group_destinations ?? 0
-      const insert = (id: string, org: string | null) => writer.query(`INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)`, [id, org])
+      const insert = (id: string, org: string | null) => writer.query(`INSERT INTO dingtalk_group_destinations (id, owner_org_id, org_id) VALUES ($1, $2, $3)`, [id, org, SECOND_ORG])
       await insert('h0-recorded-with', SECOND_ORG)
       await insert('h0-recorded-without', null)
       await writer.query('BEGIN')
@@ -1647,18 +1632,18 @@ suite('MO-H0 hard-rule scan', () => {
       const watched = new Client({ connectionString: scratchUrl })
       try {
         await watched.connect()
-        const insert = 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)'
+        const insert = 'INSERT INTO dingtalk_group_destinations (id, owner_org_id, org_id) VALUES ($1, $2, $3)'
         await watched.query('BEGIN')
-        await watched.query(insert, ['h0-traced', null])
+        await watched.query(insert, ['h0-traced', null, SECOND_ORG])
         await watched.query('ROLLBACK')
-        await watched.query(insert, ['h0-traced-with', SECOND_ORG])
+        await watched.query(insert, ['h0-traced-with', SECOND_ORG, SECOND_ORG])
       } finally {
         restore()
         await watched.end()
       }
       expect(seen).toEqual([{
         database: scratchName, table: 'dingtalk_group_destinations',
-        statement: 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($?, $?)', origin: 'fixture',
+        statement: 'INSERT INTO dingtalk_group_destinations (id, owner_org_id, org_id) VALUES ($?, $?, $?)', origin: 'fixture',
       }])
     })
 
@@ -1686,18 +1671,18 @@ suite('MO-H0 hard-rule scan', () => {
         await other.query('CREATE SCHEMA mo_h0')
         await other.query('CREATE SEQUENCE mo_h0.missing_0')
         await other.query(RECORD_MISSING_ORG_FUNCTION)
-        await other.query('CREATE TABLE dingtalk_group_destinations (id text, org_id text)')
+        await other.query('CREATE TABLE dingtalk_group_destinations (id text, owner_org_id text, org_id text)')
         await other.query(`CREATE TRIGGER aaa_mo_h0_record BEFORE INSERT ON dingtalk_group_destinations FOR EACH ROW
-          EXECUTE FUNCTION mo_h0.record_missing_org('org_id', 'mo_h0.missing_0', 'dingtalk_group_destinations')`)
+          EXECUTE FUNCTION mo_h0.record_missing_org('owner_org_id', 'mo_h0.missing_0', 'dingtalk_group_destinations')`)
         const count = async (): Promise<number> => (await readMissingOrgCounts(writer)).dingtalk_group_destinations ?? 0
         const before = await count()
-        const insert = 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)'
+        const insert = 'INSERT INTO dingtalk_group_destinations (id, owner_org_id, org_id) VALUES ($1, $2, $3)'
         // The other database's fixture runs the statement first, then the application runs the same one here.
-        await other.query(insert, ['h0-there', null])
-        await asApplication(here, insert, ['h0-here', null])
-        await asApplication(pooled, insert, ['h0-here-pooled', null])
+        await other.query(insert, ['h0-there', null, SECOND_ORG])
+        await asApplication(here, insert, ['h0-here', null, SECOND_ORG])
+        await asApplication(pooled, insert, ['h0-here-pooled', null, SECOND_ORG])
         await other.query('BEGIN')
-        await other.query(insert, ['h0-there-rolled-back', null])
+        await other.query(insert, ['h0-there-rolled-back', null, SECOND_ORG])
         await other.query('ROLLBACK')
         const counted = { dingtalk_group_destinations: (await count()) - before }
         // All four reach this worker, each with the origin of its own database.

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { AUTHORIZATION_OPERATION_FENCE_LOCK_SQL, AUTHORIZATION_OPERATION_FENCE_TABLES, AUTHORIZATION_OPERATION_SCHEMA_PROFILE, authorizationOperationD21AdditionDigest, authorizationOperationDirectorySourcesAdditionDigest, authorizationOperationDirectorySourcesAdditionRows, authorizationOperationOrgRegistryAdditionDigest, authorizationOperationOrgRegistryAdditionRows, authorizationOperationYidaLayoutAdditionDigest, inspectAuthorizationOperationSchema, isSupportedAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
+import { AUTHORIZATION_OPERATION_FENCE_LOCK_SQL, AUTHORIZATION_OPERATION_FENCE_TABLES, AUTHORIZATION_OPERATION_SCHEMA_PROFILE, authorizationOperationD21AdditionDigest, authorizationOperationDirectorySourcesAdditionDigest, authorizationOperationDirectorySourcesAdditionRows, authorizationOperationMemberGroupOrgAdditionDigest, authorizationOperationMemberGroupOrgAdditionRows, authorizationOperationOrgRegistryAdditionDigest, authorizationOperationOrgRegistryAdditionRows, authorizationOperationYidaLayoutAdditionDigest, inspectAuthorizationOperationSchema, isSupportedAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
 
 describe('authorization operation schema profile', () => {
   it('requires the exact known digest and ordinary tables', () => {
@@ -572,6 +572,65 @@ describe.each(manifest.snapshots)('MO-A2a organization-registry addition on the 
       const target = rows[section].find(row => row.conname === 'di_org_fk' || row.tgname === 'di_org_register')!
       Object.assign(target, change)
       expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, rows)), JSON.stringify(change)).toBe(false)
+    }
+  })
+})
+
+// zzzz20261229231000_org_member_groups: the column org_id of platform_member_groups with its foreign key, its index,
+// three triggers and three public trigger functions, measured with the production queries on PostgreSQL 14.24 (see the
+// fixture README). Partitioned apart from the additions above: absent is accepted, present must match in full, except
+// for the attribute number, which is another one after the migration was taken back and run again.
+const memberGroupOrg: { rows: CatalogRow[][] } = JSON.parse(readFileSync(new URL('member-group-org-addition.json', fixtureRoot), 'utf8'))
+const MEMBER_GROUP_ORG_DIGEST = 'dba17b3d46289b4493eac87a550b43d432ea47cc74d19fb1f35964007c3c1685'
+
+describe('measured member-group organization addition', () => {
+  it('carries exactly the pinned digest from its nine rows, whatever the number of the column', () => {
+    expect(memberGroupOrg.rows.map(section => section.length)).toEqual([0, 1, 1, 1, 3, 0, 0, 3])
+    expect(authorizationOperationMemberGroupOrgAdditionDigest(memberGroupOrg.rows)).toBe(MEMBER_GROUP_ORG_DIGEST)
+    const again = structuredClone(memberGroupOrg.rows)
+    again[1][0].attnum = Number(again[1][0].attnum) + 1
+    expect(authorizationOperationMemberGroupOrgAdditionDigest(again)).toBe(MEMBER_GROUP_ORG_DIGEST)
+    // No partition picks a row of another one.
+    for (const other of [stack.d21.rows, stack.yidaLayout.rows, orgRegistry.rows, ...directorySourcesAdditions.map(addition => addition.rows)]) {
+      expect(authorizationOperationMemberGroupOrgAdditionRows(other).flat()).toEqual([])
+    }
+    expect(authorizationOperationOrgRegistryAdditionRows(memberGroupOrg.rows).flat()).toEqual([])
+    expect(authorizationOperationDirectorySourcesAdditionRows(memberGroupOrg.rows).flat()).toEqual([])
+  })
+})
+
+describe.each(manifest.snapshots)('member-group organization addition on the measured PostgreSQL $major catalog', ({ major }) => {
+  const snapshot: CatalogSnapshot = JSON.parse(gunzipSync(readFileSync(new URL(`pg${major}.json.gz`, fixtureRoot))).toString('utf8'))
+  const before = withOrgRegistry(withDirectorySources(withStack(snapshot.rows), directorySourcesAdditions[1].rows))
+  const supported = async (addition: CatalogRow[][]) =>
+    isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, withOrgRegistry(before, addition)))
+
+  it(`accepts it absent, present and present under another attribute number (PG${major})`, async () => {
+    expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, before))).toBe(true)
+    expect(await supported(memberGroupOrg.rows)).toBe(true)
+    const again = structuredClone(memberGroupOrg.rows)
+    again[1][0].attnum = Number(again[1][0].attnum) + 1
+    expect(await supported(again)).toBe(true)
+  })
+
+  it(`refuses it with any one row missing or any one field changed (PG${major})`, async () => {
+    for (const { index, position, row } of additionRows(memberGroupOrg.rows)) {
+      const partial = memberGroupOrg.rows.map((section, s) => s === index ? section.filter((_, p) => p !== position) : section)
+      expect(await supported(partial), `${index}:${position}`).toBe(false)
+      for (const [field, value] of Object.entries(row)) {
+        if (field === 'attnum') continue
+        const changed = structuredClone(memberGroupOrg.rows)
+        changed[index][position] = { ...row, [field]: typeof value === 'boolean' ? !value : `${String(value)} -- drift` }
+        expect(await supported(changed), `${index}:${position}:${field}`).toBe(false)
+      }
+    }
+  })
+
+  it(`refuses an extra row under a registered name (PG${major})`, async () => {
+    const extraTrigger = { ...memberGroupOrg.rows[4][0], relname: 'directory_accounts' }
+    const extraFunction = { ...memberGroupOrg.rows[7][0], arguments: 'p_extra integer' }
+    for (const [section, row] of [[4, extraTrigger], [7, extraFunction]] as const) {
+      expect(await supported(memberGroupOrg.rows.map((rows, s) => s === section ? [...rows, row] : rows)), `extra ${section}`).toBe(false)
     }
   })
 })

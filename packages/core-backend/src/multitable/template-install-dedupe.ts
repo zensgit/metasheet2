@@ -84,6 +84,8 @@
  */
 
 import { createHash } from 'node:crypto'
+import { fenceOrgOf, isBaseInsideFence } from '../org/object-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 
 export type TemplateInstallQueryFn = (
   sql: string,
@@ -344,7 +346,19 @@ async function priorActionIsStillLive(
   query: TemplateInstallQueryFn,
   baseId: string,
   sheetIds: readonly string[],
+  tenantId: string | null,
 ): Promise<boolean> {
+  const orgId = fenceOrgOf({ authenticatedTenantId: tenantId ?? undefined })
+  if (orgId === null) return false
+  if (orgId !== undefined) {
+    const live = await query(
+      `SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
+       WHERE b.id = $1 AND b.org_id = $2 AND b.deleted_at IS NULL
+         AND s.id = ANY($3::text[]) AND s.deleted_at IS NULL`,
+      [baseId, orgId, [...sheetIds]],
+    )
+    return live.rows.length === sheetIds.length
+  }
   const base = await query('SELECT id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL', [baseId])
   if ((base.rows?.length ?? 0) === 0) return false
   const live = await query(
@@ -405,13 +419,17 @@ export interface RunDeduplicatedTemplateInstallInput extends Omit<RunDeduplicate
  *      这必须是该事务的**第一条语句**(ADR §7.2 第 3 步)。
  *   ② 读账本(窗口内)→ 命中且 Base 与它建出来的每张表都还 live → 重放,install() 一次都不调用;
  *   ③ 命中但那次动作的产物已经被用户删掉(Base 软删 / 任一 sheet 软删 / 行记不全)→ 删掉这条陈账,
- *      继续正常动作(删了再做必须真的做出来);
+ *      继续正常动作(删了再做必须真的做出来);严格方式连同一指纹下过了窗口的旧账一起删;
  *   ④ 动作 → 写账本(UPSERT)→ 顺手清理过期行。
  */
 export async function runDeduplicatedIntent(
   input: RunDeduplicatedIntentInput,
 ): Promise<DeduplicatedTemplateInstall> {
   const { query, scope, install } = input
+  // `tenant_id` 是去重作用域的一部分(编进指纹),不是归属:归属在 `owner_org_id`,由库按 Base 填。所以按指纹读写的
+  // 语句两种方式下相同 —— 同一指纹必然是同一租户;Base 不在本组织的旧账由 priorActionIsStillLive 判为陈账,删掉重做。
+  const strict = isMultiOrgStrict()
+  if (strict && !scope.tenantId?.trim()) throw new Error('A template installation organization is required')
   const windowMs = input.windowMs ?? TEMPLATE_INSTALL_DEDUPE_WINDOW_MS
   const digest = buildIntentScopeDigest(scope)
 
@@ -447,18 +465,24 @@ export async function runDeduplicatedIntent(
     const alive = priorBaseId !== null
       && replayable
       && priorSheetIds.length > 0
-      && await priorActionIsStillLive(query, priorBaseId, priorSheetIds)
+      && await priorActionIsStillLive(query, priorBaseId, priorSheetIds, scope.tenantId)
     if (alive && priorBaseId) {
       return { replayed: true, baseId: priorBaseId, body: prior.response, lockHeld }
     }
-    // ③ 陈账:删掉,继续往下真做。
+  }
+  // ③ 陈账:删掉,继续往下真做。严格方式不管有没有过窗口都删:旧账的归属跟着旧 Base,库强制之后不许改,
+  // 旧 Base 若已在别的组织,④ 的 UPSERT 会被拒,整次安装回滚,再试多少次都一样。新做的这一次记新的一行。
+  if (strict || (prior && rowMatchesScope(prior, scope))) {
     await ledgerQuery(query, `DELETE FROM ${TEMPLATE_INSTALL_LEDGER_TABLE} WHERE scope_digest = $1`, [digest])
   }
 
   // ④ 真做 + 记账。`template_id` 列承载 intentKey(模板安装 = templateId;别的 kind = 自己的键),
   // 列名保留是为了不碰既有语句与索引(见迁移 zzzz20260927121000 头注释)。
   const fresh = await install()
-  await ledgerQuery(
+  if (strict && !await isBaseInsideFence(query, fresh.baseId, { actingOrgId: scope.tenantId ?? undefined })) {
+    throw new Error('Installed base does not belong to the installation organization')
+  }
+  const written = await ledgerQuery(
     query,
     `INSERT INTO ${TEMPLATE_INSTALL_LEDGER_TABLE}
        (scope_digest, tenant_id, actor_id, template_id, workspace_id, base_id, sheet_ids, response, installed_at, intent_kind)
@@ -472,7 +496,7 @@ export async function runDeduplicatedIntent(
        sheet_ids = EXCLUDED.sheet_ids,
        response = EXCLUDED.response,
        installed_at = EXCLUDED.installed_at,
-       intent_kind = EXCLUDED.intent_kind`,
+       intent_kind = EXCLUDED.intent_kind${strict ? '\n     RETURNING owner_org_id' : ''}`,
     [
       digest,
       scope.tenantId,
@@ -485,21 +509,26 @@ export async function runDeduplicatedIntent(
       scope.intentKind,
     ],
   )
+  // 没记上账、或记到别的组织名下,这次安装就不算数:下一次同样的请求会再装一遍。
+  if (strict && (written.rows as { owner_org_id?: unknown }[])[0]?.owner_org_id !== scope.tenantId) {
+    throw new Error('The installation was not recorded for its organization')
+  }
 
   // 过期行清理 —— 稳态行数 ≈ 窗口内的动作次数。它跑在动作事务里(失败一起回滚),所以
   // **不能**去等别人的行锁:子查询 FOR UPDATE SKIP LOCKED + LIMIT 让它只删当下没人占着的
-  // 那一批,永不阻塞,也就不可能和另一个动作事务互相等成死锁。
+  // 那一批,永不阻塞,也就不可能和另一个动作事务互相等成死锁。严格方式只清本组织的,按归属认而不按 `tenant_id`:
+  // 多组织之前的旧账可能没有租户,或写着没登记的租户,按 `tenant_id` 就永远清不到。
   await ledgerQuery(
     query,
     `DELETE FROM ${TEMPLATE_INSTALL_LEDGER_TABLE}
       WHERE scope_digest IN (
         SELECT scope_digest FROM ${TEMPLATE_INSTALL_LEDGER_TABLE}
-         WHERE installed_at < now() - ($1::bigint * interval '1 millisecond')
+         WHERE installed_at < now() - ($1::bigint * interval '1 millisecond')${strict ? ' AND owner_org_id = $2' : ''}
          ORDER BY installed_at
          LIMIT ${TEMPLATE_INSTALL_SWEEP_LIMIT}
          FOR UPDATE SKIP LOCKED
       )`,
-    [windowMs],
+    strict ? [windowMs, scope.tenantId] : [windowMs],
   )
 
   return { replayed: false, baseId: fresh.baseId, body: fresh.body, lockHeld }

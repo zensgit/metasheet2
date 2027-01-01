@@ -62,6 +62,12 @@
  *     fake 立刻把已删的 Base/表当成活的返回,两个用例当场变红。
  */
 import { describe, expect, it, vi, afterEach } from 'vitest'
+
+const strict = vi.hoisted(() => ({ on: false }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => strict.on,
+}))
 import express from 'express'
 import request from 'supertest'
 
@@ -732,6 +738,7 @@ describe('#5861 — POST /templates/:templateId/install 安装去重', () => {
 })
 
 describe('#5861 — runDeduplicatedTemplateInstall(模块级)', () => {
+  afterEach(() => { strict.on = false })
   const scope = {
     tenantId: null,
     actorId: ACTOR,
@@ -749,6 +756,15 @@ describe('#5861 — runDeduplicatedTemplateInstall(模块级)', () => {
     baseId,
     sheetIds,
     body: { ok: true, data: { base: { id: baseId }, sheets: sheetIds.map((id) => ({ id })) } },
+  })
+
+  it('严格方式没有组织时不访问安装台账，也不安装', async () => {
+    strict.on = true
+    const query = vi.fn(async (sql: string) => isLockSql(sql) ? lockAnswer(true) : { rows: [] })
+    const install = vi.fn(async () => freshResult('base_module'))
+    await expect(runDeduplicatedTemplateInstall({ query, scope, install })).rejects.toThrow('organization')
+    expect(query).not.toHaveBeenCalled()
+    expect(install).not.toHaveBeenCalled()
   })
 
   it('D11: install() 抛错 → 账本一个字都没写(失败后重试是真的重试)', async () => {

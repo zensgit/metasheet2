@@ -1,3 +1,5 @@
+import { actingForSheet } from '../org/object-org'
+import { activeMemberInOrgSql } from '../org/org-membership'
 import type { QueryFn } from './permission-service'
 import type { RecoveryArchiveWorkerApplyCallbacks, RecoveryArchiveWorkerIdentity } from './recovery-archive-async-restore'
 import { resolveDatabaseRecoverySheetAuthority, type RecoverySheetAuthority } from './recovery-authorization-stability'
@@ -30,7 +32,13 @@ export function bindRecoveryArchiveScopeAuthorization(
 ) {
   return async (query: QueryFn, identity: RecoveryArchiveScopeIdentity): Promise<boolean> => {
     if (!(await matchesRecoveryArchiveLiveScope(query, identity))) return false
-    const authority = await resolveDatabaseRecoverySheetAuthority(query, identity.sheetId, identity.actorId)
+    const org = await actingForSheet(query, identity.sheetId)
+    if (org.actingOrgId) {
+      // The work outlives the session that asked for it, and only that session was checked for a membership.
+      const member = await query(`SELECT 1 WHERE ${activeMemberInOrgSql('$1', '$2')}`, [identity.actorId, org.actingOrgId])
+      if (!member.rows.length) return false
+    }
+    const authority = await resolveDatabaseRecoverySheetAuthority(query, identity.sheetId, identity.actorId, org)
     if (authority.access.userId !== identity.actorId || !authority.capabilities.canManageSheetAccess) return false
     return fullRead(query, identity.sheetId, authority)
   }
@@ -65,9 +73,10 @@ export function bindRecoveryArchiveWorkerAuthorization(
       evaluatePlanAuthorization: async (query, context, identity) => {
         if (context.actorId !== identity.actorId || context.sheetId !== identity.sheetId ||
           !(await matchesScope(query, identity))) return false
+        const org = await actingForSheet(query, identity.sheetId)
         return createRecoveryPlanAuthorization(
           identity.sheetId,
-          (transactionQuery, sheetId) => resolveDatabaseRecoverySheetAuthority(transactionQuery, sheetId, identity.actorId),
+          (transactionQuery, sheetId) => resolveDatabaseRecoverySheetAuthority(transactionQuery, sheetId, identity.actorId, org),
           fullRead,
         )(query, context)
       },

@@ -1215,7 +1215,7 @@ describe('role delegation namespace admission keeps the extracted boundary', () 
     })
   })
 
-  it('preserves the five helper texts, messages, and the shared constructor', () => {
+  it('preserves the compatibility statements, messages, and the shared constructor', async () => {
     const fetchSql = [
       'SELECT role_id',
       '     FROM user_roles',
@@ -1281,10 +1281,17 @@ describe('role delegation namespace admission keeps the extracted boundary', () 
       '     ) AS configured',
     ].join('\n')
     expect(authority).toContain(fetchSql)
-    const audience = readFileSync(new URL('../../src/admin/authorization-operation-audience.ts', import.meta.url), 'utf8')
-    expect(audience).toContain(scopeSql)
-    expect(authority).toContain('return checkDelegatedAudience(adminUserId, namespaces, userId, runQuery)')
-    expect(authority).toContain(audienceSql)
+    state.users.set('actor', user('actor'))
+    state.roleIds = ['crm_admin']
+    state.memberships.set('actor', state.roleIds)
+    state.groups = [{ group_id: 'g1' }]
+    await writeRoleDelegationNamespaceAdmissionCommand(delegatedInput())
+    expect(calls().filter(([sql]) => sql.includes('AS configured') || sql.includes('AS allowed'))).toEqual([
+      [audienceSql, ['actor', ['crm']]],
+      [scopeSql, ['actor', ['crm'], 'target']],
+      [scopeSql, ['actor', ['crm'], 'target']],
+    ])
+    expect(authority).toContain('return checkDelegatedAudience(adminUserId, namespaces, userId, runQuery, orgId)')
     expect(authority.split('export async function fetchUserRoleIds').length - 1).toBe(1)
     expect(authority.split('export function deriveDelegableNamespaces').length - 1).toBe(1)
     expect(authority.split('export async function isUserWithinDelegatedScope').length - 1).toBe(1)

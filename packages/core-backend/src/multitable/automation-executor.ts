@@ -5,6 +5,8 @@ import { DirectoryConnectionError } from '../directory/connection-disable'
  */
 
 import { randomUUID } from 'crypto'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { actingForSheet, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { recordRecordRevision, recordVersionMarker } from './record-history-service'
 import { assertMergeableWriteInTransaction } from './mergeable-write-probe'
 import { mintOperation, sealOperation } from './operation-ledger'
@@ -291,6 +293,7 @@ function maxWebhookRetries(): number {
 }
 const DINGTALK_PERSON_BATCH_SIZE = 100
 const DINGTALK_FAILURE_ALERT_CONTENT_LIMIT = 1_000
+const DINGTALK_DESTINATIONS_NOT_FOUND = 'DingTalk destinations not found: '
 const SAFE_PARALLEL_BRANCH_KEY = /^[A-Za-z0-9_-]{1,64}$/
 const MAX_PARALLEL_BRANCHES = 10
 const MAX_PARALLEL_BRANCH_ACTIONS = 20
@@ -1479,6 +1482,10 @@ export interface ExecutionContext {
   conditionFields?: ReadonlyMap<string, AutomationConditionField> | null
 }
 
+export function missingAutomationTargetMessage(sheetId: string): string {
+  return `Cross-base write target sheet ${sheetId} is missing or soft-deleted (no resolvable base)`
+}
+
 // ── Dependencies interface for action executors ───────────────────────────
 
 /**
@@ -1602,7 +1609,7 @@ export interface AutomationDeps {
    * Production FWB gate factory. The executor passes the CURRENT transaction query so every
    * authorization read shares the write transaction; a fixed `fwbGateChecks` remains a test seam.
    */
-  fwbGateChecksFactory?: (queryFn: AutomationDeps['queryFn']) => FwbGateChecks
+  fwbGateChecksFactory?: (queryFn: AutomationDeps['queryFn'], org: OrgBoundAccess) => FwbGateChecks
   /**
    * 客户反馈 2026-09-24 #4b — the sheet's fields (`id`, `type`, `property`) so rule and condition_branch
    * conditions compare by FIELD TYPE (dates by calendar day in the business timezone, person/link/multiSelect
@@ -2999,6 +3006,8 @@ export class AutomationExecutor {
 
     if (action.type === 'send_dingtalk_group_message' && result.status === 'failed'
       && !Object.hasOwn(action.config ?? {}, 'mergeRows')) {
+      // An unresolved destination must not start a second send to the rule creator.
+      if (isMultiOrgStrict() && result.error?.startsWith(DINGTALK_DESTINATIONS_NOT_FOUND)) return result
       let failureAlert: Record<string, unknown>
       try {
         failureAlert = await this.notifyRuleCreatorOfDingTalkGroupFailure(result, context)
@@ -3022,7 +3031,7 @@ export class AutomationExecutor {
    * (cross-base update / delete / lock) and `config.sheetId` (create's target, same- or cross-base). Over-
    * refusing a rule whose TRIGGER is the overview is deliberate: nobody may author automations there
    * (`canManageAutomation` is clamped), so such a rule can only predate the stamp.
-   * Not a record action → null with no IO; no candidate in the derived-id namespace → null with no IO.
+   * In compatibility mode, no candidate in the derived-id namespace means no statement.
    */
   private async refuseRecordActionOnStockPrepOverview(
     action: AutomationAction,
@@ -3030,8 +3039,22 @@ export class AutomationExecutor {
   ): Promise<AutomationStepResult | null> {
     if (!STOCK_PREP_OVERVIEW_GUARDED_ACTIONS.has(action.type)) return null
     const config = isPlainRecord(action.config) ? action.config : {}
-    const candidates = [context.sheetId, config.targetSheetId, config.sheetId]
+    let candidates = [context.sheetId, config.targetSheetId, config.sheetId]
       .filter((value): value is string => typeof value === 'string' && value.length > 0)
+    // Check the actual destination before a sheet-specific refusal could identify it.
+    if (isMultiOrgStrict()) {
+      const org = await actingForSheet(this.deps.queryFn, context.sheetId)
+      const inside = await sheetsInsideFence(this.deps.queryFn, candidates, org)
+      const target = action.type === 'create_record' ? config.sheetId
+        : action.type === 'write_approval_form_values' ? context.sheetId : config.targetSheetId
+      const sheetId = typeof target === 'string' && target ? target : context.sheetId
+      if (!inside.has(context.sheetId) || !inside.has(sheetId)) {
+        const error = action.type === 'write_approval_form_values'
+          ? 'fwb_rejected:target_schema' : missingAutomationTargetMessage(sheetId)
+        return { actionType: action.type, status: 'failed', error }
+      }
+      candidates = candidates.filter(id => inside.has(id))
+    }
     const overviews = await loadStockPreparationOverviewSheetIds(this.deps.queryFn, candidates)
     if (overviews.size === 0) return null
     return { actionType: action.type, status: 'failed', error: STOCK_PREP_OVERVIEW_AUTOMATION_REFUSAL }
@@ -3207,7 +3230,7 @@ export class AutomationExecutor {
    *   1. an explicit `targetBaseId` is provided AND `targetBaseId === target sheet's actual base_id`
    *      (claim == truth; mirrors the §2a.2 link wall's `claimed === actualForeignBaseId`). A cross-base
    *      write WITHOUT `targetBaseId`, or with a mismatched one → reject (closes the §1.3 ungated hole).
-   *   2. `resolveBaseWritable(context.actorId, queryFn, targetBaseId)` is true — the EFFECTIVE ACTOR is
+   *   2. The effective actor can write the target base from the trigger sheet's organization. The actor is
    *      the TRIGGER actor (RATIFIED decision 2); a null actorId (e.g. scheduled trigger) fails this
    *      because `resolveBaseWritable` is fail-closed on no userId. NO fallback to the rule owner.
    * Returns a discriminated result; on any rejection the caller records a FAILED step (never a write).
@@ -3229,6 +3252,7 @@ export class AutomationExecutor {
       context.sheetId,
       targetSheetId,
       declaredTargetBaseId,
+      await actingForSheet(this.deps.queryFn, context.sheetId),
     )
   }
 
@@ -3247,6 +3271,7 @@ export class AutomationExecutor {
     triggerSheetId: string,
     targetSheetId: string,
     declaredTargetBaseId: string | undefined,
+    access?: OrgBoundAccess,
   ): Promise<CrossBaseWriteTarget> {
     // Fast-path: a write to the SAME sheet as the trigger, with no explicit cross-base `targetBaseId`,
     // is DEFINITIONALLY same-base — a sheet cannot exist in two bases — so skip the base lookups
@@ -3257,7 +3282,10 @@ export class AutomationExecutor {
     const declaredBaseClaim = typeof declaredTargetBaseId === 'string' && declaredTargetBaseId.trim()
       ? declaredTargetBaseId.trim()
       : null
-    if (targetSheetId === triggerSheetId && declaredBaseClaim === null) {
+    const org = access ?? await actingForSheet(queryFn, triggerSheetId)
+    const sheets = await sheetsInsideFence(queryFn, [triggerSheetId, targetSheetId], org)
+    const inside = sheets.has(triggerSheetId) && sheets.has(targetSheetId)
+    if (inside && targetSheetId === triggerSheetId && declaredBaseClaim === null) {
       return { crossBase: false }
     }
 
@@ -3267,12 +3295,12 @@ export class AutomationExecutor {
     // a soft-deleted target (undefined → null) would collapse against a legacy-null trigger base
     // (null === null → same-base) and silently SKIP the gate. Treating it as a cross-base rejection keeps
     // legitimate legacy-null-base SAME-BASE writes (both sides null, both rows present) unaffected.
-    const rawTargetBaseId = await this.resolveSheetBaseId(targetSheetId, queryFn)
+    const rawTargetBaseId = inside ? await this.resolveSheetBaseId(targetSheetId, queryFn) : undefined
     if (rawTargetBaseId === undefined) {
       return {
         crossBase: true,
         resolved: false,
-        error: `Cross-base write target sheet ${targetSheetId} is missing or soft-deleted (no resolvable base)`,
+        error: missingAutomationTargetMessage(targetSheetId),
       }
     }
 
@@ -3299,12 +3327,18 @@ export class AutomationExecutor {
     triggerSheetId: string,
     targetSheetId: string,
     declaredTargetBaseId: string | undefined,
+    access?: OrgBoundAccess,
   ): Promise<CrossBaseWriteGate> {
+    const scope = isMultiOrgStrict() ? access ?? await actingForSheet(queryFn, triggerSheetId) : undefined
+    const strictTarget = scope
+      ? await this.resolveCrossBaseWriteTarget(queryFn, triggerSheetId, targetSheetId, declaredTargetBaseId, scope)
+      : undefined
+    if (strictTarget?.crossBase && strictTarget.resolved === false) return { crossBase: true, ok: false, error: strictTarget.error }
     // S3 fix round 2 (F2; register R-37): the stock-preparation project overview is written ONLY by its plugin.
     // Every consumer of this gate — update / create / delete / lock, the approval-form write-back and the
     // approval RESULT write-back to another base (automation-service.ts `writeApprovalResultBackCrossBase`,
     // whose only authority check is this gate) — is refused here when the target sheet carries the overview
-    // stamp, same-base or cross-base, BEFORE the addressing reads, the authority check and the quota slot.
+    // stamp, same-base or cross-base, before the authority check and the quota slot.
     // Values-free step error. An id outside the derived-id shape cannot be an overview: no statement.
     if ((await loadStockPreparationOverviewSheetIds(queryFn, [targetSheetId])).size > 0) {
       return { crossBase: true, ok: false, error: STOCK_PREP_OVERVIEW_AUTOMATION_REFUSAL }
@@ -3312,7 +3346,7 @@ export class AutomationExecutor {
     // Addressing half (same-base vs cross-base vs unresolvable) — shared, byte-for-byte, with the rule-save
     // check `validateDeletedTriggerSelfMutationTargets` (see resolveCrossBaseWriteTarget). Same queries in the
     // same order as before the extraction.
-    const target = await this.resolveCrossBaseWriteTarget(queryFn, triggerSheetId, targetSheetId, declaredTargetBaseId)
+    const target = strictTarget ?? await this.resolveCrossBaseWriteTarget(queryFn, triggerSheetId, targetSheetId, declaredTargetBaseId, access)
     if (!target.crossBase) return { crossBase: false }
     if (target.resolved === false) return { crossBase: true, ok: false, error: target.error }
     const { targetBaseId, declaredBaseClaim } = target
@@ -3328,6 +3362,7 @@ export class AutomationExecutor {
       targetBaseId,
       declaredBaseClaim: claimed,
       queryFn,
+      access: scope,
     })
     if ('reason' in authority) {
       if (authority.reason === 'claim_mismatch') {
@@ -4664,8 +4699,8 @@ export class AutomationExecutor {
   }
 
   /** Bind the production gate set to the current write transaction; fixed checks are tests only. */
-  private fwbGateChecksFor(queryFn: AutomationDeps['queryFn']): FwbGateChecks {
-    return this.deps.fwbGateChecksFactory?.(queryFn)
+  private fwbGateChecksFor(queryFn: AutomationDeps['queryFn'], org: OrgBoundAccess): FwbGateChecks {
+    return this.deps.fwbGateChecksFactory?.(queryFn, org)
       ?? this.deps.fwbGateChecks
       ?? DEFAULT_DENY_FWB_GATES
   }
@@ -4849,6 +4884,8 @@ export class AutomationExecutor {
     const fwbEventId = `${baseEventId}::fwb::${context.ruleId}::${actionKey}`
 
     const result = await this.withTransaction(context.sheetId, async (query) => {
+      const org = await actingForSheet(query, context.sheetId)
+      if (!await isSheetInsideFence(query, context.sheetId, org)) throw new Error('fwb_rejected:target_schema')
       if (this.deps.fwbGateChecksFactory) {
         const ruleMembership = await query(
           'SELECT base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL',
@@ -4864,7 +4901,7 @@ export class AutomationExecutor {
           targets: [{ baseId: ruleBaseId, sheetId: context.sheetId }],
         })
       }
-      const gates = this.fwbGateChecksFor(query)
+      const gates = this.fwbGateChecksFor(query, org)
       const runtime = await resolveFwbRuntimeMappings(query, context.sheetId, normalized.mappings)
       if (!runtime.ok) throw new Error('fwb_rejected:mapping_target_changed')
       const runtimeMappings = runtime.mappings
@@ -5027,6 +5064,8 @@ export class AutomationExecutor {
         })()
       const derived = resolveRecordLinkTargetFromSchema(rawSchema, linkField.recordLinkFieldId)
       if (!derived) throw new Error('fwb_rejected:record_link_field')
+      const org = await actingForSheet(query, context.sheetId)
+      if (!await isSheetInsideFence(query, derived.sheetId, org)) throw new Error('fwb_rejected:target_schema')
       if (
         expectedTarget
         && (derived.sheetId !== expectedTarget.sheetId || derived.baseId !== expectedTarget.baseId)
@@ -5060,7 +5099,7 @@ export class AutomationExecutor {
           ],
         })
       }
-      const gates = this.fwbGateChecksFor(query)
+      const gates = this.fwbGateChecksFor(query, org)
 
       const rawSnap = snapRow.form_snapshot
       const formValues = (rawSnap && typeof rawSnap === 'object' && !Array.isArray(rawSnap)
@@ -5079,6 +5118,7 @@ export class AutomationExecutor {
         context.sheetId,
         derived.sheetId,
         derived.baseId,
+        org,
       )
       if (crossGate.crossBase && crossGate.ok === false) {
         // Values-free stable reason (do not leak the full gate error string's internal identifiers beyond code).
@@ -5121,7 +5161,7 @@ export class AutomationExecutor {
         },
         configurerCanWriteRecord: async (t, configurerUserId, sheetId, recordId) => {
           if (!configurerUserId) return false
-          const resolved = await resolveSheetCapabilitiesForUserOnQuery(queryFn, sheetId, configurerUserId)
+          const resolved = await resolveSheetCapabilitiesForUserOnQuery(queryFn, sheetId, configurerUserId, undefined, undefined, org)
           const sheetScope = (await loadSheetPermissionScopeMap(queryFn, [sheetId], configurerUserId)).get(sheetId)
           const rowRes = await t.query(
             'SELECT created_by FROM meta_records WHERE sheet_id = $1 AND id = $2',
@@ -5129,6 +5169,7 @@ export class AutomationExecutor {
           )
           const createdBy = (rowRes.rows[0] as { created_by?: unknown } | undefined)?.created_by
           const access = {
+            ...org,
             userId: configurerUserId,
             permissions: resolved.permissions,
             isAdminRole: resolved.isAdminRole,
@@ -6951,7 +6992,7 @@ export class AutomationExecutor {
       return {
         actionType: 'send_dingtalk_group_message',
         status: 'failed',
-        error: `DingTalk destinations not found: ${missingDestinationIds.join(', ')}`,
+        error: DINGTALK_DESTINATIONS_NOT_FOUND + missingDestinationIds.join(', '),
       }
     }
     const disabledDestinations = destinationIds

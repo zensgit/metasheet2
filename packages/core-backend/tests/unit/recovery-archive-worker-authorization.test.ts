@@ -1,3 +1,6 @@
+import * as orgMode from '../../src/org/multi-org-mode'
+import { SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
+import { runRecoveryArchiveDerivedTransaction } from '../../src/multitable/recovery-archive-derived-processor'
 import { describe, expect, test, vi } from 'vitest'
 import type { ExactAnchorPlanAuthContext } from '../../src/multitable/exact-anchor-recovery-execute'
 import type { QueryFn } from '../../src/multitable/permission-service'
@@ -31,6 +34,25 @@ function context(): ExactAnchorPlanAuthContext {
 }
 
 describe('production archive worker authorization', () => {
+  test('retires an effect with a missing or foreign target without attempting derived writes', async () => {
+    const strict = vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
+    const run = vi.fn(async () => false)
+    const query: QueryFn = async (sql) => {
+      if (sql.startsWith('SELECT b.org_id')) return { rows: [{ org_id: 'source' }] }
+      if (sql === SHEETS_OF_ORG_SQL) return { rows: [{ id: identity.sheetId }] }
+      return { rows: [] }
+    }
+    try {
+      expect(await runRecoveryArchiveDerivedTransaction(work => work(query), {
+        identity, revisionId: 'revision', recordId: 'record', fieldIds: [],
+        linkInvalidations: [{ sheetId: 'unavailable', recordIds: ['other'], fieldIds: [] }],
+      }, run)).toBe(true)
+      expect(run).not.toHaveBeenCalled()
+    } finally {
+      strict.mockRestore()
+    }
+  })
+
   test('shared scope authorization requires full-read even for a database administrator', async () => {
     const { query } = database()
     const fullRead = vi.fn(async () => false)

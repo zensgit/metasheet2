@@ -1,3 +1,5 @@
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { snapshotFieldRowForRecheck, type FieldRowRecheckSnapshot } from './field-row-write-guard'
 import { currentSheetMetadataEntry } from './stock-preparation-metadata-cache'
 import {
@@ -41,6 +43,8 @@ function normalizeQueryArg(
 const DEFAULT_VIEW_CACHE = new Map<string, MultitableViewConfig>()
 
 /**
+ * Both loaders may omit access only for an already authorized sheet. Check before a cache hit too.
+ *
  * `cache` mirrors `loadFieldsForSheet`'s long-standing optional memo and has the same contract:
  * caller-owned, caller-scoped, opt-in. Only a FOUND row is memoized — a miss stays a miss and is
  * re-queried, so a sheet created (or undeleted) after a negative probe is never masked by a
@@ -61,7 +65,9 @@ export async function loadSheetRow(
   poolOrQuery: MultitableLoaderQueryFn | { query: MultitableLoaderQueryFn },
   sheetId: string,
   cache?: Map<string, MultitableSheetRow>,
+  access?: OrgBoundAccess,
 ): Promise<MultitableSheetRow | null> {
+  if (access && isMultiOrgStrict() && !await isSheetInsideFence(normalizeQueryArg(poolOrQuery), sheetId, access)) return null
   const cached = cache?.get(sheetId)
   if (cached) return cached
 
@@ -106,7 +112,9 @@ export async function loadFieldsForSheet(
   poolOrQuery: MultitableLoaderQueryFn | { query: MultitableLoaderQueryFn },
   sheetId: string,
   cache?: Map<string, MultitableField[]>,
+  access?: OrgBoundAccess,
 ): Promise<MultitableField[]> {
+  if (access && isMultiOrgStrict() && !await isSheetInsideFence(normalizeQueryArg(poolOrQuery), sheetId, access)) return []
   const cached = cache?.get(sheetId)
   if (cached) return cached
 

@@ -17,7 +17,7 @@ import {
   setTaskListArchived,
   transferTaskListOwner,
 } from '../../src/services/task-list-records'
-import { completeTask, countPending, createTask, listTasksPage, parseTaskPage, reopenTask, toTaskPendingItem } from '../../src/services/task-records'
+import { completeTask, countPending, createTask, getTask, listTasksPage, parseTaskPage, reopenTask, toTaskPendingItem } from '../../src/services/task-records'
 import { fingerprintTaskCreate } from '../../src/services/task-create'
 import { addAssignee, addComment, addFollower, deleteTaskById, leaveTask, removeAssignee, removeFollower, replaceAssignee, switchCompletionMode } from '../../src/services/task-structure'
 import { resetTaskCountsBroadcasterForTests, setTaskCountsBroadcaster } from '../../src/services/task-counts-realtime'
@@ -40,10 +40,16 @@ import {
 type MockRows = { rows: Record<string, unknown>[] }
 
 const state = vi.hoisted(() => ({
+  strict: false,
   calls: [] as { sql: string; params?: unknown[] }[],
   transactions: 0,
   /** Optional per-statement answer inside a transaction; `undefined` keeps the empty row set. */
   respond: undefined as undefined | ((sql: string, params?: unknown[]) => { rows: Record<string, unknown>[] } | undefined),
+}))
+
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => state.strict,
 }))
 
 vi.mock('../../src/db/pg', () => ({
@@ -1968,6 +1974,42 @@ describe('createTask with a source and a dispatch key', () => {
     await expect(createTask({ ...base, assignees: undefined, source: { ...SOURCE, sheetId: 'sht/1' } }))
       .rejects.toMatchObject({ status: 422, code: 'INVALID_SOURCE' })
     expect(state.transactions).toBe(0)
+  })
+})
+
+describe('task detail source', () => {
+  afterEach(() => {
+    state.strict = false
+    vi.mocked(query).mockReset()
+  })
+
+  it('strict detail omits a foreign sheet or base while keeping the task and links to deleted records', async () => {
+    const input = { orgId: 'org_a', actorId: 'owner', taskId: 'tsk_a' }
+    const source: Record<string, string | null> = { sheet_id: 'sheet_b', base_id: 'base_b', record_id: 'old_record' }
+    vi.mocked(query).mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM tasks WHERE')) return { rows: [{ id: input.taskId, created_by: input.actorId }] } as never
+      if (sql.includes('FROM task_source_links')) return { rows: [source] } as never
+      if (sql.includes('JOIN meta_bases')) return { rows: [{ id: 'sheet_a' }] } as never
+      if (sql.includes('FROM meta_bases')) return { rows: [{ id: 'base_a' }] } as never
+      return { rows: [] } as never
+    })
+    expect(await getTask(input)).toMatchObject({ source: { sheetId: 'sheet_b' } })
+    state.strict = true
+    const outside = await getTask(input)
+    expect(outside.id).toBe(input.taskId)
+    expect(outside).not.toHaveProperty('source')
+    source.sheet_id = 'sheet_a'
+    expect(await getTask(input)).not.toHaveProperty('source')
+    source.base_id = 'base_a'
+    expect(await getTask(input)).toMatchObject({ source: { sheetId: 'sheet_a', recordId: 'old_record' } })
+    // The sheet is asked for by itself: an own base, or none, does not vouch for a foreign one.
+    source.sheet_id = 'sheet_b'
+    for (const base of ['base_a', null]) {
+      source.base_id = base
+      expect(await getTask(input), String(base)).not.toHaveProperty('source')
+    }
+    source.sheet_id = 'sheet_a'
+    expect(await getTask(input)).toMatchObject({ source: { sheetId: 'sheet_a' } })
   })
 })
 

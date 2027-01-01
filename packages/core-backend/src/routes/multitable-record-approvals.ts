@@ -186,7 +186,7 @@ export function createMultitableRecordApprovalRoutes(
           recordVersion: Number(record.version ?? 0),
           recordSnapshot: recordData,
         },
-        actor,
+        { ...actor, authenticatedTenantId: access.authenticatedTenantId },
         {
           // `CreateApprovalActor` is module-private in ApprovalProductService; the bridge's loader returns
           // a structurally identical object (userId + name/email/roles/permissions), so the cast is a

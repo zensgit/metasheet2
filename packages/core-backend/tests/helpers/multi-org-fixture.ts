@@ -24,6 +24,7 @@ import path from 'node:path'
 import bcrypt from 'bcryptjs'
 import { Pool } from 'pg'
 import { vi } from 'vitest'
+import type { MetaSheetServerOptions } from '../../src/index'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from './scratch-database'
 import { INVENTORY_ENV } from '../org-isolation/entry-points/collect-runtime'
 import { directoryAppBinding } from '../org-isolation/entry-points/directory-names'
@@ -35,6 +36,8 @@ export type ActorKey = 'aMember' | 'bMember' | 'aAdmin' | 'bAdmin' | 'moved' | '
 export interface Targets {
   /** Members of `b`, one per case so that no case spoils another. */
   readonly users: Readonly<Record<'bind' | 'batchBind' | 'localAccount' | 'delegated', string>>
+  readonly group: string
+  readonly scopeTemplate: string
   /** Unlinked accounts of `a`'s directory connection. */
   readonly directoryAccounts: readonly [string, string]
 }
@@ -61,6 +64,8 @@ export interface MultiOrgFixture {
   /** A second session of the actor's, for a request that spends the token it is given; `call` keeps using the first. */
   freshSession(actor: ActorKey): Promise<string>
   call(actor: ActorKey | null, method: string, route: string, options?: { body?: unknown; headers?: Record<string, string> }): Promise<Reply>
+  /** What the running server hands a plugin of this name: some objects are only ever made through a plugin. */
+  pluginContext(name: string): any
   close(): Promise<void>
 }
 
@@ -73,7 +78,8 @@ export const MEMBER_PERMISSIONS: readonly string[] = [
   'approvals:read', 'approvals:write', 'attendance:approve', 'attendance:read', 'attendance:write', 'audit:read',
   'comments:read', 'comments:write', 'data_sources:execute', 'data_sources:read', 'data_sources:write',
   'elearning:read', 'elearning:write', 'federation:read', 'federation:write', 'integration:read', 'integration:write',
-  'multitable:manage-schema', 'multitable:read', 'multitable:share', 'multitable:submit-approval', 'multitable:write',
+  'multitable:history-field-audit:grant', 'multitable:manage-schema', 'multitable:read', 'multitable:share',
+  'multitable:submit-approval', 'multitable:write',
   'permissions:read', 'permissions:write', 'roles:read', 'roles:write',
   'spreadsheet-permissions:read', 'spreadsheet-permissions:write',
   'spreadsheet:read', 'spreadsheet:write', 'spreadsheets:read', 'spreadsheets:write', 'stock-prep:operate',
@@ -96,14 +102,20 @@ const FIXTURE_ENV: Readonly<Record<string, string>> = (() => {
   }
 })()
 
-type ServerLike = { start(): Promise<void>; stop(reason?: string): Promise<void>; getAddress(): unknown }
+type ServerLike = {
+  start(): Promise<void>; stop(reason?: string): Promise<void>; getAddress(): unknown
+  createPluginContext(loaded: unknown): unknown
+}
 
 function pluginDirectories(): string[] {
   const root = path.resolve(BACKEND_DIR, '../../plugins')
   return readdirSync(root).map(name => path.join(root, name)).filter(dir => statSync(dir).isDirectory()).sort()
 }
 
-export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFixture> {
+/** `options`: what the process that starts the server hands it besides. */
+export async function createMultiOrgFixture(
+  baseUrl: string, options: Pick<MetaSheetServerOptions, 'createRecoveryArchiveComposition'> = {},
+): Promise<MultiOrgFixture> {
   const scratchName = `ms2_s2a_${randomUUID().replace(/-/g, '').slice(0, 12)}`
   const suffix = randomUUID().slice(0, 8)
   assertSafeScratchDatabaseName(scratchName)
@@ -138,13 +150,16 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
     Object.assign(process.env, FIXTURE_ENV, { DATABASE_URL: url })
 
     const orgs = { a: 'default', b: `s2a-b-${suffix}`, c: `s2a-c-${suffix}` }
-    const users = Object.fromEntries((['aMember', 'bMember', 'aAdmin', 'bAdmin', 'moved', 'delegate', 'suspended', 'noOrg'] as ActorKey[])
+    const named = Object.fromEntries((['aAdmin', 'bAdmin', 'delegate', 'suspended', 'noOrg'] as const)
       .map(actor => [actor, `s2a_${actor.toLowerCase()}_${suffix}`])) as Record<ActorKey, string>
+    // Those who make the objects have an id as the server gives one: who asked for an archive is stored as a uuid.
+    const users = { ...named, aMember: randomUUID(), bMember: randomUUID(), moved: randomUUID() }
     await seedPeople(db, orgs, users)
 
     vi.resetModules()
     const { MetaSheetServer } = await import('../../src/index')
     server = new MetaSheetServer({
+      ...options,
       port: 0, host: '127.0.0.1', pluginDirs: pluginDirectories(), manageProcessSignals: false,
       multiOrg: { buildCompleteOverride: true, pollMs: 60_000, exitOnLatch: () => undefined },
     }) as unknown as ServerLike
@@ -153,10 +168,12 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
 
     const tokens = new Map<ActorKey, string>()
     const send = async (route: string, method: string, headers: Record<string, string>, body?: unknown): Promise<Reply> => {
+      // A form brings its own content type, with the boundary in it.
+      const asIs = body === undefined || body instanceof FormData
       const response = await fetch(`http://127.0.0.1:${port}${route}`, {
         method,
-        headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        headers: { ...(asIs ? {} : { 'content-type': 'application/json' }), ...headers },
+        body: asIs ? body : JSON.stringify(body),
         signal: AbortSignal.timeout(20_000),
       })
       const text = await response.text()
@@ -195,7 +212,10 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
       await signIn('moved')
     }
     const targets = await seedTargets(db, orgs, users.delegate, objects.a.ids.integration!, suffix)
-    return { db, orgs, users, objects, targets, moveMover, freshSession, call, close }
+    const running = server
+    const pluginContext = (name: string): unknown => running.createPluginContext(
+      { manifest: { name, version: '0.0.0' }, plugin: { activate: async () => undefined }, path: name, loadedAt: new Date() })
+    return { db, orgs, users, objects, targets, moveMover, freshSession, call, pluginContext, close }
   } catch (error) {
     await close()
     throw error
@@ -237,9 +257,8 @@ async function seedPeople(db: Pool, orgs: Record<OrgKey | 'c', string>, users: R
 }
 
 /**
- * Members of `b` to be reached for, `a`'s unlinked directory accounts, and the delegation: the delegate administers the
- * `stock-prep` namespace for a member group, and member groups belong to no organization (MO-H14), so this one holds a
- * member of `b`.
+ * Members of `b` to be reached for, `a`'s unlinked directory accounts, and the delegation: a stale grant to the delegate of `a`
+ * names a member group in `b`, with a member of `b`.
  */
 async function seedTargets(
   db: Pool, orgs: Record<OrgKey | 'c', string>, delegate: string, integration: string, suffix: string,
@@ -263,11 +282,14 @@ async function seedTargets(
   const group = randomUUID()
   await db.query(`INSERT INTO roles (id, name) VALUES ('stock-prep_admin', 'stock-prep admin') ON CONFLICT DO NOTHING`)
   await db.query(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'stock-prep_admin') ON CONFLICT DO NOTHING`, [delegate])
-  await db.query('INSERT INTO platform_member_groups (id, name) VALUES ($1, $2)', [group, `s2a-group-${suffix}`])
+  await db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [group, `s2a-group-${suffix}`, orgs.b])
   await db.query('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $2)', [group, users.delegated])
   await db.query(`INSERT INTO delegated_role_admin_member_groups (admin_user_id, namespace, group_id)
     VALUES ($1, 'stock-prep', $2)`, [delegate, group])
-  return { users, directoryAccounts }
+  const scopeTemplate = randomUUID()
+  await db.query('INSERT INTO delegated_role_scope_templates (id, name) VALUES ($1, $2)', [scopeTemplate, `s2a-scope-${suffix}`])
+  await db.query('INSERT INTO delegated_role_scope_template_member_groups (template_id, group_id) VALUES ($1, $2)', [scopeTemplate, group])
+  return { users, directoryAccounts, group, scopeTemplate }
 }
 
 /**
@@ -290,6 +312,7 @@ async function createObjects(call: MultiOrgFixture['call'], db: Pool, set: {
   const tag = (kind: string): string => `${marker}-${kind}`
 
   const base = await make('base', '/api/multitable/bases', { name: tag('base') }, d => d.data.base.id)
+  await db.query('UPDATE meta_bases SET org_id = $2 WHERE id = $1 AND org_id IS NULL', [base, org])
   const sheet = await make('sheet', '/api/multitable/sheets', { baseId: base, name: tag('sheet') }, d => d.data.sheet.id)
   const field = await make('field', '/api/multitable/fields', { sheetId: sheet, name: tag('field'), type: 'string' }, d => d.data.field.id)
   await make('view', '/api/multitable/views', { sheetId: sheet, name: tag('view'), type: 'grid' }, d => d.data.view.id)
@@ -336,7 +359,7 @@ async function createObjects(call: MultiOrgFixture['call'], db: Pool, set: {
   await make('taskList', '/api/task-lists', { name: tag('task-list') }, d => d.id ?? d.data?.id)
   await make('spreadsheet', '/api/spreadsheets', { name: tag('spreadsheet') }, d => d.data.spreadsheet.id)
   await make('dataSource', '/api/data-sources', {
-    id: `ds-${marker}`, name: tag('data-source'), type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: tag('db') },
+    id: `ds-${marker}-${randomUUID()}`, name: tag('data-source'), type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: tag('db') },
   }, d => d.data?.id ?? d.id)
 
   if (!set.directory) return { marker, ids }

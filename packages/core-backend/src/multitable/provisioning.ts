@@ -1,6 +1,9 @@
-import { createHash } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { Logger } from '../core/logger'
+import { tenantContext } from '../db/sharding/tenant-context'
+import { fenceOrgOf, isBaseInsideFence, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   resolveEnsureFieldsOverwriteMode,
   diffFieldOverwriteKinds,
@@ -38,6 +41,7 @@ export type MultitableProvisioningQueryFn = (
 export type MultitableProvisioningSheet = {
   id: string
   baseId: string | null
+  isOrgDefault?: boolean
   name: string
   description: string | null
   /** Server-owned `meta_sheets.system_kind`, read column-tolerantly (null when unset or the column is absent). */
@@ -67,6 +71,7 @@ export type MultitableProvisioningView = {
 
 export type EnsureSheetInput = {
   query: MultitableProvisioningQueryFn
+  access?: OrgBoundAccess
   sheetId: string
   baseId?: string | null
   name: string
@@ -172,6 +177,7 @@ export type EnsureObjectDefaultViewResult = {
 // `base_legacy`, but with an id the plugin derives and the plugin-scope wrapper prefix-checks.
 export type EnsureSystemBaseInput = {
   query: MultitableProvisioningQueryFn
+  projectId?: string
   baseId: string
   name: string
 }
@@ -295,7 +301,26 @@ function mergeJsonObject(
 
 export async function ensureLegacyBase(
   query: MultitableProvisioningQueryFn,
+  access: OrgBoundAccess = {},
 ): Promise<string> {
+  const orgId = fenceOrgOf(access)
+  if (orgId === null) throw new Error('Cannot ensure a default base without an organization')
+  if (orgId !== undefined) {
+    await query(
+      `INSERT INTO meta_bases (id, name, icon, color, org_id, is_org_default)
+       VALUES ($1, $2, $3, $4, $5, true)
+       ON CONFLICT (org_id) WHERE is_org_default AND deleted_at IS NULL DO NOTHING`,
+      [`base_${randomUUID()}`, DEFAULT_BASE_NAME, 'table', '#1677ff', orgId],
+    )
+    // A separate statement can see the winner of a concurrent insertion under READ COMMITTED.
+    const result = await query(
+      'SELECT id FROM meta_bases WHERE org_id = $1 AND is_org_default AND deleted_at IS NULL',
+      [orgId],
+    )
+    const row = result.rows[0] as { id: string } | undefined
+    if (!row) throw new Error('Default base is unavailable')
+    return row.id
+  }
   await query(
     `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
      VALUES ($1, $2, $3, $4, $5, $6)
@@ -303,6 +328,17 @@ export async function ensureLegacyBase(
     [DEFAULT_BASE_ID, DEFAULT_BASE_NAME, 'table', '#1677ff', null, null],
   )
   return DEFAULT_BASE_ID
+}
+
+/** Plugin projects use the last colon to separate the organization from the plugin namespace. */
+export function pluginProjectAccess(projectId?: string): OrgBoundAccess {
+  if (!isMultiOrgStrict() || !projectId) return {}
+  const separator = projectId.lastIndexOf(':')
+  if (separator <= 0 || separator === projectId.length - 1) return {}
+  const actingOrgId = projectId.slice(0, separator)
+  const sessionOrgId = tenantContext.getTenantId()
+  if (sessionOrgId && sessionOrgId !== actingOrgId) return {}
+  return { actingOrgId }
 }
 
 /**
@@ -344,8 +380,7 @@ export class MultitableBaseAdoptionError extends Error {
  * `INSERT ... ON CONFLICT (id) DO NOTHING RETURNING id` — `created` is whether that returned a
  * row; (3) the row is re-read and the ensure FAILS CLOSED unless owner_id, workspace_id and
  * deleted_at are all NULL. `base_legacy` is refused up front: the shared default base is not a
- * plugin's to adopt. The three `input.baseId ?? ensureLegacyBase(query)` call sites are untouched
- * — a caller that passes no baseId still lands in the shared base exactly as before.
+ * plugin's to adopt. An organization's own default is also reserved.
  */
 export async function ensureSystemBase(
   input: EnsureSystemBaseInput,
@@ -365,20 +400,25 @@ export async function ensureSystemBase(
     throw new MultitableSystemBaseInputError('name', `must be at most ${SYSTEM_BASE_NAME_MAX_LENGTH} characters`)
   }
 
+  const orgId = fenceOrgOf(pluginProjectAccess(input.projectId))
+  if (orgId === null) throw new MultitableBaseAdoptionError(baseId, 'missing')
   const insert = await input.query(
-    `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
+    orgId === undefined ? `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
      VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT (id) DO NOTHING
+     RETURNING id` : `INSERT INTO meta_bases (id, name, icon, color, org_id)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (id) DO NOTHING
      RETURNING id`,
-    [baseId, name, 'table', '#1677ff', null, null],
+    orgId === undefined ? [baseId, name, 'table', '#1677ff', null, null] : [baseId, name, 'table', '#1677ff', orgId],
   )
   const created = Array.isArray(insert.rows) && insert.rows.length === 1
 
   const existing = await input.query(
     `SELECT owner_id, workspace_id, deleted_at
      FROM meta_bases
-     WHERE id = $1`,
-    [baseId],
+     WHERE id = $1${orgId === undefined ? '' : ' AND org_id = $2 AND NOT is_org_default'}`,
+    orgId === undefined ? [baseId] : [baseId, orgId],
   )
   const row = (existing.rows as any[])[0]
   if (!row) throw new MultitableBaseAdoptionError(baseId, 'missing')
@@ -422,7 +462,15 @@ export async function findObjectSheet(
   projectId: string,
   objectId: string,
 ): Promise<MultitableProvisioningSheet | null> {
-  return loadActiveSheet(query, getObjectSheetId(projectId, objectId))
+  const sheet = await loadActiveSheet(query, getObjectSheetId(projectId, objectId))
+  const orgId = fenceOrgOf(pluginProjectAccess(projectId))
+  if (!sheet || orgId === undefined) return sheet
+  const { rows } = await query(
+    'SELECT is_org_default FROM meta_bases WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL',
+    [sheet.baseId, orgId],
+  )
+  if (!rows.length) return null
+  return { ...sheet, isOrgDefault: (rows[0] as { is_org_default: boolean }).is_org_default }
 }
 
 async function loadActiveView(
@@ -466,14 +514,16 @@ export type FindObjectViewInput = {
  * to tell "provisioned" from "composed" and would hand out a link to a view id that resolves to
  * nothing. Returns null when the view does not exist — the caller decides what to do about it.
  *
- * No write, no create, no merge: one SELECT by the deterministic id derived from (projectId,
- * objectId, viewId), so it can only ever answer about a view whose id the caller could already
- * compute for itself.
+ * Look up the deterministic view id. In strict mode its actual sheet must also match the
+ * object and the project organization.
  */
 export async function findObjectView(
   input: FindObjectViewInput,
 ): Promise<MultitableProvisioningView | null> {
-  return loadActiveView(input.query, getObjectViewId(input.projectId, input.objectId, input.viewId))
+  const view = await loadActiveView(input.query, getObjectViewId(input.projectId, input.objectId, input.viewId))
+  if (view && isMultiOrgStrict() && (view.sheetId !== getObjectSheetId(input.projectId, input.objectId)
+    || !await isSheetInsideFence(input.query, view.sheetId, pluginProjectAccess(input.projectId)))) return null
+  return view
 }
 
 /**
@@ -542,7 +592,10 @@ export async function createSheet(
 ): Promise<CreateSheetResult> {
   const query = input.query
   const systemKind = resolveSheetSystemKindStamp(input.systemKind, input.sheetId)
-  const baseId = input.baseId ?? await ensureLegacyBase(query)
+  const baseId = input.baseId ?? await ensureLegacyBase(query, input.access)
+  if (input.baseId != null && !await isBaseInsideFence(query, baseId, input.access ?? {})) {
+    return { created: false, sheet: null }
+  }
   await fenceWriterEntry(query, input.sheetId)
   const insert = await insertSheetRow(query, input, baseId, systemKind)
 
@@ -562,17 +615,35 @@ export async function ensureSheet(
 ): Promise<MultitableProvisioningSheet> {
   const query = input.query
   const systemKind = resolveSheetSystemKindStamp(input.systemKind, input.sheetId)
-  const baseId = input.baseId ?? await ensureLegacyBase(query)
+  const baseId = input.baseId ?? await ensureLegacyBase(query, input.access)
+  if (input.baseId != null && !await isBaseInsideFence(query, baseId, input.access ?? {})) {
+    throw new MultitableBaseAdoptionError(baseId, 'missing')
+  }
 
   await fenceWriterEntry(query, input.sheetId)
   await insertSheetRow(query, input, baseId, systemKind)
 
   const sheet = await loadActiveSheet(query, input.sheetId)
-  if (!sheet) {
+  if (!sheet || !await isSheetInsideFence(query, input.sheetId, input.access ?? {})) {
     throw new Error(`Failed to ensure sheet: ${input.sheetId}`)
   }
   assertStampedSheetAdoptable(sheet, systemKind)
   return sheet
+}
+
+/** The requested id is unavailable for creation on this sheet: a field of another sheet has it. */
+export class MultitableFieldIdTakenError extends Error {
+  readonly code = 'FIELD_ID_TAKEN' as const
+  readonly fieldId: string
+  readonly sheetId: string
+
+  constructor(args: { fieldId: string; sheetId: string }) {
+    super(`Field ${args.fieldId} could not be created on sheet ${args.sheetId}.`)
+    this.name = 'MultitableFieldIdTakenError'
+    this.fieldId = args.fieldId
+    this.sheetId = args.sheetId
+    Object.setPrototypeOf(this, MultitableFieldIdTakenError.prototype)
+  }
 }
 
 const ensureFieldsLogger = new Logger('MultitableProvisioning')
@@ -613,7 +684,7 @@ export async function ensureFields(
          name = EXCLUDED.name,
          type = EXCLUDED.type,
          property = EXCLUDED.property,
-         "order" = EXCLUDED."order"`
+         "order" = EXCLUDED."order"${isMultiOrgStrict() ? ' WHERE meta_fields.sheet_id = EXCLUDED.sheet_id' : ''}`
 
     if (overwriteMode !== 'overwrite') {
       const existing = await input.query(
@@ -682,6 +753,12 @@ export async function ensureFields(
      ORDER BY "order" ASC, id ASC`,
     [input.sheetId, ids],
   )
+  if (isMultiOrgStrict()) {
+    // A conflicting id can leave an upsert with no row on this sheet, including in preserve mode.
+    const present = new Set((result.rows as Array<{ id: string }>).map(row => row.id))
+    const missing = ids.find(id => !present.has(id))
+    if (missing !== undefined) throw new MultitableFieldIdTakenError({ fieldId: missing, sheetId: input.sheetId })
+  }
 
   return (result.rows as any[]).map((row) => ({
     id: String(row.id),
@@ -812,6 +889,9 @@ export async function ensureView(
 ): Promise<MultitableProvisioningView> {
   const descriptor = input.descriptor
   const viewId = getObjectViewId(input.projectId, descriptor.objectId, descriptor.id)
+  if (isMultiOrgStrict() && !await isSheetInsideFence(input.query, input.sheetId, pluginProjectAccess(input.projectId))) {
+    throw new Error(`Failed to ensure view: ${descriptor.id}`)
+  }
   await fenceWriterEntry(input.query, input.sheetId)
   await input.query(
     `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
@@ -823,7 +903,7 @@ export async function ensureView(
        sort_info = EXCLUDED.sort_info,
        group_info = EXCLUDED.group_info,
        hidden_field_ids = EXCLUDED.hidden_field_ids,
-       config = EXCLUDED.config`}`,
+       config = EXCLUDED.config${isMultiOrgStrict() ? ' WHERE meta_views.sheet_id = EXCLUDED.sheet_id' : ''}`}`,
     [
       viewId,
       input.sheetId,
@@ -838,7 +918,7 @@ export async function ensureView(
   )
 
   const view = await loadActiveView(input.query, viewId)
-  if (!view) {
+  if (!view || (isMultiOrgStrict() && view.sheetId !== input.sheetId)) {
     throw new Error(`Failed to ensure view: ${descriptor.id}`)
   }
   return view
@@ -1149,9 +1229,11 @@ export async function ensureObject(
   // S3: refuse an unknown stamp before the legacy-base INSERT, and forward the checked value.
   const sheetId = getObjectSheetId(input.projectId, input.descriptor.id)
   const systemKind = resolveSheetSystemKindStamp(input.systemKind, sheetId)
-  const baseId = input.baseId ?? await ensureLegacyBase(input.query)
+  const access = pluginProjectAccess(input.projectId)
+  const baseId = input.baseId ?? await ensureLegacyBase(input.query, access)
   const sheet = await ensureSheet({
     query: input.query,
+    access,
     sheetId,
     baseId,
     name: input.descriptor.name,

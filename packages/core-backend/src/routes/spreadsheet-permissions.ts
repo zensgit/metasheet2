@@ -101,7 +101,7 @@ const sheetPerms = new Map<string, Map<string, Set<string>>>()
 async function answerUnlessSheetManageable(req: Request, res: Response, sheetId: string): Promise<SheetManageGate | null> {
   const { capabilities, sheetLiveness, stockPrepOverview } = await resolveSheetCapabilities(req, dbQuery, sheetId)
   if (!capabilities.canManageSheetAccess) {
-    sendForbidden(res)
+    sendForbidden(res, { sheetLiveness })
     return null
   }
   if (sheetLiveness !== 'live') {

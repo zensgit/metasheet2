@@ -271,7 +271,7 @@ export function createMultitableCopySheetRoutes(): Router {
       const query = pool.query.bind(pool) as QueryFn
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, query, sheetId)
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const gate = await gateCopySource(req, query, sheetId, access, capabilities)
@@ -322,7 +322,7 @@ export function createMultitableCopySheetRoutes(): Router {
       const query = pool.query.bind(pool) as QueryFn
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, query, sheetId)
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       // 事务外快速拒（§7.2 第 1 步）；事务内还会 DB-fresh 重跑同一对门。

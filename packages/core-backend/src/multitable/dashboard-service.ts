@@ -7,6 +7,8 @@
  */
 
 import { randomUUID } from 'crypto'
+import { sql } from 'kysely'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 
 import type { ChartConfig, ChartCreateInput } from './charts'
 import type {
@@ -118,13 +120,27 @@ export class DashboardService {
     return updated
   }
 
-  async deleteChart(chartId: string): Promise<void> {
+  async deleteChart(chartId: string, access: OrgBoundAccess = {}): Promise<void> {
+    const orgId = fenceOrgOf(access)
+    if (orgId === null) return
     await db
       .deleteFrom('multitable_charts')
       .where('id', '=', chartId)
       .execute()
 
     // Also remove from any dashboard panels
+    if (orgId !== undefined) {
+      await sql`UPDATE multitable_dashboards d
+        SET panels = (
+          SELECT coalesce(jsonb_agg(panel ORDER BY position), '[]'::jsonb)
+          FROM jsonb_array_elements(d.panels) WITH ORDINALITY AS p(panel, position)
+          WHERE panel->>'chartId' IS DISTINCT FROM ${chartId}
+        )
+        FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
+        WHERE d.sheet_id = s.id AND b.org_id = ${orgId}
+          AND d.panels @> ${JSON.stringify([{ chartId }])}::jsonb`.execute(db)
+      return
+    }
     const dashboards = await db
       .selectFrom('multitable_dashboards')
       .selectAll()

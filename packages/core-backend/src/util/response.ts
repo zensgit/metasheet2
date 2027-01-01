@@ -49,3 +49,21 @@ export function parsePagination(
 
   return { page, pageSize, offset }
 }
+
+export interface ListPage {
+  limit: number
+  offset: number
+}
+
+/** One page of a list that has no other bound (strict mode), at most `most` rows; `page` counts from one. */
+export function listPage(query: Record<string, unknown>, most = 200): ListPage {
+  const whole = (value: unknown, otherwise: number): number =>
+    typeof value === 'string' && /^[1-9]\d{0,8}$/.test(value) ? Number(value) : otherwise
+  const limit = Math.min(whole(query.pageSize, most), most)
+  return { limit, offset: (whole(query.page, 1) - 1) * limit }
+}
+
+/** The rows of a page out of one more than it holds, and whether that one was there. */
+export function pageOf<Row>(rows: Row[], page: ListPage): { rows: Row[]; hasMore: boolean } {
+  return { rows: rows.slice(0, page.limit), hasMore: rows.length > page.limit }
+}

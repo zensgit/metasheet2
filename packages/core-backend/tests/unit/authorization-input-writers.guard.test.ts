@@ -2155,9 +2155,9 @@ const DELEGATED_SCOPE_CALLERS = [
   ['applyDelegatedScopeTemplateCommand', '/api/admin/role-delegation/users/:userId/scope-templates/apply'],
 ] as const
 const DELEGATED_SCOPE_REQUEST_KEYS: Readonly<Record<string, readonly string[]>> = {
-  writeDelegatedAdminScopeCommand: ['action', 'actorId', 'directoryDepartmentId', 'includeChildrenIntent', 'namespace', 'userId'],
-  writeDelegatedAdminMemberGroupsCommand: ['action', 'actorId', 'groupId', 'namespace', 'userId'],
-  applyDelegatedScopeTemplateCommand: ['actorId', 'expectedScopeVersion', 'mode', 'namespace', 'templateId', 'userId'],
+  writeDelegatedAdminScopeCommand: ['action', 'actorId', 'directoryDepartmentId', 'includeChildrenIntent', 'namespace', 'orgId', 'userId'],
+  writeDelegatedAdminMemberGroupsCommand: ['action', 'actorId', 'groupId', 'namespace', 'orgId', 'userId'],
+  applyDelegatedScopeTemplateCommand: ['actorId', 'expectedScopeVersion', 'mode', 'namespace', 'orgId', 'templateId', 'userId'],
 }
 
 function delegatedScopeCallerProblems(file: string, source: string): string[] {

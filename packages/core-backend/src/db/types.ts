@@ -1672,6 +1672,7 @@ export interface MultitableWebhookDeliveriesTable {
 
 export interface DingTalkGroupDestinationsTable {
   id: string
+  owner_org_id: string | null
   name: string
   webhook_url: string
   secret: string | null

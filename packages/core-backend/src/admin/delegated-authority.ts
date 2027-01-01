@@ -1,3 +1,4 @@
+import { directoryDepartmentInOrgSql, memberGroupInOrgSql } from '../org/object-org'
 import { filterEnabledDelegationNamespaces } from './delegated-scope-activation'
 import { isUserWithinDelegatedScope as checkDelegatedAudience } from './authorization-operation-audience'
 import { evaluateUserAuthenticationGate } from '../auth/user-activation'
@@ -47,8 +48,9 @@ export async function isUserWithinDelegatedScope(
   namespaces: string[],
   userId: string,
   runQuery: AccessGraphTransactionClient['query'] = query,
+  orgId?: string,
 ): Promise<boolean> {
-  return checkDelegatedAudience(adminUserId, namespaces, userId, runQuery)
+  return checkDelegatedAudience(adminUserId, namespaces, userId, runQuery, orgId)
 }
 
 export async function recheckDelegatedAuthority(
@@ -57,6 +59,7 @@ export async function recheckDelegatedAuthority(
   userId: string,
   requestedNamespaces: string[],
   actor: LockedAccessGraphUser | undefined,
+  orgId?: string,
 ): Promise<string[]> {
   if (!actor || evaluateUserAuthenticationGate({
     role: actor.role,
@@ -74,14 +77,14 @@ export async function recheckDelegatedAuthority(
   if (matching.length === 0) throw new DelegationAuthorityRefusal('ROLE_DELEGATION_FORBIDDEN')
   const audience = await client.query(
     `SELECT EXISTS (
-       SELECT 1 FROM delegated_role_admin_scopes WHERE admin_user_id = $1 AND namespace = ANY($2::text[])
+       SELECT 1 FROM delegated_role_admin_scopes WHERE admin_user_id = $1 AND namespace = ANY($2::text[])${orgId ? ` AND ${directoryDepartmentInOrgSql('directory_department_id', '$3')}` : ''}
        UNION ALL
-       SELECT 1 FROM delegated_role_admin_member_groups WHERE admin_user_id = $1 AND namespace = ANY($2::text[])
+       SELECT 1 FROM delegated_role_admin_member_groups WHERE admin_user_id = $1 AND namespace = ANY($2::text[])${orgId ? ` AND ${memberGroupInOrgSql('group_id', '$3')}` : ''}
      ) AS configured`,
-    [actorId, namespaces],
+    orgId ? [actorId, namespaces, orgId] : [actorId, namespaces],
   )
   if (audience.rows[0]?.configured !== true) throw new DelegationAuthorityRefusal('ROLE_DELEGATION_SCOPE_REQUIRED')
-  if (!await isUserWithinDelegatedScope(actorId, matching, userId, client.query)) {
+  if (!await isUserWithinDelegatedScope(actorId, matching, userId, client.query, orgId)) {
     throw new DelegationAuthorityRefusal('ROLE_DELEGATION_USER_OUT_OF_SCOPE')
   }
   return namespaces

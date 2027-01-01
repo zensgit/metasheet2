@@ -16,6 +16,7 @@ import { apiTokenWriteRateLimit } from '../middleware/rate-limiter'
 import { buildOapiAuditContext, oapiWriteAuditBoundary } from '../multitable/oapi-write-audit'
 import { poolManager } from '../integration/db/connection-pool'
 import { resolveRequestAccess, type ResolvedRequestAccess } from '../multitable/access'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isApprovalProjectionBaseId } from '../multitable/approval-projection-constants'
 import { isUndefinedColumnError, isUndefinedTableError } from '../utils/database-errors'
 import {
@@ -31,7 +32,7 @@ import {
 } from '../multitable/permission-service'
 import { loadSheetLivenessBatch } from '../multitable/sheet-liveness'
 import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
-import { sendSheetNotLive } from '../multitable/sheet-refusals'
+import { isSheetOutsideFence, sendSheetNotLive } from '../multitable/sheet-refusals'
 import { STOCK_PREP_OVERVIEW_COMMENT_REFUSAL } from '../multitable/stock-preparation-overview-contract'
 import {
   CommentAccessError,
@@ -203,7 +204,10 @@ async function resolveCommentReadContext(
   const query = pool.query.bind(pool)
   const { access, capabilities, sheetLiveness, stockPrepOverview } = await resolveSheetReadableCapabilities(req, query, spreadsheetId)
   if (!capabilities.canRead) {
-    res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: COMMENT_ACCESS_FORBIDDEN_MESSAGE } })
+    // MO-H1: outside the organization fence there is no such sheet. In strict mode a comment-id route gives that answer
+    // for every reason (see resolveCommentIdContext).
+    if (isSheetOutsideFence(sheetLiveness) || (denyScopeRowIds && isMultiOrgStrict())) sendSheetNotLive(res, 'absent')
+    else res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: COMMENT_ACCESS_FORBIDDEN_MESSAGE } })
     return null
   }
   // Sheet liveness, AFTER the read gate (a caller who may not read the sheet gets the same 403 whether
@@ -259,6 +263,10 @@ type CommentIdContext = CommentReadContext & { address: CommentAddressRecord }
  * liveness 404 — so an unknown id has to look like that. A caller who CAN read the sheet still learns
  * that it was deleted (404 SHEET_DELETED), exactly as on the sheet-addressed routes.
  *
+ * STRICT MODE (MO-H1): a comment on a sheet of another organization does not exist and answers 404, so there the one
+ * answer for all of these is the 404 of an absent sheet. A 404 for that reason alone, next to the 403 of the others,
+ * would tell which comment ids exist.
+ *
  * The row deny is evaluated for the comment's own row only (`[address.rowId]`), so the context's
  * `deniedRowIds` covers that row alone; the comment-id routes never use it as a sheet-wide set.
  */
@@ -270,13 +278,15 @@ async function resolveCommentIdContext(
 ): Promise<CommentIdContext | null> {
   const address = await commentService.getCommentAddress(commentId)
   if (!address) {
-    res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: COMMENT_ACCESS_FORBIDDEN_MESSAGE } })
+    if (isMultiOrgStrict()) sendSheetNotLive(res, 'absent')
+    else res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: COMMENT_ACCESS_FORBIDDEN_MESSAGE } })
     return null
   }
   const context = await resolveCommentReadContext(req, res, address.spreadsheetId, [address.rowId])
   if (!context) return null
   if (isRowDenied(context, address.rowId)) {
-    res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: COMMENT_ACCESS_FORBIDDEN_MESSAGE } })
+    if (isMultiOrgStrict()) sendSheetNotLive(res, 'absent')
+    else res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: COMMENT_ACCESS_FORBIDDEN_MESSAGE } })
     return null
   }
   return { ...context, address }
@@ -374,7 +384,7 @@ async function resolveCommentInboxScope(
   const pool = poolManager.get()
   const query = pool.query.bind(pool)
   const candidateSheetIds = await commentService.listInboxCandidateSheetIds(userId)
-  const liveness = await loadSheetLivenessBatch(query, candidateSheetIds)
+  const liveness = await loadSheetLivenessBatch(query, candidateSheetIds, access)
   const liveSheetIds = candidateSheetIds.filter((sheetId) => liveness.get(sheetId) === 'live')
   const readableSheetIds = await resolveInboxReadableSheetIds(query, access, liveSheetIds)
   const rowDenySheets: CommentInboxRowDenySheet[] = []
@@ -389,6 +399,9 @@ async function resolveCommentInboxScope(
       const denied = rowIds.length > 0 ? await loadDeniedRecordIds(query, sheetId, userId, rowIds) : new Set<string>()
       rowDenySheets.push({ spreadsheetId: sheetId, allowedRowIds: rowIds.filter((rowId) => !denied.has(rowId)) })
     }
+  }
+  if (isMultiOrgStrict()) {
+    return { userId, scope: { sheetIds: readableSheetIds, rowDenySheets, authenticatedTenantId: access.authenticatedTenantId } }
   }
   return { userId, scope: { sheetIds: readableSheetIds, rowDenySheets } }
 }

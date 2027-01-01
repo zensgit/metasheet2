@@ -13,9 +13,12 @@
  * The real lock protocol (C03/C04) is in tests/integration/automation-synthetic-preview-realdb.test.ts.
  */
 import path from 'node:path'
+import * as orgMode from '../../src/org/multi-org-mode'
+import { SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
+  admitPreviewOnTransaction,
   buildSyntheticPreviewSummary,
   createAutomationSyntheticPreviewRuntime,
   syntheticPreviewErrorCode,
@@ -46,6 +49,23 @@ const scope = { actorId: 'synthetic-actor', tenantId: 'synthetic-tenant', sheetI
 const request = (fixtureId = 'synthetic-materials.two-page.v1', mappingPresetId = 'yida-material-v3.original.v1') => ({
   planId: 'plm-material-to-yida-preview.v1', fixtureId, mappingPresetId,
 })
+it('applies the verified session organization on every locked preview admission, even for an administrator', async () => {
+  const strict = vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
+  try {
+    const { database } = createFakePreviewDatabase(defaultFakePreviewState())
+    const admit = (tenantId: string) => database.transaction(trx => admitPreviewOnTransaction({
+      query: async (sql, params) => sql === SHEETS_OF_ORG_SQL
+        ? { rows: params?.[1] === scope.tenantId ? [{ id: scope.sheetId }] : [], rowCount: null }
+        : trx.query(sql, params),
+    }, { ...scope, tenantId }, async () => null))
+    await expect(admit(scope.tenantId)).resolves.toMatchObject({ id: scope.ruleId, sheet_id: scope.sheetId })
+    await expect(admit('other')).rejects.toThrow('AUTOMATION_INTEGRATION_PREVIEW_NOT_FOUND')
+    await expect(admit('')).rejects.toThrow('AUTOMATION_INTEGRATION_PREVIEW_NOT_FOUND')
+  } finally {
+    strict.mockRestore()
+  }
+})
+
 const SENTINEL = 'SYN-SENTINEL-7f3a'
 
 type ProviderDouble = {

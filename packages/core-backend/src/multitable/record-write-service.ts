@@ -15,6 +15,7 @@
  */
 
 import { randomUUID } from 'crypto'
+import type { ResolvedRequestAccess } from './access'
 import type { EventBus } from '../integration/events/event-bus'
 import { withAutomationEventId } from './automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from './automation-producer-emit'
@@ -49,7 +50,7 @@ import {
 } from './record-subscription-service'
 import { ensureRecordNotLocked } from './record-lock'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
-import { isRetryableLiveLinkDatabaseConflict } from './live-link-projection-integrity'
+import { isRetryableLiveLinkDatabaseConflict, loadLinkTargetRows } from './live-link-projection-integrity'
 import { bindOwnDraftAttachments, holdListedAttachmentsOrError } from './attachment-service'
 import {
   assertLinkWriterFencePlanMatchesFieldGuards,
@@ -242,11 +243,7 @@ export type SheetPermissionScope = {
   canAdmin: boolean
 }
 
-export type AccessInfo = {
-  userId: string
-  permissions: string[]
-  isAdminRole: boolean
-}
+export type AccessInfo = ResolvedRequestAccess
 
 export type FieldMutationGuard = {
   type: UniverMetaField['type']
@@ -1117,10 +1114,7 @@ export class RecordWriteService {
         // Validate link targets exist
         for (const [fieldId, { ids, cfg }] of linkUpdates.entries()) {
           if (ids.length === 0) continue
-          const exists = await query(
-            'SELECT id FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
-            [cfg.foreignSheetId, ids],
-          )
+          const exists = await loadLinkTargetRows(query, cfg.foreignSheetId, ids, access)
           const found = new Set((exists as any).rows.map((r: any) => String(r.id)))
           const missing = ids.filter((id) => !found.has(id))
           if (missing.length > 0) {

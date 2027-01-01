@@ -21,6 +21,7 @@
  *     and no quota — it is the actor's own base, not a cross-base target).
  *   - Caller-specific error wording (this returns a structured `reason`; the caller maps it to its own message).
  */
+import type { OrgBoundAccess } from '../org/object-org'
 import { resolveBaseWritable, type QueryFn } from './permission-service'
 
 export type CrossBaseWriteAuthorityReason = 'claim_mismatch' | 'not_writable'
@@ -48,6 +49,7 @@ export async function resolveCrossBaseWriteAuthority(input: {
   targetBaseId: string | null
   declaredBaseClaim: string | null
   queryFn: QueryFn
+  access?: OrgBoundAccess
 }): Promise<CrossBaseWriteAuthorityResult> {
   // (0) A null/legacy/unresolved target base can NEITHER be claimed NOR written — reject up front. Behaviour-identical
   // to the extracted source (a null target made `claimed !== targetBaseId` fire → claim_mismatch), now made EXPLICIT
@@ -61,7 +63,9 @@ export async function resolveCrossBaseWriteAuthority(input: {
     return { ok: false, reason: 'claim_mismatch' }
   }
   // (2) base-write authority (fail-closed: null/empty actor → false).
-  const writable = await resolveBaseWritable(input.actorId, input.queryFn, input.targetBaseId)
+  const writable = await resolveBaseWritable(
+    input.actorId, input.queryFn, input.targetBaseId, ...(input.access ? [input.access] : []),
+  )
   if (!writable) {
     return { ok: false, reason: 'not_writable' }
   }

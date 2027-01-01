@@ -367,6 +367,7 @@ export function computeRecordApprovalDrift(input: {
 // ── submit (the three steps) ───────────────────────────────────────────────────
 
 export interface SubmitRecordApprovalActor {
+  authenticatedTenantId?: string
   userId: string
   userName?: string
   email?: string

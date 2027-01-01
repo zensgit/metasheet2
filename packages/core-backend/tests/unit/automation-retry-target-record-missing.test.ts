@@ -26,6 +26,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { EventBus } from '../../src/integration/events/event-bus'
+import * as orgMode from '../../src/org/multi-org-mode'
+import { SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
 import type { AutomationExecution, AutomationStepResult } from '../../src/multitable/automation-executor'
 import { isTargetRecordMissingSkippedExecution } from '../../src/multitable/automation-retry-eligibility'
 import { AutomationService } from '../../src/multitable/automation-service'
@@ -84,6 +86,37 @@ describe('final review F2 — retryExecution refuses an execution skipped becaus
     queryFn.mockResolvedValue({ rows: [{ first_retry_attempt: true }], rowCount: 1 })
     return { getRule, execSpy, retried }
   }
+
+  it.each(['org_a', 'org_b'])('rechecks the stored approval in %s before spending the retry marker', async orgId => {
+    vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
+    vi.spyOn(service.logs, 'getById').mockResolvedValue(storedExecution({
+      status: 'failed',
+      sheetId: 'sheet_1',
+      triggerEvent: { eventType: 'approval.approved', approval: { instanceId: 'approval' } },
+    }))
+    const { execSpy, retried } = armEligibleRetry()
+    queryFn.mockImplementation(async (sql: string, args: unknown[]) => {
+      if (sql.includes('SELECT org_id FROM approval_instances')) {
+        expect(args).toEqual(['approval'])
+        return { rows: [{ org_id: orgId }] }
+      }
+      if (sql === SHEETS_OF_ORG_SQL) return { rows: args[1] === 'org_a' ? [{ id: 'sheet_1' }] : [] }
+      if (sql.startsWith('SELECT b.org_id FROM meta_sheets')) {
+        expect(args).toEqual(['sheet_1'])
+        return { rows: [{ org_id: 'org_a' }] }
+      }
+      if (sql.startsWith('SELECT id, deleted_at FROM meta_sheets')) return { rows: [{ id: 'sheet_1', deleted_at: null }] }
+      return { rows: [{ first_retry_attempt: true }], rowCount: 1 }
+    })
+    const result = await service.retryExecution('axe_orig', 'admin1')
+    if (orgId === 'org_a') {
+      expect(result).toEqual({ execution: retried })
+    } else {
+      expect(result).toMatchObject({ status: 409, code: 'SHEET_DELETED' })
+      expect(execSpy).not.toHaveBeenCalled()
+      expect(queryFn.mock.calls.some(([sql]) => sql.includes('first_retry_attempt'))).toBe(false)
+    }
+  })
 
   it('R1 the customer shape → 409 TARGET_RECORD_MISSING_NOT_RETRYABLE; no rule read, no sweep, no marker, no run', async () => {
     vi.spyOn(service.logs, 'getById').mockResolvedValue(storedExecution())

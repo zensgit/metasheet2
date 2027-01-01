@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
+import { isSheetInsideFence } from '../org/object-org'
 import { resolveRequestAccess, hasPermission } from '../multitable/access'
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
 import { loadDeniedRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
@@ -335,7 +336,7 @@ export function createMultitableBatchPushRoutes(): Router {
           records: source.rows.map(row => ({ id: row.id, version: row.version })) }
       })
       const before = await snapshot()
-      const requester = await loadAuthorizedApprovalActor(access.userId!)
+      const requester = { ...await loadAuthorizedApprovalActor(access.userId!), authenticatedTenantId: access.authenticatedTenantId }
       const groups = []
       for (const group of before.groups) {
         let preview: Awaited<ReturnType<ApprovalProductService['previewApprovalRoute']>> | null = null
@@ -375,7 +376,7 @@ export function createMultitableBatchPushRoutes(): Router {
       const { group, post } = await pool.transaction(async ({ query }) => {
         await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         const storedGroup = await resultGroup(query, req.params.instanceId)
-        if (!storedGroup) return missing()
+        if (!storedGroup || !await isSheetInsideFence(query, storedGroup.sheet_id, access)) return missing()
         const post = postFor(storedGroup, input.nodeKey, access.userId!)
         if (storedGroup.handler_results?.posts?.some(item => item.nodeKey === input.nodeKey) && !post) denied()
         if (post) await verifyPostTenant(query, req.params.instanceId, access)
@@ -561,11 +562,12 @@ export function createMultitableBatchPushRoutes(): Router {
       const requestAccess = await actor(req)
       const data = await poolManager.get().transaction(async ({ query }) => {
         await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-        const access = await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!)
+        const access = await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!, requestAccess)
         if (!access.userId || (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read'))) denied()
         if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()
         const group = await resultGroup(query, req.params.instanceId)
         if (!group) return null
+        if (!await isSheetInsideFence(query, group.sheet_id, access)) missing()
         const hasPosts = !!group.handler_results?.posts?.length
         if (hasPosts) await verifyPostTenant(query, req.params.instanceId, requestAccess)
         const ids = group.records.map(record => record.id)
@@ -609,7 +611,7 @@ export function createMultitableBatchPushRoutes(): Router {
             round: round ? { nodeKey: round.nodeKey, entryEpoch: round.entryEpoch } : null, editableRecordIds: round ? authority.editable : [], ...progress,
             blockedReason: round && !authority.fieldsWritable ? 'result_fields_unavailable' : round && writeDenied ? 'source_write_denied' : null }
         }
-        const progress = hasPosts ? (await batchPostSummaries(query, [req.params.instanceId], access.userId)).get(req.params.instanceId) : undefined
+        const progress = hasPosts ? (await batchPostSummaries(query, [req.params.instanceId], access.userId, access)).get(req.params.instanceId) : undefined
         const independentResults = viewPost ? [] : await completedBatchResults(query, req.params.instanceId, visible, readable)
         const scope = viewPost ? postSource(viewPost, posts, readable, source.rows) : source
         // A post handler fills the batch from their own page, so they get no link to the whole table.

@@ -14,7 +14,10 @@ import type { Request, Response } from 'express'
 import { Router } from 'express'
 import type { Kysely } from 'kysely'
 import { z } from 'zod'
+import { actingOrgOf, requireActingOrg } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { rbacGuard } from '../rbac/rbac'
+import { listPage, pageOf } from '../util/response'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
 import {
@@ -24,6 +27,7 @@ import {
   DATA_SOURCE_LOAD_FAILED_NOT_RESEALABLE_CODE,
   DATA_SOURCE_REFERENCED_BY_EXTERNAL_SYSTEMS_CODE,
   DataSourceManager,
+  withDataSourceRequestOrg,
   isGenericQueryDisabledConfig,
   SUPPORTED_DATA_SOURCE_TYPES
 } from '../data-adapters/DataSourceManager'
@@ -220,6 +224,10 @@ function testCauseMessage(cause: unknown, fallback: string): string | undefined 
 
 // Zod schemas for request validation
 const ConnectionConfigSchema = z.record(z.union([z.string(), z.number(), z.boolean()]))
+
+/** How many connections one request about their health may ask in strict mode. */
+const HEALTH_PAGE_SIZE = 20
+
 
 const DataSourceCreateSchema = z.object({
   id: z.string().min(1, 'ID is required'),
@@ -507,6 +515,10 @@ async function referenceCountsForDisplay(
 
 export function dataSourcesRouter(): Router {
   const router = Router()
+  router.use('/api/data-sources', (req, _res, next) => {
+    if (!isMultiOrgStrict()) return next()
+    return withDataSourceRequestOrg(actingOrgOf(req), next)
+  })
 
   /**
    * GET /api/data-sources
@@ -523,9 +535,10 @@ export function dataSourcesRouter(): Router {
       }
       const manager = getManager()
       const actor = resolveActor(req)
-      // Authority model: owners see their own sources; platform admins see
-      // every source (management metadata only — never credentials).
-      const sources = manager.listDataSources({ actor })
+      // Platform admins can manage all sources in scope, owners only their own.
+      const page = listPage(req.query)
+      const visible = manager.listDataSources({ actor })
+      const { rows: sources, hasMore } = isMultiOrgStrict() ? pageOf(visible.slice(page.offset), page) : { rows: visible, hasMore: undefined }
       // ONE grouped count for the whole page (never one query per row). The
       // integer is management metadata like `connected`/`ownerId`: it says HOW
       // MANY integration bindings point here, never WHICH ones.
@@ -539,13 +552,18 @@ export function dataSourcesRouter(): Router {
       // consumer that treats an `items` entry as a usable source can receive one. Same visibility
       // as `items` (stored owner, or platform admin). Omitted when empty: for every caller with
       // nothing to see, the body stays byte-identical to what it was before this field existed.
-      const loadFailed = manager.listLoadFailedDataSources({ actor })
+      // Strict mode: the same page of both lists, and each says on its own whether more of it follows.
+      const failures = manager.listLoadFailedDataSources({ actor })
+      const { rows: loadFailed, hasMore: loadFailedHasMore } = isMultiOrgStrict()
+        ? pageOf(failures.slice(page.offset), page) : { rows: failures, hasMore: undefined }
       return res.json({
         ok: true,
         data: {
           items,
-          total: items.length,
-          ...(loadFailed.length > 0 ? { loadFailed } : {})
+          total: visible.length,
+          ...(hasMore === undefined ? {} : { hasMore }),
+          ...(loadFailed.length > 0 ? { loadFailed } : {}),
+          ...(loadFailedHasMore === undefined || failures.length === 0 ? {} : { loadFailedTotal: failures.length, loadFailedHasMore })
         }
       })
     } catch (error) {
@@ -578,8 +596,10 @@ export function dataSourcesRouter(): Router {
       }
 
       const manager = getManager()
-      // Same actor scoping as the listing: owners see their own, admins see all.
-      const healthMap = await manager.healthCheck({ actor: resolveActor(req) })
+      // Health has the same visibility as the listing.
+      // Strict mode: every answer waits for connections of others' making, so one request asks a few, all at once.
+      const page = isMultiOrgStrict() ? listPage(req.query, HEALTH_PAGE_SIZE) : undefined
+      const healthMap = await manager.healthCheck({ actor: resolveActor(req) }, page)
 
       const health: Array<{
         id: string
@@ -772,6 +792,7 @@ export function dataSourcesRouter(): Router {
       }
       const manager = getManager()
       const config = parse.data as DataSourceConfig
+      if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
       const result = await manager.testEphemeralConnection(config)
       // Audit the dial-out attempt (values-free: id/name/type + outcome only — never connection/creds).
       // This is a write-tier capability that connects to an arbitrary host, so it leaves a probe trail.

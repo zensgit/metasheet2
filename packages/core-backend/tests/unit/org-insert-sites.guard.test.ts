@@ -212,7 +212,7 @@ describe('MO-H0 insert census: negative controls', () => {
 
   it.each([
     ['the organization column of a query builder insert', `${SRC}/multitable/dingtalk-group-destination-service.ts`,
-      '      org_id: orgId,\n      created_by: userId,', '      created_by: userId,', 'dingtalk_group_destinations'],
+      '      owner_org_id: isMultiOrgStrict() ? sessionOrgId : undefined,\n      created_by: userId,', '      created_by: userId,', 'dingtalk_group_destinations'],
     ['the parent key of a SQL insert', `${SRC}/multitable/copy-sheet-service.ts`,
       'INSERT INTO record_permissions (sheet_id, ', 'INSERT INTO record_permissions (', 'record_permissions'],
   ])('turns red when %s goes away', (_what, file, passage, replacement, table) => {

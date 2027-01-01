@@ -6,6 +6,8 @@ import { isAssignmentResultsStorageId } from './assignment-results-identity-prot
  */
 
 import { listUserPermissions, isAdmin } from '../rbac/service'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import {
   APPROVAL_PROJECTION_BASE_ID,
   restrictApprovalProjectionCapabilitiesPerRow,
@@ -266,6 +268,7 @@ export async function resolveSheetCapabilitiesForUser(
   sheetId: string,
   userId: string,
   authenticatedTenantId?: string,
+  acting?: Pick<OrgBoundAccess, 'actingOrgId'>,
 ): Promise<{
   capabilities: MultitableCapabilities
   sheetScope?: SheetPermissionScope
@@ -277,7 +280,8 @@ export async function resolveSheetCapabilitiesForUser(
    *  `stock-prep:admin` holder there keeps the resolved canManageViews; canManageFields is false for every non-admin). */
   stockPrepProjectSheetSchemaClamped?: true
 }> {
-  if (isAssignmentResultsStorageId(sheetId)) {
+  const scope = { authenticatedTenantId, actingOrgId: acting?.actingOrgId }
+  if (isAssignmentResultsStorageId(sheetId) || (isMultiOrgStrict() && !(await isSheetInsideFence(query, sheetId, scope)))) {
     return { capabilities: deriveCapabilities([], false), isAdminRole: false, permissions: [] }
   }
   const isAdminRole = await isAdmin(userId)

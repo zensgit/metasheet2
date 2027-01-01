@@ -435,9 +435,9 @@ describe('object-level cases: what is proven, and what is still owed', () => {
     expect(Object.keys(OPEN_WRITE_CASES).filter(key => !OPEN_WRITE_PROBES.some(probe => probe.row === key))).toEqual([])
   })
 
-  it('every crossing is a gap row, named once', () => {
+  it('every crossing is a gap or sealed row, named once', () => {
     const keys = CROSSINGS.map(crossing => crossing.row)
-    expect(keys.filter(key => byKey.get(key)?.status !== 'gap')).toEqual([])
+    expect(keys.filter(key => !['gap', 'sealed'].includes(byKey.get(key)?.status ?? ''))).toEqual([])
     expect(keys).toEqual([...new Set(keys)])
   })
 

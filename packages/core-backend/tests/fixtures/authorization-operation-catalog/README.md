@@ -82,3 +82,16 @@ columns, three foreign keys, seven triggers, seven functions), read the same way
 is the second member of `DIRECTORY_SOURCES_CATALOG_ADDITIONS`; the fence accepts either shape, so an image of either side of
 the repair runs against a database on either side, and rejects a half-applied one.
 
+## Member-group organization addition (`member-group-org-addition.json`)
+
+Migration `zzzz20261229231000_org_member_groups` adds to the fenced `platform_member_groups`: the column `org_id`, its
+foreign key `pmg_org_fk` to `orgs`, the index `idx_platform_member_groups_org_name`, three triggers and the three
+`public` trigger functions they call. The deployment-wide name index stays and belongs to the original profile.
+
+The file holds exactly those nine catalog rows in production section order (columns, constraints, indexes, triggers,
+functions; the other sections are empty), read with the production queries on PostgreSQL 14.24 after the full migrations
+(no exclusions, C collation and ctype, UTF8, public schema CREATE revoked from PUBLIC). Its digest is
+`MEMBER_GROUP_ORG_CATALOG_ADDITIONS` in `src/admin/authorization-operation-fence.ts`: absent is accepted (an image that
+runs before the migration), present must match in full. The attribute number of the column is in the file and not in the
+digest: a migration that was taken back and run again gives the column another number.
+

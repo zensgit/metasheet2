@@ -135,9 +135,9 @@ async function consistentRead<T>(work: (query: OperationQuery) => Promise<T>, si
     })
   } finally { if (abort) signal.removeEventListener('abort', abort) }
 }
-export async function previewAuthorizationOperation(actorId: string, input: AuthorizationOperationRequest): Promise<AuthorizationOperationPreview> {
+export async function previewAuthorizationOperation(actorId: string, input: AuthorizationOperationRequest, orgId?: string): Promise<AuthorizationOperationPreview> {
   return withOperationDeadline(false, signal => consistentRead(async run => {
-    const snapshot = await readOperationSnapshot(run, actorId, input)
+    const snapshot = await readOperationSnapshot(run, actorId, input, orgId)
     evaluateAuthorizationOperationAccess(snapshot,actorId,input,explicitImpact(input))
     const impact=calculateOperationImpact(input,snapshot)
     const access=evaluateAuthorizationOperationAccess(snapshot,actorId,input,impact)
@@ -145,21 +145,21 @@ export async function previewAuthorizationOperation(actorId: string, input: Auth
     return { expectedVersion: operationVersion(actorId, input, snapshot), impact: redactAuthorizationOperationImpact(impact,access) }
   }, signal))
 }
-export async function getAuthorizationOperation(actorId: string, clientOperationId: string): Promise<AuthorizationOperationLookup> {
+export async function getAuthorizationOperation(actorId: string, clientOperationId: string, orgId?: string): Promise<AuthorizationOperationLookup> {
   return withOperationDeadline(false, signal => consistentRead(async run => {
     await readActorOnly(run, actorId)
     const row = await readReceipt(run, actorId, clientOperationId)
     if (!row) return { status: 'unknown_or_pending', clientOperationId }
-    const snapshot = await readOperationSnapshot(run, actorId, row.action)
+    const snapshot = await readOperationSnapshot(run, actorId, row.action, orgId)
     const access=evaluateAuthorizationOperationAccess(snapshot,actorId,row.action,row.receipt.impact)
     return { status: 'committed', clientOperationId, receipt: {...row.receipt,impact:redactAuthorizationOperationImpact(row.receipt.impact,access)} }
   }, signal))
 }
 class ReceiptReplan extends Error {}
-export async function commitAuthorizationOperation(actorId: string, input: AuthorizationOperationCommitRequest, syncLegacyAdminProfile: (userId: string, enabled: boolean, query: OperationQuery) => Promise<void>): Promise<AuthorizationOperationLookup> {
-  return withOperationDeadline(true, (signal, deadlineAt) => commitAuthorizationOperationWithinDeadline(actorId, input, syncLegacyAdminProfile, signal, deadlineAt))
+export async function commitAuthorizationOperation(actorId: string, input: AuthorizationOperationCommitRequest, syncLegacyAdminProfile: (userId: string, enabled: boolean, query: OperationQuery) => Promise<void>, orgId?: string): Promise<AuthorizationOperationLookup> {
+  return withOperationDeadline(true, (signal, deadlineAt) => commitAuthorizationOperationWithinDeadline(actorId, input, syncLegacyAdminProfile, signal, deadlineAt, orgId))
 }
-async function commitAuthorizationOperationWithinDeadline(actorId: string, input: AuthorizationOperationCommitRequest, syncLegacyAdminProfile: (userId: string, enabled: boolean, query: OperationQuery) => Promise<void>, signal: AbortSignal, deadlineAt: number): Promise<AuthorizationOperationLookup> {
+async function commitAuthorizationOperationWithinDeadline(actorId: string, input: AuthorizationOperationCommitRequest, syncLegacyAdminProfile: (userId: string, enabled: boolean, query: OperationQuery) => Promise<void>, signal: AbortSignal, deadlineAt: number, orgId?: string): Promise<AuthorizationOperationLookup> {
   const { clientOperationId, expectedVersion, ...request } = input
   const requestDigest = operationDigest({ actorId, expectedVersion, request })
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -188,7 +188,7 @@ async function commitAuthorizationOperationWithinDeadline(actorId: string, input
         const stored = await readReceipt(tx.query, actorId, clientOperationId)
         if (stored && stored.target_user_id !== actual.targetUserId) throw new ReceiptReplan()
         const checked = stored?.action ?? actual
-        const snapshot = await readOperationSnapshot(tx.query, actorId, checked)
+        const snapshot = await readOperationSnapshot(tx.query, actorId, checked, orgId)
         if (!stored) evaluateAuthorizationOperationAccess(snapshot,actorId,checked,explicitImpact(checked))
         const impact=stored?.receipt.impact ?? calculateOperationImpact(checked,snapshot)
         const access=evaluateAuthorizationOperationAccess(snapshot,actorId,checked,impact)
@@ -226,7 +226,7 @@ async function commitAuthorizationOperationWithinDeadline(actorId: string, input
           }))
         }
         for (const change of request.admissionChanges) await writeUserNamespaceAdmission({ userId: request.targetUserId, namespace: change.namespace, enabled: change.enabled, actorId, source: access.kind==='platform' ? 'platform_admin' : 'delegated_admin' }, tx)
-        const after = await readOperationSnapshot(tx.query, actorId, request)
+        const after = await readOperationSnapshot(tx.query, actorId, request, orgId)
         const expectedMemberships = snapshot.memberships.filter(row => !(isRoleAction(request.action) && row.user_id === request.targetUserId && row.role_id === request.action.roleId))
         if (request.action.kind === 'role.assign') expectedMemberships.push({ user_id: request.targetUserId, role_id: request.action.roleId })
         const membershipKey = (row: Record<string, unknown>) => `${String(row.user_id)}\u0000${String(row.role_id)}`

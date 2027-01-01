@@ -1,3 +1,6 @@
+import { directoryDepartmentInOrgSql, memberGroupInOrgSql } from '../org/object-org'
+import { activeMemberInOrgSql } from '../org/org-membership'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { OperationQuery } from './authorization-operation-snapshot'
 
 export async function isUserWithinDelegatedScope(
@@ -5,8 +8,9 @@ export async function isUserWithinDelegatedScope(
   namespaces: string[],
   userId: string,
   runQuery: OperationQuery,
+  orgId?: string,
 ): Promise<boolean> {
-  if (namespaces.length === 0) return false
+  if (namespaces.length === 0 || (isMultiOrgStrict() && !orgId)) return false
 
   const result = await runQuery(
     `WITH RECURSIVE seed_departments AS (
@@ -18,7 +22,7 @@ export async function isUserWithinDelegatedScope(
         JOIN directory_departments d ON d.id = s.directory_department_id
         WHERE s.admin_user_id = $1
           AND s.namespace = ANY($2::text[])
-          AND d.is_active = true
+          AND d.is_active = true${orgId ? ` AND ${directoryDepartmentInOrgSql('d.id', '$4')}` : ''}
         GROUP BY d.id, d.integration_id, d.external_department_id
       ),
       allowed_departments AS (
@@ -37,7 +41,7 @@ export async function isUserWithinDelegatedScope(
         SELECT DISTINCT gscope.group_id
         FROM delegated_role_admin_member_groups gscope
         WHERE gscope.admin_user_id = $1
-          AND gscope.namespace = ANY($2::text[])
+          AND gscope.namespace = ANY($2::text[])${orgId ? ` AND ${memberGroupInOrgSql('gscope.group_id', '$4')}` : ''}
       )
       SELECT EXISTS (
         SELECT 1
@@ -56,9 +60,9 @@ export async function isUserWithinDelegatedScope(
         FROM platform_member_group_members gm
         JOIN allowed_groups scoped_groups
           ON scoped_groups.group_id = gm.group_id
-        WHERE gm.user_id = $3
+        WHERE gm.user_id = $3${orgId ? ` AND ${activeMemberInOrgSql('gm.user_id', '$4')}` : ''}
       ) AS allowed`,
-    [adminUserId, namespaces, userId],
+    orgId ? [adminUserId, namespaces, userId, orgId] : [adminUserId, namespaces, userId],
   )
 
   return result.rows[0]?.allowed === true
