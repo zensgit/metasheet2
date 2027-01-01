@@ -289,17 +289,22 @@ describe.skipIf(!url)('audit and file ownership', () => {
   it('records the platform for a new organization and for the switches that hold for all of them', async () => {
     const { CLOSE_REGISTRY_CONFIRMATION, CREATE_ORGANIZATION_CONFIRMATION } = await import('../../src/org/org-registry')
     for (const name of ['MULTI_ORG_ENABLED', 'MULTI_ORG_DIRECTORY_SOURCES_ENABLED']) vi.stubEnv(name, 'true')
-    // Both rules are on, as if the database had been ready for them, and are switched back by the command.
-    await fx.db.query('ALTER TABLE org_isolation_rules DISABLE TRIGGER USER')
-    await fx.db.query("UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule IN ('single_home', 'directory_sources')")
-    await fx.db.query('ALTER TABLE org_isolation_rules ENABLE TRIGGER USER')
+    /** A rule is on, as if the database had been ready for it. */
+    const enforced = async (...rules: string[]) => {
+      await fx.db.query('ALTER TABLE org_isolation_rules DISABLE TRIGGER USER')
+      await fx.db.query("UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = ANY($1)", [rules])
+      await fx.db.query('ALTER TABLE org_isolation_rules ENABLE TRIGGER USER')
+    }
+    await enforced('single_home', 'directory_sources')
     const orgId = 'made-' + randomUUID().slice(0, 8)
     for (const [route, body, type, action, resource] of [
       ['/orgs/rules/single-home', { mode: 'shadow' }, 'single-home-enforcement', 'switch', 'single_home'],
       ['/directory/sources/enforcement', { mode: 'shadow' }, 'directory-sources-enforcement', 'switch', 'directory_sources'],
-      ['/orgs', { orgId, confirmOrgId: orgId, confirmation: CREATE_ORGANIZATION_CONFIRMATION, name: 'Made' }, 'organization', 'create', orgId],
       ['/orgs/registry/close', { confirmation: CLOSE_REGISTRY_CONFIRMATION }, 'organization-registry', 'close', 'registry'],
+      ['/orgs', { orgId, confirmOrgId: orgId, confirmation: CREATE_ORGANIZATION_CONFIRMATION, name: 'Made' }, 'organization', 'create', orgId],
     ] as const) {
+      // An organization is made only while isolation is on.
+      if (action === 'create') await enforced('isolation')
       const reply = await fx.call('bAdmin', 'POST', '/api/admin' + route, { body })
       expect(reply.status, reply.text).toBe(action === 'create' ? 201 : 200)
       const { rows } = await fx.db.query(
