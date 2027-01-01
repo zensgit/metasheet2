@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { up as createMeta } from '../../src/db/migrations/zzz20251231_create_meta_schema'
 import { up as createBases } from '../../src/db/migrations/zzzz20260318110000_add_multitable_bases_and_permissions'
@@ -22,6 +22,12 @@ import {
 import type { ElearningAssignmentResultRow } from '../../src/services/elearning-assignment-results-source'
 import { lockResultSnapshotTarget, saveResultSnapshot } from '../../src/services/elearning-assignment-results-snapshot'
 import { dropScratchDatabase } from '../helpers/scratch-database'
+
+const mode = vi.hoisted(() => ({ strict: false }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => mode.strict,
+}))
 
 const DATABASE_URL = process.env.DATABASE_URL
 if (!DATABASE_URL) throw new Error('assignment result database gate requires DATABASE_URL; refusing skip-shaped green')
@@ -119,6 +125,27 @@ describe('assignment result native snapshot', () => {
     const history = await pool.query('SELECT count(*)::int AS count FROM meta_record_revisions WHERE sheet_id = $1', [target.sheetId])
     expect(history.rows).toEqual([{ count: 0 }])
     await expect(db!.transaction().execute(down)).rejects.toThrow('ELEARNING_RESULT_SNAPSHOT_RETAINED')
+  })
+
+  it('strict mode makes no sheet that a field of another organization names', async () => {
+    // This schema is older than the organization of a base.
+    await pool.query('ALTER TABLE meta_bases ADD COLUMN IF NOT EXISTS org_id text')
+    const request = input()
+    const target = deriveAssignmentResultsTarget(request)
+    const [base, sheet, field] = [randomUUID(), randomUUID(), randomUUID()]
+    await pool.query("INSERT INTO meta_bases (id, name, org_id) VALUES ($1, $1, 'another-org')", [base])
+    await pool.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheet, base])
+    await pool.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, 'link', $3)`, [field, sheet, { foreignSheetId: target.sheetId }])
+    const made = async () => (await pool.query('SELECT id FROM meta_sheets WHERE id = $1', [target.sheetId])).rows
+    mode.strict = true
+    try {
+      await expect(transact(tx => saveResultSnapshot(tx, request))).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE', statusCode: 422 })
+      expect(await made()).toEqual([])
+    } finally {
+      mode.strict = false
+    }
+    expect(await transact(tx => saveResultSnapshot(tx, request))).toMatchObject({ created: 2 })
+    expect(await made()).toHaveLength(1)
   })
 
   it('rolls back first-use provisioning on a record collision and never adopts another sheet’s record', async () => {
