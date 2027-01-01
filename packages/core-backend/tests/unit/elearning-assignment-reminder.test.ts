@@ -161,11 +161,17 @@ describe('e-learning assignment reminder intent producer', () => {
         recipientUserId: USER,
       })).resolves.toBe(false)
     }
-    await expect(checkElearningAssignmentReminderEligibility(eligibleDb(), {
-      orgId: ORG,
-      assignmentMemberId: MEMBER,
-      recipientUserId: 'other-user',
-    })).rejects.toMatchObject({ code: 'unavailable' })
+  })
+
+  it('tells an assignment that is not the recipient\'s, or is gone, from one that cannot be read now', async () => {
+    const check = (query: (sql: string) => Promise<{ rows: Record<string, unknown>[]; rowCount: number }>, recipientUserId = USER) =>
+      checkElearningAssignmentReminderEligibility({ query } as never, { orgId: ORG, assignmentMemberId: MEMBER, recipientUserId })
+    const read = async () => ({ rows: [candidate()], rowCount: 1 })
+    await expect(check(read)).resolves.toBe(true)
+    await expect(check(read, 'other-user')).resolves.toBe(false)
+    await expect(check(async () => ({ rows: [], rowCount: 0 }))).resolves.toBe(false)
+    await expect(check(async () => { throw new Error('unavailable') })).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(check(async () => ({ rows: [candidate({ passed: null })], rowCount: 1 }))).rejects.toMatchObject({ code: 'unavailable' })
   })
 
   it('creates no intent for revoked, no-deadline, withdrawn, or completed members', async () => {

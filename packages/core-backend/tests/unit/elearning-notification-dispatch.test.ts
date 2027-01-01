@@ -292,6 +292,25 @@ describe('e-learning personal notification effect fence', () => {
     expect(await dispatchElearningNotification(f.db, input, f.options)).toEqual({ outcome: 'sent' })
   })
 
+  it('ends a reminder of an assignment that is not the recipient\'s at once, and tries one it cannot read again', async () => {
+    const assigned = {
+      member_id: input.assignmentMemberId, assignment_id: input.deliveryId, course_version_id: input.deliveryId, user_id: input.recipientUserId,
+      revoked_at: null, deadline: '2026-09-09T00:00:00.000Z', course_head_status: 'active', video_status: 'in_progress', exam_status: 'started', passed: false,
+    }
+    const dispatched = async (rows: () => object[]) => {
+      const f = fixture()
+      const query = f.query.getMockImplementation()!
+      f.query.mockImplementation(async (sql, params) => sql.includes('load-candidate') ? { rows: rows(), rowCount: 1 } as never : query(sql, params))
+      const outcome = await dispatchElearningNotification(f.db, input, { env: f.options.env, prepare: f.prepare })
+      return [outcome, f.send.mock.calls.length]
+    }
+    const ineligible = { outcome: 'failed', code: 'NOTIFICATION_INELIGIBLE' }
+    expect(await dispatched(() => [assigned])).toEqual([{ outcome: 'sent' }, 1])
+    expect(await dispatched(() => [{ ...assigned, user_id: 'somebody-else' }])).toEqual([ineligible, 0])
+    expect(await dispatched(() => [])).toEqual([ineligible, 0])
+    expect(await dispatched(() => { throw new Error('unavailable') })).toEqual([{ outcome: 'retryable', code: 'NOTIFICATION_DISPATCH_UNAVAILABLE' }, 0])
+  })
+
   it('rechecks eligibility after slow configuration/token preparation', async () => {
     const f = fixture()
     f.eligible.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
