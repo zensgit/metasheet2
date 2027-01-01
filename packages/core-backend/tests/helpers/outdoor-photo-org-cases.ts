@@ -34,6 +34,9 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
         } }),
       ]
       for (const { status, text } of ready) expect(status, text).toBeLessThan(300)
+      // The same flow in the second organization, for a punch that names it.
+      await db.query(`INSERT INTO attendance_approval_flows (id, org_id, name, request_type, steps, is_active)
+        VALUES ($1, $2, 'photo', 'outdoor_punch', '[]'::jsonb, true)`, [randomUUID(), orgs.b])
       setStrict(true)
       for (const org of ['a', 'b'] as const) {
         const reply = await call(null, 'POST', '/api/auth/login',
@@ -91,8 +94,9 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
 
     // The punch is of the organization the person is in now, whatever the request names.
     it.each([
-      ['plainly', {}], ['naming the old organization', { named: true }], ['as an operation', { operation: true }], ['where no photo is needed', { optional: true }],
-    ] as const)('is not taken along by somebody who moved to another organization: %s', async (_, how: { named?: boolean; operation?: boolean; optional?: boolean }) => {
+      ['plainly', {}], ['with the old organization in x-tenant-id', { tenant: true }], ['where no photo is needed', { optional: true }],
+      ['as an operation that names no organization', { operation: true }], ['as an operation of the new organization', { operation: true, into: true }],
+    ] as const)('is not taken along by somebody who moved to another organization: %s', async (_, how: { tenant?: boolean; operation?: boolean; into?: boolean; optional?: boolean }) => {
       const { db, orgs, users, call } = fixture()
       const requirePhoto = async (required: boolean) => {
         setStrict(false)
@@ -104,8 +108,12 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
       const member = (org: string, active: boolean) =>
         db.query('UPDATE user_orgs SET is_active = $3 WHERE user_id = $1 AND org_id = $2', [users.aMember, org, active])
       const send = (photoFileId: string) => punch(photoFileId, 'b', {
-        body: how.operation ? { operationId: randomUUID() } : {}, headers: how.named ? { 'x-tenant-id': orgs.a } : {},
+        body: { ...(how.operation ? { operationId: randomUUID() } : {}), ...(how.into ? { orgId: orgs.b } : {}) },
+        headers: how.tenant ? { 'x-tenant-id': orgs.a } : {},
       })
+      // Such an operation is of the organization of the route, where the person is no member any more. It is refused as a
+      // whole, whatever photo it names, until attendance enforces the organization of the session.
+      const noPunch = how.operation && !how.into
       const [old, current] = [await photo('a'), await photo('b')]
       if (how.optional) await requirePhoto(false)
       await member(orgs.a, false)
@@ -114,10 +122,9 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
         const unknown = await send(randomUUID())
         const refused = await send(old)
         expect.soft({ status: refused.status, text: refused.text }).toEqual({ status: unknown.status, text: unknown.text })
-        // An operation is refused as a whole, whatever photo it names, until attendance enforces the organization of the session.
-        expect.soft([unknown.status, unknown.code]).toEqual(how.operation ? [403, 'ATTENDANCE_WRITE_NOT_AUTHORIZED'] : [422, 'OUTDOOR_PHOTO_INVALID'])
+        expect.soft([unknown.status, unknown.code]).toEqual(noPunch ? [403, 'ATTENDANCE_WRITE_NOT_AUTHORIZED'] : [422, 'OUTDOOR_PHOTO_INVALID'])
         expect.soft(await requests()).toEqual([])
-        if (how.operation) return
+        if (noPunch) return
         const reply = await send(current)
         expect(reply.status, reply.text).toBe(202)
         expect(reply.data.data.request.org_id).toBe(orgs.b)
