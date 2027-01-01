@@ -674,6 +674,10 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
         batch: ['partly', 'recipient_not_authorized'], reached: [named.a.person], deliveries: [[named.a.person, 'sent']],
       })
       expect(await merged(step([moved]), async () => {})).toEqual({ batch: ['failed', 'recipient_not_authorized'], reached: [], deliveries: [] })
+      // The batch counts them as failed; no delivery names them.
+      expect(await q('SELECT status, sent_count, failed_count FROM meta_automation_batches WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 2')).toEqual([
+        { status: 'failed', sent_count: 0, failed_count: 1 }, { status: 'partly', sent_count: 1, failed_count: 1 },
+      ])
     })
 
     describe('that is on its way', () => {
