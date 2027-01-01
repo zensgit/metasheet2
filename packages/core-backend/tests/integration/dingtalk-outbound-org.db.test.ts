@@ -687,7 +687,7 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     const [own, foreign, unknown, outsider] = [randomUUID(), randomUUID(), randomUUID(), 'group-outsider']
     await query("INSERT INTO users (id, username, password_hash, role, is_active, activation_status) VALUES ($1, $1, 'x', 'user', true, 'activated')", [outsider])
     await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [outsider, orgA])
-    await query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $1::text, $3), ($2, $2::text, $4)', [own, foreign, orgB, orgA])
+    await query("INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, 'own', $3), ($2, 'foreign', $4)", [own, foreign, orgB, orgA])
     // Somebody of this organization and somebody of the other are in the group of the other one.
     await query('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $3), ($2, $3), ($2, $4)', [own, foreign, user, outsider])
     try {
