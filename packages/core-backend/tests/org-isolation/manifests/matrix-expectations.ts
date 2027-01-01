@@ -603,7 +603,8 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   {
     file: 'integration/org-people-candidates.db.test.ts',
     test: 'lists, resends and revokes only invitations to accounts of the administrator’s own organization',
-    rows: ['GET /api/admin/invites', 'POST /api/admin/invites/:inviteId/resend', 'POST /api/admin/invites/:inviteId/revoke'],
+    rows: ['GET /api/admin/invites', 'POST /api/admin/invites/:inviteId/resend', 'POST /api/admin/invites/:inviteId/revoke',
+      'POST /api/admin/users/:userId/invite'],
   },
   {
     file: 'integration/multitable-org-fence.db.test.ts',

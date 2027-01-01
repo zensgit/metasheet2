@@ -21,7 +21,12 @@ const OUTBOX_OBJECTS = `
   UNION
   SELECT o.id, a.org_id, 'run_pipeline'
     FROM meta_automation_outbox o JOIN integration_pipelines p ON p.id = o.payload#>>'{event,job,pipelineId}'
-    JOIN orgs a ON a.org_id = p.tenant_id AND a.shape_ok`
+    JOIN orgs a ON a.org_id = p.tenant_id AND a.shape_ok
+  UNION
+  SELECT o.id, a.org_id, 'run_record'
+    FROM meta_automation_outbox o JOIN integration_runs r ON r.id = o.payload#>>'{event,runId}'
+     AND r.pipeline_id = o.payload#>>'{event,job,pipelineId}'
+    JOIN orgs a ON a.org_id = r.tenant_id AND a.shape_ok`
 
 // A record of the integration plugin names its tenant, its sheets, or both. A row of this table is identified by its
 // two key columns, written as a JSON array: ["<plugin>", "<key>"].
@@ -49,7 +54,10 @@ const OUTBOX_UNFOUND = `
       OR (o.payload#>>'{route,tenantId}' <> '' AND NOT EXISTS (SELECT 1 FROM orgs a
             WHERE a.org_id = o.payload#>>'{route,tenantId}' AND a.shape_ok))
       OR (o.payload#>>'{event,job,pipelineId}' <> '' AND NOT EXISTS (SELECT 1 FROM integration_pipelines p
-            JOIN orgs a ON a.org_id = p.tenant_id AND a.shape_ok WHERE p.id = o.payload#>>'{event,job,pipelineId}'))`
+            JOIN orgs a ON a.org_id = p.tenant_id AND a.shape_ok WHERE p.id = o.payload#>>'{event,job,pipelineId}'))
+      OR (o.payload#>>'{event,job,pipelineId}' <> '' AND o.payload#>>'{event,runId}' <> '' AND NOT EXISTS (
+            SELECT 1 FROM integration_runs r JOIN orgs a ON a.org_id = r.tenant_id AND a.shape_ok
+             WHERE r.id = o.payload#>>'{event,runId}' AND r.pipeline_id = o.payload#>>'{event,job,pipelineId}'))`
 
 const STORAGE_UNFOUND = `
   SELECT jsonb_build_array(k.plugin, k.key)::text AS id FROM plugin_kv k
@@ -203,6 +211,8 @@ const UP: readonly string[] = [
   `ALTER TABLE meta_automation_outbox ADD COLUMN org_id text REFERENCES orgs (org_id)`,
   `ALTER TABLE plugin_kv ADD COLUMN org_id text REFERENCES orgs (org_id)`,
   `ALTER TABLE user_invites ADD COLUMN org_id text REFERENCES orgs (org_id)`,
+  // Set when the account left the organization of the invitation, which ends it for good (strict mode only).
+  `ALTER TABLE user_invites ADD COLUMN ended_by_move_at timestamptz`,
   APPLY_REMAINING_ORG_VERDICTS,
 
   ...guards('meta_automation_outbox'),
@@ -293,6 +303,7 @@ const DOWN: readonly string[] = [
   `ALTER FUNCTION mo.mo_scoped_table_blockers_before_remaining() RENAME TO mo_scoped_table_blockers`,
   `DROP TRIGGER plugin_kv_org_forget ON plugin_kv`,
   `DROP FUNCTION mo.mo_org_forget_record()`,
+  `ALTER TABLE user_invites DROP COLUMN ended_by_move_at`,
   ...['meta_automation_outbox', 'plugin_kv', 'user_invites'].flatMap(table => [
     `DROP TRIGGER ${table}_org_immutable ON ${table}`,
     `DROP TRIGGER ${table}_org_open ON ${table}`,

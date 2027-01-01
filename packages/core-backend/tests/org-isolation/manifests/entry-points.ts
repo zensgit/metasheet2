@@ -287,6 +287,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/admin/users/:userId/dingtalk-access',
     ['GET /api/admin/users/:userId/home-org', { owner: 'MO-A3a' }],
     ['POST /api/admin/users/:userId/home-org', { owner: 'MO-A3a' }],
+    ['POST /api/admin/users/:userId/invite', { target: 'isolate', status: 'sealed', org: 'session' }],
     'PATCH /api/admin/users/:userId/dingtalk-grant',
     'GET /api/admin/users/:userId/member-admission',
     'PATCH /api/admin/users/:userId/namespaces/:namespace/admission',

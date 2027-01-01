@@ -174,8 +174,10 @@ export function createPluginDurableStorage(options: DurableStorageOptions): Dura
     async set<T = unknown>(key: string, value: T): Promise<void> {
       const storageKey = normalizeStorageKey(key)
       const serialized = serializeStorageValue(value)
-      // The organization is named when a record is made and stays. Strict mode writes over a record only for the
-      // organization it belongs to, and stores no record of one organization on behalf of another.
+      // The organization is named when a record is made and stays: by what the record points at, which is enough for a
+      // first write. Strict mode writes over a record only for the organization it belongs to, which whoever writes has
+      // to act for (the session's, or the one a background task was issued for, withTaskOrg), and stores no record of
+      // one organization on behalf of another.
       let named = false
       const result = await writeNamingRowOrg((owned) => {
         named = owned
@@ -196,7 +198,8 @@ export function createPluginDurableStorage(options: DurableStorageOptions): Dura
              FROM (SELECT ${rowOrgSql({ tenant: '$4', sheets: '$5', session: '$6' })} AS org_id) n
             WHERE $6::text IS NULL OR n.org_id IS NULL OR n.org_id = $6::text
            ON CONFLICT (plugin, key)
-           DO UPDATE SET value = EXCLUDED.value, updated_at = now() WHERE plugin_kv.org_id = EXCLUDED.org_id
+           DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+             WHERE plugin_kv.org_id = EXCLUDED.org_id AND plugin_kv.org_id = $6::text
            RETURNING 1`,
           [pluginName, storageKey, serialized, ...recordPointers(storageKey, value), sessionRowOrg()],
         )

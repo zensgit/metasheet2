@@ -29,6 +29,12 @@ vi.mock('../../src/integrations/dingtalk/client', async (original) => {
 const url = process.env.DATABASE_URL
 if (!url && process.env.EXPECT_DB === '1') throw new Error('org-remaining-columns.db.test.ts needs DATABASE_URL')
 
+const { buildPipelineRunFinishedSummary } = createRequire(__filename)(
+  '../../../../plugins/plugin-integration-core/lib/integration-run-events.cjs',
+) as {
+  buildPipelineRunFinishedSummary: (run: Record<string, unknown>) =>
+    { summary: Record<string, unknown>; route: { tenantId: string } } | null
+}
 const PLUGIN = 'plugin-integration-core'
 const REMINDER = 'stockPrepManualRows:lastPull:v1:'
 const TABLES = ['meta_automation_outbox', 'plugin_kv', 'user_invites'] as const
@@ -179,7 +185,7 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
         FROM generate_series(1, 50) n`, [PLUGIN, randomUUID(), fx.orgs.a])
     const undo = new Error('keep the schema as it was')
     try {
-      await expect(db.transaction().execute(async trx => {
+      await db.transaction().execute(async trx => {
         // What the SQL migration 008 installs, whether or not this database went through it.
         await sql.raw(`
           CREATE FUNCTION h10c_stamp() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at = now(); RETURN NEW; END $$;
@@ -212,7 +218,8 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
         expect(await stored()).toEqual([{ assigned: 50, untouched: 50 }])
         expect(await enabled()).toEqual(both)
         throw undo
-      })).rejects.toBe(undo)
+        // Only the marker of the rollback is caught: a failed expectation inside is reported as it is.
+      }).catch(error => { if (error !== undo) throw error })
     } finally {
       // Whatever happened above, the cases that follow find the columns again.
       await apply()
@@ -473,6 +480,11 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       return { id: entry!.id, token }
     }
     const preview = (token: string) => fx.call(null, 'GET', `/api/auth/invite/preview?token=${encodeURIComponent(token)}`)
+    const accept = (token: string) =>
+      fx.call(null, 'POST', '/api/auth/invite/accept', { body: { token, password: 'MoH10cAccept!2345' } })
+    /** A new invitation for an account, by whoever administers the organization; no invite id. */
+    const sendTo = (actor: 'aAdmin' | 'bAdmin' | 'bMember', userId: string, body: object = {}) =>
+      fx.call(actor, 'POST', `/api/admin/users/${userId}/invite`, { body })
 
     /** The account leaves `a` for `b`, through the command that changes a home organization. */
     async function moveToB(userId: string) {
@@ -542,6 +554,34 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       await expect(ofA.set('b2-new', { sheetId: fx.objects.b.ids.sheet })).rejects.toMatchObject(notOurs)
       expect(await recordRow('b2-key')).toEqual(kept)
       expect(await recordRow('b2-new')).toBeUndefined()
+    })
+
+    it('files a first write under what the record points at, also for a writer that acts for no organization', async () => {
+      const { a, b } = fx.orgs
+      const none = await storageOf()
+      await none.set('b2w-tenant', { tenantId: a })
+      await none.set('b2w-sheet', { sheetId: fx.objects.b.ids.sheet })
+      expect([(await recordRow('b2w-tenant')).org_id, (await recordRow('b2w-sheet')).org_id]).toEqual([a, b])
+    })
+
+    it('writes over a stored record only for whoever acts for its organization', async () => {
+      const { a, b } = fx.orgs
+      const { withTaskOrg } = await import('../../src/org/row-org')
+      const { createPluginDurableStorage } = await import('../../src/plugins/plugin-durable-storage')
+      const storage = createPluginDurableStorage({ pluginName: PLUGIN, query: record })
+      const asTask = (orgId: string, value: unknown) => inSession(undefined, () => withTaskOrg(orgId, () => storage.set('b2x', value)))
+      const none = await storageOf()
+      await none.set('b2x', { tenantId: a, n: 1 })
+      const kept = await recordRow('b2x')
+      // Naming the record's organization in the value is not acting for it.
+      await expect(none.set('b2x', { tenantId: a, n: 2 })).rejects.toMatchObject(notOurs)
+      await expect(asTask(b, { tenantId: a, n: 2 })).rejects.toMatchObject(notOurs)
+      expect(await recordRow('b2x')).toEqual(kept)
+      // A background task carries the organization it was issued for to the write.
+      await asTask(a, { tenantId: a, n: 3 })
+      expect((await recordRow('b2x')).value).toEqual({ tenantId: a, n: 3 })
+      await (await storageOf(a)).set('b2x', { tenantId: a, n: 4 })
+      expect((await recordRow('b2x')).value).toEqual({ tenantId: a, n: 4 })
     })
 
     it('reads, lists and removes a stored record only for the organization it is of', async () => {
@@ -624,8 +664,8 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       expect(resent.data.data.item.id).toBe(own.id)
     })
 
-    it('keeps an invitation with its organization when the account moves, and sends the new one its own row', async () => {
-      const { a, b } = fx.orgs
+    it('keeps an invitation with its organization when the account moves', async () => {
+      const { a } = fx.orgs
       const userId = await accountOf(a)
       const sent = await invited(userId, a)
       expect((await preview(sent.token)).status).toBe(200)
@@ -637,17 +677,172 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       expect(await list('aAdmin', userId)).toEqual({ ids: [], total: 0 })
       expect((await fx.call('bAdmin', 'POST', `/api/admin/invites/${sent.id}/revoke`)).status).toBe(404)
       expect((await fx.call('aAdmin', 'POST', `/api/admin/invites/${sent.id}/resend`)).status).toBe(404)
-      const resent = await fx.call('bAdmin', 'POST', `/api/admin/invites/${sent.id}/resend`)
-      expect(resent.status, resent.text).toBe(200)
-      const made = resent.data.data.item
-      expect(made.id).not.toBe(sent.id)
       expect(await inviteRow(sent.id)).toEqual(before)
-      expect(await invitesOf(userId)).toEqual([
-        { id: sent.id, org_id: a, status: 'revoked' }, { id: made.id, org_id: b, status: 'pending' },
-      ])
-      expect((await list('bAdmin', userId)).ids).toEqual([made.id])
-      expect((await preview(resent.data.data.inviteToken)).status).toBe(200)
       expect((await preview(sent.token)).status).toBe(409)
+    })
+
+    it('takes nothing from another organization’s invitation that is named by its id', async () => {
+      const userId = await accountOf(fx.orgs.a)
+      const sent = await invited(userId, fx.orgs.a)
+      await moveToB(userId)
+      const before = await invitesOf(userId)
+      const unknown = await fx.call('bAdmin', 'POST', `/api/admin/invites/${randomUUID()}/resend`)
+      const named = await fx.call('bAdmin', 'POST', `/api/admin/invites/${sent.id}/resend`)
+      expect([named.status, named.text]).toEqual([unknown.status, unknown.text])
+      expect([named.status, named.code]).toEqual([404, 'INVITE_NOT_FOUND'])
+      expect(await invitesOf(userId)).toEqual(before)
+    })
+
+    it('sends an account of its roster an invitation of the organization’s own, without any earlier id', async () => {
+      const { a, b } = fx.orgs
+      const userId = await accountOf(a)
+      // The one of `a` invites to another product, with a preset and a role.
+      const earlier = await invited(userId, a)
+      await query(`UPDATE user_invites SET product_mode = 'attendance', preset_id = 'attendance-employee',
+        role_id = 'attendance_employee' WHERE id = $1`, [earlier.id])
+      await moveToB(userId)
+      const history = await inviteRow(earlier.id)
+
+      const sent = await sendTo('bAdmin', userId)
+      expect(sent.status, sent.text).toBe(200)
+      const made = sent.data.data.item
+      expect([made.product_mode, made.preset_id, made.role_id, made.invited_by])
+        .toEqual(['platform', null, null, fx.users.bAdmin])
+      expect(await invitesOf(userId)).toEqual([
+        { id: earlier.id, org_id: a, status: 'revoked' }, { id: made.id, org_id: b, status: 'pending' },
+      ])
+      expect((await preview(sent.data.data.inviteToken)).status).toBe(200)
+
+      // A preset chosen now decides the product, and the invitation before it is no way in any longer.
+      const chosen = await sendTo('bAdmin', userId, { presetId: 'attendance-employee' })
+      expect(chosen.status, chosen.text).toBe(200)
+      expect([chosen.data.data.item.product_mode, chosen.data.data.item.preset_id]).toEqual(['attendance', 'attendance-employee'])
+      expect((await preview(sent.data.data.inviteToken)).status).toBe(409)
+      expect((await sendTo('bAdmin', userId, { presetId: 'nobody' })).status).toBe(400)
+      expect(await inviteRow(earlier.id)).toEqual(history)
+
+      const accepted = await accept(chosen.data.data.inviteToken)
+      expect(accepted.status, accepted.text).toBe(200)
+      const signedUp = await sendTo('bAdmin', userId)
+      expect([signedUp.status, signedUp.code]).toEqual([409, 'INVITE_ACCOUNT_ALREADY_ONBOARDED'])
+      expect(await invitesOf(userId)).toHaveLength(3)
+    })
+
+    it('sends none for an account that is not of the organization, and has no such entry in compatibility mode', async () => {
+      const { a, b } = fx.orgs
+      const inA = await accountOf(a)
+      const unknown = await sendTo('bAdmin', randomUUID())
+      expect([unknown.status, unknown.code]).toEqual([404, 'NOT_FOUND'])
+      const foreign = await sendTo('bAdmin', inA)
+      expect([foreign.status, foreign.text]).toEqual([unknown.status, unknown.text])
+      expect((await sendTo('bMember', await accountOf(b))).status).toBe(403)
+      // On the roster of `b`, at home in `a`.
+      await query('INSERT INTO user_home_org (user_id, org_id) VALUES ($1, $2)', [inA, a])
+      await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [inA, b])
+      const elsewhere = await sendTo('bAdmin', inA)
+      expect([elsewhere.status, elsewhere.code]).toEqual([409, 'INVITE_ACCOUNT_OF_OTHER_ORG'])
+      expect(await invitesOf(inA)).toEqual([])
+      const inB = await accountOf(b)
+      mode.strict = false
+      try {
+        expect((await sendTo('bAdmin', inB)).status).toBe(404)
+      } finally {
+        mode.strict = true
+      }
+      expect(await invitesOf(inB)).toEqual([])
+    })
+
+    it('keeps the pending invitation of the organization when the new one is not written', async () => {
+      const userId = await accountOf(fx.orgs.b)
+      const held = await invited(userId, fx.orgs.b)
+      const before = await inviteRow(held.id)
+      // The write of the new row fails, or writes nothing.
+      for (const [body, status] of [["RAISE EXCEPTION 'h10c'", 500], ['RETURN NULL', 409]] as const) {
+        await query(`CREATE FUNCTION h10c_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${body}; END $$`)
+        await query(`CREATE TRIGGER h10c_refuse BEFORE INSERT ON user_invites FOR EACH ROW
+          WHEN (NEW.user_id = '${userId}') EXECUTE FUNCTION h10c_refuse()`)
+        try {
+          const reply = await sendTo('bAdmin', userId)
+          expect(reply.status, reply.text).toBe(status)
+        } finally {
+          await query('DROP TRIGGER h10c_refuse ON user_invites')
+          await query('DROP FUNCTION h10c_refuse()')
+        }
+        expect(await inviteRow(held.id)).toEqual(before)
+      }
+      expect((await preview(held.token)).status).toBe(200)
+    })
+
+    it('reads the account under its lock: one that signs in or leaves meanwhile is sent nothing', async () => {
+      for (const [change, status, code] of [
+        ['UPDATE users SET last_login_at = now() WHERE id = $1', 409, 'INVITE_ACCOUNT_ALREADY_ONBOARDED'],
+        ['UPDATE user_orgs SET is_active = false WHERE user_id = $1', 404, 'NOT_FOUND'],
+      ] as const) {
+        const userId = await accountOf(fx.orgs.b)
+        const held = await invited(userId, fx.orgs.b)
+        const other = await fx.db.connect()
+        let reply: Awaited<ReturnType<typeof sendTo>>
+        try {
+          await other.query('BEGIN')
+          await other.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [userId])
+          const sending = sendTo('bAdmin', userId)
+          await vi.waitFor(async () => {
+            expect(await query(`SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`)).not.toHaveLength(0)
+          }, { timeout: 10_000, interval: 100 })
+          await other.query(change, [userId])
+          await other.query('COMMIT')
+          reply = await sending
+        } finally {
+          await other.query('ROLLBACK')
+          other.release()
+        }
+        expect([reply.status, reply.code], reply.text).toEqual([status, code])
+        expect((await invitesOf(userId)).map(row => [row.id, row.status])).toEqual([[held.id, 'pending']])
+      }
+    })
+
+    it('reads an invitation that a move ended as history, and still counts a live one of another organization', async () => {
+      const { a } = fx.orgs
+      const { runHardRuleScan } = await import('../../src/org/hard-rule-scan-run')
+      const { HARD_RULE_SPEC } = await import('../../src/org/hard-rule-spec-generated')
+      const { setHomeOrg } = await import('../../src/org/home-org')
+      const violations = async () => (await runHardRuleScan({
+        spec: { ...HARD_RULE_SPEC, checks: HARD_RULE_SPEC.checks.filter(check => check.id === 'p-live:user_invites.user_id') },
+      })).violations
+      await query('DELETE FROM user_invites')
+      expect(await violations()).toBe(0)
+
+      // Two of `a`: one already taken back, one pending.
+      const userId = await accountOf(a)
+      const revoked = await invited(userId, a)
+      expect((await fx.call('aAdmin', 'POST', `/api/admin/invites/${revoked.id}/revoke`)).status).toBe(200)
+      const pending = await invited(userId, a)
+      await setHomeOrg({ userId, orgId: a, actorId: fx.users.aAdmin })
+      await moveToB(userId)
+      expect(await violations()).toBe(0)
+
+      // Back in `a`, what the move ended stays ended: a new invitation is sent instead.
+      await query('DELETE FROM user_orgs WHERE user_id = $1', [userId])
+      await setHomeOrg({ userId, orgId: a, actorId: fx.users.aAdmin })
+      await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [userId, a])
+      for (const ended of [revoked, pending]) {
+        const again = await fx.call('aAdmin', 'POST', `/api/admin/invites/${ended.id}/resend`)
+        expect([again.status, again.code], again.text).toEqual([409, 'INVITE_ENDED_BY_MOVE'])
+      }
+      // One that was only taken back can be sent again.
+      const own = await invited(userId, a)
+      expect((await fx.call('aAdmin', 'POST', `/api/admin/invites/${own.id}/revoke`)).status).toBe(200)
+      const resent = await fx.call('aAdmin', 'POST', `/api/admin/invites/${own.id}/resend`)
+      expect(resent.status, resent.text).toBe(200)
+
+      // Rows of `a` for an account of `b` that no move ended are counted, revoked or not.
+      const inB = await accountOf(fx.orgs.b)
+      for (const status of ['pending', 'revoked']) {
+        await query(`INSERT INTO user_invites (user_id, email, invite_token, status, org_id)
+          VALUES ($1, $1 || '@s2a.test', $2, $3, $4)`, [inB, randomUUID(), status, a])
+      }
+      expect(await violations()).toBe(2)
     })
 
     it('does not show, change or accept a pending invitation of another organization than its account’s', async () => {
@@ -664,11 +859,9 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       expect((await preview(token)).status).toBe(409)
       const accepted = await fx.call(null, 'POST', '/api/auth/invite/accept', { body: { token, password: 'MoH10cAccept!2345' } })
       expect(accepted.status, accepted.text).toBe(409)
-      const resent = await fx.call('bAdmin', 'POST', `/api/admin/invites/${row.id}/resend`)
-      expect(resent.status, resent.text).toBe(200)
+      expect((await fx.call('bAdmin', 'POST', `/api/admin/invites/${row.id}/resend`)).status).toBe(404)
       expect(await inviteRow(row.id)).toEqual(row)
-      expect(resent.data.data.item.id).not.toBe(row.id)
-      expect(await orgOf('user_invites', 'id', resent.data.data.item.id)).toBe(b)
+      expect(await invitesOf(userId)).toHaveLength(1)
     })
 
     it('delivers an event only while its organization and everything it names still agree', async () => {
@@ -711,6 +904,73 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       } finally {
         mode.strict = true
       }
+    })
+
+    const runOf = async (tenantId: string, pipelineId: string) => {
+      const id = randomUUID()
+      await query(`INSERT INTO integration_runs (id, tenant_id, pipeline_id, mode, triggered_by)
+        VALUES ($1, $2, $3, 'manual', 'manual')`, [id, tenantId, pipelineId])
+      return id
+    }
+    /** The payload queued for a finished run, as the integration plugin builds it. */
+    const runEvent = (tenantId: string, pipelineId: string, runId: string) => {
+      const built = buildPipelineRunFinishedSummary({
+        runId, pipelineId, tenantId, status: 'succeeded', metrics: {}, triggeredBy: 'manual',
+      })
+      return { event: built!.summary, route: built!.route }
+    }
+    /** A run that agrees with its route and pipeline, three that do not, and two that name no run of a pipeline. */
+    async function runEvents(prefix: string): Promise<Array<[string, unknown, string | null]>> {
+      const { a, b } = fx.orgs
+      const pipeline = await pipelineOf(a)
+      const sibling = await pipelineOf(a)
+      const noRunId = runEvent(a, pipeline, randomUUID())
+      delete noRunId.event.runId
+      const cases: Array<[string, unknown, string | null]> = [
+        ['own', runEvent(a, pipeline, await runOf(a, pipeline)), a],
+        ['missing', runEvent(a, pipeline, randomUUID()), null],
+        ['other-org', runEvent(a, pipeline, await runOf(b, pipeline)), null],
+        ['other-pipeline', runEvent(a, pipeline, await runOf(a, sibling)), null],
+        ['no-run-id', noRunId, a],
+        ['not-a-pipeline', { event: { job: { kind: 'stock_prep_pull' }, runId: randomUUID() }, route: { tenantId: a } }, a],
+      ]
+      return cases.map(([name, payload, orgId]) => [`${prefix}-${name}`, payload, orgId])
+    }
+    const expectedOf = (events: Array<[string, unknown, string | null]>) =>
+      Object.fromEntries(events.map(([name, , orgId]) => [name, orgId]))
+
+    it('names nobody for a run event whose run is not there, or is not of its organization and pipeline', async () => {
+      const named: Record<string, unknown> = {}
+      const events = await runEvents('queued')
+      for (const [name, payload] of events) named[name] = (await enqueue(payload, fx.orgs.a)).org_id
+      expect(named).toEqual(expectedOf(events))
+    })
+
+    it('does not deliver a run event whose run does not agree with its organization and pipeline', async () => {
+      const { claimDueConsumers } = await import('../../src/multitable/automation-durable-dispatcher')
+      await query('DELETE FROM meta_automation_outbox')
+      const events = await runEvents('claimed')
+      // Queued as of `a`, as a row from before this check is.
+      for (const [name, payload] of events) {
+        await insertEvent(name, payload, fx.orgs.a)
+        await query(`INSERT INTO meta_automation_outbox_consumer (outbox_id, consumer_key) VALUES ($1, 'h10c-run')`, [name])
+      }
+      const claimed = await claimDueConsumers(fx.db, { consumerKeys: ['h10c-run'] })
+      expect(claimed.map(row => row.outboxId).sort()).toEqual(events.filter(([, , orgId]) => orgId).map(([name]) => name).sort())
+    })
+
+    it('assigns a queued run event only where its run agrees, when the column is filled', async () => {
+      await fresh()
+      await takeBack()
+      let events: Array<[string, unknown, string | null]>
+      try {
+        events = await runEvents('filled')
+        for (const [name, payload] of events) await insertEvent(name, payload)
+      } finally {
+        await apply()
+      }
+      const rows = await query(`SELECT id, org_id FROM meta_automation_outbox WHERE id LIKE 'filled-%'`)
+      expect(Object.fromEntries(rows.map(row => [row.id, row.org_id]))).toEqual(expectedOf(events))
     })
 
     it('counts a run event whose route or pipeline, or a record whose tenant, is another organization’s', async () => {

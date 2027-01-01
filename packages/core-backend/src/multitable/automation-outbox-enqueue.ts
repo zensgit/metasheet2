@@ -91,13 +91,14 @@ export async function enqueueOutboxEvent(
   const named = await namesRowOrgWithin((text, params) => trx.query(text, params), 'meta_automation_outbox')
   const payload = fieldsOf(event.payload)
   const sheetId = textOf(payload.sheetId)
+  const pipelineId = textOf(fieldsOf(fieldsOf(payload.event).job).pipelineId)
   await trx.query(
     `INSERT INTO meta_automation_outbox (id, event_type, payload, automation_depth, manifest_version, event_id${named ? ', org_id' : ''})
-     VALUES ($1,$2,$3::jsonb,$4,$5,$6${named ? `,${rowOrgSql({ tenant: '$7', sheets: '$8', approval: '$9', pipeline: '$10', session: '$11' })}` : ''})`,
+     VALUES ($1,$2,$3::jsonb,$4,$5,$6${named ? `,${rowOrgSql({ tenant: '$7', sheets: '$8', approval: '$9', pipeline: '$10', run: '$11', session: '$12' })}` : ''})`,
     [outboxId, eventType, JSON.stringify(event.payload ?? null), depth, manifest.version, eventId,
       ...(named ? [textOf(fieldsOf(payload.route).tenantId), sheetId ? [sheetId] : [],
-        textOf(fieldsOf(payload.approval).instanceId), textOf(fieldsOf(fieldsOf(payload.event).job).pipelineId),
-        sessionRowOrg()] : [])],
+        textOf(fieldsOf(payload.approval).instanceId), pipelineId,
+        pipelineId ? textOf(fieldsOf(payload.event).runId) : null, sessionRowOrg()] : [])],
   )
   // one pending delivery row per consumer, same transaction — UNNEST keeps it a single statement.
   await trx.query(

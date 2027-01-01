@@ -39,10 +39,13 @@ import { StrictLoginGrantError } from '../auth/strict-login-grant-store'
 import { getDingTalkWorkNotificationRuntimeStatusFromStore } from '../integrations/dingtalk/work-notification-settings'
 import {
   INVITE_ACCOUNT_ALREADY_ONBOARDED,
+  INVITE_ENDED_BY_MOVE,
   INVITE_RESEND_CONFLICT,
   accountOfOrgSql,
+  accountOnboardedSql,
   inviteAccountOnboardedSql,
   recordInvite,
+  type InviteLedgerEntry,
 } from '../auth/invite-ledger'
 import { isInviteTokenExpired, issueInviteToken } from '../auth/invite-tokens'
 import { LOGIN_NAME_RULE_CODE, validateLoginName } from '../auth/login-name-rule'
@@ -1081,45 +1084,8 @@ function normalizeInviteLedgerRow(row: AdminInviteLedgerRow): AdminInviteLedgerR
   return row
 }
 
-/**
- * Strict mode: what a new invitation is made of when the one asked for is another organization's and its account now
- * belongs to the acting one: the account, and the product it was invited to. No preset, role or sender of the old row.
- */
-async function invitedFromElsewhere(req: Request, inviteId: string, orgId: string): Promise<AdminInviteLedgerRow | null> {
-  const params: unknown[] = [inviteId, orgId]
-  const roster = orgRosterCondition(req, 'inv.user_id', params)
-  const result = await writeNamingRowOrg((owned) => owned
-    ? query<AdminInviteLedgerRow>(
-      `SELECT inv.id, inv.user_id, u.email, NULL::text AS preset_id, inv.product_mode, NULL::text AS role_id,
-              NULL::text AS invited_by, ''::text AS invite_token, 'revoked'::text AS status,
-              ${inviteAccountOnboardedSql('inv')} AS account_onboarded
-         FROM user_invites inv
-         JOIN users u ON u.id = inv.user_id
-        WHERE inv.id = $1 AND inv.org_id IS DISTINCT FROM $2 AND ${accountOfOrgSql('inv.user_id', '$2')}${roster}`,
-      params,
-    )
-    : Promise.resolve({ rows: [] as AdminInviteLedgerRow[] }))
-  return result.rows[0] ?? null
-}
-
-/** The acting organization's own invitation for an account; an earlier pending one of it is no way in any longer. */
-async function inviteAnew(
-  from: AdminInviteLedgerRow, adminUserId: string, orgId: string, inviteToken: string,
-): Promise<AdminInviteLedgerRow | null> {
-  await query(
-    `UPDATE user_invites SET status = 'revoked', updated_at = NOW()
-      WHERE user_id = $1 AND org_id = $2 AND status = 'pending'`,
-    [from.user_id, orgId],
-  )
-  const made = await recordInvite({
-    userId: from.user_id,
-    email: from.email,
-    productMode: from.product_mode,
-    invitedBy: adminUserId,
-    inviteToken,
-    orgId,
-  })
-  if (!made) return null
+/** A ledger entry in the shape the invite page reads. */
+function inviteLedgerRowOf(made: InviteLedgerEntry): AdminInviteLedgerRow {
   return {
     id: made.id,
     user_id: made.userId,
@@ -1138,6 +1104,13 @@ async function inviteAnew(
     user_name: null,
     invited_by_email: null,
     invited_by_name: null,
+  }
+}
+
+/** Why a new invitation was not sent; nothing was written. */
+class InviteSendRefusal extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) {
+    super(message)
   }
 }
 
@@ -4983,7 +4956,7 @@ export function adminUsersRouter(): Router {
 
       const currentResult = await writeNamingRowOrg((owned) => {
         const readParams: unknown[] = [inviteId]
-        return query<AdminInviteLedgerRow>(
+        return query<AdminInviteLedgerRow & { ended_by_move_at?: string | null }>(
           `SELECT
             inv.id,
             inv.user_id,
@@ -5002,7 +4975,7 @@ export function adminUsersRouter(): Router {
             u.name AS user_name,
             inviter.email AS invited_by_email,
             inviter.name AS invited_by_name,
-            ${inviteAccountOnboardedSql('inv')} AS account_onboarded
+            ${inviteAccountOnboardedSql('inv')} AS account_onboarded${owned ? ', inv.ended_by_move_at' : ''}
          FROM user_invites inv
          LEFT JOIN users u ON u.id = inv.user_id
          LEFT JOIN users inviter ON inviter.id = inv.invited_by
@@ -5011,17 +4984,16 @@ export function adminUsersRouter(): Router {
         )
       })
 
-      // Strict mode: an account that came here with another organization's invitation is sent one of this organization's,
-      // a new row. Nothing of the other row is shown, and it stays as it is.
-      const orgId = fenceOrgOf(req)
-      const elsewhere = !currentResult.rows[0] && orgId ? await invitedFromElsewhere(req, inviteId, orgId) : null
-      const current = currentResult.rows[0] ?? elsewhere
+      const current = currentResult.rows[0]
       if (!current) {
         return jsonError(res, 404, 'INVITE_NOT_FOUND', 'Invite not found')
       }
+      if (current.ended_by_move_at) {
+        return jsonError(res, 409, INVITE_ENDED_BY_MOVE, 'This invitation ended when the account left the organization; send a new one')
+      }
 
       const normalized = normalizeInviteLedgerRow(current)
-      if (!elsewhere && normalized.status === 'accepted') {
+      if (normalized.status === 'accepted') {
         return jsonError(res, 409, 'INVITE_ALREADY_ACCEPTED', 'Accepted invite cannot be resent')
       }
       // An account that has completed its first sign-in is not sent another invite. Decided before a
@@ -5038,12 +5010,12 @@ export function adminUsersRouter(): Router {
       const inviteToken = issueInviteToken({
         userId: current.user_id,
         email: current.email,
-        presetId: elsewhere ? null : current.preset_id,
+        presetId: current.preset_id,
       })
 
       // The write states its own conditions rather than relying on the read above: the row is not
       // accepted, its account has not completed its first sign-in and is on the page's roster.
-      const updateResult = elsewhere ? null : await writeNamingRowOrg((owned) => {
+      const updateResult = await writeNamingRowOrg((owned) => {
         const writeParams: unknown[] = [inviteId, inviteToken, adminUserId]
         return query<AdminInviteLedgerRow>(
           `UPDATE user_invites
@@ -5055,7 +5027,7 @@ export function adminUsersRouter(): Router {
              last_sent_at = NOW(),
              updated_at = NOW()
          WHERE id = $1
-           AND status <> 'accepted'
+           AND status <> 'accepted'${owned ? ' AND ended_by_move_at IS NULL' : ''}
            AND NOT ${inviteAccountOnboardedSql('user_invites')}${owned ? orgGroupCondition(req, 'org_id', writeParams) : ''}${orgRosterCondition(req, 'user_id', writeParams)}
          RETURNING id, user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at,
                    NULL::text AS user_name,
@@ -5067,9 +5039,7 @@ export function adminUsersRouter(): Router {
 
       // No row means the invite or its account changed after the read; nothing was written and the
       // token issued above is stored nowhere, so it cannot be used.
-      const invite = elsewhere
-        ? await inviteAnew(elsewhere, adminUserId, orgId as string, inviteToken)
-        : updateResult!.rows[0]
+      const invite = updateResult.rows[0]
       if (!invite) {
         return jsonError(
           res,
@@ -5098,7 +5068,7 @@ export function adminUsersRouter(): Router {
           inviteId: invite.id,
           userId: invite.user_id,
           email: invite.email,
-          previousStatus: elsewhere ? null : normalized.status,
+          previousStatus: normalized.status,
           status: 'pending',
           productMode: invite.product_mode,
           presetId: invite.preset_id,
@@ -5117,6 +5087,103 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 503, 'INVITE_LEDGER_UNAVAILABLE', 'Invite ledger is not available until migrations are applied')
       }
       return sendAdminUsersServerFailure(req, res, 'INVITE_RESEND_FAILED', 'Failed to resend invite', error)
+    }
+  })
+
+  // Strict mode: a new invitation of the acting organization for an account of its roster. No invite id is needed and
+  // nothing of another invitation is taken: the product is the preset chosen here, or the platform's as for a new account.
+  r.post('/api/admin/users/:userId/invite', authenticate, async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+
+    try {
+      // Compatibility mode has no such entry.
+      const orgId = fenceOrgOf(req)
+      if (orgId === undefined) return jsonError(res, 404, 'NOT_FOUND', 'Not found')
+      const userId = String(req.params.userId || '').trim()
+      if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
+      const presetId = typeof req.body?.presetId === 'string' ? req.body.presetId.trim() : ''
+      const preset = presetId ? getAccessPreset(presetId) : null
+      if (presetId && !preset) return jsonError(res, 400, 'PRESET_NOT_FOUND', 'Access preset not found')
+      const deadlineAt = requestWriteDeadlineAt()
+
+      // One transaction: the roster, the account and the invitations are read under the lock of the account, which an
+      // acceptance takes too, and the earlier invitation ends only if the new one is written.
+      const { invite, inviteToken } = await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
+        const locked = await lockUsersForAccessGraphWrite(client, [userId])
+        const params: unknown[] = [userId, orgId]
+        const found = locked.has(userId)
+          ? await client.query(
+            `SELECT u.email, ${accountOfOrgSql('u.id', '$2')} AS of_org, ${accountOnboardedSql('u.id')} AS onboarded
+               FROM users u
+              WHERE u.id = $1${orgRosterCondition(req, 'u.id', params)}`,
+            params,
+          )
+          : { rows: [] }
+        const account = found.rows[0] as { email: string | null; of_org: boolean; onboarded: boolean } | undefined
+        if (!account) throw new InviteSendRefusal(404, 'NOT_FOUND', 'User not found')
+        if (!account.of_org) throw new InviteSendRefusal(409, 'INVITE_ACCOUNT_OF_OTHER_ORG', 'This account belongs to another organization')
+        if (account.onboarded) {
+          throw new InviteSendRefusal(409, INVITE_ACCOUNT_ALREADY_ONBOARDED, 'This account has already been set up; an invite cannot be sent')
+        }
+        if (!account.email) throw new InviteSendRefusal(400, 'INVITE_EMAIL_REQUIRED', 'An invitation requires an email address')
+
+        const inviteToken = issueInviteToken({ userId, email: account.email, presetId: preset?.id || null })
+        await client.query(
+          `UPDATE user_invites SET status = 'revoked', updated_at = NOW()
+            WHERE user_id = $1 AND org_id = $2 AND status = 'pending'`,
+          [userId, orgId],
+        )
+        const made = await recordInvite({
+          userId,
+          email: account.email,
+          presetId: preset?.id || null,
+          productMode: preset?.productMode || 'platform',
+          invitedBy: adminUserId,
+          inviteToken,
+          orgId,
+          client,
+        })
+        if (!made) throw new InviteSendRefusal(409, INVITE_RESEND_CONFLICT, 'The invite was not recorded; try again')
+        return { invite: inviteLedgerRowOf(made), inviteToken }
+      })
+
+      const onboarding = buildOnboardingPacket({
+        email: invite.email,
+        temporaryPassword: null,
+        preset: getAccessPreset(invite.preset_id),
+        inviteToken,
+      })
+
+      await auditLog({
+        actorId: adminUserId,
+        actorType: 'user',
+        action: 'create',
+        resourceType: 'user-invite',
+        resourceId: invite.id,
+        meta: {
+          adminUserId,
+          inviteId: invite.id,
+          userId: invite.user_id,
+          email: invite.email,
+          status: invite.status,
+          productMode: invite.product_mode,
+          presetId: invite.preset_id,
+        },
+      })
+
+      return jsonOk(res, { item: invite, inviteToken, onboarding, actorId: adminUserId })
+    } catch (error) {
+      if (error instanceof InviteSendRefusal) return jsonError(res, error.status, error.code, error.message)
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
+      if (isDatabaseSchemaError(error)) {
+        return jsonError(res, 503, 'INVITE_LEDGER_UNAVAILABLE', 'Invite ledger is not available until migrations are applied')
+      }
+      if (sendIfRecoveryAuthorityBusy(res, error)) return
+      return sendAdminUsersServerFailure(req, res, 'INVITE_SEND_FAILED', 'Failed to send invite', error)
     }
   })
 

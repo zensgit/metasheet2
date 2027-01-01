@@ -10,6 +10,7 @@ import { transaction } from '../auth/user-access-transaction'
 import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite } from '../directory/access-graph-mutex'
 import { IsolationRuleChangedError, IsolationRuleMissingError, switchIsolationRule, type IsolationRulesQuery } from './isolation-rules'
 import { isMultiOrgStrict } from './multi-org-mode'
+import { namesRowOrgWithin } from './row-org'
 import { notifyRealtimeInvalidation } from '../realtime-authz/invalidation-notify'
 
 export const HOME_ORG_ELSEWHERE_CODE = 'HOME_ORG_ELSEWHERE'
@@ -215,10 +216,19 @@ export async function setHomeOrg(change: {
           [change.userId, change.orgId, change.actorId],
         )
       // An invitation is a way into the organization that sent it. The user row, locked above, is also what an acceptance
-      // takes first, so an invitation is accepted before the move or not at all. The new organization can send it again.
+      // takes first, so an invitation is accepted before the move or not at all. The new organization sends its own.
       if (current && isMultiOrgStrict()) {
         await client.query(
           `UPDATE user_invites SET status = 'revoked', updated_at = NOW() WHERE user_id = $1::text AND status = 'pending'`, [change.userId],
+        )
+      }
+      // Those of any other organization end here for good, whether pending or revoked before: they are marked, and the
+      // scan reads a marked row as history. One that was only revoked carries no mark and can be sent again.
+      if (await namesRowOrgWithin((text, params) => client.query(text, params), 'user_invites')) {
+        await client.query(
+          `UPDATE user_invites SET status = 'revoked', ended_by_move_at = NOW(), updated_at = NOW()
+            WHERE user_id = $1::text AND org_id <> $2::text AND status <> 'accepted' AND ended_by_move_at IS NULL`,
+          [change.userId, change.orgId],
         )
       }
       await notifyRealtimeInvalidation(client, { kind: 'user', userId: change.userId })

@@ -92,6 +92,7 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'PATCH /api/admin/role-delegation/users/:userId/namespaces/:namespace/admission': 'session',
   'POST /api/admin/invites/:inviteId/resend': 'session',
   'POST /api/admin/invites/:inviteId/revoke': 'session',
+  'POST /api/admin/users/:userId/invite': 'session',
   'POST /api/admin/role-delegation/member-groups': 'session',
   'POST /api/admin/role-delegation/scope-templates': 'session',
   'POST /api/admin/role-delegation/scope-templates/:templateId/departments/:action(assign|unassign)': 'session',

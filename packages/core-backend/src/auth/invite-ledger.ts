@@ -103,9 +103,13 @@ export async function recordInvite(options: {
    * is not of that organization the row names none.
    */
   orgId?: string | null
+  /** To write inside an open transaction: the row is then written or rolled back with it, and errors are the caller's. */
+  client?: InviteLedgerQueryClient
 }): Promise<InviteLedgerEntry | null> {
-  try {
-    const result = await writeNamingRowOrg((named) => query<InviteLedgerRow>(
+  const run = (sql: string, params?: unknown[]): Promise<{ rows: InviteLedgerRow[] }> => options.client
+    ? options.client.query<InviteLedgerRow>(sql, params)
+    : query<InviteLedgerRow>(sql, params)
+  const write = async (named: boolean) => run(
       `INSERT INTO user_invites (
          user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at${named ? ', org_id' : ''}
        )
@@ -123,12 +127,17 @@ export async function recordInvite(options: {
         options.inviteToken,
         ...(named ? [options.orgId || sessionRowOrg(), options.userId] : []),
       ],
-    ))
+    )
+  try {
+    // Inside a transaction a failed statement ends it, so the column is looked for first.
+    const result = options.client
+      ? await write(await namesRowOrgWithin(run, 'user_invites'))
+      : await writeNamingRowOrg(write)
 
     const row = result.rows[0]
     return row ? mapInviteLedgerRow(row) : null
   } catch (error) {
-    if (isDatabaseSchemaError(error)) return null
+    if (!options.client && isDatabaseSchemaError(error)) return null
     throw error
   }
 }
@@ -160,6 +169,8 @@ export async function isInviteTokenPending(inviteToken: string): Promise<boolean
 
 export const INVITE_ACCOUNT_ALREADY_ONBOARDED = 'INVITE_ACCOUNT_ALREADY_ONBOARDED'
 export const INVITE_RESEND_CONFLICT = 'INVITE_RESEND_CONFLICT'
+/** Strict mode: the account left the organization of the invitation. It stays as history; a new one can be sent. */
+export const INVITE_ENDED_BY_MOVE = 'INVITE_ENDED_BY_MOVE'
 
 /**
  * SQL condition: the account an invite row belongs to has completed its first sign-in. That is so
@@ -171,15 +182,20 @@ export const INVITE_RESEND_CONFLICT = 'INVITE_RESEND_CONFLICT'
  * condition.
  */
 export function inviteAccountOnboardedSql(inviteRow: 'inv' | 'user_invites'): string {
+  return accountOnboardedSql(`${inviteRow}.user_id`)
+}
+
+/** The same for an account named by a fixed expression written at the call site. */
+export function accountOnboardedSql(userId: string): string {
   return `(
     EXISTS (
       SELECT 1 FROM users onboarded_user
-      WHERE onboarded_user.id = ${inviteRow}.user_id
+      WHERE onboarded_user.id = ${userId}
         AND onboarded_user.last_login_at IS NOT NULL
     )
     OR EXISTS (
       SELECT 1 FROM user_invites accepted_invite
-      WHERE accepted_invite.user_id = ${inviteRow}.user_id
+      WHERE accepted_invite.user_id = ${userId}
         AND accepted_invite.status = 'accepted'
     )
   )`

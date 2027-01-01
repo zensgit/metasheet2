@@ -41,6 +41,8 @@ export interface RowOrgPlaceholders {
   approval?: string
   /** An integration pipeline the row points at. */
   pipeline?: string
+  /** A run of that pipeline the row points at: it has to be one of that very pipeline. */
+  run?: string
   /** The verified organization of the session, for a row that points at nothing. */
   session: string
 }
@@ -61,6 +63,8 @@ export function rowOrgSql(at: RowOrgPlaceholders): string {
        JOIN orgs a ON a.org_id = i.org_id AND a.shape_ok WHERE i.id = ${at.approval}::text`)] : []),
     ...(at.pipeline ? [named(at.pipeline, `SELECT a.org_id FROM integration_pipelines p
        JOIN orgs a ON a.org_id = p.tenant_id AND a.shape_ok WHERE p.id = ${at.pipeline}::text`)] : []),
+    ...(at.pipeline && at.run ? [named(at.run, `SELECT a.org_id FROM integration_runs r
+       JOIN orgs a ON a.org_id = r.tenant_id AND a.shape_ok WHERE r.id = ${at.run}::text AND r.pipeline_id = ${at.pipeline}::text`)] : []),
   ]
   return `(SELECT o.org_id FROM orgs o WHERE o.org_id = (
        SELECT CASE WHEN count(*) = 0 THEN ${at.session}::text
@@ -79,6 +83,8 @@ export function eventOrgHoldsSql(row: string): string {
     sheets: `array_remove(ARRAY[${named('sheetId')}], NULL)`,
     approval: named('approval,instanceId'),
     pipeline: named('event,job,pipelineId'),
+    // Only an event of a pipeline names a run of the integration; one without a run id names none.
+    run: `CASE WHEN ${named('event,job,pipelineId')} IS NOT NULL THEN ${named('event,runId')} END`,
     session: `${row}.org_id`,
   })} = ${row}.org_id, false)`
 }

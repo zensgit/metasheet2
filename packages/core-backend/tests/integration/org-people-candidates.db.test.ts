@@ -496,6 +496,14 @@ suite('People and member groups offered to the session organization', () => {
       leaving.mockRestore()
       expect([late.status, late.code]).toEqual([409, 'INVITE_RESEND_CONFLICT'])
       expect(await stored()).toEqual(before)
+      // A new invitation, which names no id, is for an account of the own roster only.
+      const send = (actor: ActorKey, userId: string) => fx.call(actor, 'POST', `/api/admin/users/${userId}/invite`)
+      expect((await send('aMember', newcomer)).status).toBe(403)
+      const nobody = await send('bAdmin', randomUUID())
+      const theirs = await send('bAdmin', newcomer)
+      expect([theirs.status, theirs.text]).toEqual([nobody.status, nobody.text])
+      expect([nobody.status, nobody.code]).toEqual([404, 'NOT_FOUND'])
+      expect(await stored()).toEqual(before)
       await compatibility(async () => {
         expect(await list('bAdmin', `?userId=${newcomer}`)).toMatchObject({ items: [{ id: foreign }], total: 1 })
         for (const action of ['resend', 'revoke']) expect((await act('bAdmin', foreign, action)).status, action).toBe(200)
@@ -549,7 +557,7 @@ suite('People and member groups offered to the session organization', () => {
     }
   })
 
-  it('ends a pending invitation when its account moves to another organization, where it can be sent again', async () => {
+  it('ends a pending invitation when its account moves to another organization, which sends its own', async () => {
     const { issueInviteToken } = await import('../../src/auth/invite-tokens')
     const { recordInvite } = await import('../../src/auth/invite-ledger')
     const newcomer = randomUUID()
@@ -588,7 +596,8 @@ suite('People and member groups offered to the session organization', () => {
       expect((await fx.db.query('SELECT password_hash FROM users WHERE id = $1', [newcomer])).rows).toEqual([{ password_hash: 'x' }])
 
       await fx.db.query('DELETE FROM user_invites WHERE id = $1', [accepted.id])
-      const again = await fx.call('bAdmin', 'POST', `/api/admin/invites/${id}/resend`)
+      expect((await fx.call('bAdmin', 'POST', `/api/admin/invites/${id}/resend`)).status).toBe(404)
+      const again = await fx.call('bAdmin', 'POST', `/api/admin/users/${newcomer}/invite`)
       expect(again.status, again.text).toBe(200)
       expect((await accept(again.data.data.inviteToken)).status).toBe(200)
     } finally {
