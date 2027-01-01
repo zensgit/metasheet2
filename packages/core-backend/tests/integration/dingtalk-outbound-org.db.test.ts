@@ -833,7 +833,7 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     return { sent: requests.slice(before), batch, deliveries }
   }
 
-  it.each([['b', ['token-b', 'notice-b'], 'sent', null], ['a', [], 'cancelled', 'dingtalk_not_linked']] as const)(
+  it.each([['b', ['token-b', 'notice-b'], 'sent', null], ['a', [], 'failed', 'creator_unauthorized']] as const)(
     'sends the merged message of a rule on the sheet of %s only through the connection of its organization', async (sheet, expected, status, reason) => {
       const { sent, batch } = await merged('sheet-' + sheet, person, { userIds: [user] })
       expect(sent).toEqual(expected)

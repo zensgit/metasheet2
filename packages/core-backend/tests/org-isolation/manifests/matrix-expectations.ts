@@ -1097,6 +1097,11 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/automation-org-rules.db.test.ts',
+    test: 'sends %s of a rule only while its owner is a member, not after the move to another organization',
+    rows: ['timer src/multitable/automation-scheduler.ts AutomationScheduler.startBatchWorker setInterval(tick)'],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
     test: 'keeps the reminders of its records for its return',
     rows: ['delay src/multitable/automation-scheduler.ts AutomationScheduler.armDateFieldTimer setTimeout((function))'],
   },

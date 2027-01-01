@@ -499,7 +499,7 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     expect((await query('SELECT name FROM meta_fields WHERE id = $1', [fieldId])).rows[0].name).not.toBe('replacement')
   })
 
-  it('starts one approval for merged rows in the organization of their sheet, and none for a rule whose creator left it or moved to another', async () => {
+  it('starts one approval for merged rows in the organization of their sheet, and none for a suspended one or a rule whose creator left it or moved to another', async () => {
     const { eventBus } = await import('../../src/integration/events/event-bus')
     const { poolManager } = await import('../../src/integration/db/connection-pool')
     const { AutomationBatchWorker } = await import('../../src/multitable/automation-batch-worker')
@@ -558,6 +558,14 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
       const id = randomUUID()
       await query("INSERT INTO meta_records (id, sheet_id, version, data) VALUES ($1, $2, 1, '{}')", [id, sheet])
       return id
+    }
+    const waiting = await another()
+    await query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [fx.orgs.a])
+    try {
+      expect.soft(await deliver(waiting)).toEqual({ status: 'failed', reason: 'creator_unauthorized', approval: null })
+      expect.soft(await approvals()).toEqual(started)
+    } finally {
+      await query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [fx.orgs.a])
     }
     await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
     try {

@@ -462,6 +462,80 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     })
   })
 
+  /** A rule collects rows and its message leaves later: who is a member, and whether the organization is active, counts then. */
+  describe('a merged message', () => {
+    const kinds: Array<[string, (to: Named) => Step]> = [
+      ['a notification', to => notify([to.person], randomUUID())],
+      ['a DingTalk message', to => dingTalk({ userIds: [to.person] })],
+      ['a message to a DingTalk group', to => group({ destinationIds: [to.destination] })],
+    ]
+    const move = async (userId: string) => {
+      await leave(userId)
+      await q('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [userId, fx.orgs.b])
+    }
+    /** What becomes of the one batch of a rule when `meanwhile` happens between the collected row and the delivery. */
+    async function merged({ type, config }: Step, meanwhile: () => Promise<unknown>, { org = 'a', owner }: { org?: Org; owner?: string } = {}) {
+      vi.stubEnv('PUBLIC_APP_URL', 'https://example.invalid')
+      const viewId = 'view_' + randomUUID()
+      await q("INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, $1, 'grid', '{}')", [viewId, named[org].sheet])
+      const rule = await store({ org, owner, steps: [{ type, config: { ...config, mergeRows: { viewId, quietSeconds: 60, maxWaitSeconds: 300 } } }] })
+      await created(event(org))
+      expect((await runs(rule)).map(row => row.steps[0].output?.message)).toEqual(['已加入批次'])
+      await meanwhile()
+      await q("UPDATE meta_automation_batches SET due_at = now() - interval '1 second' WHERE rule_id = $1", [rule])
+      const batch = await vi.waitFor(async () => {
+        await (service as any).batchWorker.scan()
+        const rows = await q('SELECT id, status, reason FROM meta_automation_batches WHERE rule_id = $1 AND finished_at IS NOT NULL', [rule])
+        expect(rows).toHaveLength(1)
+        return rows[0]
+      }, { timeout: 20_000, interval: 200 })
+      const reached = type === 'send_notification'
+        ? (await q('SELECT user_id FROM meta_record_subscription_notifications WHERE message LIKE $1 ORDER BY user_id', [`%/${viewId}%`])).map(row => row.user_id)
+        : [...sent].sort()
+      sent.length = 0
+      const deliveries = await q(`SELECT coalesce(recipient_id, destination_id) AS target, status FROM meta_automation_batch_deliveries
+        WHERE batch_id = $1 ORDER BY 1`, [batch.id])
+      return { batch: [batch.status, batch.reason], reached, deliveries: deliveries.map(row => [row.target, row.status]) }
+    }
+    const refused = { batch: ['failed', 'creator_unauthorized'], reached: [], deliveries: [] }
+
+    it.each(kinds)('sends %s of a rule only while its owner is a member, not after the move to another organization', async (kind, step) => {
+      const owner = await person()
+      const to = kind === 'a message to a DingTalk group' ? named.a.destination : named.a.person
+      expect(await merged(step(named.a), async () => {}, { owner })).toEqual({ batch: ['sent', null], reached: [to], deliveries: [[to, 'sent']] })
+      expect(await merged(step(named.a), () => move(owner), { owner })).toEqual(refused)
+    })
+
+    it.each(kinds)('does not send %s for an organization that was suspended in the meantime', async (_, step) => {
+      const status = (value: string) => q('UPDATE orgs SET status = $2 WHERE org_id = $1', [fx.orgs.b, value])
+      try {
+        expect(await merged(step(named.b), () => status('suspended'), { org: 'b' })).toEqual(refused)
+      } finally {
+        await status('active')
+      }
+    })
+
+    it.each([
+      ['a notification', (ids: string[]) => notify(ids, randomUUID())],
+      ['a DingTalk message', (ids: string[]) => dingTalk({ userIds: ids })],
+    ] as Array<[string, (ids: string[]) => Step]>)('sends %s to those who are still members, keeps nobody else, and says that somebody was not reached', async (_, step) => {
+      const moved = await person()
+      expect(await merged(step([moved, named.a.person]), () => move(moved))).toEqual({
+        batch: ['partly', 'recipient_not_authorized'], reached: [named.a.person], deliveries: [[named.a.person, 'sent']],
+      })
+      expect(await merged(step([moved]), async () => {})).toEqual({ batch: ['failed', 'recipient_not_authorized'], reached: [], deliveries: [] })
+    })
+
+    it('leaves out somebody who moved and is still in a group of receivers', async () => {
+      const [moved, members, own] = [await person(), randomUUID(), await person()]
+      await q("INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, 'merged-receivers', $2)", [members, fx.orgs.a])
+      await q('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $2), ($1, $3)', [members, moved, own])
+      expect(await merged(dingTalk({ memberGroupIds: [members] }), () => move(moved))).toEqual({
+        batch: ['partly', 'recipient_not_authorized'], reached: [own], deliveries: [[own, 'sent']],
+      })
+    })
+  })
+
   describe('the owner of a rule', () => {
     const refused = (recorded: any[]) => {
       expect(recorded).toEqual([expect.objectContaining({ status: 'failed', error: expect.stringContaining(OWNER) })])

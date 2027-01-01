@@ -613,7 +613,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'start src/index.ts MetaSheetServer.startOnce startDirectorySyncScheduler()',
   'timer src/directory/directory-sync.ts syncDirectoryIntegration setInterval((function))',
   // MX-61
-  'timer src/multitable/automation-scheduler.ts AutomationScheduler.startBatchWorker setInterval(tick)',
   'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armLongInterval this.armRuleTimer(rule.id)',
   'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armRuleTimer this.armRuleTimer(ruleId)',
   'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.registerCron this.armRuleTimer(rule.id)',

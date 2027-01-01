@@ -1,5 +1,6 @@
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet } from '../org/object-org'
+import { memberOrgOfSheet } from '../org/org-membership'
 import { classifyDingTalkPersonFailure, preflightDingTalkIntegrations } from '../services/automation-dingtalk'
 import {
   AUTOMATION_NOTIFICATION_ROSTER_UNAVAILABLE_ERROR,
@@ -64,7 +65,10 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
     requireManageAutomation: true,
     refuseHiddenSheet: true,
   })
-  if (!creator.ok) return { ok: false, reason: 'creator_unauthorized' }
+  // Permissions outlive a membership. The batch may also have waited while its organization was suspended.
+  if (!creator.ok || (isMultiOrgStrict() && !await memberOrgOfSheet(query, sheetId, createdBy))) {
+    return { ok: false, reason: 'creator_unauthorized' }
+  }
 
   if (input.type === 'send_notification') {
     const users = normalizeNotificationRecipients(config.userIds)
@@ -75,7 +79,11 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
         ? 'roster_unavailable' : 'recipient_not_authorized'
       return { ok: false, reason }
     }
-    return { ok: true, recipients: users.map((userId) => ({ userId, recordIds: rows.map((row) => row.id) })) }
+    return {
+      ok: true,
+      recipients: gate.recipients.map((userId) => ({ userId, recordIds: rows.map((row) => row.id) })),
+      unreachable: gate.recipients.length < users.length ? 'recipient_not_authorized' : undefined,
+    }
   }
 
   if (input.type === 'send_dingtalk_group_message') {
@@ -127,10 +135,16 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   const result = isMultiOrgStrict()
     ? await readDingTalkRecipientsInOrg(query, [...assignments.keys()], acting.actingOrgId)
     : await query(DINGTALK_PERSON_RECIPIENT_STATUS_SQL, [[...assignments.keys()]])
-  const { reachable } = resolveDingTalkPersonRecipientRows(result.rows)
+  const { reachable, activeByUserId } = resolveDingTalkPersonRecipientRows(result.rows)
   const recipients: BatchRecipient[] = []
   const integrations = new Set<string>()
+  let unreachable: string | undefined
   for (const [userId, ids] of assignments) {
+    // Strict mode answers active members only. Anybody else may belong to another organization.
+    if (isMultiOrgStrict() && !activeByUserId.has(userId)) {
+      unreachable = 'recipient_not_authorized'
+      continue
+    }
     const binding = reachable.get(userId)
     // The provider accepts a comma-delimited list. One personal link must have one destination.
     if (!binding?.integrationId || binding.dingtalkUserId.includes(',')) {
@@ -145,7 +159,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   // No credential leaves this call. The client resolves the recipient's own integration again
   // after the worker commits the attempt and enforces the connection-disable lock at egress.
   if (!await preflightDingTalkIntegrations(query, integrations, acting.actingOrgId)) return { ok: false, reason: 'dingtalk_unavailable' }
-  return { ok: true, recipients }
+  return { ok: true, recipients, unreachable }
 }
 
 /** Insert in the delivery transaction. Invoke the returned callback only after commit. */
