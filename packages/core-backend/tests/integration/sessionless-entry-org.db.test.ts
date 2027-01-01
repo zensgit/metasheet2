@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { request as httpRequest } from 'node:http'
 import { Client } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture } from '../helpers/multi-org-fixture'
@@ -132,6 +133,32 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
     const known = new Set(before.map(row => row.log + row.id))
     return (await auditRows()).filter(row => !known.has(row.log + row.id) && row.org_id !== orgId)
   }
+
+  it('leaves a token of a disabled account out of the usable ones, also when the account holds the administrator role', async () => {
+    const { readReadiness } = await import('../../src/org/readiness')
+    const client = await fx.db.connect()
+    try {
+      await client.query('BEGIN')
+      const { apiToken } = fx.objects.a.ids
+      const index = (await client.query('SELECT org_id FROM orgs ORDER BY org_id')).rows.findIndex(row => row.org_id === fx.orgs.a)
+      const usable = async () =>
+        (await readReadiness((sql, params) => client.query(sql, params))).sessionlessEntries!.byOrganization[index]!.usableTokens
+      const creator = (await client.query('SELECT created_by FROM multitable_api_tokens WHERE id = $1', [apiToken])).rows[0].created_by
+      const before = await usable()
+      const theirs = (await client.query('SELECT count(*)::int AS n FROM multitable_api_tokens WHERE created_by = $1 AND NOT revoked',
+        [creator])).rows[0].n as number
+      expect(theirs).toBeGreaterThan(0)
+      // The administrator role alone changes nothing: the account stays a member and its tokens count.
+      await client.query(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin') ON CONFLICT DO NOTHING`, [creator])
+      expect(await usable()).toBe(before)
+      await client.query(`UPDATE users SET role = 'disabled' WHERE id = $1`, [creator])
+      expect((await client.query('SELECT is_active FROM users WHERE id = $1', [creator])).rows).toEqual([{ is_active: true }])
+      expect(await usable()).toBe(before - theirs)
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
 
   describe('public forms', () => {
     const root = '/api/multitable'
@@ -407,6 +434,31 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       }
     })
 
+    it('opens no public form whose organization id has white space around it, although that organization is active', async () => {
+      const formOf = async (orgId: string) => {
+        const [base, sheet, view, publicToken] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()]
+        await fx.db.query('INSERT INTO meta_bases (id, name, org_id) VALUES ($1, $2, $3)', [base, base, orgId])
+        await fx.db.query('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $2, $3)', [sheet, sheet, base])
+        await fx.db.query(`INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, 'Shared', 'form', $3)`,
+          [view, sheet, { publicForm: { enabled: true, publicToken } }])
+        const reply = await fx.call(null, 'GET', `${root}/form-context?viewId=${view}&publicToken=${publicToken}`)
+        await fx.db.query('DELETE FROM meta_views WHERE id = $1', [view])
+        await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [sheet])
+        await fx.db.query('DELETE FROM meta_bases WHERE id = $1', [base])
+        return reply
+      }
+      const padded = ` padded-${randomUUID()} `
+      await fx.db.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'backfill', 'test')`, [padded])
+      try {
+        expect((await fx.db.query('SELECT status FROM orgs WHERE org_id = $1', [padded])).rows).toEqual([{ status: 'active' }])
+        // The same rows under a well-formed organization open.
+        expect((await formOf(fx.orgs.a)).status).toBe(200)
+        expect(await formOf(padded)).toMatchObject({ status: 404, code: 'NOT_FOUND' })
+      } finally {
+        await fx.db.query(`UPDATE orgs SET status = 'suspended' WHERE org_id = $1`, [padded])
+      }
+    })
+
     it('checks the sheet of an authenticated draft attachment before storing bytes', async () => {
       const { getAttachmentStorageService } = await import('../../src/routes/univer-meta')
       const storage = getAttachmentStorageService()
@@ -575,6 +627,59 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
         await fx.db.query('UPDATE users SET is_active = true WHERE id = $1', [user])
         await fx.db.query('UPDATE user_home_org SET org_id = $2 WHERE user_id = $1', [user, fx.orgs.a])
         await fx.db.query('UPDATE user_orgs SET is_active = true WHERE user_id = $1', [user])
+      }
+    })
+
+    it('answers a token whose creator is not there like a revoked one', async () => {
+      const { apiToken, apiTokenSecret, sheet } = fx.objects.a.ids
+      const read = () => fields(apiTokenSecret!, sheet!)
+      const creator = (await fx.db.query('SELECT created_by FROM multitable_api_tokens WHERE id = $1', [apiToken])).rows[0].created_by
+      expect((await read()).status).toBe(200)
+      const owner = (user: string) => fx.db.query('UPDATE multitable_api_tokens SET created_by = $2 WHERE id = $1', [apiToken, user])
+      await owner(randomUUID())
+      try {
+        expect(await read()).toMatchObject(revoked)
+      } finally {
+        await owner(creator)
+      }
+    })
+
+    it('takes the target of a GET from the address and never from a body', async () => {
+      const { apiTokenSecret, sheet } = fx.objects.a.ids
+      const wire = vi.spyOn(globalThis, 'fetch')
+      await fields(apiTokenSecret!, sheet!)
+      const origin = new URL(String(wire.mock.calls[0]![0])).origin
+      wire.mockRestore()
+      // `fetch` sends no body with a GET.
+      const read = (query: string, body: unknown) => new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const payload = JSON.stringify(body)
+        const outgoing = httpRequest(`${origin}/api/multitable/view?${query}`, {
+          method: 'GET',
+          headers: { ...headers(apiTokenSecret!), 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) },
+        }, (incoming) => {
+          let text = ''
+          incoming.on('data', chunk => { text += chunk })
+          incoming.on('end', () => resolve({ status: incoming.statusCode!, text }))
+        })
+        outgoing.on('error', reject)
+        outgoing.end(payload)
+      })
+      const reply = await read(`sheetId=${sheet}`, { sheetId: fx.objects.b.ids.sheet })
+      expect(reply.status, reply.text).toBe(200)
+      expect(reply.text).toContain(sheet)
+    })
+
+    it('does not take a sheet id given as a view id for a token that is limited to that sheet', async () => {
+      const { apiToken, apiTokenSecret, sheet } = fx.objects.a.ids
+      const read = (query: string) => fx.call(null, 'GET', `/api/multitable/view?${query}`, { headers: headers(apiTokenSecret!) })
+      const scope = (sheets: string[] | null) =>
+        fx.db.query('UPDATE multitable_api_tokens SET sheet_ids = $2 WHERE id = $1', [apiToken, sheets])
+      await scope([sheet!])
+      try {
+        expect((await read(`sheetId=${sheet}`)).status).toBe(200)
+        expect(await read(`viewId=${sheet}`)).toMatchObject({ status: 403, code: 'OUT_OF_SCOPE' })
+      } finally {
+        await scope(null)
       }
     })
 
