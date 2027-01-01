@@ -51,8 +51,10 @@ interface BatchAudience {
   rows: ReadonlyArray<{ id: string; data: Record<string, unknown> }>
 }
 
-// `unreachable`: why some of what the rule names is not among the recipients. The batch says so; no delivery names them.
-type BatchRecipients = { ok: true; recipients: BatchRecipient[]; unreachable?: string } | { ok: false; reason: string }
+/** How many of what the rule names are not among the recipients, and why. The batch counts them; no delivery names them. */
+export interface Unreachable { reason: string; count: number }
+
+type BatchRecipients = { ok: true; recipients: BatchRecipient[]; unreachable?: Unreachable } | { ok: false; reason: string }
 
 /** Personal links are narrowed before sending. A group has no single reader, so its
  * membership is narrowed on every open using that session's current authority. */
@@ -90,19 +92,19 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
     if (!assignments.size) return { ok: false, reason: 'no_recipients' }
     const destinations = await loadDingTalkDestinations(query, [...assignments.keys()], sheetId, createdBy)
     const recipients: BatchRecipient[] = []
-    let unreachable: string | undefined
+    let unreached = 0
     for (const [userId, ids] of assignments) {
       const group = destinations.get(userId)
       // It may be a destination of another organization, which a delivery of this one must not hold on to.
       if (!group && isMultiOrgStrict()) {
-        unreachable = 'dingtalk_refused'
+        unreached += 1
         continue
       }
       recipients.push(group?.enabled === true
         ? { userId, recordIds: [...ids], group }
         : { userId, recordIds: [], failureReason: 'dingtalk_refused' })
     }
-    return { ok: true, recipients, unreachable }
+    return { ok: true, recipients, unreachable: unreached ? { reason: 'dingtalk_refused', count: unreached } : undefined }
   }
 
   if (input.type !== 'send_dingtalk_person_message') return { ok: false, reason: 'action_changed' }
