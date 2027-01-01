@@ -4897,6 +4897,13 @@ components:
         stockPreparationRowHandoffs:
           type: boolean
           description: Present and true on a readable registered stock-preparation sheet when project sheets are enabled.
+        stockPreparationFillHistory:
+          type: object
+          description: Writable destination columns for previous stock preparation entries. The preview checks grants again.
+          required: [fieldIds]
+          properties:
+            fieldIds: { type: array, minItems: 1, maxItems: 5, items: { type: string } }
+            readOnlyViewIds: { type: array, items: { type: string } }
         stockPreparationManualRowsFilter:
           type: boolean
           description: Present and true when a reader can use the manual supplementary row filter on the current sheet.

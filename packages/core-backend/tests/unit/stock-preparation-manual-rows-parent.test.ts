@@ -572,7 +572,7 @@ describe('G-04 the lock exemption and the copy classes', () => {
     expect(ruleOf('parentComponentCode')).toBe('pair')
     expect(ruleOf('parentComponentName')).toBe('pair')
     for (const logical of ['componentCode', 'componentName', 'componentSpec', 'material', 'rawQuantity', 'totalQuantity', 'materialType', 'blankType', 'demandDate', 'leadTimeDays', 'makeOrBuy']) expect(ruleOf(logical), logical).toBe('read_write')
-    for (const logical of ['idempotencyKey', 'projectNo', 'active', 'componentSourceId', 'parentSourceId', 'path', 'depth', 'notes', 'procurementReply', 'issueConfirmDate', 'projectSpecModel']) expect(ruleOf(logical), logical).toBe('never')
+    for (const logical of ['idempotencyKey', 'projectNo', 'active', 'componentSourceId', 'parentSourceId', 'path', 'depth', 'notes', 'procurementReply', 'issueConfirmDate', 'projectSpecModel', 'designUnit']) expect(ruleOf(logical), logical).toBe('never')
   })
 })
 

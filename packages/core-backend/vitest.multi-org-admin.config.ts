@@ -1,5 +1,5 @@
 /**
- * MO-H0: the two admin review suites in the multi-organization run. They keep their own config (token trust off
+ * MO-H0: the admin review suites in the multi-organization run. They keep their own config (token trust off
  * before anything imports RBAC) and get the same recorder as the rest (tests/multi-org/lanes.ts).
  */
 import { defineConfig, mergeConfig } from 'vitest/config'

@@ -178,6 +178,7 @@ const shortcuts: Inventory = {
     resolveSheetCapabilitiesForUserOnQuery: [platform, sheet], // First checks whether the role must be fetched.
     resolveRecordLinkTargetAuthOnQuery: [base, transaction],
   },
+  'services/stock-preparation-fill-history-reader.ts': { targetFields: [snapshot], selectedRows: [snapshot], sourceSheets: [readableSet] },
   'services/stock-preparation-members-host.ts': { resolveWritableSheetIds: [snapshot] },
 }
 

@@ -18,7 +18,9 @@ const required = [
   'lastPlmRefreshDecision', 'lastPlmConflictSummary',
 ] as const
 const optional = ['componentName', 'material', 'parentComponentCode', 'parentComponentName'] as const
-const columns = [...required, ...optional]
+// The receipt already binds designUnit in identifiers.
+const receiptColumns = [...required, ...optional]
+const columns = [...receiptColumns, 'designUnit']
 const types: Record<string, string> = {
   depth: 'number', totalQuantity: 'number', active: 'boolean', lastPlmRefreshAt: 'date', lastPlmRefreshDecision: 'select',
 }
@@ -111,6 +113,7 @@ function snapshot(raw: StockPreparationSelectedAppendInput): Input {
   if (!Object.keys(map).every(key => key in types || key === 'lastPlmConflictSummary' || text(data[map[key]]))
     || data[map.projectNo] !== input.projectNo || data[map.idempotencyKey] !== input.recordKey
     || data[map.totalQuantity] !== quantity || data[map.active] !== true
+    || (Object.hasOwn(map, 'designUnit') && data[map.designUnit] !== input.designUnit)
     || data[map.lastPlmRefreshRunId] !== input.operationId || data[map.lastPlmRefreshDecision] !== 'add'
     || data[map.lastPlmConflictSummary] !== '' || !text(at) || !Number.isFinite(Date.parse(at))
     || new Date(at).toISOString() !== at) refuse('INVALID')
@@ -157,7 +160,7 @@ function fingerprint(input: Input): string {
   const checks = [...input.checks]
     .sort((a, b) => a.recordId < b.recordId ? -1 : a.recordId > b.recordId ? 1 : 0)
     .map(check => checkKeys.map(key => check[key]))
-  const cells = columns.map(key => [key, input.fieldIdMap[key],
+  const cells = receiptColumns.map(key => [key, input.fieldIdMap[key],
     key === 'lastPlmRefreshAt' ? null : input.data[input.fieldIdMap[key]]])
   return hash(['stock-prep/selected-append/v1', ...identifiers.map(key => input[key]), input.mode,
     input.sourceVersion, input.sourceQuantity, input.quantity, checks, cells])
@@ -190,26 +193,33 @@ async function lockTarget(query: Query, input: Input): Promise<Target> {
   return target
 }
 
-async function lockFields(query: Query, input: Input, target: Target): Promise<Record<string, string>> {
+async function lockFields(query: Query, input: Input, target: Target) {
   // Order and pin the actual schema, including other key declarations. No link, computed,
   // human-preserved or custom field can enter the create payload, even under an aliased map.
   const fields = (await query('SELECT id, type, property FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR SHARE',
     [input.sheetId])).rows as Array<{ id: string; type: string; property: unknown }>
   const byId = new Map(fields.map(field => [field.id, field]))
   const ids: Record<string, string> = {}
+  const data = { ...input.data }
   for (const key of columns) {
     const id = getObjectFieldId(target.project_id, target.object_id, key)
     ids[key] = id
     if (!Object.hasOwn(input.fieldIdMap, key)) continue
+    if (input.fieldIdMap[key] !== id) refuse('SCHEMA_CHANGED')
     const field = byId.get(id)
+    // Project bindings derive ids even for columns missing from older sheets.
+    if (key === 'designUnit' && !field) {
+      delete data[id]
+      continue
+    }
     const stanza = normalizeProperty(normalizeProperty(field?.property)?.stockPreparation)
-    if (input.fieldIdMap[key] !== id || field?.type !== (types[key] ?? 'string')
+    if (field?.type !== (types[key] ?? 'string')
       || humanWriteLockKindOfProperty(field.property) !== 'plm_system' || stanza?.ownership !== 'plm_system'
       || stanza.key !== (key === 'idempotencyKey')) refuse('SCHEMA_CHANGED')
   }
   const keys = resolvePlmKeyFieldIds(fields)
   if (keys.length !== 1 || keys[0] !== ids.idempotencyKey) refuse('SCHEMA_CHANGED')
-  return ids
+  return { ids, data: Object.freeze(data) }
 }
 
 // The authority callback binds the original rows to the demand and source occurrence.
@@ -338,7 +348,7 @@ export async function appendStockPreparationSelectedWithin(
   }
   const target = await lockTarget(query, input)
   await checkAuthority()
-  const ids = await lockFields(query, input, target)
+  const { ids, data } = await lockFields(query, input, target)
   const digest = fingerprint(input)
   const replay = await readReceipt(query, input, digest)
   if (replay) {
@@ -347,9 +357,9 @@ export async function appendStockPreparationSelectedWithin(
   }
   await checkAppendHistory(query, input)
   await lockAndCheckRows(query, input, ids)
-  const created = await createRecord({ query, sheetId: input.sheetId, data: input.data })
+  const created = await createRecord({ query, sheetId: input.sheetId, data })
   if (!text(created.id) || created.sheetId !== input.sheetId || created.version !== 1
-    || !Object.keys(input.data).every(key => created.data[key] === input.data[key])) refuse('RECEIPT_FAILED')
+    || !Object.keys(data).every(key => created.data[key] === data[key])) refuse('RECEIPT_FAILED')
 
   // A uniqueness error must abort the transaction including the new record and its revision.
   const saved = await query(

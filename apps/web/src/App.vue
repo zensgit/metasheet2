@@ -314,9 +314,8 @@
         </NavOrder>
         <!-- Account menu (2026-12-05). The top-right used to be five separate things in a row: a
              language select, the account e-mail, 我的委托, 我的会话 and 退出登录. They are now one
-             trigger showing the person's NAME, with those entries inside. The language select is
-             no longer on the bar: the app follows the browser language until the person picks one
-             here (or on the sign-in page), and that explicit choice is what is remembered. -->
+             trigger showing the person's NAME. With account language enabled, the picker lives
+             in Personal profile. -->
         <ShellNavMenu
           v-if="isLoggedIn"
           class="nav-account"
@@ -364,6 +363,7 @@
                  gate the 审批中心 link uses — so the account area stays quiet for principals who
                  cannot see approvals at all. -->
             <router-link v-if="canUseApprovals" to="/my-delegation" class="nav-link" role="menuitem" data-testid="nav-my-delegation">{{ navLabels.myDelegation }}</router-link>
+            <router-link v-if="showProfile" to="/profile" class="nav-link" role="menuitem" data-testid="nav-my-profile">{{ navLabels.myProfile }}</router-link>
             <router-link to="/settings" class="nav-link" role="menuitem">{{ navLabels.mySessions }}</router-link>
           </div>
           <div class="shell-nav-menu__group" role="group">
@@ -372,7 +372,7 @@
           <!-- The language choice. Not a menu item, so it sits in the footer, after the actions:
                it is the least-used control here, since the app already follows the browser. The
                select keeps its test id and class; it is simply inside the account menu now. -->
-          <template #footer>
+          <template v-if="!showProfile" #footer>
             <label class="nav-locale">
               <span class="nav-locale__label">{{ navLabels.language }}</span>
               <select
@@ -433,6 +433,7 @@ import { useFeatureFlags } from './stores/featureFlags'
 import { clearStoredAuthState, getApiBase } from './utils/api'
 import { resolveAccountAvatarTone, resolveAccountInitial } from './utils/accountAvatar'
 import { truncateAccountIdentity } from './utils/accountIdentityDisplay'
+import { accountLocaleEnabled } from './utils/localePreference'
 import { finishServerLogout, setExplicitLogout } from './utils/logout'
 import type { ShellRecentPageSource } from './utils/shellRecentItems'
 import {
@@ -457,6 +458,7 @@ const { navItems: pluginNavItems, fetchPlugins } = usePlugins()
 const { isAttendanceFocused, isPlmWorkbenchFocused, hasFeature, loadProductFeatures, resolveHomePath } = useFeatureFlags()
 const { accountDisplayChange, clearToken, getAccessSnapshot, getToken, hasPermission } = useAuth()
 const { locale, isZh, setLocale } = useLocale()
+const showProfile = accountLocaleEnabled()
 setMultitableApiErrorLocaleResolver(() => isZh.value)
 
 const logoutPhase = ref<'idle' | 'pending' | 'done'>('idle')
@@ -695,7 +697,7 @@ const moreMenuActive = computed(() => isCurrentRouteUnder([
   ...MORE_MENU_PATHS,
   ...pluginNavItems.value.map((item) => item.path),
 ]))
-const accountMenuActive = computed(() => isCurrentRouteUnder(ACCOUNT_MENU_PATHS))
+const accountMenuActive = computed(() => isCurrentRouteUnder(ACCOUNT_MENU_PATHS) || (showProfile && route.path === '/profile'))
 
 // 最近 / Recent: the platform bar only, for a signed-in person, never on a public route (the shell
 // makes no requests there, and the menu reads two lists when it opens).
@@ -793,6 +795,7 @@ const navLabels = computed(() => {
       plmWorkbench: 'PLM 工作台',
       account: '账户',
       myDelegation: '我的委托',
+      myProfile: '个人资料',
       mySessions: '我的会话',
       signOut: '退出登录',
       language: '语言',
@@ -832,6 +835,7 @@ const navLabels = computed(() => {
     plmWorkbench: 'PLM Workbench',
     account: 'Account',
     myDelegation: 'My Delegation',
+    myProfile: 'Personal profile',
     mySessions: 'My Sessions',
     signOut: 'Sign out',
     language: 'Language',

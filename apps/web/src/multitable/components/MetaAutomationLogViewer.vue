@@ -109,7 +109,7 @@
               class="meta-log-viewer__step"
             >
               <span class="meta-log-viewer__step-num">{{ idx + 1 }}.</span>
-              <span class="meta-log-viewer__step-type">{{ automationActionTypeLabel(step.actionType, isZh) }}</span>
+              <span class="meta-log-viewer__step-type">{{ stepActionLabel(step) }}</span>
               <span
                 class="meta-log-viewer__badge meta-log-viewer__badge--sm"
                 :class="`meta-log-viewer__badge--${step.status}`"
@@ -128,6 +128,14 @@
                 class="meta-log-viewer__step-reason"
                 data-field="step-reason"
               >{{ stepOutputView(step, idx).reason }}</div>
+              <a
+                v-if="approvalHref(step)"
+                :href="approvalHref(step)"
+                data-action="open-batch-approval"
+                target="_blank"
+                rel="noopener"
+                @click.stop
+              >{{ recordLabel('approval.viewInstance', isZh) }}</a>
               <!-- R-69 1b-iii: one values-free line per project unit (configured project number, outcome, reason, counts). -->
               <ul v-if="rijStepView(step)?.units.length" class="meta-log-viewer__step-units" data-field="step-units">
                 <li
@@ -180,6 +188,9 @@ import { useLocale } from '../../composables/useLocale'
 import type { AutomationExecution, AutomationRule, AutomationStats, AutomationStepResult } from '../types'
 import { formatBusinessTimestamp } from '../utils/business-timezone'
 import type { MultitableApiClient } from '../api/client'
+import { isMergeMessage } from '../automationMergeRows'
+import { mergeRefusalText } from '../automationMergeRefusals'
+import { recordLabel } from '../utils/meta-record-labels'
 import {
   automationActionTypeLabel,
   automationBatchStepText,
@@ -187,6 +198,7 @@ import {
   automationStatusLabel,
   automationStepErrorText,
   automationStepOutputView,
+  batchReasonLabel,
   readDingTalkRecipientOutcome,
   supportCopyFailed,
   supportDownloadFailed,
@@ -276,9 +288,28 @@ function conditionBranchView(step: AutomationStepResult, stepIndex: number): Con
   return conditionBranchStepView(step.output, isZh.value, branchNamesAt(stepIndex))
 }
 
+// A historical step must be identified by its own result, even after the rule changes.
+function stepActionLabel(step: AutomationStepResult): string {
+  if (step.actionType === 'start_approval' && (
+    automationBatchStepText(step.output, isZh.value, step.actionType)
+    || step.error === '加入批次失败' || step.error === '当前步骤不能合并多行'
+    || batchReasonLabel(step.error, isZh.value) || mergeRefusalText(step.error, isZh.value)
+  )) return automationLabel('mergeApproval.short', isZh.value)
+  return automationActionTypeLabel(step.actionType, isZh.value)
+}
+
+function approvalHref(step: AutomationStepResult): string | undefined {
+  const output = step.output
+  if (step.actionType !== 'start_approval' || step.simulated || !output || typeof output !== 'object' || !('batchResult' in output)) return
+  const result = output.batchResult
+  if (!result || typeof result !== 'object' || !('instanceId' in result)) return
+  const id = result.instanceId
+  if (typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)) return `/approvals/${encodeURIComponent(id)}`
+}
+
 function stepOutputView(step: AutomationStepResult, stepIndex = 0): AutomationStepOutputView {
-  if (step.actionType === 'send_notification' || step.actionType === 'send_dingtalk_person_message') {
-    const batch = automationBatchStepText(step.output, isZh.value)
+  if (isMergeMessage(step.actionType) || step.actionType === 'start_approval') {
+    const batch = automationBatchStepText(step.output, isZh.value, step.actionType)
     if (batch) return { reason: redactString(batch), output: null }
   }
   // R-69 1b-iii: run_integration_job reads as a values-free sentence (outcome + reason); its output JSON is never
@@ -301,6 +332,10 @@ function showsPersonDeliveriesLink(step: AutomationStepResult): boolean {
 }
 
 function stepErrorText(step: AutomationStepResult): string {
+  if (step.error && (isMergeMessage(step.actionType) || step.actionType === 'start_approval')) {
+    const reason = batchReasonLabel(step.error, isZh.value) ?? mergeRefusalText(step.error, isZh.value)
+    if (reason) return reason
+  }
   if (step.actionType === 'condition_branch') {
     const text = conditionBranchStepErrorText(step.error, step.output, isZh.value)
     if (text !== null) return summarizeStepError(text)

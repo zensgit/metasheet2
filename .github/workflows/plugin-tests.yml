@@ -3710,9 +3710,7 @@ jobs:
 
       - name: Run tests with coverage
         run: |
-          if ! pnpm --filter @metasheet/core-backend exec vitest run --coverage --coverage.reportOnFailure --maxWorkers=3 --minWorkers=1; then
-            echo '::warning::The coverage run returned a nonzero result. Review the test and threshold output.'
-          fi
+          pnpm --filter @metasheet/core-backend exec vitest run --coverage --coverage.reportOnFailure --maxWorkers=3 --minWorkers=1
           test -s packages/core-backend/coverage/lcov.info
 
       - name: Upload backend coverage report

@@ -14,6 +14,7 @@ import * as path from 'path'
 import { Router } from 'express'
 import { z } from 'zod'
 import { createStockPreparationExportDates, stockPreparationRowHandoffsRouter, type StockPreparationReadDependencies } from './stock-preparation-row-handoffs'
+import { fillHistoryContext } from '../services/stock-preparation-fill-history-reader'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import { requireActingOrg, actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
@@ -222,7 +223,7 @@ import {
   mintManualRowCreateExtension,
   namesManualRowParentPair,
   resolveGenericCreateRefusal,
-  resolveManualRowsContextBlock,
+  resolveManualRowsContext,
   STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_CODE,
   STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_MESSAGE,
   StockPrepManualRowParentRefusedError,
@@ -6838,6 +6839,7 @@ export async function buildRecordPatchContext(
   sheetId: string,
   access: ResolvedRequestAccess,
   capabilities: MultitableCapabilities,
+  options?: { useAccessSnapshot: boolean },
 ): Promise<RecordPatchRouteContext | null> {
   const fieldRes = await query(
     'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
@@ -6846,7 +6848,10 @@ export async function buildRecordPatchContext(
   if (fieldRes.rows.length === 0) return null
 
   const fields = (fieldRes.rows as any[]).map(serializeFieldRow)
-  const readability = await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities)
+  // A preview already resolved RBAC in its read-only transaction. Use that same
+  // authority for any cross-sheet formula checks instead of borrowing again.
+  const readability = await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities,
+    undefined, options?.useAccessSnapshot ? access : undefined)
   return { fields, ...readability, fieldById: buildFieldMutationGuardMap(fields) }
 }
 
@@ -6858,6 +6863,7 @@ async function resolveRecordPatchReadability(
   access: ResolvedRequestAccess,
   capabilities: MultitableCapabilities,
   calculationFields?: UniverMetaField[],
+  authorityAccess?: ResolvedRequestAccess,
 ) {
   const visiblePropertyFields = filterVisiblePropertyFields(fields)
   const echoFieldScopeMap = access.userId
@@ -6879,7 +6885,7 @@ async function resolveRecordPatchReadability(
     sheetId,
     echoVisibleFields,
     new Set(echoVisibleFields.map((field) => field.id)),
-    undefined,
+    authorityAccess,
     calculationFields,
   )
   const readableEchoFields = echoVisibleFields.filter((field) => readableEchoFieldIds.has(field.id))
@@ -11786,9 +11792,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // it, the id of the row's own 图号 column (`componentCodeFieldId`) when this actor may read that column
       // (`allowedFieldIds` above, the layer-2 ∧ layer-3 read set): the web's self-parent pre-check compares with it.
       let manualRowsBlock: ManualRowsContextBlock | null = null
+      let fillHistory: Awaited<ReturnType<typeof fillHistoryContext>> = null
       if (effectiveSheetId && (capabilities.canCreateRecord === true || capabilities.canEditRecord === true || capabilities.canDeleteRecord === true)) {
         try {
-          manualRowsBlock = await resolveManualRowsContextBlock(
+          const manualContext = await resolveManualRowsContext(
             pool.query.bind(pool),
             effectiveSheetId,
             activeFields,
@@ -11796,6 +11803,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             (manualSheet) => actorCanWriteManualRowParentPair(activeFields, manualSheet, capabilities, fieldScopeMap),
             (fieldId) => allowedFieldIds.has(fieldId),
           )
+          manualRowsBlock = manualContext?.block ?? null
+          if (manualContext && baseRow && capabilities.canRead === true && capabilities.canEditRecord === true) {
+            fillHistory = await fillHistoryContext(pool.query.bind(pool), effectiveSheetId, access, activeFields,
+              allowedFieldIds, fieldPermissions, viewScopeMap, manualContext).catch(() => null)
+          }
         } catch (err) {
           console.error(
             '[univer-meta] load context: manual-rows probe failed; failing closed to unavailable',
@@ -11930,6 +11942,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             ...(manualRowsBlock ? { stockPreparationManualRows: manualRowsBlock } : {}),
             ...(manualRowsFilter ? { stockPreparationManualRowsFilter: true } : {}),
             ...(manualRowsFilter && stockPrepProjectSheetsEnabledForManualRows() ? { stockPreparationRowHandoffs: true } : {}),
+            ...(fillHistory ? { stockPreparationFillHistory: fillHistory } : {}),
             // 备料 「查看子件」 / 「查看所有使用位置」: sent ONLY on a stock-preparation main-template sheet (see
             // `bomRelationsBlock` above). Field ids only; the buttons narrow GET /view with `viewerFilter`, never a write.
             ...(bomRelationsBlock ? { stockPreparationBomRelations: bomRelationsBlock } : {}),

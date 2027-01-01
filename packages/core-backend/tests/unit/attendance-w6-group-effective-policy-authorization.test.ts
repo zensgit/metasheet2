@@ -573,7 +573,7 @@ describe('org-identity derivation: each source (leg) is independently DB-free un
  *    on (`installGlobalErrorHandler`, `start`, and the plugin runtime's
  *    computed `this.app[verb](...)` dispatch reachable through
  *    `createCoreAPI`/`registerPluginRoute`) is necessarily dispatched after
- *    `setupMiddleware` has already run to completion — EXCEPT the fourteen
+ *    `setupMiddleware` has already run to completion — EXCEPT the
  *    pinned pre-gate sites (they run inside `setupMiddleware`, before the
  *    gate, by design) and whatever `installMetrics(this.app)` (`:1329`,
  *    also pre-gate) itself registers, which this guard cannot see (residual
@@ -664,7 +664,7 @@ describe('the real app assembly (index.ts) registers this route behind the globa
     ])
   })
 
-  it('A5 — pre-gate prefix: the 19 sites that run before the gate, inside setupMiddleware, are exactly this frozen list (the pre-authentication surface)', () => {
+  it('A5 — pre-gate prefix: the sites that run before the gate, inside setupMiddleware, are exactly this frozen list (the pre-authentication surface)', () => {
     const gateOrdinal = inSetup.findIndex((s) => s.start === subjectState(model, 'jwtAuthMiddleware').sites[0].start)
     const prefix = inSetup.slice(0, gateOrdinal).map((s) => ({ verb: s.verb, unconditional: s.unconditional, args: s.argProjection }))
     expect(prefix).toEqual([
@@ -687,9 +687,20 @@ describe('the real app assembly (index.ts) registers this route behind the globa
       { verb: 'use', unconditional: true, args: ['ORG_PROFILE_HTTP_PREFIXES', 'orgProfileNoStoreMiddleware'] },
       { verb: 'use', unconditional: true, args: ['express.json()'] },
       { verb: 'use', unconditional: true, args: ['express.urlencoded()'] },
+      { verb: 'use', unconditional: true, args: ['"/api/auth/me/locale"', 'accountLocaleBodyError'] },
       { verb: 'use', unconditional: true, args: ['requestMetricsMiddleware'] },
       { verb: 'use', unconditional: true, args: ['<inline>'] },
     ])
+  })
+
+  it('A5b — the account language route stays behind the global session gate', () => {
+    const gate = subjectState(model, 'jwtAuthMiddleware').sites[0]
+    const router = subjectState(model, 'authRouter')
+    expect(router.state).toBe('UNCONDITIONAL_SITE')
+    expect(router.sites[0].enclosingMethod).toBe('setupMiddleware')
+    expect(router.sites[0].argProjection).toEqual(['"/api/auth"', 'authRouter'])
+    expect(router.sites[0].start).toBeGreaterThan(gate.start)
+    expect(isWhitelisted('/api/auth/me/locale')).toBe(false)
   })
 
   it('A6 — the YiDa pre-gate site only supplies response/parser middleware; the owner runtime router stays behind the global JWT gate', () => {

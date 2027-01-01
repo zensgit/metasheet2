@@ -1776,6 +1776,8 @@ exec npx vitest run \
   AcceptInviteView.spec.ts \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
+  accountLocale.spec.ts \
+  AccountProfileView.spec.ts \
   adminAccess.spec.ts \
   adminAccessRefusal \
   adminAuthorizationConfirm.spec.ts \
@@ -2054,6 +2056,7 @@ exec npx vitest run \
   multitable-api-token-manager \
   multitable-attachment-editor \
   multitable-attachment-list \
+  multitable-automation-batch-workflows.spec.ts \
   multitable-automation-integration-preview \
   multitable-automation-interval-minutes \
   multitable-automation-manager \
@@ -2308,6 +2311,7 @@ exec npx vitest run \
   stockPreparationConfirmationQueue \
   StockPreparationDashboardView \
   StockPreparationDataSourceRegistry \
+  StockPreparationDefaultWarehousePanel \
   StockPreparationDiffSummaryExport \
   StockPreparationDispositionPanel.spec.ts \
   StockPreparationExceptionQueueView \
@@ -2358,6 +2362,7 @@ exec npx vitest run \
   StockPreparationRuleMatrix \
   StockPreparationRulePlans \
   StockPreparationScenarioBAcceptance \
+  StockPreparationShortageView \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \
   StockPreparationSourcePreflight \

@@ -124,7 +124,7 @@ async function fields(db, spec, objectId, extended) {
   const { target } = deriveTargetBinding({ ...spec, objectId, extensionFieldIds: extended ? spec.extensionFieldIds : [] })
   const result = await db.query('SELECT id,type,property FROM meta_fields WHERE sheet_id=$1', [target.sheetId])
   const byId = new Map(result.rows.map(row => [row.id, row]))
-  check(byId.size === (extended ? 37 : 35), 'FIELDS_COUNT_' + byId.size)
+  check(byId.size === (extended ? 38 : 36), 'FIELDS_COUNT_' + byId.size)
   for (const field of template.fields) {
     const row = byId.get(target.fieldIdMap[field.id])
     const stamp = row?.property?.stockPreparation
@@ -168,19 +168,35 @@ export function validateReport(report) {
   checkPull(report)
 }
 
+// Fixtures 02 + 04. A part can occur under two parents, or twice under one
+// parent after the reviewed split. Preserve both distinctions when checking totals.
+function expectedQuantities(projectNo) {
+  const { makeIdempotencyKey } = require(join(plugin, 'lib/stock-preparation-bom-expansion.cjs')).__internals
+  const { duplicateResolvedKey, stableFingerprint } = require(join(plugin, 'lib/stock-preparation-conflict-planner.cjs')).__internals
+  const key = (...path) => makeIdempotencyKey(projectNo, path.at(-1), path.at(-2), path)
+  const a = 'SYN-PART-ROOT-A', b = 'SYN-PART-SUB-B', c = 'SYN-PART-SUB-C'
+  const d = 'SYN-PART-LEAF-D', e = 'SYN-PART-LEAF-E', f = 'SYN-PART-LEAF-F'
+  const pair = key(a, b, e)
+  const split = line => duplicateResolvedKey(pair, stableFingerprint(pair), 'sortLine', line)
+  return new Map([
+    [key(a), 2], [key(a, b), 6], [key(a, c), 2],
+    [key(a, b, d), 24], [key(a, b, f), 30], [key(a, c, d), 4], [key(a, c, e), 12],
+    [split(30), 6], [split(40), 12],
+  ])
+}
+
 export function validateRows(spec, ids, rows) {
-  const keys = new Set()
-  const quantities = []
+  const expected = expectedQuantities(spec.projectNo)
+  check(expected.size === 9 && rows.length === 9, 'ROWS_SHAPE')
   for (const row of rows) {
     check(row[ids.projectNo] === spec.projectNo && row[ids.active] === true && row[ids.idempotencyKey]
       && row[ids.componentCode] && row[ids.material]
       && row[ids.ext_offlineCode] === row[ids.componentCode]
       && row[ids.ext_offlineMaterial] === row[ids.material], 'ROWS_VALUES')
-    keys.add(row[ids.idempotencyKey])
-    quantities.push(Number(row[ids.totalQuantity]))
+    const key = row[ids.idempotencyKey]
+    check(expected.has(key) && expected.get(key) === row[ids.totalQuantity], 'ROWS_QUANTITY')
+    expected.delete(key)
   }
-  // Seven ordinary lines and two independently confirmed occurrences under the same parent.
-  check(keys.size === 9 && quantities.sort((a, b) => a - b).join(',') === '2,2,4,6,6,12,12,24,30', 'ROWS_SHAPE')
 }
 
 async function readback(db, spec, target) {
@@ -215,7 +231,8 @@ async function project(db, ctx, spec, login, readOnly) {
     return res.data
   }
   const objectId = deriveProjectSheetObjectId(spec.tenantId, spec.projectNo)
-  if (!readOnly) await request('POST', 'puller', 201)
+  if (readOnly) await readback(db, spec, await fields(db, spec, spec.objectId, true))
+  else await request('POST', 'puller', 201)
   const target = await fields(db, spec, objectId, true)
   if (!readOnly) {
     ctx.target = { targetObjectId: objectId, humanExtensionFieldIds: [] }

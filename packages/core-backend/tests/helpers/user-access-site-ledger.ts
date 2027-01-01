@@ -89,6 +89,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/attendance/w4c3b-central-approval-hooks.ts': { sites: { rowLock: 1 }, state: 'writer-unverified' },
   'packages/core-backend/src/auth/AuthService.ts': { sites: { rowLock: 2, write: 2, factWrite: 1, factHelper: 1, lockHelper: 1 }, state: 'module-entry', note: 'Session renewal enters through the single-user reader entry. The last sign-in time write is outside any declared transaction.' },
   'packages/core-backend/src/auth/admin-dingtalk-grants.ts': { sites: { factWrite: 1 }, state: 'writer-unverified', note: 'The external sign-in grant upsert receives a transaction from the administrator single or bulk grant switch, or the directory member grant. The helper has no declaration of its own.' },
+  'packages/core-backend/src/auth/account-locale.ts': { sites: { lockHelper: 1 }, state: 'module-entry', note: 'A preference change locks its own account through the shared reader entry before writing the preference.' },
   'packages/core-backend/src/auth/admin-grant-browser-context.ts': { sites: { rowLock: 2 }, state: 'writer-unverified' },
   'packages/core-backend/src/auth/admin-grant-local-credential.ts': { sites: { rowLock: 2, write: 1, declaration: 1 }, state: 'declares', note: 'Declared: the required password change with provenance, after the settings of its transaction and before its first lock.' },
   'packages/core-backend/src/auth/admin-grant-target-ceremony.ts': { sites: { watermarkWrite: 1 }, state: 'writer-unverified' },

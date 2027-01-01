@@ -42,6 +42,7 @@ export default defineConfig({
       'tests/integration/security-events-schema.db.test.ts',
       'tests/integration/admin-user-batch-review.db.test.ts',
       'tests/integration/admin-user-recycle-review.db.test.ts',
+      'tests/integration/account-locale.db.test.ts',
       // This suite has a dedicated isolated-PG runner with trust-on/off sentinels.
       'tests/integration/business-check-realdb.test.ts',
       '**/node_modules/**',

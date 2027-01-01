@@ -3287,7 +3287,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const sourceIdentity = refreshLanes.refreshSourceIdentity({ action: tableActions.normalizeStockPreparationActionConfig(actionConfig), tenantId })
           return {
             tenantId, projectNo, projectId, objectId, sheetId, key, target: ensured.target, envTarget: envEnsured.target, multitable, pluginContext,
-            registry, lock, refresh, state, users, routes, sourceAdapter, sourceIdentity, action: { ...actionConfig, target: ensured.target },
+            registry, lock, refresh, state, users, routes, routeServices: routeContext.services, sourceAdapter, sourceIdentity, action: { ...actionConfig, target: ensured.target },
             scope: { tenantId, sheetId, projectNo },
             dryRun: (user: any = users.puller) => call('POST', PATHS.dryRun, user, { parameters: { projectNo } }),
             dryRunJob: (user: any = users.puller) => call('POST', PATHS.dryRunJob, user, { parameters: { projectNo } }),
@@ -4491,17 +4491,9 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         //   BI-R19 (R-65 / R-89) a RIGHT band ensured while the real template-column repair holds the canonical write fence
         //          waits on the fence and lands after the repaired columns and a person column above every known id; re-created
         //          under a person column above EVERY column (known ids included) it lands after that column too
-        //   Y8-C-A (R-89 × R-65) a pre-Y8 sheet (the two Y8 columns missing) with an ext_ column and a person column: the
-        //          Y8 repair route appends the two after both (max + 1 + i, locked); the RIGHT install then lands the band
-        //          after every column — no shared order, no existing column and no non-band cell changed
-        //   Y8-C-B (R-89 × R-65) a pre-Y8 sheet that carries orphan RIGHT band columns (no ledger row): the install dry_run
-        //          refuses exactly plm_lock_required; the repair appends the two AFTER the band (max + 1 + i, inserted
-        //          locked), the band's rows and orders untouched, the lock check missing 0; the dry_run is then a clean
-        //          first install with the placement fixed right, and the install keeps every field row byte-identical
-        //   Y8-C-B2 (R-89 × R-65) a sheet that went through the REAL right install (a resolved ledger row) and then lost the
-        //          two Y8 columns: the dry_run is a noop refusing plm_lock_required + nothing_to_install; the repair appends
-        //          the two after the band; the dry_run is then a noop refusing nothing_to_install only; after a switch-off
-        //          pull the gap pass installs with the placement fixed right, every field row byte-identical
+        //   Y8-C-A (R-89 × R-65) Repair after extension and person columns, then install the right band.
+        //   Y8-C-B (R-89 × R-65) Repair after a right band without a ledger row, then finish the first install.
+        //   Y8-C-B2 (R-89 × R-65) Repair after a settled install, then fill the gap after another pull.
         //   Y8-C-C (R-89 × R-65, #6828) the repair, THEN a person column, then the RIGHT install: the band lands after the
         //          person column (the pre-#6828 counter-example — a max over the known ids put the band on its order)
         describe('BI-2 pull-batch install, gap pass and born ready (real Postgres, real lock, real ledger, real host)', () => {
@@ -4905,12 +4897,8 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             for (const [id, text] of settledTop) expect(afterTop.get(id), `meta_fields ${id} byte-identical (leg 2)`).toBe(text)
           }, 300000)
 
-          // Y8 (R-89) × the band (R-65, #6828), in sequence. Y8's two template columns (issueConfirmDate, projectSpecModel —
-          // the template's last two) reach an existing project sheet only through the REAL repair route (`POST
-          // …/options/sync`, addMissingColumns), inserted locked at the whole-sheet MAX(order) + 1 + i; a RIGHT band takes
-          // the whole-sheet max + 1 / + 2 read under the write fence. These cases inherit the run's fence setting (the
-          // ordering they pin needs no fence; BI-R19 pins the concurrent shape with the fence on).
-          const Y8_COLUMNS = ['issueConfirmDate', 'projectSpecModel']
+          // The real repair route must append locked columns after the whole-sheet maximum.
+          const REPAIR_COLUMNS = ['issueConfirmDate', 'projectSpecModel', 'designUnit']
           const Y8_REPAIR_PATH = '/api/integration/stock-preparation/options/sync'
           const y8Sheet = {
             // Every meta_fields row of the sheet, byte for byte (the row as PostgreSQL serialises it).
@@ -4928,33 +4916,31 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const y8Repair = (st: any, body: Record<string, unknown>) => withPull(false, () => callRoute(st.routes, 'POST', Y8_REPAIR_PATH, { user: st.users.admin, body: { projectNo: st.projectNo, ...body }, query: {} }))
           // A person's column (POST /fields mints a random id — never one of the known ids).
           const y8PersonColumn = (st: any, id: string, order: number) => q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [id, st.sheetId, 'Person column', 'string', '{}', order])
-          // A first pull (switch off: rows land, no band), then the sheet aged to the pre-Y8 (33-column) template: the two
-          // Y8 columns leave meta_fields; their physical ids are the host's stable ids, so the repair re-creates exactly them.
+          // Reproduce the original 33-column sheet after a first pull.
           async function y8PreY8Sheet(k: any) {
             const st = k.st
             const templateIds: string[] = templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id)
-            expect(templateIds.slice(-2), 'the Y8 columns are the template tail').toEqual(Y8_COLUMNS)
+            expect(templateIds.slice(33)).toEqual(REPAIR_COLUMNS)
             await withPull(false, async () => { st.state.data = CF.firstPullSource(); await k.pull() })
             const physical = await y8DropColumns(k)
             const maxAged = await y8Sheet.maxOrder(st.sheetId)
-            expect(maxAged, 'the 33-column template ends at its last index').toBe(templateIds.length - 3)
+            expect(maxAged, 'the 33-column template ends at its last index').toBe(32)
             expect((await st.rows()).length, 'the aged sheet carries rows').toBeGreaterThan(0)
             return { physical, maxAged, band: [k.physical('firstPullBatch'), k.physical('pullBatch')] }
           }
-          // The two Y8 columns leave meta_fields (their physical ids answered first: the host's stable ids).
+          // Keep the original physical IDs to check the repaired columns.
           async function y8DropColumns(k: any): Promise<string[]> {
             const st = k.st
-            const resolved = await st.multitable.provisioning.resolveExistingObjectFieldIds({ projectId: st.projectId, objectId: st.objectId, fieldIds: Y8_COLUMNS })
-            const physical: string[] = Y8_COLUMNS.map((id) => resolved[id])
+            const resolved = await st.multitable.provisioning.resolveExistingObjectFieldIds({ projectId: st.projectId, objectId: st.objectId, fieldIds: REPAIR_COLUMNS })
+            const physical: string[] = REPAIR_COLUMNS.map((id) => resolved[id])
             expect(physical.every((id) => typeof id === 'string')).toBe(true)
-            expect((await q('DELETE FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [st.sheetId, physical])).rowCount).toBe(2)
+            expect((await q('DELETE FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [st.sheetId, physical])).rowCount).toBe(REPAIR_COLUMNS.length)
             return physical
           }
-          // The repair's add answer: exactly the two added, and the route's lock pass after the add patched nothing (the
-          // INSERT already carried the lock — S3A-32's (B) shape) and found nothing missing.
+          // The repair inserts each column with its lock already set.
           function y8ExpectAdded(added: any) {
             expect(added.statusCode, JSON.stringify(added.body)).toBe(200)
-            expect(added.body.data.columns.addedFieldIds).toEqual(Y8_COLUMNS)
+            expect(added.body.data.columns.addedFieldIds).toEqual(REPAIR_COLUMNS)
             expect(added.body.data.plmColumnLock, 'inserted locked: the lock pass after the add marks nothing').toMatchObject({ marked: 0, missing: 0 })
           }
           // The REAL install route with placement RIGHT (dry_run, then install with its digest), and what every right install
@@ -4985,7 +4971,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             expect(await k.nonBand(), 'every cell outside the band identical').toEqual(cellsBefore)
           }
 
-          test('Y8-C-A (R-89 × R-65) a pre-Y8 sheet with an ext_ column and a person column: the Y8 repair appends the two after both (max + 1 + i, locked plm_system, nothing else moves); the RIGHT install then lands the band after every column — no shared order, no existing column or non-band cell changed', async () => {
+          test('Y8-C-A (R-89 × R-65) repair appends locked columns after existing fields and the right band follows', async () => {
             const k = await installStack('y8ca')
             const st = k.st
             const { physical, maxAged, band } = await y8PreY8Sheet(k)
@@ -5001,19 +4987,19 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             const added = await y8Repair(st, { addMissingColumns: true })
             y8ExpectAdded(added)
             const repaired = await y8Sheet.orders(st.sheetId)
-            expect(physical.map((id) => repaired.get(id)), 'the repair appends after the ext_ and the person column: max + 1 + i').toEqual([maxAged + 3, maxAged + 4])
+            expect(physical.map((id) => repaired.get(id)), 'the repair appends after the ext_ and the person column: max + 1 + i').toEqual([maxAged + 3, maxAged + 4, maxAged + 5])
             expect(await y8Sheet.shared(st.sheetId), 'no two columns share an order after the repair').toEqual([])
-            expect(await Promise.all(physical.map((id) => y8Sheet.lockOf(st.sheetId, id))), 'both locked when the route returns').toEqual(['plm_system', 'plm_system'])
+            expect(await Promise.all(physical.map((id) => y8Sheet.lockOf(st.sheetId, id))), 'all locked when the route returns').toEqual(['plm_system', 'plm_system', 'plm_system'])
             const afterRepair = await y8Sheet.fieldRows(st.sheetId)
             for (const [id, text] of fieldsAged) expect(afterRepair.get(id), `meta_fields ${id} byte-identical across the repair`).toBe(text)
-            expect([...afterRepair.keys()].filter((id) => !fieldsAged.has(id)).sort(), 'the repair adds exactly the two meta_fields rows').toEqual([...physical].sort())
+            expect([...afterRepair.keys()].filter((id) => !fieldsAged.has(id)).sort(), 'the repair adds exactly the missing meta_fields rows').toEqual([...physical].sort())
             expect(sameJson(await st.rows(), rowsAged), 'the repair changes no row').toBe(true)
 
             await y8InstallRight(k, band)
-            expect((await y8Sheet.grid(st.sheetId)).slice(-6), 'the grid: … ext_, person, the Y8 two, then the band').toEqual([extId, personId, ...physical, ...band])
+            expect((await y8Sheet.grid(st.sheetId)).slice(-7), 'the grid: … ext_, person, repaired columns, then the band').toEqual([extId, personId, ...physical, ...band])
           }, 300000)
 
-          test('Y8-C-B (R-89 × R-65) a pre-Y8 sheet that carries orphan RIGHT band columns without a ledger row: the install dry_run refuses exactly plm_lock_required; the Y8 repair appends the two AFTER the band (max + 1 + i, inserted locked plm_system), the band rows and orders untouched, the lock check missing 0; the dry_run is then a clean first install with the placement fixed right, and the install keeps every field row byte-identical', async () => {
+          test('Y8-C-B (R-89 × R-65) repair preserves an orphan right band and unblocks installation', async () => {
             const installLib = require(path.join(PLUGIN_LIB, 'stock-preparation-pull-batch-install.cjs')) as any
             const k = await installStack('y8cb')
             const st = k.st
@@ -5048,14 +5034,14 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             const added = await y8Repair(st, { addMissingColumns: true })
             y8ExpectAdded(added)
             const repaired = await y8Sheet.orders(st.sheetId)
-            expect(physical.map((id) => repaired.get(id)), 'the Y8 two after the band: max + 1 + i').toEqual([maxAged + 3, maxAged + 4])
+            expect(physical.map((id) => repaired.get(id)), 'the repaired columns after the band: max + 1 + i').toEqual([maxAged + 3, maxAged + 4, maxAged + 5])
             expect(band.map((id) => repaired.get(id)), 'the band keeps its orders').toEqual(bandOrders)
             expect(await y8Sheet.shared(st.sheetId), 'no two columns share an order').toEqual([])
             const afterRepair = await y8Sheet.fieldRows(st.sheetId)
             for (const [id, text] of fieldsBanded) expect(afterRepair.get(id), `meta_fields ${id} byte-identical (the band rows included)`).toBe(text)
             expect([...afterRepair.keys()].filter((id) => !fieldsBanded.has(id)).sort()).toEqual([...physical].sort())
             expect(sameJson(await st.rows(), rowsBanded), 'the repair changes no row').toBe(true)
-            expect(await Promise.all(physical.map((id) => y8Sheet.lockOf(st.sheetId, id))), 'both locked when the route returns').toEqual(['plm_system', 'plm_system'])
+            expect(await Promise.all(physical.map((id) => y8Sheet.lockOf(st.sheetId, id))), 'all locked when the route returns').toEqual(['plm_system', 'plm_system', 'plm_system'])
             const check = await y8Repair(st, { dryRun: true })
             expect(check.statusCode, JSON.stringify(check.body)).toBe(200)
             expect(check.body.data.plmColumnLock).toMatchObject({ checked: true, unmarked: 0, missing: 0 })
@@ -5071,18 +5057,18 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             expect((await k.sheetRow()).band_placement).toBe('right')
             const installed = await y8Sheet.orders(st.sheetId)
             expect(band.map((id) => installed.get(id)), 'the install keeps the band where it is').toEqual(bandOrders)
-            expect(physical.map((id) => installed.get(id))).toEqual([maxAged + 3, maxAged + 4])
+            expect(physical.map((id) => installed.get(id))).toEqual([maxAged + 3, maxAged + 4, maxAged + 5])
             expect(await y8Sheet.shared(st.sheetId)).toEqual([])
             const afterInstall = await y8Sheet.fieldRows(st.sheetId)
             for (const [id, text] of fieldsRepaired) expect(afterInstall.get(id), `meta_fields ${id} byte-identical across the install (the band and the Y8 rows included)`).toBe(text)
             expect([...afterInstall.keys()].filter((id) => !fieldsRepaired.has(id)), 'the install adds no meta_fields row').toEqual([])
           }, 300000)
 
-          test('Y8-C-B2 (R-89 × R-65) a sheet that went through the REAL right install (a resolved ledger row), then lost the two Y8 columns: the dry_run is a noop refusing plm_lock_required and nothing_to_install; the Y8 repair appends the two after the band (inserted locked), nothing else changes; the dry_run is then a noop refusing nothing_to_install only; after a switch-off pull the gap pass installs with the placement fixed right and every field row byte-identical', async () => {
+          test('Y8-C-B2 (R-89 × R-65) repair preserves the installed right band through the next gap pass', async () => {
             const k = await installStack('y8cb2')
             const st = k.st
             const templateIds: string[] = templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id)
-            expect(templateIds.slice(-2), 'the Y8 columns are the template tail').toEqual(Y8_COLUMNS)
+            expect(templateIds.slice(33)).toEqual(REPAIR_COLUMNS)
             const band = [k.physical('firstPullBatch'), k.physical('pullBatch')]
             // The full-template sheet, a first pull (switch off), then the REAL right install: the ledger row it resolves is
             // the one a pre-Y8 install would have left.
@@ -5094,7 +5080,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             const firstInstalled = await y8Sheet.orders(st.sheetId)
             const bandOrders = band.map((id) => firstInstalled.get(id))
             expect(bandOrders, 'the band after the full template').toEqual([maxFull + 1, maxFull + 2])
-            // The sheet aged: the two Y8 columns leave meta_fields; the band stays above the hole they leave.
+            // The sheet aged: the three trailing columns leave meta_fields; the band stays above the hole they leave.
             const physical = await y8DropColumns(k)
             expect(await y8Sheet.maxOrder(st.sheetId), 'after the drop the band is the sheet top').toBe(maxFull + 2)
             const fieldsAged = await y8Sheet.fieldRows(st.sheetId)
@@ -5109,13 +5095,13 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             const added = await y8Repair(st, { addMissingColumns: true })
             y8ExpectAdded(added)
             const repaired = await y8Sheet.orders(st.sheetId)
-            expect(physical.map((id) => repaired.get(id)), 'the Y8 two after the band: max + 1 + i').toEqual([maxFull + 3, maxFull + 4])
+            expect(physical.map((id) => repaired.get(id)), 'the repaired columns after the band: max + 1 + i').toEqual([maxFull + 3, maxFull + 4, maxFull + 5])
             expect(band.map((id) => repaired.get(id)), 'the band keeps its orders').toEqual(bandOrders)
             expect(await y8Sheet.shared(st.sheetId), 'no two columns share an order').toEqual([])
-            expect(await Promise.all(physical.map((id) => y8Sheet.lockOf(st.sheetId, id))), 'both locked when the route returns').toEqual(['plm_system', 'plm_system'])
+            expect(await Promise.all(physical.map((id) => y8Sheet.lockOf(st.sheetId, id))), 'all locked when the route returns').toEqual(['plm_system', 'plm_system', 'plm_system'])
             const afterRepair = await y8Sheet.fieldRows(st.sheetId)
             for (const [id, text] of fieldsAged) expect(afterRepair.get(id), `meta_fields ${id} byte-identical across the repair (the band rows included)`).toBe(text)
-            expect([...afterRepair.keys()].filter((id) => !fieldsAged.has(id)).sort(), 'the repair adds exactly the two meta_fields rows').toEqual([...physical].sort())
+            expect([...afterRepair.keys()].filter((id) => !fieldsAged.has(id)).sort(), 'the repair adds exactly the missing meta_fields rows').toEqual([...physical].sort())
             expect(sameJson(await st.rows(), rowsAged), 'the repair changes no row').toBe(true)
 
             const noop = await k.post({ mode: 'dry_run' })
@@ -5137,7 +5123,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             expect(await k.sheetRow()).toMatchObject({ history_status: 'backfilled', band_placement: 'right' })
             const installed = await y8Sheet.orders(st.sheetId)
             expect(band.map((id) => installed.get(id)), 'the gap pass keeps the band where it is').toEqual(bandOrders)
-            expect(physical.map((id) => installed.get(id))).toEqual([maxFull + 3, maxFull + 4])
+            expect(physical.map((id) => installed.get(id))).toEqual([maxFull + 3, maxFull + 4, maxFull + 5])
             expect(await y8Sheet.shared(st.sheetId)).toEqual([])
             const afterInstall = await y8Sheet.fieldRows(st.sheetId)
             for (const [id, text] of fieldsPulled) expect(afterInstall.get(id), `meta_fields ${id} byte-identical across the gap pass`).toBe(text)
@@ -5152,15 +5138,15 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             const added = await y8Repair(st, { addMissingColumns: true })
             y8ExpectAdded(added)
             const repaired = await y8Sheet.orders(st.sheetId)
-            expect(physical.map((id) => repaired.get(id)), 'the repair appends at max + 1 + i').toEqual([maxAged + 1, maxAged + 2])
+            expect(physical.map((id) => repaired.get(id)), 'the repair appends at max + 1 + i').toEqual([maxAged + 1, maxAged + 2, maxAged + 3])
             const afterRepair = await y8Sheet.fieldRows(st.sheetId)
             for (const [id, text] of fieldsAged) expect(afterRepair.get(id), `meta_fields ${id} byte-identical across the repair`).toBe(text)
-            expect([...afterRepair.keys()].filter((id) => !fieldsAged.has(id)).sort(), 'the repair adds exactly the two meta_fields rows').toEqual([...physical].sort())
+            expect([...afterRepair.keys()].filter((id) => !fieldsAged.has(id)).sort(), 'the repair adds exactly the missing meta_fields rows').toEqual([...physical].sort())
             const personId = `fld_person_${TOKEN}_y8cc`
-            await y8PersonColumn(st, personId, maxAged + 3)
+            await y8PersonColumn(st, personId, maxAged + 4)
 
             await y8InstallRight(k, band)
-            expect((await y8Sheet.grid(st.sheetId)).slice(-5), 'the grid: … the Y8 two, the person column, then the band').toEqual([...physical, personId, ...band])
+            expect((await y8Sheet.grid(st.sheetId)).slice(-6), 'the grid: … the repaired columns, the person column, then the band').toEqual([...physical, personId, ...band])
           }, 300000)
         })
 
@@ -5783,7 +5769,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         //   S3B-06 (R-12, A11 / G1 large) the step-4 tables absent from the store binding (42P01): the four routes 503
         //          STORE_FAILED `continuation` before any source read or existing-row read; nothing written, no bump.
         //   S3B-07 (R-71 7.4 PR-4, ported from the 備料 review's VY8D-01) switch off, the env table is THE sheet with all
-        //          35 template columns present: a binding whose explicit target.fieldIdMap was exported from the 33-column
+        //          36 template columns present: a binding whose explicit target.fieldIdMap was exported from the 33-column
         //          template answers 422 TARGET_SCHEMA_INCOMPLETE `explicit` with exactly the two new columns missing on
         //          dry-run, export and large start (nothing written); re-bound with the 35-column map, all three served.
         describe('S3B step-4 large lane (real Postgres, real lock, real host)', () => {
@@ -6219,10 +6205,10 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
 
           // R-71 7.4 PR-4: the install step "re-export the env binding after the two-column template upgrade" has a test.
           // Ported from the 備料 review's read-only reproduction VY8D-01 (its env-table legs e2 / e3): the deployment's env
-          // table keeps all 35 physical columns, so the ONLY thing that differs between the refusal and the served call
+          // table keeps all 36 physical columns, so the ONLY thing that differs between the refusal and the served call
           // is the pasted explicit binding — the 422 below is the binding gate (assertTargetFieldMapCompleteness), never
           // the db-mode existence check.
-          test('S3B-07 (R-71 7.4 PR-4, VY8D-01) switch OFF, the env table is THE sheet with all 35 template columns present: an action bound with an explicit target.fieldIdMap exported from the 33-column (pre-PR-4) template answers 422 TARGET_SCHEMA_INCOMPLETE fieldMapMode `explicit` with missingFields exactly issueConfirmDate + projectSpecModel on dry-run, export and large start through the REAL routes — no token, no plugin_kv row, the sheet unchanged; re-bound with the 35-column map, dry-run is ready, export 200 and large start 202', async () => {
+          test('S3B-07 (R-71 7.4 PR-4, VY8D-01) dry-run, export and large start reject a 33-column map missing issueConfirmDate and projectSpecModel but accept a 35-column map without designUnit', async () => {
             const NEW = ['issueConfirmDate', 'projectSpecModel']
             const templatesLib = require(path.join(PLUGIN_LIB, 'stock-preparation-templates.cjs')) as any
             const templateIds: string[] = templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id)
@@ -6230,8 +6216,9 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             const envSheetId: string = st.envTarget.sheetId
             const fullEnv = st.envTarget
             const fullKeys = Object.keys(fullEnv.fieldIdMap || {}).sort()
-            // The 33-column template's export: the same explicit map without the two PR-4 columns.
-            const preFieldIdMap: Record<string, string> = { ...fullEnv.fieldIdMap }
+            const legacyMap: Record<string, string> = { ...fullEnv.fieldIdMap }
+            delete legacyMap.designUnit
+            const preFieldIdMap = { ...legacyMap }
             for (const id of NEW) delete preFieldIdMap[id]
             const preEnv = { ...fullEnv, fieldIdMap: preFieldIdMap }
             const fieldCount = async () => Number((await q('SELECT count(*)::int AS n FROM meta_fields WHERE sheet_id = $1', [envSheetId])).rows[0].n)
@@ -6246,10 +6233,11 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               }
             }
             try {
-              expect(templateIds).toHaveLength(35)
+              expect(templateIds).toHaveLength(36)
               expect(fullKeys).toEqual([...templateIds].sort())
+              expect(Object.keys(legacyMap)).toHaveLength(35)
               expect(Object.keys(preFieldIdMap)).toHaveLength(33)
-              expect(await fieldCount(), 'the env table carries every template column').toBe(35)
+              expect(await fieldCount(), 'the env table carries every template column').toBe(36)
               // Before the upgrade's binding paste: the env table pulled with the full binding.
               await firstPullApplied(st)
 
@@ -6272,10 +6260,10 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               console.log(`[S3B-07] ${JSON.stringify({ refused, writes })}`)
               const explicit422 = { status: 422, code: 'TARGET_SCHEMA_INCOMPLETE', fieldMapMode: 'explicit', missingFields: [...NEW].sort() }
               expect(refused).toEqual({ dryRun: explicit422, export: explicit422, largeStart: explicit422 })
-              expect(writes).toEqual({ tokens: 0, kvUnchanged: true, mainUnchanged: true, fieldCount: 35 })
+              expect(writes).toEqual({ tokens: 0, kvUnchanged: true, mainUnchanged: true, fieldCount: 36 })
 
               // The install step: the binding re-exported from the 35-column template.
-              st.rebindEnvTarget(fullEnv)
+              st.rebindEnvTarget({ ...fullEnv, fieldIdMap: legacyMap })
               const ready = await st.dryRun()
               expect(ready.statusCode, JSON.stringify(ready.body)).toBe(200)
               expect(ready.body.data.status).toBe('ready')

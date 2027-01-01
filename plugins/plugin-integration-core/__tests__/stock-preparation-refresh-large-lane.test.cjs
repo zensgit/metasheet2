@@ -715,6 +715,29 @@ test('an append landing just before the chunk takes its lease leaves the older j
   } finally { w.restore() }
 })
 
+test('a project without a unit source binds the column only to clear a previous unit', async () => {
+  const w = world()
+  try {
+    const { sheetId, objectId } = w.h.seedRegistryRow(PROJECT)
+    const unit = w.h.provisioning.getFieldId(`${TENANT}:integration-core`, objectId, 'designUnit')
+    const patches = harness.replayPatches(w.h.records)
+    const first = await approvedJob(w)
+    assert.equal((await w.chunk(first.jobId, first.applyJobId)).statusCode, 200)
+    const [row] = await w.h.records.queryRecords({ sheetId })
+    await w.h.records.patchRecord({ sheetId, recordId: row.id, changes: { [unit]: '箱' } })
+    const jobId = await startedJob(w)
+    const queued = JSON.parse(w.largeBomState()).find(([, job]) => job.jobId === jobId)[1]
+    assert.equal(Object.hasOwn(queued.actionSnapshot.target.fieldIdMap, 'designUnit'), false)
+    assert.equal((await w.run(jobId)).statusCode, 200)
+    assert.equal((await w.plan(jobId)).statusCode, 200)
+    const approved = await w.approve(jobId)
+    assert.equal(approved.statusCode, 202)
+    assert.equal((await w.chunk(jobId, approved.body.data.jobId)).statusCode, 200)
+    assert.equal(patches.length, 2)
+    assert.equal(patches[1].changes[unit], null)
+  } finally { w.restore() }
+})
+
 // ── LL-12 ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 // CAPTURED on origin/main 4c4cd3aba (the PR-3a route module, extracted read-only and swapped in through the require

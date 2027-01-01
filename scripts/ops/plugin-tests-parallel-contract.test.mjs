@@ -346,7 +346,7 @@ function assertParallelWorkflow(doc) {
   for (const [id, hash] of Object.entries(baseline.otherJobs)) {
     // The LCOV repair updates only the optional coverage job. Keep the historical fixture intact.
     if (id === 'coverage') {
-      assert.equal(digest(doc.jobs[id]), '3aca32e51ebbe6189ef6b0267d7e8036b77e8c907197743f3da79aa7dad828e6',
+      assert.equal(digest(doc.jobs[id]), 'b985b1a8749ec0c13a2e9d882c60bc5c206303a344b46cee22203aaf87ff7824',
         'coverage must run the V8 reporter and upload the nonempty LCOV artifact')
     } else {
       assert.equal(digest(doc.jobs[id]), hash, `${id} remains unchanged`)
@@ -822,6 +822,37 @@ test('all 129 original steps retain their commands, conditions and required-gate
     }
   }
   assertParallelWorkflow(parseYamlDocument(workflow))
+})
+
+test('optional coverage requires both a successful Vitest run and a nonempty LCOV report', (t) => {
+  const { steps } = parseYamlDocument(workflow).jobs.coverage
+  const { run } = steps.find(step => step.name === 'Run tests with coverage')
+  for (const [exitCode, report, expected] of [
+    [1, 'nonempty', 1],
+    [0, 'missing', 1],
+    [0, 'empty', 1],
+    [0, 'nonempty', 0],
+  ]) {
+    const cwd = mkdtempSync(join(tmpdir(), 'coverage-step-'))
+    t.after(() => rmSync(cwd, { recursive: true, force: true }))
+    writeFileSync(join(cwd, 'pnpm'), `#!/bin/sh -e
+printf '%s\\n' "$@" >> argv
+mkdir -p packages/core-backend/coverage
+case "$REPORT" in
+  nonempty) echo TN: > packages/core-backend/coverage/lcov.info ;;
+  empty) : > packages/core-backend/coverage/lcov.info ;;
+esac
+exit "$VITEST_EXIT"
+`, { mode: 0o700 })
+    const result = spawnSync('bash', ['-e', '-c', run], {
+      cwd, env: { PATH: `${cwd}:/usr/bin:/bin`, REPORT: report, VITEST_EXIT: String(exitCode) },
+    })
+    assert.equal(readFileSync(join(cwd, 'argv'), 'utf8'), [
+      '--filter', '@metasheet/core-backend', 'exec', 'vitest', 'run',
+      '--coverage', '--coverage.reportOnFailure', '--maxWorkers=3', '--minWorkers=1',
+    ].join('\n') + '\n')
+    assert.equal(result.status, expected, `Vitest exit ${exitCode}, ${report} LCOV`)
+  }
 })
 
 test('Integration Guard floor rejects the old count, duplicate declarations and changes to the command', () => {

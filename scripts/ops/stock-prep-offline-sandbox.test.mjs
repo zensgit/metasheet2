@@ -1,3 +1,4 @@
+import { sampleRows } from './stock-prep-offline-rows.fixture.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
@@ -37,7 +38,8 @@ for (const id of ['alpha', 'beta']) {
     const action = normalizeStockPreparationActionConfig(raw[0])
     assert.equal(action.source.kind, 'data-source:sql-readonly')
     assert.equal(action.source.externalSystemId, spec.systemId)
-    assert.equal(Object.keys(action.target.fieldIdMap).length, 37)
+    assert.equal(Object.keys(action.target.fieldIdMap).length, 38)
+    assert.ok(action.target.fieldIdMap.designUnit)
     const packs = JSON.parse(await read('packs.json'))
     const mapping = JSON.parse(await read('mapping.json'))
     const normalized = createConfiguredExtFieldMapping({
@@ -81,21 +83,27 @@ test('a green report must cover all steps and show first apply and second no-op'
   assert.throws(() => validateReport(report), /STEPS/)
 })
 
-test('readback refuses loss, duplicates and unexpected project or mapped values', () => {
-  const spec = scenario({ OFFLINE_CASE: 'alpha' })
-  const keys = ['projectNo', 'idempotencyKey', 'componentCode', 'material', 'active', 'totalQuantity', ...spec.extensionFieldIds]
-  const ids = Object.fromEntries(keys.map(key => [key, key]))
-  const rows = [2, 6, 2, 24, 4, 30, 12, 6, 12].map((totalQuantity, i) => ({
-    totalQuantity, projectNo: spec.projectNo, idempotencyKey: String(i), componentCode: 'a', material: 'b',
-    ext_offlineCode: 'a', ext_offlineMaterial: 'b', active: true,
-  }))
-  validateRows(spec, ids, rows)
-  for (const altered of [{ idempotencyKey: '1' }, { projectNo: 'other' }, { totalQuantity: 99 }, { ext_offlineCode: '' }]) {
-    const changed = [{ ...rows[0], ...altered }, ...rows.slice(1)]
-    assert.throws(() => validateRows(spec, ids, changed), /ROWS/)
-  }
-  assert.throws(() => validateRows(spec, ids, rows.slice(1)), /ROWS/)
-})
+for (const deployment of ['alpha', 'beta']) {
+  test(deployment + ' readback pins quantity to each occurrence, including both confirmed lines', () => {
+    const spec = scenario({ OFFLINE_CASE: deployment })
+    const keys = ['projectNo', 'idempotencyKey', 'componentCode', 'material', 'active', 'totalQuantity', ...spec.extensionFieldIds]
+    const ids = Object.fromEntries(keys.map(key => [key, key]))
+    const rows = sampleRows(spec)
+    validateRows(spec, ids, [...rows].reverse())
+    for (const [i, j] of [[3, 4], [7, 8]]) {
+      const swapped = structuredClone(rows)
+      swapped[i].totalQuantity = rows[j].totalQuantity
+      swapped[j].totalQuantity = rows[i].totalQuantity
+      assert.throws(() => validateRows(spec, ids, swapped), /ROWS/)
+    }
+    for (const altered of [{ idempotencyKey: rows[2].idempotencyKey }, { idempotencyKey: 'other' },
+      { projectNo: 'other' }, { totalQuantity: 99 }, { totalQuantity: '2' }, { ext_offlineCode: '' }]) {
+      const changed = [{ ...rows[0], ...altered }, ...rows.slice(1)]
+      assert.throws(() => validateRows(spec, ids, changed), /ROWS/)
+    }
+    assert.throws(() => validateRows(spec, ids, rows.slice(1)), /ROWS/)
+  })
+}
 
 test('only the reviewed synthetic pair may be applied with the exact, single-use preview token', async () => {
   const { rehearsalClient } = await import('./stock-prep-offline-sandbox.mjs')

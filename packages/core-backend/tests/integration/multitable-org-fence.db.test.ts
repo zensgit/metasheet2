@@ -112,6 +112,20 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     }
   })
 
+  it('looks up earlier entries for a sheet of another organization as for one that is not there', async () => {
+    const { sheet, record } = fx.objects.b.ids
+    const lookup = (actor: ActorKey, sheetId: string) =>
+      request(actor, 'POST', `${root}/sheets/${sheetId}/stock-prep-fill-history`, { recordIds: [record] })
+    for (const actor of outsiders) {
+      // The refusal names the sheet that was asked for.
+      const [missing, foreign] = [await lookup(actor, 'absent-sheet'), await lookup(actor, sheet!)]
+      expect.soft(missing.status, actor).toBe(404)
+      expect.soft([foreign.status, foreign.text.replaceAll(sheet!, 'absent-sheet')], actor).toEqual([missing.status, missing.text])
+    }
+    // The sheet is there for its own organization, and is no stock-preparation sheet.
+    expect((await lookup('bMember', sheet!)).status).toBe(403)
+  })
+
   it('applies the sheet limit after the fence', async () => {
     const list = await request('aAdmin', 'GET', root + '/sheets')
     expect(list.data.data.sheets).toContainEqual(expect.objectContaining({ id: fx.objects.a.ids.sheet }))
@@ -171,14 +185,16 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
         VALUES ($1, $2, $3, $4)`, [sheetId, projectId, org, pluginName])
     }
     const [other, own] = sheetIds as [string, string]
-    const changes = () => readSheetChangeTimes(query, { projectId, sheetIds })
+    const changes = (includeRowStats?: boolean) => readSheetChangeTimes(query, { projectId, sheetIds, includeRowStats })
     expect.soft(await changes()).toEqual([{ sheetId: own, changedAt: null }])
+    expect.soft(await changes(true)).toEqual([{ sheetId: own, changedAt: null, rowCount: 0, versionSum: '0' }])
     expect.soft(await isSheetOwnedByProject(query, other, projectId)).toBe(false)
     expect.soft(await assertPluginOwnsObject(query, { pluginName, projectId, objectId: 'a' })).toBe(false)
     expect(await assertPluginOwnsObject(query, { pluginName, projectId, objectId: 'b' })).toBe(true)
     expect(await assertPluginOwnsSheet(query, { pluginName, sheetId: own })).toBe(true)
     await tenantContext.runAsync(fx.orgs.a, async () => {
       expect.soft(await changes()).toEqual([])
+      expect.soft(await changes(true)).toEqual([])
       expect.soft(await isSheetOwnedByProject(query, own, projectId)).toBe(false)
       expect.soft(await assertPluginOwnsObject(query, { pluginName, projectId, objectId: 'b' })).toBe(false)
       expect.soft(await assertPluginOwnsSheet(query, { pluginName, sheetId: own })).toBe(false)
