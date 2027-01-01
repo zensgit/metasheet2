@@ -398,6 +398,8 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
       'approval_record_projection.record_id': 'the mapping, written anew with the row',
       'oapi_write_audit.record_ids': 'a list: counted by a statement of its own',
       'meta_comments.target_id': 'names the same row as row_id',
+      'meta_automation_batch_rows.record_id': 'names the same row as live_record_id',
+      'meta_automation_batch_delivery_rows.record_id': 'names the same row as live_record_id',
       'meta_record_yjs_control.record_id': 'counted while it holds edits the row does not have',
       'meta_record_yjs_states.record_id': 'made from the row, and not opened again for the one that takes its place',
       'meta_record_yjs_updates.record_id': 'made from the row, and not opened again for the one that takes its place',
@@ -407,7 +409,7 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
       'integration_yida_setting_operations.record_id': pluginRows,
     }
     const names = Object.entries(REFERENCE_COLUMNS)
-      .filter(([column, entry]) => (entry.target === 'meta_records' || (entry.fks ?? []).some(fk => /-> meta_records\(/.test(fk)))
+      .filter(([column, entry]) => (/(^|[:,])meta_records(,|$)/.test(entry.target) || (entry.fks ?? []).some(fk => /-> meta_records\(/.test(fk)))
         // Rows of the registered sheets of the stock preparation, like the two plugins above.
         && !/^(integration_)?stock_prep_/.test(column))
       .map(([column]) => column)
