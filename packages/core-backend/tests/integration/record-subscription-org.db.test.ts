@@ -163,7 +163,7 @@ describe.skipIf(!url)('record subscriptions and notifications by organization', 
     const foreign = await course(fx.orgs.b, fx.users.bAdmin)
     const suspended = await course(fx.orgs.c, fx.users.suspended)
     const { aMember, moved, suspended: waiting } = fx.users
-    await query('DELETE FROM meta_record_subscription_notifications WHERE user_id = ANY($1)', [[aMember, moved, waiting]])
+    await query('DELETE FROM meta_record_subscription_notifications WHERE user_id = $1', [aMember])
 
     const write = async (recordId: string, message: string) => (await insertRecordSubscriptionNotifications(query, {
       userIds: [aMember, moved, waiting], sheetId: '', recordId, eventType: 'notification.sent', message,
@@ -191,6 +191,7 @@ describe.skipIf(!url)('record subscriptions and notifications by organization', 
     expect.soft(await mark('mark-read', hidden)).toBe(0)
     expect.soft(await mark('mark-all-read')).toBe(2)
     const unread = await query('SELECT id FROM meta_record_subscription_notifications WHERE user_id = $1 AND read_at IS NULL', [aMember])
+    await query("DELETE FROM meta_record_subscription_notifications WHERE user_id = ANY($1) AND sheet_id = ''", [[moved, waiting]])
     expect(unread.rows.map(row => row.id).sort()).toEqual([...hidden].sort())
   })
 
