@@ -22,6 +22,11 @@ vi.mock('../../src/org/multi-org-mode', async (original) => ({
   isMultiOrgStrict: () => mode.strict,
   isRequestStrict: () => mode.strict,
 }))
+// The fixture's application names the administrator; the routes for accounts would read a token.
+vi.mock('../../src/middleware/auth', async (original) => ({
+  ...(await original<typeof import('../../src/middleware/auth')>()),
+  authenticate: (_req: unknown, _res: unknown, next: () => void) => next(),
+}))
 const directory = vi.hoisted(() => ({ people: [] as DirectoryMember[] }))
 vi.mock('../../src/integrations/dingtalk/client', () => ({
   fetchDingTalkAppAccessToken: async () => 'token',
