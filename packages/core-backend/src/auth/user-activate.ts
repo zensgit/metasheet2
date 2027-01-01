@@ -20,6 +20,7 @@
 
 import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgElsewhere, isHomeOrgRefusal } from '../org/home-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { AccountLinkRefusedError, accountsGivenNewSignIn } from './account-link-refusal'
 import * as bcrypt from 'bcryptjs'
 import { transaction } from './user-access-transaction'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
@@ -274,6 +275,15 @@ export async function activatePendingUser(
           'ACTIVATE_DINGTALK_OPEN_ID_REQUIRED',
         )
       }
+    }
+
+    // Strict mode: the permission to sign in is a new way to sign in, so the owner says yes to it, by activating the
+    // account with a DingTalk sign-in that proved who they are. An activation by an administrator, with a temporary
+    // password or without one, writes none: asked for it, nothing is activated.
+    const claimedByOwner = input.mode === 'sso' && input.expectedDingTalkIdentity != null
+    if (isMultiOrgStrict() && input.enableDingTalkGrant === true && !skipLegacyDingTalkGrant && !claimedByOwner
+      && (await accountsGivenNewSignIn(client, { provider: 'dingtalk', userIds: [userId], permission: true })).length > 0) {
+      throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
     }
 
     const updated = await client.query(

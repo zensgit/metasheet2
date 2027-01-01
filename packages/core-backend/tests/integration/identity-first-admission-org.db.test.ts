@@ -93,9 +93,11 @@ suite('first admission of people from a directory (real tables, strict mode)', (
     activation = await import('../../src/auth/user-activate')
     const { adminDirectoryRouter } = await import('../../src/routes/admin-directory')
     const { adminDirectoryLocalRouter } = await import('../../src/routes/admin-directory-local')
+    const { adminUsersRouter } = await import('../../src/routes/admin-users')
     server.setApp(people.app((use) => {
       use('/api/admin/directory/local', adminDirectoryLocalRouter())
       use('/api/admin/directory', adminDirectoryRouter())
+      use('/', adminUsersRouter())
     }))
   }, 300_000)
 
@@ -128,6 +130,44 @@ suite('first admission of people from a directory (real tables, strict mode)', (
       expect([await people.homeOf(userId), await people.orgsOf(userId)]).toEqual([null, []])
       await activate(userId)
       expect([await people.homeOf(userId), await people.orgsOf(userId)]).toEqual([org, [org]])
+    })
+
+    /** Somebody admitted here, who waits. */
+    async function waiting(): Promise<string> {
+      const org = await people.org()
+      const account = await people.account(await people.connection(org))
+      expect((await admit('single', org, account, true)).status).toBe(200)
+      return String((await people.linkOf(account.id))?.local_user_id)
+    }
+    const activations = (path: string, body: object) => request(server.url()).post('/api/admin/users' + path).send(body)
+    const stateOf = async (userId: string) => (await people.q(
+      `SELECT activation_status AS status, is_active AS active,
+              EXISTS (SELECT 1 FROM user_external_auth_grants g WHERE g.local_user_id = u.id) AS permitted FROM users u WHERE id = $1`, [userId],
+    ))[0]
+    const WAITS = { status: 'pending_activation', active: false, permitted: false }
+    const ACTIVATED = { status: 'activated', active: true, permitted: false }
+
+    it.each(['temp_password', 'admin_no_password', 'sso'])('an administrator who activates them (%s) gives no permission to sign in: asked for, nothing is written', async (how) => {
+      const userId = await waiting()
+      const before = await people.written()
+      const answer = await activations(`/${userId}/activate`, { mode: how, enableDingTalkGrant: true })
+      expect([answer.status, answer.body.error?.code]).toEqual([409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED'])
+      expect(await people.written()).toEqual(before)
+      expect(await stateOf(userId)).toEqual(WAITS)
+      expect((await activations(`/${userId}/activate`, { mode: how })).status).toBe(200)
+      expect(await stateOf(userId)).toEqual(ACTIVATED)
+    })
+
+    it('in a batch of activations whoever the permission is asked for is refused and stays as they were, the others are activated', async () => {
+      const [asked, plain] = [await waiting(), await waiting()]
+      const answer = await activations('/activate/bulk', { items: [
+        { userId: asked, mode: 'temp_password', enableDingTalkGrant: true }, { userId: plain, mode: 'temp_password' },
+      ] })
+      expect(answer.status).toBe(200)
+      type Item = { userId: string; ok: boolean; error?: { status: number; code: string } }
+      expect((answer.body.data.items as Item[]).map((item) => [item.userId, item.ok, item.error?.status, item.error?.code]))
+        .toEqual([[asked, false, 409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED'], [plain, true, undefined, undefined]])
+      expect([await stateOf(asked), await stateOf(plain)]).toEqual([WAITS, ACTIVATED])
     })
 
     it('a login name in use is refused at the admission, without saying whose it is', async () => {
