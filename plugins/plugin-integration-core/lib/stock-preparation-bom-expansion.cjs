@@ -1305,7 +1305,7 @@ function isActiveBomHead(row, activeField) {
 //   2. 同父去重 `iterHandle` 669-700 —— 同一父件之下,key =
 //      父组件图号 + 当前组件图号 + 名称及规格 + 材质,首条胜出。老系统的注释写明了为什么要带
 //      名称和材质:标准件图号一样,只按图号去重会把不同的标准件合并掉。本实现还比较本层
-//      用量，以及配置过的独立规格和明细单位（见 siblingDedupeKey）。
+//      用量，以及配置过的独立规格和用量单位（见 siblingDedupeKey）。
 //   3. 名称/规格切分 `fillBasicStockInfo` 762-770 —— identityName 按**第一个空格**切两段,
 //      前段是名称、后段是规格;切不开则名称=全串、规格空。
 //
@@ -1659,6 +1659,11 @@ function resolvePartSpec(nameAndSpec, declaredSpec) {
   if (!isBlank(declaredSpec)) return declaredSpec
   const derivedSpec = splitNameAndSpec(nameAndSpec).spec
   return isBlank(derivedSpec) ? undefined : derivedSpec
+}
+
+// 同父去重和展开行都以明细单位为准。只有空值才回退到零件单位，非空的非法值仍由 createRow 拒绝。
+function resolveDesignUnit(plan, partRow, detailUnit) {
+  return isBlank(detailUnit) && plan.part.designUnitField ? readField(partRow, plan.part.designUnitField) : detailUnit
 }
 
 /**
@@ -2087,7 +2092,7 @@ function rowFromPart(plan, { projectNo, parentSourceId, pathTokens, depth, partR
     SysVer: plan.part.versionField ? readField(partRow, plan.part.versionField) : undefined,
     Spec: plan.part.specField ? readField(partRow, plan.part.specField) : undefined,
     Createtime: plan.part.createTimeField ? readField(partRow, plan.part.createTimeField) : undefined,
-    DesignUnit: isBlank(detailUnit) && plan.part.designUnitField ? readField(partRow, plan.part.designUnitField) : detailUnit,
+    DesignUnit: resolveDesignUnit(plan, partRow, detailUnit),
   }
   // The mapping reads the RAW source row, not `normalizedPart`: the canonical
   // declared keys are the only ones the read plan knows about, and the whole
@@ -2348,7 +2353,7 @@ async function walkPlmProjectBom(input, run) {
       nameAndSpec,
       material: readField(partRow, plan.part.materialField),
       rawQuantity,
-      detailUnit,
+      detailUnit: resolveDesignUnit(plan, partRow, detailUnit),
       spec: plan.part.specField ? resolvePartSpec(nameAndSpec, readField(partRow, plan.part.specField)) : undefined,
     })
   }
