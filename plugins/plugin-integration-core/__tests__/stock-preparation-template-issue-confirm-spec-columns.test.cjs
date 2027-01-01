@@ -10,7 +10,7 @@
 //                                   produces the key yet.
 //
 // Cases:
-//   Y8-01 the template: both columns appended last, their ownership / type / zh label, neither key nor required.
+//   Y8-01 the template: both columns in order, their ownership / type / zh label, neither key nor required.
 //   Y8-02 the machine write-back contract is checked at load and refuses a list that names a non-column, a human
 //         column, the key or a required column.
 //   Y8-03 no template column is named `materialCode`, and neither new id is the suffix of any ext_ column of the two
@@ -120,9 +120,9 @@ function payloadsOf(plan) {
 
 // ── Y8-01 .. Y8-04: the template ─────────────────────────────────────────────────────────────────────
 
-test('Y8-01 the template: both columns appended last; plm_system; date / string; zh labels; neither key nor required', () => {
-  assert.deepEqual(TEMPLATE_FIELDS.slice(-2).map((field) => field.id), [...NEW_COLUMNS], 'appended last, so no deployed column moves')
-  assert.equal(TEMPLATE_FIELDS.length, 35)
+test('Y8-01 the template: both columns keep their positions; plm_system; date / string; zh labels; neither key nor required', () => {
+  assert.deepEqual(TEMPLATE_FIELDS.slice(33).map((field) => field.id), [...NEW_COLUMNS, 'designUnit'])
+  assert.equal(TEMPLATE_FIELDS.length, 36)
   assert.deepEqual(
     NEW_COLUMNS.map((id) => [fieldOf(id).ownership, fieldOf(id).type, fieldOf(id).labelZh, fieldOf(id).label]),
     [['plm_system', 'date', '发料确认日期', 'Issue Confirm Date'], ['plm_system', 'string', '项目规格型号', 'Project Spec Model']],
@@ -431,6 +431,10 @@ test('Y8-14 pilot readiness on a pre-PR-4 sheet: red while the two columns are m
   const marked = await projectTargets.markProjectSheetPlmSystemColumns({ provisioning, projectId, objectId })
   assert.deepEqual([...marked.markedFieldIds].sort(), [...NEW_COLUMNS].sort(), 'the lock pass marks exactly the two new columns')
   assert.deepEqual(await verdict(), { target_fields_present: true, plm_column_lock: true }, 'locked: ready')
+  fields.delete('designUnit')
+  assert.deepEqual(await verdict(), { target_fields_present: true, plm_column_lock: true })
+  fields.set('designUnit', { id: 'fld_designUnit', property: {} })
+  assert.deepEqual(await verdict(), { target_fields_present: true, plm_column_lock: false })
 })
 
 // ── Y8-15 .. Y8-16: an existing projectSpecModel value is never cleared by a refresh ────────────────────────

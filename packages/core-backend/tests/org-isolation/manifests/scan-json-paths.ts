@@ -64,7 +64,7 @@ const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKin
   [`${root}.targetSheetId`, 'sheet'], [`${root}.targetBaseId`, 'base'], [`${root}.targetRecordId`, 'record'],
   [`${root}.sheetId`, 'sheet'], [`${root}.userIds[*]`, 'user'], [`${root}.memberGroupIds[*]`, 'group'],
   [`${root}.destinationId`, 'destination'], [`${root}.destinationIds[*]`, 'destination'],
-  [`${root}.templateId`, 'template'],
+  [`${root}.templateId`, 'template'], [`${root}.mergeRows.viewId`, 'view'], [`${root}.mergeRows.templateId`, 'template'],
   // RunIntegrationJobConfig's pipeline job and the write-back's target fields (automation-actions.ts).
   [`${root}.job.pipelineId`, 'pipeline'], [`${root}.mappings[*].targetFieldId`, 'field'],
   [`${root}.sourceTemplateVersionId`, 'templateVersion'], [`${root}.binding.principalId`, 'user'],

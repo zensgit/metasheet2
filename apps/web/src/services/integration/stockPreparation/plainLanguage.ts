@@ -1703,6 +1703,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '改一下再保存:负责人最多 80 个字,备注最多 500 个字,计划完成要填一个真实的日期。',
     enNext: 'Fix it and save again: owner is at most 80 characters, note at most 500, and planned finish must be a real date.',
   }),
+  STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT: Object.freeze({
+    zh: '有人改过您正在编辑的项目信息。这次没有保存，草稿已保留。',
+    en: 'Someone changed the project details you were editing. Nothing was saved. Your draft is still here.',
+    zhNext: '请逐项核对最新值。保留草稿后，需要再点「保存」。',
+    enNext: 'Review the latest value for each field. If you keep your draft, click Save again to apply it.',
+  }),
   STOCK_PREPARATION_PROJECT_OVERVIEW_NOT_STAMPED: Object.freeze({
     zh: '系统没能确认项目总览表是只读的,为保护数据这次没有刷新,什么都没有改动。',
     en: 'The system could not confirm the project overview sheet is read-only, so it was not refreshed, to protect the data; nothing changed.',
@@ -2315,6 +2321,18 @@ export function stockPrepAccountRefusalPlain(code: string | null | undefined): S
  * Every other code reads exactly as `stockPrepErrorPlain`.
  */
 export const STOCK_PREP_LARGE_BOM_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  LARGE_BOM_APPLY_ALL_FAILED: Object.freeze({
+    zh: '拉取失败，未能确认写入结果。',
+    en: 'Pull failed. The write result could not be confirmed.',
+    zhNext: '请先核对备料表。',
+    enNext: 'Check the stock-preparation sheet first.',
+  }),
+  LARGE_BOM_APPLY_COUNTS_UNREADABLE: Object.freeze({
+    zh: '写入行数有误，无法确认结果。',
+    en: 'Missing or invalid counts. The write result is unclear.',
+    zhNext: '请刷新页面，核对备料表后再决定是否重新拉取。',
+    enNext: 'Refresh and check the sheet before pulling again.',
+  }),
   LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED: Object.freeze({
     zh: '备料表中有之前拉取留下的重复行，行内已填写备料信息。本批没有写入任何数据。',
     en: 'A duplicate row from an earlier pull still has entries in the stock preparation sheet. Nothing was written.',
@@ -2830,7 +2848,7 @@ export const STOCK_PREP_RECOVERY_KIND_PLAIN: Record<string, StockPrepPlainText> 
 export const STOCK_PREP_EXECUTION_STATUS_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
   running: Object.freeze({ zh: '写入中', en: 'Writing' }),
   succeeded: Object.freeze({ zh: '已完成', en: 'Succeeded' }),
-  partial: Object.freeze({ zh: '只写了一部分', en: 'Partly written' }),
+  partial: Object.freeze({ zh: '部分行已确认写入', en: 'Some writes confirmed' }),
   failed: Object.freeze({ zh: '失败', en: 'Failed' }),
   aborted: Object.freeze({ zh: '中途停止', en: 'Stopped part-way' }),
   verified_closed: Object.freeze({ zh: '已核对结束', en: 'Checked and closed' }),
@@ -3731,8 +3749,13 @@ export const STOCK_PREP_EXCEPTION_TYPE_PLAIN: Record<string, StockPrepPlainText>
   erp_item_missing: Object.freeze({ zh: 'ERP 里没有这个物料', en: 'That material does not exist in ERP' }),
   unit_missing: Object.freeze({ zh: '没有单位换算规则', en: 'No unit-conversion rule' }),
   unit_conflict: Object.freeze({ zh: '单位换算规则互相矛盾', en: 'Unit-conversion rules contradict each other' }),
-  invalid_qty: Object.freeze({ zh: '数量不合法', en: 'The quantity is not usable' }),
+  invalid_qty: Object.freeze({ zh: '无法确定发料量', en: 'Cannot determine the issue quantity' }),
   missing_child_bom: Object.freeze({ zh: '下层 BOM 没拉到', en: 'A child BOM did not come through' }),
+})
+
+export const STOCK_PREP_QTY_GUIDANCE: StockPrepPlainText = Object.freeze({
+  zh: '请核对数量和单位换算规则。下级物料如果没有总用量，请在来源补上，或改用能展开 BOM 的拉取方式。',
+  en: 'Check the quantity and the unit conversion rule. If a child item has no total quantity, add it at the source or use an import that expands the BOM.',
 })
 
 export const STOCK_PREP_EXCEPTION_SEVERITY_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
@@ -4231,11 +4254,12 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'Run the plan again. No data was written this time.',
   }),
   WRITE_PARTIAL: Object.freeze({
-    zh: '写进去一部分,还有一部分没写成',
-    en: 'Some rows landed and some did not',
-    zhNext: '已经写进去的不会重复写。再同步一次会把剩下的补上。',
-    enNext: 'What landed will not be written twice. Sync again to pick up the rest.',
+    zh: '部分行已确认写入，其余待核对。',
+    en: 'Some writes were confirmed. Check the remaining rows.',
+    zhNext: '请先核对备料表，再决定是否重新同步。',
+    enNext: 'Check the stock-preparation sheet before deciding whether to sync again.',
   }),
+  WRITE_ROWS_UNCONFIRMED: STOCK_PREP_LARGE_BOM_ERROR_PLAIN.LARGE_BOM_APPLY_ALL_FAILED,
   WRITE_REDUCTION_REVIEW_REQUIRED: Object.freeze({
     zh: '未完成数量尚未核实，暂不能减量。本次拉取未写入，原数量保留。',
     en: 'The unfinished quantity is unverified, so the reduction is on hold. This pull wrote nothing and quantities are unchanged.',
@@ -4604,10 +4628,10 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'The archive gives a new batch a version above every earlier one, and this time the earlier batches could not be read or did not line up (technical detail reason=history_unprovable or not_monotonic). Syncing again does not change the kept records. Give the error code and the reason to a platform administrator to check the snapshot ledger.',
   }),
   BATCH_ARCHIVE_SOURCE_SYSTEM_NOT_FOUND: Object.freeze({
-    zh: '数据已经写进去了;存档这一步没找到这个项目的 PLM 数据源,这次没有存档',
-    en: 'The data is in; the archive step could not find this project’s PLM data source, so nothing was kept',
-    zhNext: '服务器只回了「找不到」(技术详情 status=404),没有给错误码。最常见的原因是存档找数据源的范围和试算、写入不一样:存档不带页面上的工作区,数据源只建在某个工作区里时,它可能找不到。这是部署配置的问题,再同步一般不会改变:请平台管理员检查这个动作绑定的 PLM 数据源建在哪一级(租户级还是某个工作区),绑定还在不在。',
-    enNext: 'The server answered only “not found” (technical detail status=404) and sent no error code. The most common cause is that the archive looks for the data source in a different scope from the trial and the write: it does not carry the page’s workspace, so a data source that exists only inside a workspace may not be found. That is deployment configuration and syncing again usually does not change it: ask a platform administrator to check at which level the PLM data source bound to this action lives (tenant-wide or inside a workspace), and whether the binding is still there.',
+    zh: '数据已经写进去了，存档时没找到这个项目的 PLM 数据源。',
+    en: 'Data was written, but the archive could not find this project’s PLM source.',
+    zhNext: '最常见的原因是工作区不一致（status=404）。再同步一般不会改变结果，请平台管理员检查数据源的工作区和绑定。',
+    enNext: 'The most common cause is a workspace mismatch (status=404). Retrying usually won’t help. Ask a platform administrator to check the source workspace and binding.',
   }),
   BATCH_ARCHIVE_SERVICE_UNAVAILABLE: Object.freeze({
     zh: '数据已经写进去了;存档时服务器(或它前面的网关)没能正常答复,这次存档没有确认完成',
@@ -4620,10 +4644,10 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
    * BATCH_ARCHIVE_NOT_ATTEMPTED, whose sentence says nothing was written.
    */
   BATCH_ARCHIVE_WRITE_INCOMPLETE: Object.freeze({
-    zh: '有的行没写进去,所以这次没有存档',
-    en: 'Some rows could not be written, so this sync was not kept as a batch',
-    zhNext: '存档会把这次读到的整份数据存成一个批次,而表里现在只有其中一部分,存下来会和表对不上。先按第③步的提示把没写进去的行处理好,再同步一次:全部写进去以后,存档会照常留下。',
-    enNext: 'The archive keeps everything this sync read as one batch, and the sheet holds only part of it, so the batch would not match the sheet. Deal with the rows step 3 could not write, then sync again: once everything is written, the archive is kept as usual.',
+    zh: '无法确认是否全部写入，这次没有存档。',
+    en: 'The full write could not be confirmed, so this sync was not archived.',
+    zhNext: '请按第③步的提示核对备料表，再同步一次。',
+    enNext: 'Check the sheet as step 3 says, then sync again.',
   }),
   BATCH_ARCHIVE_WRITE_UNCONFIRMED: Object.freeze({
     zh: '还不知道写入有没有完成,所以这次没有存档',
@@ -4655,6 +4679,7 @@ export const STOCK_PREP_PROTECTED_SPEC_REOPENED: StockPrepPlainEntry = Object.fr
 
 /** Headlines that depend on how the write step ended, where the verdict's own sentence would not be true. */
 const STOCK_PREP_SYNC_WRITE_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  WRITE_ROWS_UNCONFIRMED: STOCK_PREP_SYNC_REASON_PLAIN.WRITE_ROWS_UNCONFIRMED,
   WRITE_KEPT_DUPLICATES_DECLINED: Object.freeze({
     zh: '这次没有写入:您看过「几条都留着」的说明后选择了先不写,表里什么都没有改动。',
     en: 'Nothing was written: you read the “keep them all” note and chose not to, and nothing in the table changed.',
@@ -4704,12 +4729,7 @@ export const STOCK_PREP_SYNC_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> 
    * 「这次没有导入成功,数据没有变化」 — which was simply false, and false in the direction that costs
    * an operator the most: they go looking for data they are told is not there.
    */
-  partial: Object.freeze({
-    zh: '写入了一部分 —— 已经写进去的行现在就在多维表里,还有几行没有写成。',
-    en: 'Partly written — the rows that landed are in the multitable now, and some did not write.',
-    zhNext: '已经写进去的不会重复写。再点一次同步会把剩下的补上;还是补不上的话,下面每一步都写了卡在哪里。',
-    enNext: 'What landed will not be written twice. Sync again to pick up the rest; if it still does not, each step below says where it stopped.',
-  }),
+  partial: STOCK_PREP_SYNC_REASON_PLAIN.WRITE_PARTIAL,
   held: Object.freeze({
     zh: '还差一步:有几行需要您先拿个主意,定完再同步一次就写进去了。',
     en: 'One step to go: a few rows need your decision. Decide them, sync again, and it writes.',
@@ -5000,6 +5020,10 @@ export const STOCK_PREP_AUDIT_ACTION_MODE_PLAIN: Record<string, Record<string, S
     manual_rows_disabled: Object.freeze({
       zh: '为一个项目的备料表关闭了「允许人工补充行」',
       en: "Turned off manual supplementary rows on a project's stock-preparation sheet",
+    }),
+    default_warehouse_updated: Object.freeze({
+      zh: '修改了默认发料仓库',
+      en: 'Changed the default issuing warehouse',
     }),
     // 批次标识 BI-7 (R-65; ruling C8): the pull-batch settings write under the same 088 action with the store's two
     // closed modes (stock-preparation-pull-batch-store.cjs PULL_BATCH_STORE_AUDIT.modes).

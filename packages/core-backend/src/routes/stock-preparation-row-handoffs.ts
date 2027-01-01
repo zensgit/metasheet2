@@ -1,9 +1,12 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { isSheetInsideFence } from '../org/object-org'
 import { poolManager } from '../integration/db/connection-pool'
 import type { QueryFn, RecordWriteService } from '../multitable/record-write-service'
+import { classifySelectCellValue } from '../multitable/field-codecs'
 import { canEditWhileLocked, lockableFromRow, type LockGuardRow } from '../multitable/record-lock'
+import { readRecordVersionRange } from '../multitable/record-version-range'
 import { assertSheetLiveForUpdate, SheetNotLiveError } from '../multitable/sheet-liveness'
 import { isSheetOutsideFence } from '../multitable/sheet-refusals'
 import {
@@ -18,6 +21,7 @@ import {
 } from '../multitable/permission-service'
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
+import { acquireRecordLinkRowAuthLockOnQuery } from '../services/approval-record-link-row-auth-lock'
 import {
   canWithdrawUnreleasedHandoff,
   enqueueHandoffFlow,
@@ -25,8 +29,8 @@ import {
   reconcileHandoffFlows,
   type HandoffFlowContext,
 } from '../multitable/stock-preparation-handoff-flow'
-import { deriveRecordPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
-import { hasPermission, resolveRequestAccess } from '../multitable/access'
+import { deriveRecordPermissions, isFieldWriteForbidden, type RecordPermissionScope } from '../multitable/permission-derivation'
+import { hasPermission, requestAccessUserId, resolveRequestAccess, type ResolvedRequestAccess } from '../multitable/access'
 import { DEFAULT_OBJECT_VIEW_LOGICAL_ID, getObjectFieldId, getObjectViewId } from '../multitable/provisioning'
 import {
   deriveManualRowsFieldIds,
@@ -37,11 +41,15 @@ import {
 } from '../multitable/stock-preparation-manual-rows-gate'
 import { readStockPreparationDateProjection } from '../multitable/stock-preparation-date-projection'
 import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
+import { formatDateOnlyValue } from '../multitable/date-time-wall-clock'
 import { changeExecutionCheck, readExecutionChecks } from '../multitable/stock-preparation-execution-checks'
 import { currentExecutionAccess, currentExecutionTarget, currentSignersAllowed, executionActorAllowed, executionOwners } from '../multitable/stock-preparation-execution-scope'
 import { readStockPreparationSelectedReductionReceipts } from '../multitable/stock-preparation-selected-reduction-receipts'
 import { readStockPreparationSelectedAppendReceipts } from '../multitable/stock-preparation-selected-append-receipts'
 import { projectLightFillProgress, type FillRole } from '../multitable/stock-preparation-light-fill'
+import { fillHistoryRequest } from '../services/stock-preparation-fill-history'
+import { readStockPreparationFillHistory } from '../services/stock-preparation-fill-history-reader'
+import { runFillHistoryPreview } from '../services/stock-preparation-fill-history-preview'
 import { isManualSupplementRow } from '../multitable/stock-preparation-manual-rows'
 import { createTenantPrincipalDirectoryBoundaryV1 } from '../services/tenant-principal-directory-boundary'
 import {
@@ -105,7 +113,7 @@ const rowChange = complete
     result: z.string().trim().min(1).max(2000).optional(),
     targetStepKey: z.string().max(128).optional(),
     reason: z.string().trim().min(1).max(2000).optional(),
-    recordVersion: z.number().int().nonnegative().optional(),
+    recordVersion: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
     data: z.record(z.union([z.string().max(32000), z.number().finite(), z.boolean(), z.null()])).optional(),
   })
   .strict()
@@ -113,7 +121,8 @@ const rowChange = complete
     const patch = Object.keys(b.data ?? {}).length
     const valid =
       (!b.targetStepKey || b.action === 'correct') &&
-      (!b.data || (patch > 0 && patch <= 100 && b.recordVersion !== undefined)) &&
+      (b.action === 'withdraw' || b.action === 'void' || b.recordVersion !== undefined) &&
+      (!b.data || (patch > 0 && patch <= 100)) &&
       (b.action === 'save' || b.action === 'correct' ? !!b.result || patch > 0 : !b.result && !b.data) &&
       ((b.action !== 'void' && b.action !== 'correct') || !!b.reason)
     if (!valid) ctx.addIssue({ code: 'custom', message: '请核对办理结果、原因及字段版本' })
@@ -127,22 +136,25 @@ const fillSelection = z.object({
   recordIds: z.array(z.string().trim().min(1).max(255).refine((id) => !id.includes('\0'))).min(1).max(200),
 }).strict()
 
-async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' | 'fill' = 'handoff', mode: 'read' | 'write' = 'read') {
-  const sheet = req.params.sheetId
+async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' | 'exportDates' | 'fill' = 'handoff', mode: 'read' | 'write' = 'read', sheet = req.params.sheetId) {
+  const registration = purpose === 'exportDates' ? await projectRegistration(sheet, q, mode, true) : undefined
+  if (registration === null) return null
   const auth = await resolveSheetReadableCapabilities(req, q, sheet)
   if (!auth.access.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
   if (!auth.capabilities.canRead && !isSheetOutsideFence(auth.sheetLiveness)) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
   if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheet, auth.sheetLiveness)
-  const project = await governedScope(sheet, q, auth, auth.access.userId, mode)
+  const project = await governedScope(sheet, q, auth, auth.access.userId, mode, registration)
   if (purpose === 'handoff' && project && !project.canReadHandoffs) denied()
   return project
 }
 
-async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType<typeof resolveSheetReadableCapabilities>>, actor: string, mode: 'read' | 'write' = 'read') {
+async function projectRegistration(sheet: string, q: QueryFn, mode: 'read' | 'write', forExport = false) {
   if (!stockPrepProjectSheetsEnabledForManualRows()) return null
   const host = await readManualRowsHostRegistry(q, sheet)
+  if (forExport && host.kind === 'unreadable') throw new Error('无法读取备料表登记信息')
   if (!isManualRowsProjectSheetHost(host)) return null
   const target = await readManualRowsProjectTarget(q, sheet, mode)
+  if (forExport && target.kind === 'unreadable') throw new Error('无法读取项目登记信息')
   if (mode === 'write' && target.kind === 'unreadable' && target.sqlState === '55P03') {
     conflict('项目状态正在变更，请刷新后再操作')
   }
@@ -152,6 +164,17 @@ async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType
     target.row.status !== 'active'
   )
     return null
+  return { host, target }
+}
+
+async function governedScope(
+  sheet: string, q: QueryFn, auth: Awaited<ReturnType<typeof resolveSheetReadableCapabilities>>,
+  actor: string, mode: 'read' | 'write' = 'read',
+  registration?: NonNullable<Awaited<ReturnType<typeof projectRegistration>>>,
+) {
+  const project = registration ?? await projectRegistration(sheet, q, mode)
+  if (!project) return null
+  const { host, target } = project
   const tenant = String(target.row.tenantId)
   if (auth.access.authenticatedTenantId && auth.access.authenticatedTenantId !== tenant) denied()
   if (
@@ -183,24 +206,67 @@ async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType
   }
 }
 type Scope = NonNullable<Awaited<ReturnType<typeof scope>>>
+
+export type StockPreparationReadDependencies = Pick<Dependencies, 'context' | 'withhold'>
+type ExportScope = { sheetId: string; tenantId: string; projectNo: string }
+
+// Only the grid request is paginated. The workbook checks the whole project snapshot.
+async function readDemandDates(
+  req: Request, deps: StockPreparationReadDependencies, recordIds: readonly string[],
+  target?: ExportScope & { versions: readonly [string, number][] },
+) {
+  return poolManager.get().transaction(async ({ query }) => {
+    await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+    const s = await scope(req, query, target ? 'exportDates' : 'dates', 'read', target?.sheetId)
+    if (!s || (target && (s.tenant !== target.tenantId || s.project !== target.projectNo))) {
+      return { available: false, manualDateFieldId: null, dates: [], ...(!s && target ? { applicable: false } : {}) }
+    }
+    const ctx = await deps.context(req, query, s.sheet, s.auth.access, s.auth.capabilities)
+    const readable = new Set(ctx?.readableEchoFieldIds ?? [])
+    await deps.withhold(req, query, s.sheet, readable, ctx?.fields)
+    return readStockPreparationDateProjection(query, s, readable, recordIds, target?.versions)
+  })
+}
+
+export function createStockPreparationExportDates(deps: StockPreparationReadDependencies) {
+  return (req: Request, target: ExportScope) => {
+    const zone = resolveMultitableBusinessTimezone()
+    return {
+      formatDateOnly: (value: unknown) => formatDateOnlyValue(value, zone),
+      readDemandDates: (ids: readonly string[], versions: readonly [string, number][]) =>
+        readDemandDates(req, deps, ids, { ...target, versions: versions ?? [] }),
+    }
+  }
+}
 function participant(s: Scope, b: HandoffBatch) {
   return s.admin || b.creator === s.actor || b.steps.some((step) => step.handlerUserIds.includes(s.actor))
 }
 function summary(b: HandoffBatch) {
   return { id: b.id, projectNo: b.project_no, stepKey: b.steps[b.step_index].key, status: b.status }
 }
+function supportedFieldType(type: string, options?: string[]) {
+  return allowedTypes.has(type) || (type === 'select' && !!options?.length)
+}
 function fieldList(ctx: Context | null, s: Scope, step: HandoffStep): Field[] {
   if (!ctx) return []
   const ids = new Set(
     (step.editableFieldKeys ?? []).map((key) => getObjectFieldId(s.projectId, s.objectId, key)),
   )
-  return ctx.readableEchoFields.filter(
-    (f) =>
-      ids.has(f.id) &&
-      allowedTypes.has(f.type) &&
-      !ctx.fieldById.get(f.id)?.readOnly &&
-      !isFieldWriteForbidden(ctx.fieldPermissions[f.id]),
-  )
+  return ctx.readableEchoFields.filter((f) => {
+    const guard = ctx.fieldById.get(f.id)
+    return ids.has(f.id) && ctx.readableEchoFieldIds.has(f.id) &&
+      guard?.type === f.type && !guard.hidden && !guard.readOnly &&
+      supportedFieldType(f.type, guard.options) &&
+      !isFieldWriteForbidden(ctx.fieldPermissions[f.id])
+  })
+}
+function checkSelectValue(ctx: Context, id: string, value: unknown) {
+  const guard = ctx.fieldById.get(id)
+  if (guard?.type !== 'select') return
+  if (!ctx.readableEchoFieldIds.has(id) || guard.hidden || guard.readOnly ||
+      isFieldWriteForbidden(ctx.fieldPermissions[id]) || !guard.options?.length) denied()
+  if (classifySelectCellValue(value, guard.options) !== 'ok')
+    throw new HandoffRefusal(422, 'VALIDATION_ERROR', '请选择有效选项或清空该字段')
 }
 function validValue(type: string, value: unknown) {
   if (value === null) return true
@@ -235,7 +301,7 @@ function fillRoles(ctx: Context, s: Scope, steps: HandoffStep[]): FillRole[] | n
         !guard || guard.type !== field.type || guard.hidden || guard.readOnly ||
         (mine && isFieldWriteForbidden(permission)) ||
         (field.type === 'longText' && field.property?.rich === true) ||
-        (!allowedTypes.has(field.type) && !(field.type === 'select' && guard.options?.length))
+        !supportedFieldType(field.type, guard.options)
       ) return null
       assigned.add(id)
       fields.push({
@@ -348,12 +414,52 @@ async function inspectRecords(q: QueryFn, s: Scope, ids: string[], lock: boolean
           row,
           readable,
           writable,
+          grant: grants.get(id),
           available: !!row && row.data[s.ids.active] !== false,
           approval: row?.approval ?? false,
         },
       ]
     }),
   )
+}
+
+// Compare the material under the record lock when saving a result or completing a step.
+// A plugin refresh can patch every PLM column, even those whose values did not change.
+async function sameHandoffMaterial(q: QueryFn, s: Scope, row: RecordRow, expected: number) {
+  const distance = row.version - expected
+  if (distance <= 0 || distance > 500) return false
+  const { revisions, markers } = await readRecordVersionRange(q, {
+    sheetId: s.sheet, recordId: row.id, afterVersion: expected, uptoVersion: row.version,
+  })
+  const events = [...revisions, ...markers].sort((a, b) => a.version - b.version)
+  if (events.length !== distance || events.some((event, i) => event.version !== expected + i + 1)
+    || markers.some(m => m.kind !== 'lock' && m.kind !== 'unlock')
+    || revisions.some(r => r.action !== 'update')) return false
+  if (!revisions.length) return true
+
+  // Keep unknown columns (including customer extensions) in the comparison. Only
+  // refresh bookkeeping, ordering and modification stamps are immaterial.
+  const ignored = new Set([
+    'lastPlmRefreshRunId', 'lastPlmRefreshAt', 'lastPlmRefreshDecision', 'lastPlmConflictSummary',
+    'firstPullBatch', 'pullBatch', 'ext_componentSortNo', 'ext_parentSortNo',
+  ].map(key => getObjectFieldId(s.projectId, s.objectId, key)))
+  const stamps = await q("SELECT id FROM meta_fields WHERE sheet_id=$1 AND type IN ('lastModifiedTime','lastModifiedBy')", [s.sheet])
+  for (const field of stamps.rows as { id: string }[]) ignored.add(field.id)
+  const prior = (await q(
+    'SELECT action, snapshot FROM meta_record_revisions WHERE sheet_id=$1 AND record_id=$2 AND version=$3 LIMIT 2',
+    [s.sheet, row.id, expected],
+  )).rows as { action: string; snapshot: Record<string, unknown> | null }[]
+  // A lock marker or a legacy row may have no snapshot at the opened version.
+  // In that case every intervening update must name only bookkeeping columns.
+  if (!prior.length) return revisions.every(r => r.changedFieldIds.length > 0 && r.changedFieldIds.every(id => ignored.has(id)))
+  if (prior.length !== 1 || !['create', 'update'].includes(prior[0].action)) return false
+  const before = prior[0].snapshot
+  if (!before || typeof before !== 'object' || Array.isArray(before)) return false
+  const keys = new Set([...Object.keys(before), ...Object.keys(row.data)])
+  for (const id of keys) {
+    if (!ignored.has(id) && !isDeepStrictEqual(before[id], row.data[id])) return false
+  }
+  return true
 }
 
 async function admitHandoffSelection(q: QueryFn, s: Scope, ids: string[]) {
@@ -509,7 +615,10 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
       permission.canWithdraw = permission.canWithdraw && canWithdrawWhileWaiting
     }
     const values = (fs: Field[]) =>
-      fs.map((f) => ({ id: f.id, name: f.name, type: f.type, value: record.row?.data[f.id] ?? null }))
+      fs.map((f) => ({
+        id: f.id, name: f.name, type: f.type, value: record.row?.data[f.id] ?? null,
+        ...(f.type === 'select' ? { options: ctx?.fieldById.get(f.id)?.options } : {}),
+      }))
     const pastSteps = permission.canCorrect ? correctionSteps(batch, item, s.actor, s.admin) : []
     const label = fieldNames.has(s.ids.componentName) ? record.row?.data[s.ids.componentName] : null
     rows.push({
@@ -698,11 +807,12 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       const schema = mode === 'create' ? create : mode === 'change' ? rowChange : mode === 'retry-flow' ? retryFlow : complete
       const parsed = schema.safeParse(req.body)
       if (!parsed.success)
-        throw new HandoffRefusal(400, 'VALIDATION_ERROR', '请核对交接操作、行版本和填写内容')
+        throw new HandoffRefusal(400, 'VALIDATION_ERROR', '请刷新后核对交接操作和填写内容')
       const body = parsed.data
       const op = operation(body.operationId, s.actor, mode, s.tenant, s.sheet, id, req.params.recordId, body)
       let batchId = id
       let flowId: string | undefined
+      const recordPermissionScopes = new Map<string, RecordPermissionScope>()
       const transaction = async (tx: QueryFn) => {
         // The permanent project-delete host holds this same registered sheet FOR UPDATE. A handoff
         // that waits behind deletion must resolve the registry again before touching its old ledger.
@@ -771,9 +881,19 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
           if (!batch.steps[batch.step_index].handlerUserIds.includes(s.actor)) denied()
           const activeIds = items.filter((item) => item.status === 'active').map((item) => item.record_id)
           const inspected = await inspectRecords(tx, authorized, activeIds, true)
-          for (const r of inspected.values()) {
-            if (!r.writable) denied()
+          const step = batch.steps[batch.step_index].key
+          for (const item of items) {
+            if (item.status !== 'active') continue
+            const r = inspected.get(item.record_id)!
+            if (!r.writable || !r.row) denied()
             if (r.approval || !r.available) conflict('有物料已失效或受审批约束，请核对后完成')
+            const outcome = item.outcomes[step]
+            if (!outcome) continue
+            const version = outcome.recordVersion
+            if (version === undefined || (version !== r.row.version && !(await sameHandoffMaterial(tx, authorized, r.row, version)))) {
+              throw new HandoffRefusal(409, 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED',
+                '请核对最新物料并更正结果。 Review the current materials and correct the results.')
+            }
           }
           await completeBatch(tx, op, batch, items, (body as z.infer<typeof complete>).expectedVersion)
           if (batch.completion_cc && (!batch.steps[batch.step_index + 1] || !items.some((item) => item.status === 'active'))) {
@@ -783,6 +903,16 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         }
         const item = items.find((i) => i.record_id === req.params.recordId) ?? missing()
         const input = body as RowInput
+        if (input.data) {
+          await acquireRecordLinkRowAuthLockOnQuery(tx, s.sheet, item.record_id)
+          const fieldIds = Object.keys(input.data)
+          // Keep options stable through commit. Lock fields in order before locking the material.
+          const locked = await tx(
+            'SELECT id FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[]) ORDER BY id FOR SHARE',
+            [s.sheet, fieldIds],
+          )
+          if (locked.rows.length !== fieldIds.length) denied()
+        }
         const r = (await inspectRecords(tx, authorized, [item.record_id], true)).get(item.record_id)!
         if (!r.row || !r.writable) denied()
         if (r.approval) conflict('该物料已进入审批，请按审批流程处理')
@@ -812,9 +942,16 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
           if (!selected) conflict('所选步骤尚未办理或不可更正')
           targetStep = selected
         }
+        // Field edits require an exact match. A result alone can tolerate bookkeeping changes.
+        if ((input.action === 'save' || input.action === 'correct' || input.action === 'skip')
+          && input.recordVersion !== r.row.version
+          && (input.recordVersion === undefined || input.data ||
+            !(await sameHandoffMaterial(tx, authorized, r.row, input.recordVersion)))) {
+          throw new HandoffRefusal(409, 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED', '物料已变化，请核对最新内容后再提交')
+        }
         let prior: Record<string, unknown> | null = null
         if (input.data) {
-          if (input.recordVersion !== r.row.version) conflict('物料已被修改，请刷新后再操作')
+          if (r.grant) recordPermissionScopes.set(item.record_id, r.grant)
           const ctx = await deps.context(
             req,
             tx,
@@ -822,6 +959,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
             authorized.auth.access,
             authorized.auth.capabilities,
           )
+          if (!ctx) denied()
           const fields = new Map(fieldList(ctx, authorized, targetStep).map((f) => [f.id, f]))
           prior = {}
           for (const [key, value] of Object.entries(input.data)) {
@@ -829,17 +967,22 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
             if (!f) denied()
             if (!validValue(f.type, value))
               throw new HandoffRefusal(422, 'VALIDATION_ERROR', '填写值与字段类型不符')
+            checkSelectValue(ctx, key, value)
             prior[key] = r.row.data[key] ?? null
           }
           await tx("SELECT set_config('metasheet.stock_prep_handoff_record',$1,true)", [item.record_id])
         }
-        await changeItem(tx, op, batch, item, input, perm, targetStep, prior, !waitingForEntry)
+        // A cell patch increments the locked record once in this same transaction.
+        await changeItem(tx, op, batch, item, input, perm, targetStep, prior, r.row.version + (input.data ? 1 : 0), !waitingForEntry)
       }
       try {
         const input = body as RowInput
         if (mode === 'change' && input.data) {
           const ctx = await deps.context(req, q, s.sheet, s.auth.access, s.auth.capabilities)
           if (!ctx) missing()
+          // The writer validates before its transaction and includes invalid options in its error.
+          // Give a values-free refusal here, then recheck the current options under the guard above.
+          for (const [key, value] of Object.entries(input.data)) checkSelectValue(ctx, key, value)
           await deps.writer(req).patchRecords({
             sheetId: s.sheet,
             actorId: s.actor,
@@ -851,6 +994,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
             capabilities: s.auth.capabilities,
             sheetScope: s.auth.sheetScope,
             access: s.auth.access,
+            recordPermissionScopes,
             preWriteGuard: transaction,
             changesByRecord: new Map([
               [
@@ -897,6 +1041,34 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
   }
   router.post('/sheets/:sheetId/stock-prep-execution-checks/read', authorize, executionRoute(false))
   router.post('/sheets/:sheetId/stock-prep-execution-checks', authorize, executionRoute(true))
+  // The usual authorize middleware checks out a connection. For previews,
+  // admit the actor first and authorize once inside the read-only snapshot.
+  const historyPreview = (read: (
+    req: Request, query: QueryFn, access: ResolvedRequestAccess, input: z.infer<typeof fillHistoryRequest>,
+  ) => ReturnType<typeof readStockPreparationFillHistory>) => async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'private, no-store')
+    const input = fillHistoryRequest.safeParse(req.body)
+    if (!input.success) return res.status(400).json({ ok: false, error: {
+      code: 'VALIDATION_ERROR', message: '请选择 1 至 200 行备料明细',
+    } })
+    try {
+      const data = await runFillHistoryPreview(requestAccessUserId(req).trim(),
+        work => poolManager.get().transaction(work),
+        async query => read(req, query, await resolveRequestAccess(req, query), input.data))
+      return res.json({ ok: true, data })
+    } catch (err) {
+      if (err instanceof HandoffRefusal || err instanceof SheetNotLiveError) return failure(res, err)
+      return res.status(503).json({ ok: false, error: { code: 'HISTORY_UNAVAILABLE', message: '暂时无法读取历史填写' } })
+    }
+  }
+  router.post('/sheets/:sheetId/stock-prep-fill-history', historyPreview(async (req, query, access, input) => {
+    const sheet = req.params.sheetId
+    const auth = await resolveSheetCapabilitiesForAccess(query, sheet, access)
+    if ((!auth.capabilities.canRead || !auth.capabilities.canEditRecord) && !isSheetOutsideFence(auth.sheetLiveness))
+      throw new HandoffRefusal(403, 'FORBIDDEN', '无法参考历史填写')
+    if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheet, auth.sheetLiveness)
+    return readStockPreparationFillHistory(req, query, deps, auth, input.recordIds, input.viewId)
+  }))
   router.post('/sheets/:sheetId/stock-prep-fill-progress', authorize, async (req, res) => {
     res.set('Cache-Control', 'private, no-store')
     const input = fillSelection.safeParse(req.body)
@@ -919,15 +1091,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
     const input = z.object({ recordIds: z.array(z.string().trim().min(1).max(255)).min(1).max(200) }).strict().safeParse(req.body)
     if (!input.success) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: '请提供当前页的物料明细' } })
     try {
-      const data = await poolManager.get().transaction(async ({ query }) => {
-        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        const s = await scope(req, query, 'dates')
-        if (!s) return { available: false, manualDateFieldId: null, dates: [] }
-        const ctx = await deps.context(req, query, s.sheet, s.auth.access, s.auth.capabilities)
-        const readable = new Set(ctx?.readableEchoFieldIds ?? [])
-        await deps.withhold(req, query, s.sheet, readable, ctx?.fields)
-        return readStockPreparationDateProjection(query, s, readable, input.data.recordIds)
-      })
+      const data = await readDemandDates(req, deps, input.data.recordIds)
       return res.json({ ok: true, data })
     } catch (err) { return failure(res, err) }
   })

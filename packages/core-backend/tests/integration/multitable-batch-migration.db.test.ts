@@ -7,6 +7,8 @@ import { up as upResults, down as downResults } from '../../src/db/migrations/zz
 import { up as upWorkflow, down as downWorkflow } from '../../src/db/migrations/zzzz20261213090000_multitable_batch_workflow_config'
 import { up as upLinks, down as downLinks } from '../../src/db/migrations/zzzz20261215090000_multitable_batch_workflow_links'
 import { up as upHandlers, down as downHandlers } from '../../src/db/migrations/zzzz20261213100000_multitable_batch_handler_results'
+import { up as createBatches } from '../../src/db/migrations/zzzz20261229110000_create_automation_batches'
+import { up as extendBatches, down as revertBatches } from '../../src/db/migrations/zzzz20261229120000_extend_automation_batches'
 
 if (process.env.EXPECT_DB === '1' && !process.env.DATABASE_URL) throw new Error('Batch migration acceptance requires DATABASE_URL')
 
@@ -57,6 +59,53 @@ async function legacyBatches(tx: Transaction<unknown>) {
 }
 
 describe.runIf(process.env.DATABASE_URL)('generic batch migration and downgrade on PostgreSQL', () => {
+  it.each(['send_dingtalk_group_message', 'start_approval'])(
+    'preserves existing automation batches and refuses downgrade while a %s batch exists',
+    async action => {
+      await isolated(async tx => {
+        await sql`CREATE TABLE meta_sheets(id text PRIMARY KEY);
+          INSERT INTO meta_sheets VALUES ('sheet');
+          CREATE TABLE automation_rules(action_type text, action_config jsonb, actions jsonb)`.execute(tx)
+        await createBatches(tx)
+        await sql`INSERT INTO meta_automation_batches(id,sheet_id,rule_id,action_key,action_type,status,due_at,row_count)
+            VALUES (gen_random_uuid(),'sheet','rule','a','send_notification','sent',now(),1),
+                   (gen_random_uuid(),'sheet','rule','b','send_dingtalk_person_message','sent',now(),1);
+          INSERT INTO meta_automation_batch_rows(batch_id,record_id,live_record_id,root_hash)
+            SELECT id,action_key,action_key,action_key FROM meta_automation_batches;
+          INSERT INTO meta_automation_batch_deliveries(id,batch_id,recipient_id,view_id,status)
+            SELECT gen_random_uuid(),id,'recipient','view','sent' FROM meta_automation_batches;
+          INSERT INTO meta_automation_batch_delivery_rows(delivery_id,record_id,live_record_id)
+            SELECT d.id,r.record_id,r.live_record_id FROM meta_automation_batch_deliveries d
+              JOIN meta_automation_batch_rows r USING (batch_id)`.execute(tx)
+        const snapshot = async () => (await sql<Record<'batch' | 'delivery' | 'event' | 'link', object>>`
+          SELECT to_jsonb(b) AS batch, to_jsonb(d) AS delivery, to_jsonb(r) AS event, to_jsonb(l) AS link
+          FROM meta_automation_batches b JOIN meta_automation_batch_rows r ON r.batch_id=b.id
+            JOIN meta_automation_batch_deliveries d ON d.batch_id=b.id
+            JOIN meta_automation_batch_delivery_rows l ON l.delivery_id=d.id ORDER BY b.action_key`.execute(tx)).rows
+        const before = await snapshot()
+        expect(before).toHaveLength(2)
+        await extendBatches(tx)
+        expect(await snapshot()).toEqual(before.map(row => ({
+          ...row,
+          batch: { ...row.batch, approval_plan_id: null, approval_revision: null, approval_instance_id: null },
+          delivery: { ...row.delivery, destination_id: null },
+        })))
+
+        const approval = action === 'start_approval'
+        await sql`INSERT INTO meta_automation_batches
+          (id,sheet_id,rule_id,action_key,action_type,due_at,approval_plan_id,approval_revision)
+          VALUES (gen_random_uuid(),'sheet','rule','new',${action},now(),
+            ${approval ? randomUUID() : null},${approval ? new Date() : null})`.execute(tx)
+        await sql`SAVEPOINT refused_batch_downgrade`.execute(tx)
+        await expect(revertBatches(tx)).rejects.toThrow('AUTOMATION_GROUP_OR_APPROVAL_BATCHES_PRESENT')
+        await sql`ROLLBACK TO SAVEPOINT refused_batch_downgrade`.execute(tx)
+        expect((await sql`DELETE FROM meta_automation_batches WHERE action_type=${action}
+          RETURNING action_type`.execute(tx)).rows).toEqual([{ action_type: action }])
+        await revertBatches(tx)
+        expect(await snapshot()).toEqual(before)
+      })
+    },
+  )
   it('adds all four migrations without changing existing business rows, and removes only empty batch structures', async () => {
     await isolated(async tx => {
       const before = await businessSnapshot(tx)

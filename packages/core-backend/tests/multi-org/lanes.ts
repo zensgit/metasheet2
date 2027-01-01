@@ -40,7 +40,9 @@ export const ATTENDANCE_TIMEZONE = named(
 )
 
 /** Suites with a config of their own, which leaves token trust off; they ask for this database name. */
-export const ADMIN_REVIEW = named('admin-user-batch-review.db.test.ts', 'admin-user-recycle-review.db.test.ts')
+export const ADMIN_REVIEW = named(
+  'admin-user-batch-review.db.test.ts', 'admin-user-recycle-review.db.test.ts', 'account-locale.db.test.ts',
+)
 
 /** Suites that accept no database but a shared CI name, and then build their own from it: nothing to count. */
 export const FIXED_NAME = named('security-events-directory.db.test.ts', 'security-events-schema.db.test.ts')

@@ -25,7 +25,7 @@ const {
 // X5: `createRowErrorCollector` rides the same seam, so the cap's MEMORY bound can be asserted on
 // the structure itself rather than only through the length of an expansion's output.
 const {
-  __internals: { dashHierarchyRelationship, createRowErrorCollector, hasSheetMetalShape, hasMainDrawingShape, selectOrderRootCandidates },
+  __internals: { dashHierarchyRelationship, createRowErrorCollector, hasSheetMetalShape, hasMainDrawingShape, selectOrderRootCandidates, siblingDedupeKey },
 } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-bom-expansion.cjs'))
 
 // The C3 planner, required HERE so one test can carry a declared source column the whole way:
@@ -33,6 +33,7 @@ const {
 // leg has its own suite; only an end-to-end assertion catches a value that is read and then dropped
 // at the hand-off, which is exactly what happened to 规格 before 备料主表 had a column for it.
 const { planStockPreparationConflicts } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-conflict-planner.cjs'))
+const { mapExpansionRowsToSnapshotLines } = require('../lib/stock-preparation-expansion-snapshot-mapper.cjs')
 
 // W3a: the revision builder, required HERE because the whole point of putting the missing-component
 // detail BESIDE `rowErrors` instead of inside them is that the revision cannot see it. Asserting
@@ -760,6 +761,55 @@ async function testSpecAndCreateTimeAreDeclaredNotGuessed() {
     StockPreparationBomExpansionError,
     'a declared spec slot is still held to the safe-identifier rule',
   )
+}
+
+async function testDetailUnitTakesPrecedence() {
+  const base = PLM_STOCK_PREPARATION_BOM_READ_PLAN
+  const bomDetail = { ...base.bomDetail, designUnitField: 'LineUnit' }
+  const plan = { ...base, part: { ...base.part, designUnitField: 'PartUnit' }, bomDetail }
+  const data = baseData()
+  async function expand(readPlan) {
+    const { adapter, calls } = createAdapter(data)
+    const result = await expandPlmProjectBom({ projectNo: 'P-001', sourceAdapter: adapter, readPlan, now: () => 0 })
+    assert.equal(result.valid, true)
+    return { result, calls }
+  }
+  const baseline = await expand()
+  data.DN_PDM_PartLibraryInfo[0].PartUnit = '套'
+  data.DN_PDM_PartLibraryInfo[1].PartUnit = '件'
+  const detail = data.DN_PDM_BomDetailsInfo[0]
+  detail.lineunit = 'mL'
+  assert.deepEqual(await expand(), baseline)
+  assert.deepEqual(normalizeStockPreparationBomReadPlan().bomDetail, base.bomDetail)
+  assert.deepEqual(normalizeStockPreparationBomReadPlan(plan).bomDetail, bomDetail)
+  const detailOnly = await expand({ ...base, bomDetail })
+  assert.deepEqual(detailOnly.result.rows, [baseline.result.rows[0], { ...baseline.result.rows[1], designUnit: 'mL' }])
+  const first = await expand(plan)
+  assert.deepEqual(first.calls, baseline.calls)
+  assert.deepEqual(first.result.rows.map(row => row.designUnit), ['套', 'mL'])
+  assert.ok(!JSON.stringify(summarizeBomExpansionForEvidence(first.result)).includes('mL'))
+  const snapshot = result => mapExpansionRowsToSnapshotLines(result, { snapshotBatchId: 'batch', readPlan: plan }).lines[1]
+  const before = snapshot(first.result)
+  assert.equal(before.designUnit, 'mL')
+  detail.lineunit = 'L'
+  const changed = await expand(plan)
+  assert.deepEqual(changed.result.rows[1], { ...first.result.rows[1], designUnit: 'L' })
+  assert.deepEqual(snapshot(changed.result), { ...before, designUnit: 'L' })
+
+  for (const value of [undefined, null, '', '  ']) {
+    detail.lineunit = value
+    assert.equal((await expand(plan)).result.rows[1].designUnit, '件')
+    assert.deepEqual((await expand({ ...base, bomDetail })).result, baseline.result)
+  }
+  for (const value of [12, { id: 1 }, ' mL ', 'm\nL']) {
+    detail.lineunit = value
+    assert.ok(!Object.hasOwn((await expand(plan)).result.rows[1], 'designUnit'))
+  }
+  for (const designUnitField of ['bom_exattr1', 'PART_ID', 'lineid', 'Unit.Name', { id: 'Unit' }]) {
+    assert.throws(() => normalizeStockPreparationBomReadPlan({ ...plan,
+      bomDetail: { ...bomDetail, relationshipIdField: 'LineId', relationshipConfigField: 'LineCfg', designUnitField },
+    }), StockPreparationBomExpansionError)
+  }
 }
 
 // THE LAST MILE: a declared NATIVE source column reaches the 备料 WORKING SHEET.
@@ -1875,6 +1925,35 @@ async function testSiblingDedupeUsesTheEmittedSpecOnlyWhenDeclared() {
   assert.ok(JSON.stringify(await expand()) === bytes, 'undeclared columns leave the old result byte-identical')
 }
 
+async function testSiblingDedupeRespectsDeclaredDetailUnits() {
+  const key = { parentComponentCode: 'A-001', componentCode: 'B-001', nameAndSpec: 'Bolt', material: 'Iron', rawQuantity: 3 }
+  assert.equal(siblingDedupeKey(key), '["A-001","B-001","Bolt","Iron","3"]')
+  assert.equal(siblingDedupeKey({ ...key, spec: 'M8' }), '["A-001","B-001","Bolt","Iron","3","M8"]')
+  const data = baseData()
+  const details = data.DN_PDM_BomDetailsInfo
+  details[0].LineUnit = '件'
+  details.push({ ...details[0], sort_id: 2, LineUnit: '箱' })
+  const expand = (readPlan, readConcurrency) => expandPlmProjectBom({
+    sourceAdapter: createAdapter(data).adapter, projectNo: 'P-001', readPlan, readConcurrency,
+  })
+  const legacy = await expand()
+  assert.equal(legacy.summary.duplicateSiblingsCollapsed, 1)
+  const plan = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
+  plan.bomDetail.designUnitField = 'LineUnit'
+  for (const concurrency of [undefined, 4]) {
+    const result = await expand(plan, concurrency)
+    assert.deepEqual(result.rows.slice(1).map(row => row.designUnit), details.map(detail => detail.LineUnit))
+    assert.ok(result.rows.slice(1).every(row => row.idempotencyKey === legacy.rows[1].idempotencyKey))
+    assert.equal('duplicateSiblingsCollapsed' in result.summary, false)
+    const conflicts = planStockPreparationConflicts({ expandedRows: result.rows, existingRows: [] })
+    assert.equal(conflicts.counts.manual_confirm, 1)
+    assert.ok(conflicts.decisions.some(decision => decision.conflictSummary?.type === 'duplicate_expanded_key'))
+    details.reverse()
+  }
+  details[1].LineUnit = '件'
+  assert.equal((await expand(plan)).summary.duplicateSiblingsCollapsed, 1)
+}
+
 // A changing source can answer two lookups of the same part differently. Keep both observations
 // under the original idempotency key so the planner holds the conflict for review.
 async function testChangedSpecOnTheSamePartIsHeld() {
@@ -2330,6 +2409,7 @@ async function main() {
   await testMissingComponentCollectionIsCappedByDistinctPart()
   await testTheCapCostsAWholePartNeverAWrongCount()
   await testSpecAndCreateTimeAreDeclaredNotGuessed()
+  await testDetailUnitTakesPrecedence()
   await testDeclaredNativeSpecColumnReachesTheMainTableRow()
   await testSuccessfulExpansion()
   await testFullPageNeedsContinuationOrProof()
@@ -2344,6 +2424,7 @@ async function main() {
   await testSameDrawingDifferentStandardPartsSurvive()
   await testChangedSpecOnTheSamePartIsHeld()
   await testSiblingDedupeUsesTheEmittedSpecOnlyWhenDeclared()
+  await testSiblingDedupeRespectsDeclaredDetailUnits()
   await testSiblingsThatDisagreeOnQuantityAreNotCollapsed()
   await testRootSelectionKeepsHighestMainDrawingAndSheetMetal()
   await testRootSelectionDropsDashDescendantsWhenNoMainDrawing()

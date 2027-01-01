@@ -112,7 +112,7 @@ export async function readStockPreparationSelectedAppendReceipts(
     }
     changes.delete(recordId)
     // Human fills can advance the version. Pin the material and run stamps to the create
-    // revision. The append payload stores the unit on the receipt, not the material row.
+    // revision. Legacy sheets may carry the unit only on the receipt.
     const required = ['componentSourceId', 'parentSourceId', 'componentCode', 'componentSpec', 'sourceVersion', 'path', 'lastPlmRefreshAt']
     const keys = [...required, 'depth', 'componentName', 'material', 'parentComponentCode', 'parentComponentName', 'projectNo',
       'active', 'idempotencyKey', 'lastPlmRefreshRunId', 'lastPlmRefreshDecision', 'lastPlmConflictSummary']

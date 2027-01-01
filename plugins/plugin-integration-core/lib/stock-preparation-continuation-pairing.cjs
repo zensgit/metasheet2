@@ -797,7 +797,7 @@ function keptShapeSubTokens(demandEvidence, oldRoot, newParent) {
  */
 function contentTriggerFieldIds({ template, installedFieldProperties } = {}) {
   const normalized = normalizeStockPreparationTemplate(template || STOCK_PREPARATION_MAIN_TABLE_TEMPLATE)
-  const excluded = new Set([...STRUCTURE_FIELD_IDS, ...LIFECYCLE_FIELD_IDS, ...DERIVED_LINEAGE_DISPLAY_FIELD_IDS, ...NON_TRIGGER_PACK_FIELD_IDS, ...UNSOURCED_PLM_FIELD_IDS])
+  const excluded = new Set([...STRUCTURE_FIELD_IDS, ...LIFECYCLE_FIELD_IDS, ...DERIVED_LINEAGE_DISPLAY_FIELD_IDS, ...NON_TRIGGER_PACK_FIELD_IDS, ...UNSOURCED_PLM_FIELD_IDS, 'designUnit'])
   return derivePackAwarePlmWritableFields({ templateFields: normalized.fields, installedFieldProperties })
     .plmWritableFieldIds
     .filter((fieldId) => !excluded.has(fieldId))
@@ -933,9 +933,9 @@ function buildContinuationProjection(continuations, members) {
  */
 // Step 5 PR-8 (design §10.3 (2); plan §3.4 「这是对『沿用行不执行 patch』的唯一例外」): a change-plan UPDATE is admitted
 // ONLY as the confirmed plan authorizes it — an UPDATE (never ADD / INACTIVE), naming the authorized plan, on a key
-// whose record the plan binds, patching nothing but that record's WRITE fields and the RUN stamps (never a key, a
+// whose record the plan binds, patching only its WRITE fields, the matching source unit and RUN stamps (never a key, a
 // path, a parent, `active` or a human column). Fail closed, separate from the builders.
-function assertAuthorizedChangePlanUpdate(decision, key, authorization) {
+function assertAuthorizedChangePlanUpdate(decision, key, authorization, changePlanUnitFor) {
   const violated = (reason) => new StockPreparationContinuationError(500, CONTINUATION_ERROR_CODES.POSTCONDITION_VIOLATED, 'a change-plan update is not what the confirmed plan authorizes', { decision: decision.decision, reason })
   if (!authorization) throw violated('no_authorization')
   if (decision.decision !== DECISIONS.UPDATE) throw violated('not_update')
@@ -944,18 +944,23 @@ function assertAuthorizedChangePlanUpdate(decision, key, authorization) {
   if (!entry) throw violated('key_not_authorized')
   const allowed = new Set([...Object.keys(entry.writeFields), ...RUN_FIELD_IDS])
   const patch = isPlainObject(decision.patch) ? decision.patch : {}
+  const unit = changePlanUnitFor?.(decision.idempotencyKey)
+  if (unit !== undefined) {
+    if (patch.designUnit !== unit) throw violated('unit_mismatch')
+    allowed.add('designUnit')
+  }
   for (const fieldId of Object.keys(patch)) {
     if (!allowed.has(fieldId)) throw violated('field_not_authorized')
   }
 }
 
-function assertContinuationPostCondition(decisions, { projection, candidateSuppressAddKeys = new Map(), candidateOccupiedKeys = new Map(), candidateProtectKeys = new Map(), authorization = null }) {
+function assertContinuationPostCondition(decisions, { projection, candidateSuppressAddKeys = new Map(), candidateOccupiedKeys = new Map(), candidateProtectKeys = new Map(), authorization = null, changePlanUnitFor }) {
   const writes = new Set([DECISIONS.ADD, DECISIONS.UPDATE, DECISIONS.INACTIVE])
   for (const decision of Array.isArray(decisions) ? decisions : []) {
     if (!isPlainObject(decision) || !nonBlankString(decision.idempotencyKey)) continue
     const key = baseKeyOf(decision.idempotencyKey)
     const changePlanUpdate = isPlainObject(decision.conflictSummary) && decision.conflictSummary.type === CHANGE_PLAN_UPDATE_TYPE
-    if (changePlanUpdate) assertAuthorizedChangePlanUpdate(decision, key, authorization)
+    if (changePlanUpdate) assertAuthorizedChangePlanUpdate(decision, key, authorization, changePlanUnitFor)
     const continued = projection && (projection.suppressAddKeys.has(key) || projection.protectInactiveKeys.has(key))
     // The ONE exemption: an authorized change-plan UPDATE on a continued relationship's OLD (protected) key.
     const authorizedOldKey = changePlanUpdate && authorization && authorization.continuedOldKeys.has(key)
@@ -1819,6 +1824,7 @@ function prepareGovernedPlanning(args) {
     // Step 5 PR-8: the confirmed change plan's AUTHORIZATION — present only on the planner's second pass, after its
     // first pass found exactly the plan's change set (`authorizationFromRecords`); never part of the closed input.
     authorization = null,
+    changePlanUnitRows,
   } = args
   const templateFields = fieldMapForTemplate(template)
   const projection = buildContinuationProjection(input.continuations, input.members)
@@ -1842,6 +1848,7 @@ function prepareGovernedPlanning(args) {
   const holds = []
   const verdicts = {}
   const failedVerifications = []
+  const continuedSources = new Map()
   for (const continuation of input.continuations.slice().sort((left, right) => compareStrings(left.id, right.id))) {
     const result = verifyContinuation(context, continuation, projection.byContinuation.get(continuation.id))
     verdicts[continuation.id] = result.verdict
@@ -1849,6 +1856,9 @@ function prepareGovernedPlanning(args) {
     // pass proved its post-change pair is the relationship's stamp): no hold — its old rows get the plan's UPDATEs.
     // The verdict is still reported (`content_changed`, which never moves the relationship's status).
     const covered = authorization && result.verdict === 'content_changed' && authorization.coveredContinuationIds.has(continuation.id)
+    if (covered && changePlanUnitRows) {
+      for (const pair of result.pairing.pairs) continuedSources.set(pair.oldKey, pair.newRow)
+    }
     const hold = covered ? null : verificationHold(continuation, result)
     if (hold) holds.push(hold)
     if (hold && result.verdict !== 'valid') failedVerifications.push({ oldRootKey: continuation.oldRootKey, fingerprint: hold.fingerprint })
@@ -1948,6 +1958,12 @@ function prepareGovernedPlanning(args) {
     candidateProtectKeys,
     triggerFieldIds,
     authorization,
+    changePlanUnitFor(key) {
+      const source = continuedSources.get(key) || changePlanUnitRows?.get(key)?.[0]
+      if (!source) return undefined
+      if (!isBlank(source.designUnit)) return source.designUnit
+      return isBlank(existing.keyed.get(key)?.[0]?.designUnit) ? undefined : null
+    },
     // Content detection for this existing row on a governed plan: the pilot marker, a record the confirmed plan writes
     // (M4), or a row whose content the reviews / the pending written plan left (review fix N3) — by its KEY (round 2,
     // N3-a: whatever its record id, and before the record-ref check: a re-created row is still the reviewed position).

@@ -1086,6 +1086,7 @@ const COMMENT_ID_ROUTES = [
 // The general scanner recognizes inline responses. Pin the throwing equivalents, their order,
 // and the sheet each caller passes using the scanner's comment-free, lexically resolved code.
 const BATCH_ROUTES = 'routes/multitable-batch-push.ts'
+const BATCH_SERVICE = 'multitable/batch-push-service.ts'
 function batchGateOrder(code: string, ...steps: string[]): boolean {
   const text = code.replace(/\s+/g, ' ')
   let offset = 0
@@ -1097,10 +1098,15 @@ function batchGateOrder(code: string, ...steps: string[]): boolean {
   return true
 }
 
-function batchSourceGate(h: RouteHandler): boolean {
-  const source = h.helpers.get('loadBatchSources') ?? ''
-  return !!h.helpers.get('denied')?.includes("throw new BatchPushError(403, 'FORBIDDEN'")
-    && !!h.helpers.get('missing')?.includes("throw new BatchPushError(404, 'NOT_FOUND'")
+// Guard both sides of the extraction. A helper of the same name declared by the
+// route, or imported from a different module, cannot stand in for the service.
+function batchSourceGate(h: RouteHandler, source = functionCode(BATCH_SERVICE, 'loadBatchSources')): boolean {
+  const imports = namedImports(h.units[0]!.node.getSourceFile())
+  const shared = ['loadBatchSources', 'loadBatchPushPlan', 'previewBatchPush', 'previewBatchPushRoute', 'sendBatchPushGroup', 'denied', 'missing']
+  return shared.every(name => !h.helpers.has(name) && imports.get(name)?.module === '../multitable/batch-push-service'
+    && imports.get(name)?.imported === name)
+    && functionCode(BATCH_SERVICE, 'denied').includes("throw new BatchPushError(403, 'FORBIDDEN'")
+    && functionCode(BATCH_SERVICE, 'missing').includes("throw new BatchPushError(404, 'NOT_FOUND'")
     && batchGateOrder(source,
       'loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!)',
       'if (!access.userId) denied(); const auth = await resolveSheetCapabilitiesForAccess(query, sheetId, access); '
@@ -1119,14 +1125,26 @@ function batchRoute(...steps: string[]): Required<Exemption> {
   }
 }
 
+function batchPlanGate(source = functionCode(BATCH_SERVICE, 'loadBatchPushPlan')): boolean {
+  return batchGateOrder(source,
+    'FROM multitable_batch_pushes WHERE id=$1 AND actor_id=$2', '[pushId, access.userId]', 'if (!plan) return missing()',
+    'await loadBatchSources(query, access, plan.sheet_id, groups.flatMap(', 'return { plan, groups, source }')
+}
+
 function batchPlanRoute(...steps: string[]): Exemption {
-  const route = batchRoute('await loadPlan(query, req.params.pushId, access)', ...steps)
+  const route = batchRoute(...steps)
   return {
-    reason: 'The URL names a push. loadPlan binds it to the current actor and calls loadBatchSources on its stored '
+    reason: 'The URL names a push. loadBatchPushPlan binds it to the current actor and calls loadBatchSources on its stored '
       + 'sheet before the handler can preview, submit, refresh or present any of its groups.',
-    stillTrue: h => route.stillTrue(h) && batchGateOrder(h.helpers.get('loadPlan') ?? '',
-      'FROM multitable_batch_pushes WHERE id=$1 AND actor_id=$2', '[pushId, access.userId]', 'if (!plan) return missing()',
-      'await loadBatchSources(query, access, plan.sheet_id, groups.flatMap(', 'return { plan, groups, source }'),
+    stillTrue: h => route.stillTrue(h) && batchPlanGate(),
+  }
+}
+
+function batchServiceRoute(name: string, call: string, ...steps: string[]): Exemption {
+  const route = batchRoute(call)
+  return {
+    reason: route.reason + ' The shared batch service checks the stored plan and re-reads the source sheet.',
+    stillTrue: h => route.stillTrue(h) && batchPlanGate() && batchGateOrder(functionCode(BATCH_SERVICE, name), ...steps),
   }
 }
 
@@ -1282,18 +1300,24 @@ const COVERED: Record<string, CoveredFile> = {
       'POST /sheets/:sheetId/batch-workflow-dry-run': batchRoute(
         'await loadBatchSources(query, access, req.params.sheetId, input.recordIds)',
         'if (!auth.capabilities.canManageAutomation) denied()', 'await loadWorkflow(', 'await snapshot()', 'await snapshot()'),
-      'POST /sheets/:sheetId/batch-pushes/preview': batchRoute(
-        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds, true, repeated)',
-        'await resolveWorkflowLink(query, req.params.sheetId,', 'await workflowSelection(query, req.params.sheetId, source, link)',
-        'await createBatchPlan(', 'await resolveWorkflowLink(query, req.params.sheetId,', 'await loadWorkflow(', 'await createBatchPlan('),
+      'POST /sheets/:sheetId/batch-pushes/preview': batchServiceRoute(
+        'previewBatchPush', 'await previewBatchPush(access, req.params.sheetId, parsed.data)',
+        'await loadBatchSources(query, access, sheetId, input.recordIds, true, repeated)',
+        'await resolveWorkflowLink(query, sheetId,', 'await workflowSelection(query, sheetId, source, link)',
+        'await createBatchPlan(', 'await resolveWorkflowLink(query, sheetId,', 'await loadWorkflow(', 'await createBatchPlan('),
       'GET /sheets/:sheetId/batch-pushes': batchRoute(
         'await loadBatchSources(query, access, req.params.sheetId, [])', 'FROM multitable_batch_pushes p'),
-      'GET /batch-pushes/:pushId': batchPlanRoute(),
-      'POST /batch-pushes/:pushId/route-preview': batchPlanRoute(
-        'await pendingBatchOverlaps(query, loaded.plan.sheet_id, input.data.groupIds)', 'await product.previewApprovalRoute('),
-      'POST /batch-pushes/:pushId/groups/:groupId/refresh': batchPlanRoute('UPDATE multitable_batch_push_groups SET records='),
-      'POST /batch-pushes/:pushId/groups/:groupId/send': batchPlanRoute(
-        'await submitBatchGroup(', 'async authorize(q, records, pinned)', 'await lockRecordLinkMultiTargetCreatePathOnQuery(q,',
+      'GET /batch-pushes/:pushId': batchPlanRoute("await loadBatchPushPlan(query, req.params.pushId, access, 'read')"),
+      'POST /batch-pushes/:pushId/route-preview': batchServiceRoute(
+        'previewBatchPushRoute', 'await previewBatchPushRoute(product, access, req.params.pushId, input.data)',
+        'await loadBatchPushPlan(query, pushId, access, automation)',
+        'await pendingBatchOverlaps(query, loaded.plan.sheet_id, input.groupIds)', 'await product.previewApprovalRoute('),
+      'POST /batch-pushes/:pushId/groups/:groupId/refresh': batchPlanRoute(
+        'await loadBatchPushPlan(query, req.params.pushId, access)', 'UPDATE multitable_batch_push_groups SET records='),
+      'POST /batch-pushes/:pushId/groups/:groupId/send': batchServiceRoute(
+        'sendBatchPushGroup', 'await sendBatchPushGroup(query, product, access, req.params.pushId, req.params.groupId, req.body)',
+        'await loadBatchPushPlan(query, pushId, access, automation)',
+        'return submitBatchGroup(', 'async authorize(q, records, pinned)', 'await lockRecordLinkMultiTargetCreatePathOnQuery(q,',
         'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id), true, true)', 'UPDATE multitable_batch_push_groups'),
       'GET /batch-push-context/:instanceId': batchContextRoute(
         'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId, access))) missing()',
@@ -1825,13 +1849,18 @@ describe('sheet-liveness closure over EVERY route file', () => {
     const plan = 'GET /batch-pushes/:pushId'
     const context = 'GET /batch-push-context/:instanceId'
     for (const key of [save, links, plan, context]) expect(check(source, key), key).toBe(true)
+    const saveRoute = scan(BATCH_ROUTES).handlers.find(h => h.key === save)!
+    const ignored = functionCode(BATCH_SERVICE, 'loadBatchSources').replace(/\s+/g, ' ')
+      .replace("if (auth.sheetLiveness !== 'live') missing()", "if (auth.sheetLiveness !== 'live') void 0")
+    expect(batchSourceGate(saveRoute, ignored)).toBe(false)
+    const wrongSheet = functionCode(BATCH_SERVICE, 'loadBatchPushPlan').replace('loadBatchSources(query, access, plan.sheet_id,', 'loadBatchSources(query, access, pushId,')
+    expect(batchPlanGate(wrongSheet)).toBe(false)
     for (const [key, from, to] of [
       [links, 'if (!initial.capabilities.canManageAutomation) denied()', ''],
       [links, 'if (!auth.capabilities.canManageAutomation) denied()\n        await linkedProject(query, req.params.sheetId, source.access, \'manage\')\n        const editor', 'const editor'],
-      [save, "if (auth.sheetLiveness !== 'live') missing()", "if (auth.sheetLiveness !== 'live') void 0"],
       [save, 'if (!initialAuth.capabilities.canManageAutomation) denied()', ''],
       [save, 'if (!auth.capabilities.canManageAutomation) denied()\n        const ctx', 'const ctx'],
-      [plan, 'loadBatchSources(query, access, plan.sheet_id,', 'loadBatchSources(query, access, pushId,'],
+      [plan, 'loadBatchPushPlan(query, req.params.pushId,', 'loadBatchPushPlan(query, req.params.groupId,'],
       [context, 'loadBatchSources(query, requestAccess, group.sheet_id,', 'loadBatchSources(query, requestAccess, req.params.instanceId,'],
     ] as const) {
       const changed = normalizeEol(source).replace(from, to)

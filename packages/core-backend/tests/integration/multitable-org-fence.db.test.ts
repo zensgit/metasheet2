@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
+import { ownSheet } from '../org-isolation/entry-points/multitable-writes'
 
 vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
   const mode = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
@@ -313,6 +314,21 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     }
   })
 
+  it('looks up earlier entries for a sheet of another organization as for one that is not there', async () => {
+    const { sheet, record } = fx.objects.b.ids
+    const lookup = (actor: ActorKey, sheetId: string) =>
+      request(actor, 'POST', `${root}/sheets/${sheetId}/stock-prep-fill-history`, { recordIds: [record] })
+    for (const actor of outsiders) {
+      // The refusal names the sheet that was asked for.
+      const [missing, foreign] = [await lookup(actor, 'absent-sheet'), await lookup(actor, sheet!)]
+      // A session without an organization is told so before any sheet is looked up.
+      expect.soft(missing.status, actor).toBe(actor === 'noOrg' ? 403 : 404)
+      expect.soft([foreign.status, foreign.text.replaceAll(sheet!, 'absent-sheet')], actor).toEqual([missing.status, missing.text])
+    }
+    // The sheet is there for its own organization, and is no stock-preparation sheet.
+    expect((await lookup('bMember', sheet!)).status).toBe(403)
+  })
+
   it('applies the sheet limit after the fence', async () => {
     const list = await request('aAdmin', 'GET', root + '/sheets')
     expect(list.data.data.sheets).toContainEqual(expect.objectContaining({ id: fx.objects.a.ids.sheet }))
@@ -372,14 +388,16 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
         VALUES ($1, $2, $3, $4)`, [sheetId, projectId, org, pluginName])
     }
     const [other, own] = sheetIds as [string, string]
-    const changes = () => readSheetChangeTimes(query, { projectId, sheetIds })
+    const changes = (includeRowStats?: boolean) => readSheetChangeTimes(query, { projectId, sheetIds, includeRowStats })
     expect.soft(await changes()).toEqual([{ sheetId: own, changedAt: null }])
+    expect.soft(await changes(true)).toEqual([{ sheetId: own, changedAt: null, rowCount: 0, versionSum: '0' }])
     expect.soft(await isSheetOwnedByProject(query, other, projectId)).toBe(false)
     expect.soft(await assertPluginOwnsObject(query, { pluginName, projectId, objectId: 'a' })).toBe(false)
     expect(await assertPluginOwnsObject(query, { pluginName, projectId, objectId: 'b' })).toBe(true)
     expect(await assertPluginOwnsSheet(query, { pluginName, sheetId: own })).toBe(true)
     await tenantContext.runAsync(fx.orgs.a, async () => {
       expect.soft(await changes()).toEqual([])
+      expect.soft(await changes(true)).toEqual([])
       expect.soft(await isSheetOwnedByProject(query, own, projectId)).toBe(false)
       expect.soft(await assertPluginOwnsObject(query, { pluginName, projectId, objectId: 'b' })).toBe(false)
       expect.soft(await assertPluginOwnsSheet(query, { pluginName, sheetId: own })).toBe(false)
@@ -480,4 +498,127 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     expect.soft((await query('SELECT name FROM meta_views WHERE id = $1', [viewId])).rows[0].name).toBe('original')
     expect((await query('SELECT name FROM meta_fields WHERE id = $1', [fieldId])).rows[0].name).not.toBe('replacement')
   })
+
+  it('starts one approval for merged rows in the organization of their sheet, and none for a rule whose creator left it or moved to another', async () => {
+    const { eventBus } = await import('../../src/integration/events/event-bus')
+    const { poolManager } = await import('../../src/integration/db/connection-pool')
+    const { AutomationBatchWorker } = await import('../../src/multitable/automation-batch-worker')
+    const { readBatchApprovalChoice } = await import('../../src/multitable/automation-batch-approval')
+    const query = fx.db.query.bind(fx.db)
+    const { sheet, record } = await ownSheet(fx, 'a')
+    const creator = fx.users.aMember
+    const made = await request('aMember', 'POST', '/api/approval-templates', {
+      key: 'merged-' + randomUUID(), name: 'merged', formSchema: { fields: [] },
+      approvalGraph: {
+        nodes: [
+          { key: 'start', type: 'start', config: {} },
+          { key: 'approve', type: 'approval', config: { assigneeType: 'user', assigneeIds: [fx.users.aAdmin] } },
+          { key: 'end', type: 'end', config: {} },
+        ],
+        edges: [{ key: 'e1', source: 'start', target: 'approve' }, { key: 'e2', source: 'approve', target: 'end' }],
+      },
+    })
+    expect(made.status, made.text).toBeLessThan(300)
+    const templateId = made.data.id as string
+    const published = await request('aMember', 'POST', `/api/approval-templates/${templateId}/publish`, { policy: { allowRevoke: true } })
+    expect(published.status, published.text).toBe(200)
+    await query(`INSERT INTO multitable_batch_result_configs (sheet_id, updated_by, workflow) VALUES ($1, $2, $3)`,
+      [sheet, creator, JSON.stringify({ templateId })])
+    const { pin } = await readBatchApprovalChoice(query, sheet!, creator, templateId)
+    const config = JSON.stringify({ mergeRows: { templateId, quietSeconds: 60 }, batchApprovalPin: pin })
+    const ruleId = 'merged-' + randomUUID()
+    await query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled, created_by, execution_mode)
+      VALUES ($1, $2, 'merged', 'record.created', 'start_approval', $3, true, $4, 'workflow_job_v1')`, [ruleId, sheet, config, creator])
+    const worker = new AutomationBatchWorker({
+      eventBus, queryFn: query, transaction: work => poolManager.get().transaction(({ query: tx }) => work({ query: tx })),
+    })
+    const deliver = async (recordId: string) => {
+      const id = randomUUID()
+      await query(`INSERT INTO meta_automation_batches (id, sheet_id, rule_id, action_key, action_type, status, due_at, row_count, approval_plan_id, approval_revision)
+        SELECT $1, sheet_id, id, '0', 'start_approval', 'open', now() + interval '1 hour', 1, gen_random_uuid(), date_trunc('milliseconds', updated_at)
+          FROM automation_rules WHERE id = $2`, [id, ruleId])
+      await query('INSERT INTO meta_automation_batch_rows (batch_id, record_id, live_record_id, root_hash) VALUES ($1, $2, $2, $3)', [id, recordId, id])
+      await query("UPDATE meta_automation_batches SET status = 'sealed', due_at = now() WHERE id = $1", [id])
+      return vi.waitFor(async () => {
+        await worker.scan()
+        const { rows } = await query('SELECT status, reason, approval_instance_id AS approval FROM meta_automation_batches WHERE id = $1 AND finished_at IS NOT NULL', [id])
+        expect(rows).toHaveLength(1)
+        return rows[0]
+      }, { timeout: 20_000, interval: 200 })
+    }
+    const approvals = async () => (await query(
+      `SELECT id, org_id, requester_snapshot ->> 'id' AS requester FROM approval_instances WHERE template_id = $1`, [templateId])).rows
+
+    const sent = await deliver(record!)
+    expect(sent).toEqual({ status: 'sent', reason: null, approval: expect.any(String) })
+    const started = [{ id: sent.approval, org_id: fx.orgs.a, requester: creator }]
+    expect(await approvals()).toEqual(started)
+
+    const another = async () => {
+      const id = randomUUID()
+      await query("INSERT INTO meta_records (id, sheet_id, version, data) VALUES ($1, $2, 1, '{}')", [id, sheet])
+      return id
+    }
+    await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+    try {
+      expect.soft(await deliver(await another())).toEqual({ status: 'failed', reason: 'creator_unauthorized', approval: null })
+      expect.soft(await approvals()).toEqual(started)
+      // The permissions of the creator are still there, and an approval goes to the one organization its requester is in.
+      await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [creator, fx.orgs.b])
+      expect.soft(await deliver(await another())).toEqual({ status: 'failed', reason: 'creator_unauthorized', approval: null })
+      expect(await approvals()).toEqual(started)
+    } finally {
+      await query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.b])
+      await query('UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+    }
+  }, 60_000)
+
+  it('sends a batch for the organization of its sheet: its linked record is read there, and an approval of another is not kept', async () => {
+    const { previewBatchPush, sendBatchPushGroup } = await import('../../src/multitable/batch-push-service')
+    const { ApprovalProductService } = await import('../../src/services/ApprovalProductService')
+    const query = fx.db.query.bind(fx.db), product = new ApprovalProductService()
+    const { sheet, record } = await ownSheet(fx, 'a')
+    const userId = fx.users.aMember
+    const made = await request('aMember', 'POST', '/api/approval-templates', {
+      key: 'linked-' + randomUUID(), name: 'linked',
+      formSchema: { fields: [{ id: 'linked', type: 'record-link', label: 'linked', required: true, props: { baseId: fx.objects.a.ids.base, sheetId: sheet } }] },
+      approvalGraph: {
+        nodes: [
+          { key: 'start', type: 'start', config: {} },
+          { key: 'approve', type: 'approval', config: { assigneeType: 'user', assigneeIds: [fx.users.aAdmin] } },
+          { key: 'end', type: 'end', config: {} },
+        ],
+        edges: [{ key: 'e1', source: 'start', target: 'approve' }, { key: 'e2', source: 'approve', target: 'end' }],
+      },
+    })
+    expect(made.status, made.text).toBeLessThan(300)
+    const templateId = made.data.id as string
+    const published = await request('aMember', 'POST', `/api/approval-templates/${templateId}/publish`, { policy: { allowRevoke: true } })
+    expect(published.status, published.text).toBe(200)
+    const definitionId = (await query(`SELECT d.id FROM approval_published_definitions d JOIN approval_templates t
+      ON t.active_version_id = d.template_version_id WHERE t.id = $1 AND d.is_active`, [templateId])).rows[0].id as string
+    const send = async (org: { authenticatedTenantId?: string; actingOrgId?: string }, before = async () => {}) => {
+      const access = { userId, ...org }
+      const plan = await previewBatchPush(access, sheet!, { operationId: randomUUID(), recordIds: [record!], groupFieldIds: [] })
+      await before()
+      return sendBatchPushGroup(query, product, access, plan.id, plan.groups[0]!.id, { templateId, definitionId, formData: { linked: { recordId: record } } })
+    }
+    const approvals = async () => (await query('SELECT id, org_id FROM approval_instances WHERE template_id = $1 ORDER BY id', [templateId])).rows
+
+    // With a session, and as work without one that acts for the organization of the sheet.
+    const sent = [await send({ authenticatedTenantId: fx.orgs.a }), await send({ actingOrgId: fx.orgs.a })].map(group => group!.instance_id as string)
+    const started = sent.sort().map(id => ({ id, org_id: fx.orgs.a }))
+    expect(await approvals()).toEqual(started)
+
+    try {
+      await expect(send({ authenticatedTenantId: fx.orgs.a }, async () => {
+        await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [userId, fx.orgs.a])
+        await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [userId, fx.orgs.b])
+      })).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' })
+      expect(await approvals()).toEqual(started)
+    } finally {
+      await query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [userId, fx.orgs.b])
+      await query('UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2', [userId, fx.orgs.a])
+    }
+  }, 60_000)
 })

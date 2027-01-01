@@ -189,11 +189,20 @@ export interface SendWebhookConfig {
   secret?: string
 }
 
-/** Config shape for send_notification */
-export interface SendNotificationConfig {
-  userIds: string[]
-  message: string
+/** Opt-in per action. Defaults apply when collecting, never when serializing a rule. */
+export interface MergeRowsConfig {
+  viewId: string
+  quietSeconds?: number
+  maxWaitSeconds?: number
 }
+
+/** Config shape for send_notification */
+export type SendNotificationConfig = {
+  userIds: string[]
+} & (
+  | { mergeRows?: never; message: string }
+  | { mergeRows: MergeRowsConfig; title?: string; message?: string }
+)
 
 /** Config shape for send_email */
 export interface SendEmailConfig {
@@ -203,30 +212,30 @@ export interface SendEmailConfig {
 }
 
 /** Config shape for send_dingtalk_group_message */
-export interface SendDingTalkGroupMessageConfig {
+export type SendDingTalkGroupMessageConfig = {
   destinationId?: string
   destinationIds?: string[]
   destinationIdFieldPath?: string
   destinationIdFieldPaths?: string[]
-  titleTemplate: string
-  bodyTemplate: string
-  publicFormViewId?: string
   internalViewId?: string
-}
+} & (
+  | { mergeRows?: never; titleTemplate: string; bodyTemplate: string; publicFormViewId?: string }
+  | { mergeRows: MergeRowsConfig; titleTemplate?: string; bodyTemplate?: string; publicFormViewId?: never }
+)
 
 /** Config shape for send_dingtalk_person_message */
-export interface SendDingTalkPersonMessageConfig {
-  userIds: string[]
+export type SendDingTalkPersonMessageConfig = {
+  userIds?: string[]
   memberGroupIds?: string[]
   userIdFieldPath?: string
   userIdFieldPaths?: string[]
   memberGroupIdFieldPath?: string
   memberGroupIdFieldPaths?: string[]
-  titleTemplate: string
-  bodyTemplate: string
-  publicFormViewId?: string
   internalViewId?: string
-}
+} & (
+  | { mergeRows?: never; titleTemplate: string; bodyTemplate: string; publicFormViewId?: string }
+  | { mergeRows: MergeRowsConfig; titleTemplate?: string; bodyTemplate?: string; publicFormViewId?: never }
+)
 
 /** Config shape for lock_record */
 export interface LockRecordConfig {
@@ -257,14 +266,21 @@ export interface WaitForCallbackConfig {
   reason?: 'external_event'
 }
 
-/**
- * Config shape for start_approval (W6-1 approval bridge).
- *
- * v1 creates one approval instance from a published approval template, suspends
- * the automation job, and resumes from W5 approval completion events. Form data
- * is explicit mapping only; result backwrite is intentionally absent.
- */
-export interface StartApprovalConfig {
+/** One ungrouped batch push. The server pins the selected workflow on save. */
+export interface MergeApprovalRowsConfig extends Omit<MergeRowsConfig, 'viewId'> {
+  templateId: string
+}
+
+export interface MergedStartApprovalConfig {
+  mergeRows: MergeApprovalRowsConfig
+  batchApprovalPin?: string
+}
+
+export type StartApprovalConfig = RecordStartApprovalConfig | MergedStartApprovalConfig
+
+/** Ordinary per-record approval bridge, with an optional writeback on completion. */
+export interface RecordStartApprovalConfig {
+  mergeRows?: never
   templateId: string
   formDataMapping: Record<string, string>
   requester?: {

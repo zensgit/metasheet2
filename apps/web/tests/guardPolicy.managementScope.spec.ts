@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import {
   publishAdminAccessCapabilities,
   resetAdminAccessCapabilities,
@@ -123,5 +124,44 @@ describe('focused management-scope route exception', () => {
       ctx({ attendanceFocused: true, canManageScope: true, hasPermission: () => false }),
     )
     expect(decision).toEqual({ action: 'redirect', target: '/home' })
+  })
+})
+
+describe('personal profile reachability', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.resetModules()
+  })
+
+  it.each(['TRUE', 'true'])('registers only the exact authenticated self route with the literal flag (%s)', async (flag) => {
+    vi.stubEnv('VITE_ACCOUNT_LOCALE_ENABLED', flag)
+    const { appRoutes } = await import('../src/router/appRoutes')
+    const router = createRouter({ history: createMemoryHistory(), routes: appRoutes })
+    const profile = router.resolve('/profile')
+    expect(profile.name).toBe(flag === 'true' ? 'user-profile' : 'not-found')
+    if (flag === 'true') {
+      expect(profile.meta).toEqual({ title: 'Personal profile', titleZh: '个人资料', requiresAuth: true })
+    }
+    for (const path of ['/profile/other', '/profile/', '/Profile', '/profile-more']) {
+      expect(router.resolve(path).name).toBe('not-found')
+    }
+  }, 30000)
+
+  it.each([
+    { attendanceFocused: true, plmWorkbenchFocused: false, target: '/attendance' },
+    { attendanceFocused: false, plmWorkbenchFocused: true, target: '/plm' },
+  ])('allows only the enabled self route in $target focus after permission checks', ({ target, ...mode }) => {
+    const profile = { path: '/profile', meta: { requiresAuth: true } }
+    vi.stubEnv('VITE_ACCOUNT_LOCALE_ENABLED', 'false')
+    expect(resolveRouteGuardDecision(profile, ctx(mode))).toEqual({ action: 'redirect', target })
+    vi.stubEnv('VITE_ACCOUNT_LOCALE_ENABLED', 'true')
+    expect(resolveRouteGuardDecision(profile, ctx(mode))).toEqual({ action: 'allow' })
+    for (const path of ['/profile/other', '/profile-more']) {
+      expect(resolveRouteGuardDecision({ ...profile, path }, ctx(mode))).toEqual({ action: 'redirect', target })
+    }
+    expect(resolveRouteGuardDecision(
+      { ...profile, meta: { permissions: ['secret:read'] } },
+      ctx({ ...mode, hasPermission: () => false }),
+    )).toEqual({ action: 'redirect', target: '/home' })
   })
 })

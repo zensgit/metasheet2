@@ -680,7 +680,62 @@ function theProbeIsExportedFromTheInternals() {
   assert.equal(typeof tableActionInternals.assertTargetFieldsExist, 'function')
 }
 
+async function optionalUnitNeedsBothBindingAndColumn() {
+  const base = require('../lib/stock-preparation-bom-expansion.cjs').PLM_STOCK_PREPARATION_BOM_READ_PLAN
+  const data = plmData()
+  data.DN_PDM_PartLibraryInfo[0].Unit = '件'
+  for (const [mapped, installed] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const config = action()
+    config.source.readPlan = { ...base, part: { ...base.part, designUnitField: 'Unit' } }
+    if (!mapped) delete config.target.fieldIdMap.designUnit
+    const { provisioning } = createProvisioning({ missing: installed ? [] : ['designUnit'] })
+    const readiness = await inspectStockPreparationCanonicalTarget({
+      context: { api: { multitable: { provisioning } } }, permission: 'admin', projectId: PROJECT_ID,
+    })
+    assert.equal(readiness.ready, true)
+    const records = createRecordsApi()
+    const input = dryRunInput({ action: config, records, source: createSourceAdapter(data),
+      targetFieldExistence: { provisioning, projectId: PROJECT_ID } })
+    const { dryRunToken } = await dryRunStockPreparationAction(input)
+    const result = await applyStockPreparationAction({ ...input, dryRunToken, permission: 'write', sandboxPolicy: SANDBOX_POLICY })
+    assert.equal(result.status, 'succeeded')
+    const record = records.calls.find(([name]) => name === 'createRecord')[1].data
+    assert.equal(Object.hasOwn(record, 'designUnit'), false)
+    assert.equal(record.fld_designUnit, installed && mapped ? '件' : undefined)
+  }
+}
+
+async function removedUnitBinding() {
+  const config = action()
+  delete config.target.fieldIdMap.designUnit
+  const { provisioning } = createProvisioning()
+  const targetFieldExistence = { provisioning, projectId: PROJECT_ID }
+  const records = createRecordsApi([{ fld_projectNo: 'P-001', fld_designUnit: '箱' }])
+  const error = await expectRefusal(() => dryRunStockPreparationAction(dryRunInput({ action: config, records, targetFieldExistence })))
+  assert.deepEqual(error.details.missingFields, ['designUnit'])
+  assert.equal(records.calls.some(([name]) => name !== 'queryRecords'), false)
+  const legacy = await baseline(config)
+  const current = await dryRunStockPreparationAction(dryRunInput({ targetFieldExistence }))
+  assert.deepEqual(comparable(current), legacy.result)
+  const seeded = createRecordsApi()
+  const input = dryRunInput({ action: config, records: seeded, targetFieldExistence })
+  const { dryRunToken } = await dryRunStockPreparationAction(input)
+  await applyStockPreparationAction({ ...input, dryRunToken, permission: 'write', sandboxPolicy: SANDBOX_POLICY })
+  const data = seeded.calls.find(([name]) => name === 'createRecord')[1].data
+  const preview = async (action, row) => {
+    const input = dryRunInput({ action, records: createRecordsApi([row]), targetFieldExistence })
+    const result = await dryRunStockPreparationAction(input)
+    return { result: comparable(result), token: storedTokenRecord(input.tokenStore) }
+  }
+  const before = await preview(config, data)
+  for (const target of [config, action()]) {
+    assert.deepEqual(await preview(target, { ...data, fld_designUnit: null }), before)
+  }
+}
+
 async function main() {
+  await removedUnitBinding()
+  await optionalUnitNeedsBothBindingAndColumn()
   await aMissingColumnsRefuseBeforeAnyReadOrPlan()
   await bCompleteHostLeavesTheResultUntouched()
   await cOldHostIsByteIdenticalAndUntouched()

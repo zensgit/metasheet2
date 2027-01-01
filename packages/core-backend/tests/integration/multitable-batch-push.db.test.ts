@@ -222,6 +222,85 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
     }
   })
 
+  it('opens only the recipient’s live delivery rows on both reads while approvals keep their stricter policy', async () => {
+    await withRecords(['Hidden', 'A', 'B'], async ids => {
+      const { instance } = await stageBatch(ids)
+      const batch = randomUUID()
+      const delivery = randomUUID()
+      const viewId = 'delivery-view-' + suffix
+      const otherView = 'second-view-' + suffix
+      const otherSheet = 'delivery-elsewhere-' + suffix
+      const query = { viewId, batchRows: 'a.' + delivery }
+      const readBoth = (params: Record<string, string>, actor = handler, sheetId = sheet) => Promise.all([
+        batchRead('/view', { sheetId, limit: '50', offset: '0', ...params }, actor),
+        batchRead(`/sheets/${sheetId}/view-aggregate`, params, actor),
+      ])
+      const refused = async (params = query, actor = handler, sheetId = sheet) => {
+        for (const read of await readBoth(params, actor, sheetId)) {
+          expect([read.status, read.body]).toEqual([404, BATCH_REFUSAL])
+        }
+      }
+      const visible = async (expected: string[]) => {
+        const [grid, footer] = await readBoth(query)
+        expect([grid.status, footer.status]).toEqual([200, 200])
+        expect(grid.body.data.rows.map((row: { id: string }) => row.id).sort()).toEqual([...expected].sort())
+        expect([grid.body.data.page.total, footer.body.data.total]).toEqual([expected.length, expected.length])
+        const partial = expected.length !== ids.length
+        expect(grid.body.data.meta.batchRows).toEqual({ total: expected.length, ...(partial ? { partial: true } : {}) })
+        expect(footer.body.data.meta?.batchRows).toEqual(partial ? { partial: true } : undefined)
+        for (const id of ids.filter(id => !expected.includes(id))) expect(grid.text).not.toContain(id)
+      }
+      try {
+        await q('INSERT INTO meta_sheets(id,base_id,name) VALUES($1,$2,$1)', [otherSheet, sheet])
+        for (const id of [viewId, otherView]) {
+          await q("INSERT INTO meta_views(id,sheet_id,name,type,config) VALUES($1,$2,$1,'grid','{}'::jsonb)", [id, sheet])
+        }
+        await q(`INSERT INTO meta_automation_batches
+          (id,sheet_id,rule_id,action_key,action_type,status,due_at,row_count)
+          VALUES($1,$2,$3,'0','send_notification','sent',now(),3)`, [batch, sheet, randomUUID()])
+        await q(`INSERT INTO meta_automation_batch_deliveries(id,batch_id,recipient_id,view_id,status)
+          VALUES($1,$2,$3,$4,'sent')`, [delivery, batch, handler, viewId])
+        await q(`INSERT INTO meta_automation_batch_delivery_rows(delivery_id,record_id,live_record_id)
+          SELECT $1,id,id FROM meta_records WHERE id=ANY($2::text[])`, [delivery, ids])
+        await visible(ids)
+        await refused(query, sender)
+        await refused(query, handler, otherSheet)
+        await refused({ ...query, viewId: otherView })
+        await refused({ ...query, batchRows: delivery }) // no prefix means approval, even for a real delivery UUID
+        const approval = { viewId, batchRows: instance }
+        for (const response of await readBoth(approval)) expect(response.status).toBe(200)
+        await q("INSERT INTO meta_view_permissions(view_id,subject_type,subject_id,permission) VALUES($1,'user',$2,'read')", [viewId, sender])
+        await refused()
+        await q('DELETE FROM meta_view_permissions WHERE view_id=$1', [viewId])
+        await q("DELETE FROM user_permissions WHERE user_id=$1 AND permission_code IN ('multitable:read','multitable:write')", [handler])
+        try {
+          await refused()
+        } finally {
+          await q("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'multitable:read'),($1,'multitable:write')", [handler])
+        }
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true,conditional_read_rules=$2::jsonb WHERE id=$1',
+          [sheet, JSON.stringify(hideProject)])
+        await visible(ids.slice(1))
+        await refused(approval)
+        await q('DELETE FROM meta_records WHERE id=$1', [ids[1]])
+        await insertRecord(ids[1], 'Restored') // reusing an id must not revive the old link
+        await visible([ids[2]])
+        await q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')",
+          [sheet, ids[2], handler])
+        await visible([])
+        await q("UPDATE meta_automation_batch_deliveries SET expires_at=now()-interval '1 second' WHERE id=$1", [delivery])
+        await refused()
+      } finally {
+        await q('DELETE FROM meta_automation_batches WHERE id=$1', [batch])
+        await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=ANY($2::text[])', [sheet, ids])
+        await q("UPDATE meta_sheets SET row_level_read_permissions_enabled=false,conditional_read_rules='[]'::jsonb WHERE id=$1", [sheet])
+        await q('DELETE FROM meta_view_permissions WHERE view_id=$1', [viewId])
+        await q('DELETE FROM meta_views WHERE id=ANY($1::text[])', [[viewId, otherView]])
+        await q('DELETE FROM meta_sheets WHERE id=$1', [otherSheet])
+      }
+    })
+  }, 30000)
+
   it('keeps the source table strict when the approval leaves out a deleted record', async () => {
     await withRecords(['A', 'B'], async ids => {
       const plan = await preview([], ids)

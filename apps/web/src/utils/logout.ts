@@ -1,4 +1,25 @@
 const LOGOUT_UNCONFIRMED_KEY = 'metasheet_logout_unconfirmed'
+const EXPLICIT_LOGOUT_KEY = 'metasheet_explicit_logout'
+
+// Survive the shell's full navigation to /login, including reloads in this tab.
+// Server confirmation only affects the separate, one-time warning below.
+export function setExplicitLogout(signedOut: boolean): void {
+  try {
+    if (signedOut) sessionStorage.setItem(EXPLICIT_LOGOUT_KEY, '1')
+    else sessionStorage.removeItem(EXPLICIT_LOGOUT_KEY)
+  } catch {
+    // Storage restrictions must not prevent sign-out or manual sign-in.
+  }
+}
+
+export function hasExplicitLogout(): boolean {
+  try {
+    return sessionStorage.getItem(EXPLICIT_LOGOUT_KEY) === '1'
+  } catch {
+    // Without tab storage we cannot rule out a sign-out. Wait for a click.
+    return true
+  }
+}
 
 interface LogoutResponse {
   ok: boolean

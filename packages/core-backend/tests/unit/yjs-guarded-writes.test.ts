@@ -790,6 +790,60 @@ describe('strict organization checks on the record editing namespace', () => {
     expect(s.adapter.getPresenceSnapshot(RECORD).users).toEqual([{ id: 'other', fieldIds: ['f2'] }])
   })
 
+  it('shows each organization its own editors only while the record has editors of two', async () => {
+    const s = await open()
+    const one = await editor(s, 'writer')
+    const two = await editor(s, 'other')
+    type Snapshot = { users: Array<{ id: string; fieldIds: string[] }> }
+    const seen = [collect<Snapshot>(one.socket, 'yjs:presence'), collect<Snapshot>(two.socket, 'yjs:presence')]
+    one.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f1' })
+    two.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f2' })
+    await until(() => s.adapter.getPresenceSnapshot(RECORD).users.filter(user => user.fieldIds.length > 0).length === 2)
+    expect(s.adapter.getPresenceSnapshot(RECORD, 'a').users).toEqual([{ id: 'writer', fieldIds: ['f1'] }])
+    expect(s.adapter.getPresenceSnapshot(RECORD, 'b').users).toEqual([{ id: 'other', fieldIds: ['f2'] }])
+    await until(() => seen.every(snapshots => snapshots.some(snapshot => snapshot.users.some(user => user.fieldIds.length > 0))))
+    await settle()
+    expect(seen.map(snapshots => [...new Set(snapshots.flatMap(snapshot => snapshot.users.map(user => user.id)))])).toEqual([['writer'], ['other']])
+  })
+
+  it('writes nothing of a merged change whose contributors are of two organizations', async () => {
+    const s = await open()
+    const one = await editor(s, 'writer')
+    const two = await editor(s, 'other')
+    const originOf = { writer: one.socket.id!, other: two.socket.id! }
+    sendUpdate(one, change(one, 'f1', 'of a'))
+    sendUpdate(two, change(two, 'f2', 'of b'))
+    await until(() => shared(s).f1 === 'of a' && shared(s).f2 === 'of b')
+    const of = (actorId: 'writer' | 'other', fieldId: string) => ({ originId: originOf[actorId], actorId, fieldIds: [fieldId] })
+    const [first, second] = [of('writer', 'f1'), of('other', 'f2')]
+    expect([[first], [second]].map(list => s.adapter.contributionOrganization(list))).toEqual(['a', 'b'])
+    expect([[first, second], [second, first]].map(list => s.adapter.contributionOrganization(list))).toEqual([undefined, undefined])
+    await until(() => !s.bridge.hasPendingRecord(RECORD))
+    expect(s.world.patches).toEqual([])
+  })
+
+  it('reads no permission for a connection that has lost its organization, and gives it nothing', async () => {
+    const s = await open()
+    const socket = connectClient(`${s.url}/yjs`, 'token:reader')
+    s.clients.push(socket)
+    await once(socket, 'connect')
+    const permission = vi.fn(async () => ({ canRead: true, canWrite: true }))
+    s.adapter.setAuthChecker(permission)
+    const connections = s.harness!.connections
+    const read = connections.ensureCurrent.bind(connections)
+    vi.spyOn(connections, 'ensureCurrent').mockImplementation(async (who) => {
+      const binding = await read(who)
+      return binding && { ...binding, organizationId: null }
+    })
+    const subscribed = collect(socket, 'yjs:subscribed')
+    const errors = collect<{ code: string }>(socket, 'yjs:error')
+    socket.emit('yjs:subscribe', { recordId: RECORD, protocol: 1, generation: null })
+    await until(() => errors.length + subscribed.length > 0)
+    expect(errors).toMatchObject([{ code: 'NOT_FOUND' }])
+    expect(subscribed).toEqual([])
+    expect(permission).not.toHaveBeenCalled()
+  })
+
   it.each(['update', 'save'])('rejects a change when the sheet has left the organization before %s', async (boundary) => {
     const s = await open()
     const writer = await editor(s, 'writer')

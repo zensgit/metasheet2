@@ -1751,8 +1751,8 @@ async function testSuccessfulRunHasNoReadFailureKeys() {
 // `extensionFieldIds` (optional) lands on the job's stored `actionSnapshot` exactly as the deploy-time
 // action config does (`cloneJson(action)` at enqueue) — the seam the background planner reads its
 // DECLARED extension band from. Omitted => the action is byte-identical to the pre-F1c one.
-async function completedJobWithArtifact({ storage = createStorage(), jobId = 'job-plan-1', extensionFieldIds, readPlan } = {}) {
-  const source = createSourceAdapter(plmData())
+async function completedJobWithArtifact({ storage = createStorage(), jobId = 'job-plan-1', extensionFieldIds, readPlan, data = plmData() } = {}) {
+  const source = createSourceAdapter(data)
   await createLargeBomBackgroundExpansionJob({
     storage,
     ...TEST_SCOPE,
@@ -1773,6 +1773,7 @@ async function completedJobWithArtifact({ storage = createStorage(), jobId = 'jo
     actionId: 'plm.stock-preparation.pull-bom.v1',
     jobId,
     sourceAdapter: source.adapter,
+    expansionOptions: { readPlan },
     now: () => '2026-06-08T00:01:00.000Z',
   })
   return { storage, jobId }
@@ -2380,6 +2381,34 @@ async function testPlanSaysThatARenameEmptiesTheSpecification() {
   }
 }
 
+async function testApprovedUnitUpdatesAcrossChunks() {
+  const data = plmData()
+  data.DN_PDM_PartLibraryInfo[0].PartUnit = '箱'
+  const readPlan = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
+  readPlan.part.designUnitField = 'PartUnit'
+  const { storage, jobId } = await completedJobWithArtifact({ readPlan, data })
+  const scope = { storage, ...TEST_SCOPE, actionId: 'plm.stock-preparation.pull-bom.v1', jobId }
+  const { artifact, actionSnapshot } = await loadLargeBomBackgroundExpansionJob(scope)
+  const [root, child] = artifact.rows
+  const existingRows = [{ ...root, material: 'M-OLD', designUnit: '件' }, { ...child, rawQuantity: 1, totalQuantity: 2, designUnit: '件' }]
+  const api = createTargetRecordsApi({ existing: existingRows.map(row => ({ sheetId: actionSnapshot.target.sheetId, data: row })) })
+  const planned = await planLargeBomBackgroundExpansionJob({ ...scope, existingRows, designUnitWritable: true })
+  const approved = await createLargeBomCheckpointApplyJob({
+    ...scope, principal: 'user-1', permission: 'write', acceptIdentityUpdates: true, createApplyJobId: () => 'apply-units',
+  })
+  const chunk = () => runLargeBomCheckpointApplyJobChunk({
+    ...scope, applyJobId: approved.jobId, recordsApi: api.recordsApi, maxDecisionsPerChunk: 1,
+  })
+  assert.equal((await chunk()).status, 'paused')
+  assert.deepEqual(api.rows.map(row => row.data.designUnit), ['箱', '件'])
+  const done = await chunk()
+  assert.equal(done.status, 'succeeded')
+  assert.equal(done.planRevision, planned.planRevision)
+  assert.deepEqual(api.rows.map(row => [row.version, row.data.designUnit]), [[2, '箱'], [2, null]])
+  assert.equal(api.rows[0].data.material, root.material)
+  assert.equal(api.rows[1].data.totalQuantity, child.totalQuantity)
+}
+
 async function testApplyBandIsFrozenAtApprovalAndEveryChunkReadsTheSnapshot() {
   const plan = planWithDecisions([
     addDecision('PROJECT_VALUE_SHOULD_NOT_APPEAR::BAND-1'),
@@ -2528,9 +2557,8 @@ const SWL_LARGE_GOLDEN = Object.freeze({
 })
 
 // The golden large flow up to an approved checkpoint job, approval through the harness binder.
-async function swlApprovedLargeJob(harness, { storage = swlKit.createConsumableStorage(), applyJobId = 'swl-apply-1', binder } = {}) {
+async function swlApprovedLargeJob(harness, { storage = swlKit.createConsumableStorage(), applyJobId = 'swl-apply-1', binder, action = swlKit.goldenAction() } = {}) {
   storage.durable = true
-  const action = swlKit.goldenAction()
   const parameters = { projectNo: swlKit.GOLDEN_PROJECT_NO }
   const source = swlKit.createSourceAdapter(swlKit.goldenPlmData())
   await harness.wrapLargeExpansionStart(rawCreateLargeBomBackgroundExpansionJob)({ storage, ...SWL_SCOPE, action, parameters, principal: 'swl-principal', createJobId: () => 'swl-job-1', now: () => '2026-10-22T08:00:00.000Z' })
@@ -2566,6 +2594,21 @@ function swlHolderCasFault(db, failAt) {
     }
     return null
   }
+}
+
+async function testUnusedUnitKeepsRevisions() {
+  const current = normalizeStockPreparationActionConfig(swlKit.goldenAction())
+  current.target.fieldIdMap = Object.fromEntries(current.template.fields.map(field => [field.id, 'fld_' + field.id]))
+  const legacy = structuredClone(current)
+  assert.equal(Object.hasOwn(legacy.target.fieldIdMap, 'designUnit'), false)
+  current.target.fieldIdMap.designUnit = 'fld_unit'
+  const run = action => swlApprovedLargeJob(swlKit.createLibWriteLockHarness(), { action })
+  const before = await run(legacy)
+  const after = await run(current)
+  assert.deepEqual(after.job.plan, before.job.plan)
+  assert.equal(after.ran.artifactRevision, before.ran.artifactRevision)
+  assert.equal(after.job.planRevision, before.job.planRevision)
+  assert.equal(after.job.targetRevision, before.job.targetRevision)
 }
 
 async function testSwlB1ApprovalBindsWithoutMovingAnyRevision() {
@@ -3097,6 +3140,7 @@ async function testSwlPbInLeasePilotCheckRefusesBeforeBindingAndRunning() {
 }
 
 async function main() {
+  await testUnusedUnitKeepsRevisions()
   await testSwlB1ApprovalBindsWithoutMovingAnyRevision()
   await testSwlB2SupersededJobIsRefusedUntouched()
   await testSwlB3UnboundLegacyJobIsRefused()
@@ -3156,6 +3200,7 @@ async function main() {
   await testPlanBandOmittedUndefinedAndNullAreOneBehaviour()
   await testPlanBandReachesThePlannerThroughTheJobLayer()
   await testPlanSaysThatARenameEmptiesTheSpecification()
+  await testApprovedUnitUpdatesAcrossChunks()
   await testApplyBandIsFrozenAtApprovalAndEveryChunkReadsTheSnapshot()
   await testApplyJobWithoutABandIsShapedExactlyAsBefore()
 }
