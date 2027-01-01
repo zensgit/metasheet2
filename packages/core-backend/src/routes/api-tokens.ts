@@ -422,7 +422,9 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
     status = 404
     // Strict mode: the word for "there is no such object", whatever was asked of it.
     if (isMultiOrgStrict()) code = 'NOT_FOUND'
-  } else if (message === 'Not authorized' || message === 'Not authorized to revoke this token' || message === 'Not authorized to rotate this token') {
+  } else if (message === 'Not authorized'
+    // Strict mode only: in compatibility mode the two keep the answer they always had.
+    || (isMultiOrgStrict() && (message === 'Not authorized to revoke this token' || message === 'Not authorized to rotate this token'))) {
     status = 403
     code = 'FORBIDDEN'
   } else if (message === 'Webhook sheetId cannot be changed') {
