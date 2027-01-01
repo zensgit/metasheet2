@@ -605,7 +605,15 @@ describe.runIf(baseUrl)('multitable stored references', () => {
 
   // The rule was let through; then the sheet it writes to goes under a base of another organization, before the write has begun.
   describe('a target that changes hands between the check and the write', () => {
-    beforeEach(() => { target = fx.objects.mover.ids })
+    beforeEach(async () => {
+      const made = { base: randomUUID(), sheet: randomUUID(), field: randomUUID(), record: randomUUID() }
+      // Base write authority is explicit even for the platform administrator.
+      await fx.db.query('INSERT INTO meta_bases (id, name, org_id, owner_id) VALUES ($1, $1, $2, $3)', [made.base, fx.orgs.a, fx.users.aAdmin])
+      await fx.db.query('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [made.sheet, made.base])
+      await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, 'string', '{}')", [made.field, made.sheet])
+      await fx.db.query("INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, '{}', 1)", [made.record, made.sheet])
+      target = made
+    })
     const into = (base: string | undefined) => fx.db.query('UPDATE meta_sheets SET base_id = $2 WHERE id = $1', [target.sheet, base])
     const state = async () => (await fx.db.query(
       'SELECT id, data, version, locked FROM meta_records WHERE sheet_id = $1 ORDER BY id', [target.sheet])).rows
