@@ -80,6 +80,15 @@ import {
   type OutboundOutcome,
   type OutboundSkipDecision,
 } from './automation-outbound-intent'
+import {
+  guardPersonSend,
+  RULE_MAY_NOT_SEND_MESSAGE,
+  ruleMaySend,
+  RuleMayNotSendError,
+  sendToGroup,
+  writeToInbox,
+  type RuleSender,
+} from './automation-send-authority'
 import type { TransactionalQueryable } from './pg-transaction-guard'
 import { Logger } from '../core/logger'
 import { withAutomationEventId } from './automation-event-dedup'
@@ -245,6 +254,9 @@ import {
 import { WebhookService } from './webhook-service'
 
 const logger = new Logger('AutomationExecutor')
+
+const senderOf = (context: ExecutionContext): RuleSender => ({ sheetId: context.sheetId, ownerId: context.ruleCreatedBy })
+const notSent = (actionType: AutomationStepResult['actionType']): AutomationStepResult => ({ actionType, status: 'failed', error: RULE_MAY_NOT_SEND_MESSAGE })
 
 // 客户反馈 2026-09-24 #4b — ONE values-free warning per rule when a stored cell or a condition value cannot be
 // read as its field's type (a legacy free-text string in a date field, …). The condition then evaluates as
@@ -3194,7 +3206,9 @@ export class AutomationExecutor {
           content,
         },
         messageConfig,
-        { fetchFn: this.deps.fetchFn },
+        { fetchFn: this.deps.fetchFn, ...guardPersonSend({ sheetId: context.sheetId, ownerId: ruleCreatorId }, [
+          { localUserId: ruleCreatorId, dingtalkUserId, integrationId: ruleCreatorIntegrationId },
+        ]) },
       )
       await recordDingTalkPersonDeliverySafely(this.deps.queryFn, {
         localUserId: ruleCreatorId,
@@ -4180,6 +4194,14 @@ export class AutomationExecutor {
       logger.warn(`class-B terminal write (${outcome}, ${reason}) not confirmed by its own attempt; ledger row owned elsewhere`)
     }
     return confirmed
+  }
+
+  /** The intent was claimed and the rule may not send any more. Nothing has left, so a retry may send. */
+  private async withdrawOutbound(
+    actionType: AutomationStepResult['actionType'], outboundId: OutboundIntentIdentity, attemptToken: string | null,
+  ): Promise<AutomationStepResult> {
+    await this.recordOutboundTerminal(outboundId, attemptToken, 'failed', 'rule_may_not_send')
+    return notSent(actionType)
   }
 
   // ── R-69 1b-ii: run_integration_job (design baseline v2.3 §10.2.3 "一次调用的顺序" steps 1-9) ──────────────
@@ -5408,7 +5430,7 @@ export class AutomationExecutor {
     // runs BYTE-IDENTICAL to pre-slice.
     const outboundId = this.classBOutboundIdentity(identity, 'send_webhook', config)
     if (outboundId) {
-      return this.executeSendWebhookTwoPhase(outboundId, { url, method, headers, bodyStr, approvedAddresses, timeoutMs })
+      return this.executeSendWebhookTwoPhase(outboundId, { url, method, headers, bodyStr, approvedAddresses, timeoutMs }, senderOf(context))
     }
 
     const retries = maxWebhookRetries()
@@ -5419,6 +5441,7 @@ export class AutomationExecutor {
     let lastFailure: WebhookFailureInput = { kind: 'none' }
     let attemptAddresses = approvedAddresses
     for (let attempt = 0; attempt <= retries; attempt++) {
+      if (!await ruleMaySend(this.deps.queryFn, senderOf(context))) return notSent('send_webhook')
       if (attempt > 0) {
         // S0-a: a retry is a NEW send, so it is checked again — the first check covered the first attempt
         // only. A target that now resolves internally is refused here, before anything is dispatched, with
@@ -5673,6 +5696,7 @@ export class AutomationExecutor {
       approvedAddresses: string[]
       timeoutMs: number
     },
+    sender: RuleSender,
   ): Promise<AutomationStepResult> {
     // Tx A — intent committed BEFORE the network call; the claim mints THIS attempt's token and a lease that
     // outlives the transport timeout. Every skip decision means no send (sent → alreadyApplied; unknown /
@@ -5681,6 +5705,7 @@ export class AutomationExecutor {
     if (claim.decision !== 'proceed' && claim.decision !== 'retry_failed') {
       return this.outboundSkipResult('send_webhook', claim.decision)
     }
+    if (!await ruleMaySend(this.deps.queryFn, sender)) return this.withdrawOutbound('send_webhook', outboundId, claim.attemptToken)
 
     // decision is 'proceed' | 'retry_failed' → attempt ONCE.
     let attempt: OutboundAttemptResult
@@ -5819,16 +5844,17 @@ export class AutomationExecutor {
 
     let persisted: Awaited<ReturnType<typeof persistAutomationNotification>>
     try {
-      persisted = await persistAutomationNotification(queryFn, {
+      persisted = await writeToInbox(this.deps, senderOf(context), recipients, query => persistAutomationNotification(query, {
         userIds: recipients,
         sheetId: context.sheetId,
         recordId: context.recordId,
         message,
         actorId: context.actorId,
-      })
+      }))
       // Somebody may have left since the check above: the insert names those it wrote to.
       recipients = persisted.userIds ?? recipients
     } catch (err) {
+      if (err instanceof RuleMayNotSendError) return notSent('send_notification')
       return {
         actionType: 'send_notification',
         status: 'failed',
@@ -5925,8 +5951,9 @@ export class AutomationExecutor {
     // row, no classification, no outcome write).
     const outboundId = this.classBOutboundIdentity(identity, 'send_email', config)
     if (outboundId) {
-      return this.executeSendEmailTwoPhase(outboundId, notificationService, notification, recipients.length)
+      return this.executeSendEmailTwoPhase(outboundId, notificationService, notification, recipients.length, senderOf(context))
     }
+    if (!await ruleMaySend(this.deps.queryFn, senderOf(context))) return notSent('send_email')
 
     const result = await notificationService.send(notification)
 
@@ -6003,6 +6030,7 @@ export class AutomationExecutor {
     notificationService: Pick<NotificationService, 'send'>,
     notification: Notification,
     recipientCount: number,
+    sender: RuleSender,
   ): Promise<AutomationStepResult> {
     // Tx A — intent committed BEFORE the send; the claim mints THIS attempt's token. Every skip decision
     // means no send (sent → alreadyApplied; unknown / in-flight → a failed-shaped step that stops dependents).
@@ -6010,6 +6038,7 @@ export class AutomationExecutor {
     if (claim.decision !== 'proceed' && claim.decision !== 'retry_failed') {
       return this.outboundSkipResult('send_email', claim.decision)
     }
+    if (!await ruleMaySend(this.deps.queryFn, sender)) return this.withdrawOutbound('send_email', outboundId, claim.attemptToken)
 
     // decision is 'proceed' | 'retry_failed' → attempt ONCE.
     let outcome: OutboundOutcome
@@ -6346,6 +6375,9 @@ export class AutomationExecutor {
     // catch to distinguish a post-send bookkeeping failure (markSent / Tx-B throw AFTER a successful send —
     // must never be recorded as a retryable `failed` that would resend a delivered card) from a send failure.
     let sendReturned = false
+    const guard = guardPersonSend(senderOf(context), [
+      { localUserId: assigneeUserId, dingtalkUserId, integrationId: assigneeIntegrationId },
+    ])
     try {
       const result = await (async () => {
         if (useInteractiveCard && interactiveCardConfig.enabled) {
@@ -6370,7 +6402,7 @@ export class AutomationExecutor {
               rejectUrl: decisionUrl,
             },
             preResolvedMessageConfig ?? { appKey: interactiveCardConfig.clientId, integrationId: assigneeIntegrationId || undefined },
-            { fetchFn: this.deps.fetchFn },
+            { fetchFn: this.deps.fetchFn, ...guard },
           )
         }
 
@@ -6386,7 +6418,7 @@ export class AutomationExecutor {
             singleUrl: decisionUrl,
           },
           messageConfig,
-          { fetchFn: this.deps.fetchFn },
+          { fetchFn: this.deps.fetchFn, ...guard },
         )
       })()
       // The send RETURNED → the card was delivered. #4196 Class-B: record the terminal `sent` outcome
@@ -6669,39 +6701,37 @@ export class AutomationExecutor {
       else if (active) skippedReasonCounts.notLinked += 1
       else skippedReasonCounts.inactive += 1
     }
-    if (missingUserIds.length > 0) {
-      await Promise.all(missingUserIds.map((userId) => recordDingTalkPersonDeliverySafely(this.deps.queryFn, {
-        localUserId: userId,
-        sourceType: 'automation',
-        subject: renderedTitle,
-        content: bodyWithLinks,
-        success: false,
-        status: 'skipped',
-        errorMessage: 'DingTalk account is not linked or user is inactive',
-        automationRuleId: context.ruleId,
-        recordId: context.recordId,
-        initiatedBy: context.actorId ?? null,
-        orgId: actingOrgId,
-      })))
-    }
+    const recordSkipped = (skipped: readonly string[]) => Promise.all(skipped.map((userId) => recordDingTalkPersonDeliverySafely(this.deps.queryFn, {
+      localUserId: userId,
+      sourceType: 'automation',
+      subject: renderedTitle,
+      content: bodyWithLinks,
+      success: false,
+      status: 'skipped',
+      errorMessage: 'DingTalk account is not linked or user is inactive',
+      automationRuleId: context.ruleId,
+      recordId: context.recordId,
+      initiatedBy: context.actorId ?? null,
+      orgId: actingOrgId,
+    })))
+    await recordSkipped(missingUserIds)
+    const nobodyReached = (): AutomationStepResult => ({
+      actionType: 'send_dingtalk_person_message',
+      status: 'skipped',
+      error: describeDingTalkUnreachableRecipients(skippedReasonCounts),
+      output: {
+        reason: DINGTALK_RECIPIENTS_UNREACHABLE_REASON,
+        notifiedUsers: 0,
+        skippedRecipientCount: missingUserIds.length,
+        skippedUserIds: missingUserIds,
+        skippedReasonCounts,
+      },
+    })
 
     const resolvedRecipients = userIds
       .map((userId) => recipientMap.get(userId))
       .filter((entry): entry is { localUserId: string; dingtalkUserId: string; integrationId: string } => Boolean(entry))
-    if (resolvedRecipients.length === 0) {
-      return {
-        actionType: 'send_dingtalk_person_message',
-        status: 'skipped',
-        error: describeDingTalkUnreachableRecipients(skippedReasonCounts),
-        output: {
-          reason: DINGTALK_RECIPIENTS_UNREACHABLE_REASON,
-          notifiedUsers: 0,
-          skippedRecipientCount: missingUserIds.length,
-          skippedUserIds: missingUserIds,
-          skippedReasonCounts,
-        },
-      }
-    }
+    if (resolvedRecipients.length === 0) return nobodyReached()
 
     // DT-OPS-04: a DingTalk userid only means anything inside its own corp, so each
     // recipient must be notified with the credentials of the integration they are bound
@@ -6774,13 +6804,30 @@ export class AutomationExecutor {
           configCache.set(integrationId, credentials)
         }
 
-        inFlightSendBatch = batch
-        const result = await sendDingTalkPersonBatch(credentials, batch, renderedTitle, bodyWithLinks, this.deps.fetchFn)
+        let receivers = batch
+        let result: Awaited<ReturnType<typeof sendDingTalkPersonBatch>> | undefined
+        while (!result && receivers.length > 0) {
+          inFlightSendBatch = receivers
+          let left: ReadonlySet<string> | undefined
+          try {
+            result = await sendDingTalkPersonBatch(credentials, receivers, renderedTitle, bodyWithLinks, this.deps.fetchFn,
+              guardPersonSend(senderOf(context), receivers, (userIds) => { left = userIds }))
+          } catch (error) {
+            if (!left) throw error
+            // Somebody left after the receivers were read, and nothing was sent. The others still get theirs.
+            const gone = [...left]
+            await recordSkipped(gone)
+            missingUserIds.push(...gone)
+            skippedReasonCounts.notFound += gone.length
+            receivers = receivers.filter(({ localUserId }) => !gone.includes(localUserId))
+          }
+        }
         inFlightSendBatch = null
+        if (!result) continue
         const responseBody = stringifyResponseBody(result.raw)
         responseCount += 1
 
-        await Promise.all(batch.map((recipient) => recordDingTalkPersonDeliverySafely(this.deps.queryFn, {
+        await Promise.all(receivers.map((recipient) => recordDingTalkPersonDeliverySafely(this.deps.queryFn, {
           localUserId: recipient.localUserId,
           dingtalkUserId: recipient.dingtalkUserId,
           sourceType: 'automation',
@@ -6795,7 +6842,11 @@ export class AutomationExecutor {
           initiatedBy: context.actorId ?? null,
           orgId: actingOrgId,
         })))
-        for (const recipient of batch) sentRecipients.add(recipient)
+        for (const recipient of receivers) sentRecipients.add(recipient)
+      }
+      if (sentRecipients.size === 0) {
+        if (outboundId) await this.recordOutboundTerminal(outboundId, outboundAttemptToken, 'failed', 'dingtalk_person_definite_non_delivery')
+        return nobodyReached()
       }
 
       // Flag OFF / no identity ⇒ no intent row ⇒ nothing to confirm (legacy success shape, byte-identical).
@@ -6804,7 +6855,7 @@ export class AutomationExecutor {
         : true
 
       const personOutput = {
-        notifiedUsers: resolvedRecipients.length,
+        notifiedUsers: sentRecipients.size,
         staticRecipientCount: staticUserIds.length,
         memberGroupRecipientCount: memberGroupUserIds.length,
         dynamicRecipientCount: recordUserIds.length,
@@ -6852,7 +6903,8 @@ export class AutomationExecutor {
       // DT-HARDEN-06: only recipients whose batch never reached DingTalk are failures.
       // Recipients from earlier successful batches keep their success row — the send
       // did happen for them, and a partial failure is a partial result, not a total one.
-      const unsentRecipients = resolvedRecipients.filter((recipient) => !sentRecipients.has(recipient))
+      const unsentRecipients = resolvedRecipients.filter((recipient) =>
+        !sentRecipients.has(recipient) && !missingUserIds.includes(recipient.localUserId))
 
       // PR #4046 Phase B: when the thrown error carries the transport's outcome-unknown marker,
       // the recipients of the batch that was IN FLIGHT get the DISTINCT `outcome_unknown` state
@@ -7275,10 +7327,10 @@ export class AutomationExecutor {
         if (!runtimeWebhook) {
           throw new Error(`DingTalk destination ${destination.name || destination.id} was not validated before send`)
         }
-        const response = await sendDingTalkGroupMarkdown(
-          runtimeWebhook, renderedTitle, bodyWithLinks, controller.signal,
+        const response = await sendToGroup(this.deps, senderOf(context), destination, current => sendDingTalkGroupMarkdown(
+          current === destination ? runtimeWebhook : resolveDingTalkGroupWebhook(current), renderedTitle, bodyWithLinks, controller.signal,
           () => { sendAttemptStarted = true }, this.deps.fetchFn,
-        )
+        ))
         responseStatus = response.status
         responseBody = response.responseBody
         if (response.errorMessage !== null) {

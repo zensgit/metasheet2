@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { Logger } from '../core/logger'
 import { actingForSheet } from '../org/object-org'
+import { holdActiveMembers } from '../org/org-membership'
 import type { AutomationAction } from './automation-actions'
 import { batchMessageTitle, readMergeRowsConfig, safeBatchPath } from './automation-batch-config'
 import { insertBatchNotification, resolveBatchRecipients, sendBatchDingTalk, sendBatchDingTalkGroup, type Unreachable } from './automation-batch-channels'
 import { batchMessage } from './automation-batch-message'
 import type { AutomationDeps } from './automation-executor'
+import { sendToGroup } from './automation-send-authority'
 import { loadReadableAutomationRows } from './batch-rows'
 
 const logger = new Logger('AutomationBatchWorker')
@@ -178,6 +180,11 @@ export class AutomationBatchWorker {
     const publish: Array<(bus: AutomationDeps['eventBus']) => void> = []
     const inbox = type === 'send_notification'
     const acting = await actingForSheet(query, sheetId)
+    // The notices below are written for the people of this snapshot. They stay members, and the organization active, until
+    // both are there; a change since the snapshot fails the statement, and the batch is tried again.
+    if (inbox && acting.actingOrgId) {
+      await holdActiveMembers(query, acting.actingOrgId, [createdBy, ...targets.recipients.map(({ userId }) => userId)])
+    }
     for (const recipient of targets.recipients) {
       const { userId, binding, group, failureReason } = recipient
       if (handled.has(userId)) continue
@@ -201,9 +208,13 @@ export class AutomationBatchWorker {
       } else if (binding || group) {
         await query(`UPDATE meta_automation_batches SET lease_until=clock_timestamp()+interval '90 seconds'
           WHERE id=$1`, [id])
+        // The snapshot above is over by then. What a send cannot be made for any more is tried again with the batch,
+        // which then reads who is left.
+        const sender = { sheetId, ownerId: createdBy }
         const send = group
-          ? () => sendBatchDingTalkGroup(group, text, path, this.deps.fetchFn)
-          : () => sendBatchDingTalk(binding!, text, path, this.deps.fetchFn, acting.actingOrgId)
+          ? () => sendToGroup(this.deps, sender, group, now => sendBatchDingTalkGroup(now, text, path, this.deps.fetchFn))
+            .catch(() => ({ status: 'failed' as const, reason: 'dingtalk_unavailable' }))
+          : () => sendBatchDingTalk(binding!, text, path, this.deps.fetchFn, acting.actingOrgId, sender)
         return { done: false, deliveryId, send }
       }
     }

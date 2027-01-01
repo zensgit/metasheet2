@@ -40,6 +40,27 @@ export async function isActiveMember(query: OrgQuery, userId: string, orgId: str
   return (await filterActiveMembers(query, orgId, [userId])).length === 1
 }
 
+/**
+ * Those of `userIds` who are active members of `orgId` while it is active, and stay so until the transaction of `query` ends:
+ * a suspension or a departure committed before is seen, a later one waits. For what leaves or is written on the strength of
+ * it. In a REPEATABLE READ transaction a change since its snapshot fails the statement, and the work starts again.
+ *
+ * `accounts` holds their accounts too. Left out where the transaction spans a request to the outside: a sign-in writes to
+ * the account and would wait for the answer.
+ */
+export async function holdActiveMembers(
+  query: OrgQuery, orgId: string, userIds: readonly string[], accounts = true,
+): Promise<ReadonlySet<string>> {
+  if (!orgId || userIds.length === 0 || !await isOrgActive(query, orgId, true)) return new Set()
+  const { rows } = await query(
+    `SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $1 AND uo.user_id = ANY($2::text[])
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
+     ORDER BY uo.user_id FOR SHARE OF ${accounts ? 'u, uo' : 'uo'}`,
+    [orgId, [...new Set(userIds)]],
+  )
+  return new Set((rows as Array<{ user_id: string }>).map(row => row.user_id))
+}
+
 /** `not_member` also covers a disabled membership; `not_active` a suspended, closed or unregistered organization. */
 export type SessionOrgState = 'active' | 'not_active' | 'not_member'
 

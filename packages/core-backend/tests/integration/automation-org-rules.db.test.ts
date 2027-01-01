@@ -22,14 +22,26 @@ vi.mock('../../src/integrations/dingtalk/robot', async (importOriginal) => ({
 
 /** Whom a message reached: DingTalk accounts have the id of their user, group addresses the id of their destination. */
 const sent: string[] = []
+/** Happens once, while a message is on its way: when its token is fetched, or when the group before it answers. */
+let meanwhile: (() => Promise<unknown>) | undefined
+const passing = async (): Promise<void> => {
+  const change = meanwhile
+  meanwhile = undefined
+  await change?.()
+}
 const localFetch = globalThis.fetch
 vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
   const address = input instanceof Request ? input.url : String(input)
   if (address.startsWith('http://127.0.0.1:')) return localFetch(input, init)
   const body = String(init?.body ?? '')
-  if (address.includes('/gettoken')) return Response.json({ errcode: 0, access_token: 'token' })
-  if (address.startsWith('group-')) sent.push(address)
-  else if (body.includes('userid_list')) sent.push(...String(JSON.parse(body).userid_list).split(','))
+  if (address.includes('/gettoken')) {
+    await passing()
+    return Response.json({ errcode: 0, access_token: 'token' })
+  }
+  if (address.startsWith('group-')) {
+    sent.push(address)
+    await passing()
+  } else if (body.includes('userid_list')) sent.push(...String(JSON.parse(body).userid_list).split(','))
   else throw new Error('No request may leave this test')
   return Response.json({ errcode: 0, task_id: 1 })
 })
@@ -76,6 +88,38 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     await q("INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status) VALUES ($1, $2, 'linked')", [id, userId])
   }
   const leave = (userId: string) => q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
+  const organization = (org: Org, status: string) => q('UPDATE orgs SET status = $2 WHERE org_id = $1', [fx.orgs[org], status])
+
+  /**
+   * `change` in a session of its own, when the server is about to make the first statement `at` names in a transaction. The
+   * statement is made once the change is done or is seen to wait. Answers what `run` does, and whether the change had to wait.
+   */
+  async function against<T>(at: RegExp, change: () => Promise<unknown>, run: () => Promise<T>): Promise<{ value: T; waited: boolean }> {
+    const { Client } = await import('pg')
+    const query = Client.prototype.query
+    let changed: Promise<unknown> | undefined
+    let waited = false
+    const settled = async () => {
+      let done = false
+      changed = change().finally(() => { done = true })
+      for (const end = Date.now() + 5_000; !done && !waited && Date.now() < end; await new Promise(next => setTimeout(next, 20))) {
+        waited = (await q("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ~ '^UPDATE (user_orgs|orgs|dingtalk_group_destinations) '")).length > 0
+      }
+    }
+    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: InstanceType<typeof Client>, ...args: any[]) {
+      if (changed || typeof args.at(-1) === 'function' || !at.test(String(args[0]?.text ?? args[0]))) return (query as any).apply(this, args)
+      changed = Promise.resolve()
+      return settled().then(() => (query as any).apply(this, args))
+    } as never)
+    try {
+      const value = await run()
+      expect(changed, `${at} was never made`).toBeDefined()
+      await changed
+      return { value, waited }
+    } finally {
+      spy.mockRestore()
+    }
+  }
   const comeBack = (userId: string) => q('UPDATE user_orgs SET is_active = true WHERE user_id = $1', [userId])
 
   beforeAll(async () => {
@@ -101,6 +145,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
 
   afterEach(async () => {
     vi.unstubAllEnvs()
+    meanwhile = undefined
     sent.length = 0
     await q('UPDATE automation_rules SET enabled = false')
   })
@@ -335,15 +380,15 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     it('counts who leaves between the check of the receivers and the insert like who had left before', async () => {
       const left = await person()
       const { deps } = (service as any).executor
-      const { queryFn } = deps
+      const { transaction } = deps
       const { eventBus } = await import('../../src/integration/events/event-bus')
       let heard: Array<[string, string[]]> = []
       const subscription = eventBus.subscribe<{ userIds: string[]; message: string }>('automation.notification', payload => {
         heard.push([payload.message, payload.userIds])
       })
-      const spy = vi.spyOn(deps, 'queryFn').mockImplementation(async (sql: any, params: any) => {
-        if (sql.includes('INSERT INTO meta_record_subscription_notifications')) await leave(left)
-        return queryFn(sql, params)
+      const spy = vi.spyOn(deps, 'transaction').mockImplementation(async (handler: any) => {
+        await leave(left)
+        return transaction(handler)
       })
       try {
         for (const [others, status] of [[[named.a.person], 'success'], [[], 'skipped']] as Array<[string[], string]>) {
@@ -483,21 +528,34 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       await q('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [userId, fx.orgs.b])
     }
     /** What becomes of the one batch of a rule when `meanwhile` happens between the collected row and the delivery. */
-    async function merged({ type, config }: Step, meanwhile: () => Promise<unknown>, { org = 'a', owner }: { org?: Org; owner?: string } = {}) {
+    async function merged({ type, config }: Step, collected: () => Promise<unknown>,
+      { org = 'a', owner, prepared }: { org?: Org; owner?: string; prepared?: () => Promise<unknown> } = {}) {
       vi.stubEnv('PUBLIC_APP_URL', 'https://example.invalid')
       const viewId = 'view_' + randomUUID()
       await q("INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, $1, 'grid', '{}')", [viewId, named[org].sheet])
       const rule = await store({ org, owner, steps: [{ type, config: { ...config, mergeRows: { viewId, quietSeconds: 60, maxWaitSeconds: 300 } } }] })
       await created(event(org))
       expect((await runs(rule)).map(row => row.steps[0].output?.message)).toEqual(['已加入批次'])
-      await meanwhile()
+      await collected()
       await q("UPDATE meta_automation_batches SET due_at = now() - interval '1 second' WHERE rule_id = $1", [rule])
+      const { batchWorker } = service as any
+      const { deps } = batchWorker
+      // The worker has read everything and written down that it sends; then `prepared` happens, and then it sends.
+      if (prepared) batchWorker.deps = { ...deps, transaction: async (handler: any) => {
+        const result = await deps.transaction(handler)
+        const change = result?.done === false ? prepared : undefined
+        if (change) prepared = undefined
+        await change?.()
+        return result
+      } }
       const batch = await vi.waitFor(async () => {
-        await (service as any).batchWorker.scan()
+        await batchWorker.scan()
+        await q("UPDATE meta_automation_batches SET next_attempt_at = now() WHERE rule_id = $1 AND status = 'sealed'", [rule])
         const rows = await q('SELECT id, status, reason FROM meta_automation_batches WHERE rule_id = $1 AND finished_at IS NOT NULL', [rule])
         expect(rows).toHaveLength(1)
         return rows[0]
-      }, { timeout: 20_000, interval: 200 })
+      }, { timeout: 20_000, interval: 200 }).finally(() => { batchWorker.deps = deps })
+      expect(prepared, 'nothing was prepared').toBeUndefined()
       const reached = type === 'send_notification'
         ? (await q('SELECT user_id FROM meta_record_subscription_notifications WHERE message LIKE $1 ORDER BY user_id', [`%/${viewId}%`])).map(row => row.user_id)
         : [...sent].sort()
@@ -535,6 +593,75 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       expect(await merged(step([moved]), async () => {})).toEqual({ batch: ['failed', 'recipient_not_authorized'], reached: [], deliveries: [] })
     })
 
+    describe('that is on its way', () => {
+      const [, person_, group_] = kinds
+      const destination = async () => {
+        const id = 'group-' + randomUUID()
+        await q(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, org_id, owner_org_id)
+          VALUES ($1, $1, $1, $2, $3, $3)`, [id, fx.users.aMember, fx.orgs.a])
+        return id
+      }
+
+      it.each([person_, group_])('does not leave any more when the owner of the rule moved: %s', async (_, step) => {
+        const owner = await person()
+        expect(await merged(step(named.a), async () => {}, { owner, prepared: () => move(owner) })).toEqual(refused)
+      })
+
+      it.each([person_, group_])('does not leave any more when the organization was suspended: %s', async (_, step) => {
+        try {
+          expect(await merged(step(named.b), async () => {}, { org: 'b', prepared: () => organization('b', 'suspended') })).toEqual(refused)
+        } finally {
+          await organization('b', 'active')
+        }
+      })
+
+      it('does not reach a receiver who moved, and the others get theirs', async () => {
+        const moved = await person()
+        expect(await merged(dingTalk({ userIds: [moved, named.a.person] }), async () => {}, { prepared: () => move(moved) })).toEqual({
+          batch: ['partly', 'recipient_not_authorized'], reached: [named.a.person], deliveries: [[named.a.person, 'sent']],
+        })
+      })
+
+      it('does not reach a receiver under an account that is no longer theirs', async () => {
+        const receiver = await person()
+        const relink = () => q('UPDATE directory_accounts SET external_user_id = $2 WHERE external_user_id = $1', [receiver, 'other-' + receiver])
+        expect(await merged(dingTalk({ userIds: [receiver] }), async () => {}, { prepared: relink })).toEqual({
+          batch: ['sent', null], reached: ['other-' + receiver], deliveries: [[receiver, 'sent']],
+        })
+      })
+
+      it('does not reach a group that was switched off', async () => {
+        const id = await destination()
+        const off = () => q('UPDATE dingtalk_group_destinations SET enabled = false WHERE id = $1', [id])
+        expect(await merged(group({ destinationIds: [id] }), async () => {}, { prepared: off })).toEqual({
+          batch: ['failed', 'dingtalk_refused'], reached: [], deliveries: [[id, 'failed']],
+        })
+      })
+    })
+
+    it.each([
+      ['the owner', (owner: string, _receiver: string) => owner, refused],
+      ['the receiver', (_owner: string, receiver: string) => receiver, { batch: ['failed', 'recipient_not_authorized'], reached: [], deliveries: [] }],
+    ])('writes no notice for a membership that %s lost after the worker had read it', async (_, who, outcome) => {
+      const [owner, receiver] = [await person(), await person()]
+      const { value, waited } = await against(/SELECT coalesce\(recipient_id,destination_id\)/, () => leave(who(owner, receiver)),
+        () => merged(notify([receiver], randomUUID()), async () => {}, { owner }))
+      expect([waited, value]).toEqual([false, outcome])
+    })
+
+    it.each(['the owner leaves', 'the receiver leaves', 'the organization is suspended'])('has its notices written before %s, who then waits', async what => {
+      const [owner, receiver] = [await person(), await person()]
+      const change = { 'the owner leaves': () => leave(owner), 'the receiver leaves': () => leave(receiver),
+        'the organization is suspended': () => organization('a', 'suspended') }[what]!
+      try {
+        const { value, waited } = await against(/INSERT INTO meta_record_subscription_notifications/, change,
+          () => merged(notify([receiver], randomUUID()), async () => {}, { owner }))
+        expect([waited, value]).toEqual([true, { batch: ['sent', null], reached: [receiver], deliveries: [[receiver, 'sent']] }])
+      } finally {
+        await organization('a', 'active')
+      }
+    })
+
     it('leaves out somebody who moved and is still in a group of receivers', async () => {
       const [moved, members, own] = [await person(), randomUUID(), await person()]
       await q("INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, 'merged-receivers', $2)", [members, fx.orgs.a])
@@ -542,6 +669,178 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       expect(await merged(dingTalk({ memberGroupIds: [members] }), () => move(moved))).toEqual({
         batch: ['partly', 'recipient_not_authorized'], reached: [own], deliveries: [[own, 'sent']],
       })
+    })
+  })
+
+  /** Everything about a run is checked when it starts. Its later steps, and the later attempts of one, send for the rule too. */
+  describe('a step that sends', () => {
+    const MAY_NOT = expect.stringContaining('RULE_MAY_NOT_SEND')
+    const outside: string[] = []
+    let answers: number[] = []
+    let own: Record<string, unknown>
+    let other: string
+
+    beforeAll(async () => {
+      const { deps } = (service as any).executor
+      own = { ...deps }
+      Object.assign(deps, {
+        ssrfLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        pinnedWebhookSendFn: async () => {
+          outside.push('webhook')
+          await passing()
+          const status = answers.shift() ?? 200
+          return { status, ok: status === 200 }
+        },
+        notificationService: { send: async () => {
+          outside.push('email')
+          return { id: 'mail', status: 'sent' }
+        } },
+      })
+      other = 'group-' + randomUUID()
+      await q(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, org_id, owner_org_id)
+        VALUES ($1, $1, $1, $2, $3, $3)`, [other, fx.users.aMember, fx.orgs.a])
+    })
+    afterAll(() => {
+      const { deps } = (service as any).executor
+      for (const key of Object.keys(deps)) if (!(key in own)) delete deps[key]
+      Object.assign(deps, own)
+    })
+    afterEach(async () => {
+      outside.length = 0
+      answers = []
+      await organization('a', 'active')
+    })
+    /** The next message fetches its token anew. */
+    const fresh = async () => (await import('../../src/integrations/dingtalk/client')).__resetDingTalkAppAccessTokenCacheForTests()
+
+    const first = () => group({ destinationIds: [named.a.destination] })
+    const webhook = (): Step => ({ type: 'send_webhook', config: { url: 'https://hook.example.test/in', method: 'POST' } })
+    const later: Array<[kind: string, step: (message: string) => Step]> = [
+      ['a webhook', webhook],
+      ['an email', () => ({ type: 'send_email', config: { recipients: ['somebody@example.test'], subjectTemplate: 'S', bodyTemplate: 'B' } })],
+      ['a notification', message => notify([named.a.person], message)],
+      ['a DingTalk message', () => dingTalk({ userIds: [named.a.person] })],
+      ['a DingTalk group', () => group({ destinationIds: [other] })],
+    ]
+
+    it.each(later)('sends %s in the same run while nothing changed', async (_, step) => {
+      const message = randomUUID()
+      const { status, steps } = await run({ owner: await person(), steps: [first(), step(message)] })
+      expect([status, steps.map((one: any) => one.status)], JSON.stringify(steps)).toEqual(['success', ['success', 'success']])
+      expect(outside.length + sent.length - 1 + (await notified(message)).length).toBe(1)
+    })
+
+    it.each(later.flatMap(([kind, step]) => ['false', 'true'].map(ledger => [kind, ledger, step] as const)))(
+      'sends no %s after the owner left during the run, with the ledger of sends %s', async (_, ledger, step) => {
+        vi.stubEnv('AUTOMATION_CLASSB_OUTBOUND_ENABLED', ledger)
+        const [owner, message] = [await person(), randomUUID()]
+        meanwhile = () => leave(owner)
+        const { steps } = await run({ owner, steps: [first(), step(message)] })
+        expect([steps[1].status, steps[1].error]).toEqual(['failed', MAY_NOT])
+        expect([outside, sent, await notified(message)]).toEqual([[], [named.a.destination], []])
+      })
+
+    it.each(later)('sends no %s after the organization was suspended during the run', async (_, step) => {
+      const message = randomUUID()
+      meanwhile = () => organization('a', 'suspended')
+      const { steps } = await run({ owner: await person(), steps: [first(), step(message)] })
+      expect(steps[1].status).not.toBe('success')
+      expect([outside, sent, await notified(message)]).toEqual([[], [named.a.destination], []])
+    })
+
+    it('records a send that was called off as one that never left, so that a retry may send', async () => {
+      vi.stubEnv('AUTOMATION_CLASSB_OUTBOUND_ENABLED', 'true')
+      const owner = await person()
+      meanwhile = () => leave(owner)
+      const { id } = await run({ owner, steps: [first(), webhook()] })
+      expect(await q("SELECT action_type, status, last_error FROM meta_automation_outbound_intent WHERE execution_id = $1 AND action_type = 'send_webhook'", [id]))
+        .toEqual([{ action_type: 'send_webhook', status: 'failed', last_error: 'rule_may_not_send' }])
+    })
+
+    it('does not repeat a webhook for an owner who left while it failed', async () => {
+      const owner = await person()
+      answers = [500, 200]
+      meanwhile = () => leave(owner)
+      const { status, error } = await run({ owner, steps: [webhook()] })
+      expect([status, error, outside]).toEqual(['failed', MAY_NOT, ['webhook']])
+    })
+
+    it('reaches those who are still there when a receiver leaves while the token is fetched, and nobody when nobody is left', async () => {
+      const [moving, staying] = [await person(), await person()]
+      await fresh()
+      meanwhile = () => leave(moving)
+      const some = await run({ steps: [dingTalk({ userIds: [moving, staying] })] })
+      expect([some.status, sent], JSON.stringify(some.steps)).toEqual(['success', [staying]])
+      expect(some.steps[0].output).toMatchObject({ notifiedUsers: 1, skippedRecipientCount: 1, skippedUserIds: [moving] })
+      const last = async () => q('SELECT local_user_id AS who, status FROM dingtalk_person_deliveries WHERE local_user_id = ANY($1) ORDER BY created_at, status', [[moving, staying]])
+      expect((await last()).sort((x, y) => x.status.localeCompare(y.status))).toEqual([{ who: moving, status: 'skipped' }, { who: staying, status: 'success' }])
+      sent.length = 0
+      await comeBack(moving)
+      await fresh()
+      meanwhile = () => leave(moving)
+      const none = await run({ steps: [dingTalk({ userIds: [moving] })] })
+      expect([none.steps[0].status, none.steps[0].output.notifiedUsers, sent]).toEqual(['skipped', 0, []])
+    })
+
+    it('does not reach a group that was switched off while the one before it got the message', async () => {
+      meanwhile = () => q('UPDATE dingtalk_group_destinations SET enabled = false WHERE id = $1', [other])
+      try {
+        const { steps } = await run({ steps: [group({ destinationIds: [named.a.destination, other] })] })
+        expect([steps[0].status, steps[0].output.sentCount, steps[0].output.failedDestinationIds, sent]).toEqual(['failed', 1, [other], [named.a.destination]])
+      } finally {
+        await q('UPDATE dingtalk_group_destinations SET enabled = true WHERE id = $1', [other])
+      }
+    })
+
+    it.each(['the owner', 'the one who decides'])('sends no card of an approval after %s left while the token was fetched', async who => {
+      vi.stubEnv('PUBLIC_APP_URL', 'https://example.invalid')
+      vi.stubEnv('APPROVAL_CARD_LINK_SECRET', randomUUID())
+      const [owner, decider] = [await person(), await person()]
+      const rule = await store({ owner, trigger: 'approval.task_created', when: { templateId: named.a.template }, steps: [{ type: 'send_dingtalk_approval_card', config: {} }] })
+      const card = async () => {
+        const arrived = task(await instance('a'), named.a.template)
+        arrived.task.assigneeUserId = decider
+        await service.handleApprovalTaskCreatedTrigger(arrived)
+        return (await runs(rule)).at(-1)
+      }
+      const good = await card()
+      expect([good.status, sent], JSON.stringify(good.steps)).toEqual(['success', [decider]])
+      sent.length = 0
+      await fresh()
+      meanwhile = () => leave(who === 'the owner' ? owner : decider)
+      const withdrawn = await card()
+      expect([withdrawn.status, withdrawn.error, sent]).toEqual(['failed', MAY_NOT, []])
+    })
+
+    it.each(['the owner leaves', 'the receiver leaves', 'the organization is suspended'])('has its notice written before %s, who then waits', async what => {
+      const [owner, receiver, message] = [await person(), await person(), randomUUID()]
+      const change = { 'the owner leaves': () => leave(owner), 'the receiver leaves': () => leave(receiver),
+        'the organization is suspended': () => organization('a', 'suspended') }[what]!
+      const { value, waited } = await against(/INSERT INTO meta_record_subscription_notifications/, change, () => run({ owner, steps: [notify([receiver], message)] }))
+      expect([waited, value.status, await notified(message)]).toEqual([true, 'success', [receiver]])
+    })
+  })
+
+  describe('an approval', () => {
+    afterEach(() => organization('a', 'active'))
+    const changes: Array<[string, (requester: string) => Promise<unknown>]> = [
+      ['its requester leaves', requester => leave(requester)], ['the organization is suspended', () => organization('a', 'suspended')],
+    ]
+    const made = (requester: string) => q("SELECT id FROM approval_instances WHERE requester_snapshot ->> 'id' = $1", [requester])
+    /** A late look of the transaction that makes an approval, at what its requester may do, and its first write. */
+    const LATE_LOOK = /^SELECT permissions FROM users WHERE id = \$1$/, FIRST_WRITE = /INSERT INTO approval_instances/
+    const start = (requester: string) => run({ owner: requester, steps: [approval(named.a.template)] }, requester)
+
+    it.each(changes)('is not made once %s, however late', async (_, change) => {
+      const requester = await person()
+      const { value, waited } = await against(LATE_LOOK, () => change(requester), () => start(requester))
+      expect([waited, value.status, await made(requester)]).toEqual([false, 'failed', []])
+    })
+
+    it.each(changes)('is made before %s, who then waits', async (_, change) => {
+      const requester = await person()
+      const { value, waited } = await against(FIRST_WRITE, () => change(requester), () => start(requester))
+      expect([waited, value.steps[0].error, (await made(requester)).length]).toEqual([true, undefined, 1])
     })
   })
 

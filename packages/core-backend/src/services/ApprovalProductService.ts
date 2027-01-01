@@ -2,7 +2,7 @@ import { notifyBatchPostInbox } from './approval-batch-inbox'
 import { approvalInstanceOrgCondition, approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition } from '../org/org-directory-search'
-import { activeMemberInOrgSql } from '../org/org-membership'
+import { activeMemberInOrgSql, holdActiveMembers } from '../org/org-membership'
 import { assertPrincipals, keepPrincipals } from '../org/principal-wall'
 import { assertApprovalInstanceReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { orgRoleCondition } from '../org/role-home-org'
@@ -9310,9 +9310,14 @@ export class ApprovalProductService {
       // specifically "authorized, but org unresolvable". Runs on the transaction client, matching
       // the two guards above it — never the pool (TOCTOU against the just-locked authority rows).
       let approvalOrgId: string
+      const actingOrgId = fenceOrgOf(actor)
+      // Strict mode: the organization stays active and the requester a member of it until the approval is committed.
+      if (actingOrgId && !(await holdActiveMembers((sqlText, params) => client!.query(sqlText, params), actingOrgId, [actor.userId])).has(actor.userId)) {
+        throw new ServiceError('Forbidden', 403, 'FORBIDDEN')
+      }
       try {
         // In strict mode the acting organization: without one the template was not found above.
-        approvalOrgId = fenceOrgOf(actor) ?? await deriveApprovalInstanceOrgId(
+        approvalOrgId = actingOrgId ?? await deriveApprovalInstanceOrgId(
           (sqlText, params) => client!.query(sqlText, params),
           typeof requesterSnapshot.id === 'string' ? requesterSnapshot.id : '',
         )

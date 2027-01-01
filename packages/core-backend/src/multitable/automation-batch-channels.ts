@@ -24,6 +24,7 @@ import {
   type DingTalkDestinationRow,
 } from './automation-message-channels'
 import { classifyFetchError, classifyOutboundResult } from './automation-outbound-intent'
+import { guardPersonSend, type RuleSender } from './automation-send-authority'
 import {
   DINGTALK_PERSON_RECIPIENT_STATUS_SQL,
   readDingTalkRecipientsInOrg,
@@ -238,6 +239,7 @@ export async function sendBatchDingTalk(
   path: string,
   fetchFn?: typeof fetch,
   orgId?: string,
+  sender?: RuleSender,
 ): Promise<SendOutcome> {
   let sending = false
   try {
@@ -246,7 +248,7 @@ export async function sendBatchDingTalk(
     const { title, content } = message
     const credentials = await resolveDingTalkCredentials(binding.integrationId, fetchFn, undefined, orgId)
     sending = true
-    const result = await sendDingTalkPersonBatch(credentials, [binding], title, content, fetchFn)
+    const result = await sendDingTalkPersonBatch(credentials, [binding], title, content, fetchFn, sender && guardPersonSend(sender, [binding]))
     if (!result.taskId?.trim()) return { status: 'unknown', reason: 'dingtalk_unknown' }
     return { status: 'sent', reason: null }
   } catch (error) {
