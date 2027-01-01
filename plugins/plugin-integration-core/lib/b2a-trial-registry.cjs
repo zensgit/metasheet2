@@ -205,6 +205,7 @@ const B2A_ERROR_CODES = Object.freeze([
 const B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION = 'stock-preparation.table-action'
 const B2A_PURPOSE_STOCK_PREPARATION_MVP_PERSIST = 'stock-preparation.mvp-persist'
 const B2A_PURPOSE_STOCK_PREPARATION_LARGE_BOM = 'stock-preparation.large-bom-expansion'
+const B2A_PURPOSE_STOCK_PREPARATION_INVENTORY_REFRESH = 'stock-preparation.inventory-refresh'
 const B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN = 'c6.external-write.dry-run'
 const B2A_PURPOSE_PIPELINE_RUNNER_READ = 'pipeline-runner.source-read'
 const B2A_PURPOSE_SEALED_SNAPSHOT_SQLSERVER = 'sealed-snapshot.sqlserver-session'
@@ -214,6 +215,7 @@ const B2A_PURPOSES = Object.freeze([
   B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
   B2A_PURPOSE_STOCK_PREPARATION_MVP_PERSIST,
   B2A_PURPOSE_STOCK_PREPARATION_LARGE_BOM,
+  B2A_PURPOSE_STOCK_PREPARATION_INVENTORY_REFRESH,
   B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
   B2A_PURPOSE_PIPELINE_RUNNER_READ,
   B2A_PURPOSE_SEALED_SNAPSHOT_SQLSERVER,
@@ -228,7 +230,10 @@ const B2A_PURPOSES = Object.freeze([
 // server-side. Pretending otherwise — inventing a project id for a path that has none — would make
 // the scope check look total while matching on a constant.
 //
-//   stock-preparation.*            dataScopeRef = the validated `parameters.projectNo`
+//   stock-preparation.inventory-refresh: dataScopeRef = system.config.objects.inventory.ledger
+//                                  sourceObjects = ['inventory'], sourceBindingRef = system.id
+//
+//   other stock-preparation.*      dataScopeRef = the validated `parameters.projectNo`
 //                                  sourceObjects = every `object` in the action's read plan
 //                                  sourceBindingRef = action.source.externalSystemId
 //                                  STRENGTH: full. Every dimension is independently resolved.
@@ -1996,6 +2001,7 @@ module.exports = {
   B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
   B2A_PURPOSE_STOCK_PREPARATION_MVP_PERSIST,
   B2A_PURPOSE_STOCK_PREPARATION_LARGE_BOM,
+  B2A_PURPOSE_STOCK_PREPARATION_INVENTORY_REFRESH,
   B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
   B2A_PURPOSE_PIPELINE_RUNNER_READ,
   B2A_PURPOSE_SEALED_SNAPSHOT_SQLSERVER,

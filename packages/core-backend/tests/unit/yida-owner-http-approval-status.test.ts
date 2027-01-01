@@ -47,6 +47,15 @@ async function call(owner: YidaOwnerHttpPort, url: string, requestBody: unknown,
 }
 
 describe('owner HTTP: the approval service\'s closed codes and their statuses', () => {
+  it('returns refresh guidance for old draft approvals, submissions and retries', async () => {
+    const owner = { ...port(() => new YidaSendApprovalError('REFRESH_REQUIRED')), multiTargetEnabled: () => true }
+    const body = { grantId: operationId, submissionId: confirmationId }
+    const refresh = { status: 409, body: { ok: false, error: { code: 'YIDA_OWNER_HTTP_REFRESH_REQUIRED', message: '请刷新页面后重试。' } } }
+    expect(await approve(owner)).toEqual(refresh)
+    expect(await call(owner, '/submissions', body)).toEqual(refresh)
+    expect(await call(owner, '/submissions/retry', { ...body, acknowledgeOnce: true })).toEqual(refresh)
+  })
+
   it('refuses another approver’s submission or retry with the same values-free 403', async () => {
     const owner = { ...port(() => new YidaSendApprovalError('APPROVER_MISMATCH')), multiTargetEnabled: () => true }
     const body = { grantId: operationId, submissionId: confirmationId }

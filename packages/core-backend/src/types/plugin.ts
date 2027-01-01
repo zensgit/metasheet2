@@ -660,7 +660,10 @@ export interface MultitableProvisioningAPI {
     objectId: string
     fieldId: string
     propertyPatch: Record<string, unknown>
+    /** For select initialization, compare under the field lock and keep a concurrently saved list. */
+    expectedSelectProperty?: Record<string, unknown>
   }): Promise<{
+    propertyPatchSkipped?: true
     id: string
     sheetId: string
     name: string
@@ -857,11 +860,14 @@ export interface MultitableRecordsAPI {
    * When the rows of the project's own sheets last changed (null = never had a row): cheap for any sheet size, so a
    * plugin that keeps numbers about a sheet can tell whether they are old. A restore from the recycle bin is not
    * seen. Sheets not registered to `projectId` are left out. Absent on an older host.
+   * Row stats count at most 50,001 live records across the requested sheets. Above 50,000, the
+   * counts are truncated and versionSum is omitted for all sheets. Otherwise both are exact.
    */
   readSheetChangeTimes?(input: {
     projectId: string
     sheetIds: string[]
-  }): Promise<Array<{ sheetId: string; changedAt: string | null }>>
+    includeRowStats?: boolean
+  }): Promise<Array<{ sheetId: string; changedAt: string | null; rowCount?: number; versionSum?: string }>>
   createRecord(input: {
     sheetId: string
     data: Record<string, unknown>
@@ -1505,6 +1511,10 @@ export interface PluginFieldTypesService {
   }): void
 }
 
+export interface PluginSheetReadAuthority {
+  authorize(input: { userId: string; sheetId: string; purpose?: 'target-lookup' }): Promise<{ readableFieldIds: string[]; hiddenFieldIds: string[] } | null>
+}
+
 export interface PluginServices {
   cache: CacheService        // Cache service instance
   queue: QueueService        // Queue service instance
@@ -1556,6 +1566,8 @@ export interface PluginServices {
   integrationRunEvents?: {
     publish(summary: unknown, route: unknown): Promise<import('../core/integration-run-events').IntegrationRunPublishResult>
   }
+  /** multitable/plugin-sheet-read-authority.ts. Exposed to plugin-integration-core ONLY. */
+  multitableSheetReadAuthority?: PluginSheetReadAuthority
   /**
    * S7-1..S7-4 — host→plugin, narrow, org-scoped resolver PORT for the attendance dynamic
    * approval-assignee kinds (直属上级 `direct_manager` / 部门主管 `dept_head` / 多级上级
@@ -1788,6 +1800,10 @@ export interface PluginServices {
       import('../services/elearning-exam').SettleExpiredElearningExamAttemptResult
     >
   }
+  /** Only plugin-elearning can ask core to scan for due onboarding assignments. */
+  elearningOnboarding?: {
+    runDue(): Promise<void>
+  }
   /**
    * E-learning L5 daily analytics materialization. Only plugin-elearning
    * receives this port. The plugin supplies the persisted job identity; core
@@ -1841,15 +1857,7 @@ export interface PluginServices {
    * No unsafe adapter to the generic notification service is inferred.
    */
   elearningNotificationDispatch?: {
-    dispatch(input: {
-      assignmentMemberId: string | null
-      deliveryId: string
-      idempotencyKey: string
-      kind: 'assignment_reminder' | 'training_available' | 'result_published'
-      orgId: string
-      payload: Record<string, unknown>
-      recipientUserId: string
-    }): Promise<
+    dispatch(input: import('../services/elearning-notification-dispatch').ElearningNotificationDispatchInput): Promise<
       | { outcome: 'sent' }
       | { outcome: 'retryable'; code: string }
       | { outcome: 'failed'; code: string }

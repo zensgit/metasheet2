@@ -1260,6 +1260,20 @@
       "0c6b1874baefdd10d5dea7340aa104e901a97bf94510cb21137617057dfa080c"
     ],
     [
+      "scripts/ops/onprem-stage-compiled.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/onprem-stage-compiled.mjs",
+      "createRequire",
+      "loader-reference",
+      "ts",
+      "c0808edd9375fc8b7c66bd984c4df7e80bef269852451416ec6a936680ba09e6"
+    ],
+    [
       "scripts/ops/permission-authorization-operation-realdb.mjs",
       "createRequire",
       "loader-reference",
@@ -1721,6 +1735,154 @@
       "loader-reference",
       "nodeRequire",
       "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-attachment.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-attachment.mjs",
+      "createRequire",
+      "loader-reference",
+      "backend",
+      "3c2807ed608670982ae2cc0478d8e6dcb9fe2f9718fea97e0a4d66648151a2f6"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-human.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "{ deriveTargetBinding }",
+      "b28277d95a9034fe81b18dbbe2368d3ab9eeea49a9959a4cf5c15a1682d4c4ce"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-human.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-human.mjs",
+      "createRequire",
+      "loader-reference",
+      "{ deriveProjectSheetObjectId }",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-rows.fixture.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-rows.fixture.mjs",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-rows.fixture.mjs",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "bootstrap",
+      "c329685377ed242d14155a5affa8e7241e066ddc1bdcdc44aec1e121769f89b8"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "{ deriveTargetBinding }",
+      "b28277d95a9034fe81b18dbbe2368d3ab9eeea49a9959a4cf5c15a1682d4c4ce"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ PLM_STOCK_PREPARATION_ACTION_ID: actionId }",
+      "2e3f52de91dfec7892dfbd5ae6c8d72998e9c23ca000aabd44a6a28a0190f7dd"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ STOCK_PREPARATION_MAIN_TABLE_TEMPLATE: template }",
+      "9e6bb544e7b354d6bf86847daa8be38b08d2e9ee213e3ca45ce4dd6fc81c528e"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ deriveProjectSheetObjectId }",
+      "dddb79e91057182705c9a8c24cd317c4c90ae2fe3c72cc830e7eab42926a0f9c"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ duplicateResolvedKey, stableFingerprint }",
+      "71df85a694529bd3aa15cef288d8a0b0e26d9bc100fccd7d44510e956bd8ded1"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ makeIdempotencyKey }",
+      "982658211465b7234d871f2fbddfe505627ce29409c0b1dcbf8b26323ee263ba"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "6c950ac4cdb8ebe7bbaf466f325c93c99a6417dc6ef259e3b894a7ca3f6aa313"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "require",
+      "loader-reference",
+      "require",
+      "572171a482ad10048222902ff7c5afe2fae635176014087414b905663e70195b"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-users.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-users.mjs",
+      "createRequire",
+      "loader-reference",
+      "backend",
+      "3c2807ed608670982ae2cc0478d8e6dcb9fe2f9718fea97e0a4d66648151a2f6"
     ],
     [
       "scripts/ops/stock-prep-window-rehearsal-driver.mjs",
@@ -3804,6 +3966,14 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/multitable/automation-batch-worker.ts",
+      "symbol": "logFailure",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "5ce5354b958e1bdeb2d8c43802b63027170efa865817c26227a388716cd8b1a6",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/multitable/automation-executor.ts",
       "symbol": "warnUnreadableConditionValueOnce",
       "category": "warning-or-error",
@@ -3957,22 +4127,6 @@
     },
     {
       "file": "packages/core-backend/src/multitable/automation-executor.ts",
-      "symbol": "checkNotificationRecipients",
-      "category": "warning-or-error",
-      "ordinal": 1,
-      "sha256": "0302c0546dfc6ae404ac830d13c11ce86d579a9946977202ea0efb6598dd8d14",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/multitable/automation-executor.ts",
-      "symbol": "checkNotificationRecipients",
-      "category": "warning-or-error",
-      "ordinal": 2,
-      "sha256": "118143e23ad43c5225e771121e6b10d434c438b414414a07e4b2ad45433ab153",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/multitable/automation-executor.ts",
       "symbol": "executeSendDingTalkApprovalCard",
       "category": "warning-or-error",
       "ordinal": 1,
@@ -3985,6 +4139,22 @@
       "category": "warning-or-error",
       "ordinal": 2,
       "sha256": "1484e23ea450a4b2c14171a04b675cd1fd7caafc4da44b8254ce5c6e73a36a2d",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-message-channels.ts",
+      "symbol": "checkNotificationRecipients",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "6e33360611d6555bc24f1d2043b32855f93971d39d34bd5581dfa46876d655c9",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-message-channels.ts",
+      "symbol": "checkNotificationRecipients",
+      "category": "warning-or-error",
+      "ordinal": 2,
+      "sha256": "6abfdda2e47d937400307334815343f0d3399f652ce8f5a37c3892c72ef11302",
       "coverage": "pending_other_source"
     },
     {
@@ -4024,6 +4194,14 @@
       "symbol": "task",
       "category": "warning-or-error",
       "ordinal": 1,
+      "sha256": "e9ec5b1d63fbe29c190dd7c0d91c39cbcafe5dc1917200136ef2c2b207ffa59b",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-scheduler.ts",
+      "symbol": "task",
+      "category": "warning-or-error",
+      "ordinal": 2,
       "sha256": "917bd8403b86d443faf9c73aa8dfec891741cfa644db2d24ccbd68e58175a7cc",
       "coverage": "pending_other_source"
     },
@@ -5818,7 +5996,7 @@
       "symbol": "AUTHORIZATION_INPUT_SCRIPT_CLASSES",
       "category": "authorization-writer",
       "ordinal": 1,
-      "sha256": "b9c82f08d94696ad155c29d5adc11c920291bc05028ab13eb78a85a59d7150d0",
+      "sha256": "f691665c49d8539f653e639d3f409e160cac15cd9f83b79e37f799385f8d8659",
       "coverage": "pending_other_source"
     },
     {
@@ -9954,6 +10132,14 @@
       "symbol": "canReadApprovalInstance",
       "category": "warning-or-error",
       "ordinal": 1,
+      "sha256": "3f96185ab5462af29749f51e8134000aa515b07d24ef72cbf76e2aa5c142dcc0",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/approval-instance-readability.ts",
+      "symbol": "canReadApprovalInstance",
+      "category": "warning-or-error",
+      "ordinal": 2,
       "sha256": "0f7857c818ad7e498e855fd87d8c806f4b0540dc11e8cb52c2fecf1d42c67aef",
       "coverage": "pending_other_source"
     },
@@ -10131,6 +10317,14 @@
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "489081c368c19f20fcef4efa29a05dc7f3a3f3fcb28ccfb0f154255f2a4421fc",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-onboarding.ts",
+      "symbol": "runDueElearningOnboarding",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "abc03b44b4d02cbb6e11b8fd38cff0b9aaff6a50bdf003d2b16c22544af375d3",
       "coverage": "pending_other_source"
     },
     {

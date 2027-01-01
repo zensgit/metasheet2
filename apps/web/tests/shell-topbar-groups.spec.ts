@@ -320,6 +320,7 @@ beforeEach(() => {
 
 afterEach(() => {
   unmountShell()
+  vi.unstubAllEnvs()
   vi.clearAllMocks()
 })
 
@@ -1106,6 +1107,30 @@ describe('top bar: the account menu', () => {
 
     expect(root.querySelector('[data-testid="nav-my-delegation"]')).toBeNull()
     expect(memberHrefs(root, 'account')).toEqual(['/settings'])
+  })
+
+  it.each(['platform', 'attendance', 'plm'])('links to Personal profile instead of a picker in %s mode when enabled', async (mode) => {
+    vi.stubEnv('VITE_ACCOUNT_LOCALE_ENABLED', 'true')
+    shell.state.attendanceFocused = mode === 'attendance'
+    shell.state.plmFocused = mode === 'plm'
+    const root = await mountShell()
+
+    expect(root.querySelector('[data-testid="locale-switcher"], .nav-locale')).toBeNull()
+    const profile = menu(root, 'account')?.querySelector('[data-testid="nav-my-profile"]')
+    expect(profile?.getAttribute('role')).toBe('menuitem')
+    expect(profile?.getAttribute('href')).toBe('/profile')
+    expect(profile?.textContent).toBe('个人资料')
+    shell.locale.value = 'en'
+    await goTo('/profile')
+    expect(profile?.textContent).toBe('Personal profile')
+    expect(activeTriggers(root)).toEqual(['account'])
+  })
+
+  it('keeps the profile entry private when account language is enabled', async () => {
+    vi.stubEnv('VITE_ACCOUNT_LOCALE_ENABLED', 'true')
+    shell.state.token = null
+    const root = await mountShell()
+    expect(root.querySelector('[data-testid="nav-my-profile"]')).toBeNull()
   })
 
   it('has moved the language choice off the bar and into the account menu', async () => {

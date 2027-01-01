@@ -7,7 +7,7 @@
 // GET-only. Batch lists and comparisons expose counts, flags and internal handles.
 // Separately authorized receipt and dispatch reads expose only their documented business fields.
 // Neither feeds the comparison export.
-import { buildQuerySuffix, parseIntegrationResponse, type IntegrationScope } from '../workbench'
+import { buildQuerySuffix, parseIntegrationResponse, type IntegrationApiErrorFields, type IntegrationScope } from '../workbench'
 import { readPrivatePage } from './privateRead'
 import { planInstant } from './refreshChangePlan'
 
@@ -712,6 +712,36 @@ export async function listStockPreparationSnapshotDiffRows(
     rowCount?: unknown
     heldRowCount?: unknown
   }>(scope, `/${encodeURIComponent(snapshotBatchId)}/diff/rows`, { baseSnapshotBatchId, reviewStatus, diffType })
+    .catch(async (error: unknown) => {
+      // A replacement can take a formerly complete comparison over the single-read cap.
+      // Only retry a pinned pair with the server's exact partition counts. Filtered reads never retry.
+      const failure = error as IntegrationApiErrorFields | null
+      const counts = failure?.details?.byDiffType
+      const limit = failure?.details?.maxRows
+      const heldRowCount = asNonNegInt(failure?.details?.heldRowCount)
+      if (failure?.status !== 422 || failure.code !== 'SNAPSHOT_READS_ROWS_TOO_LARGE'
+        || reviewStatus || diffType || !usableId(baseSnapshotBatchId)
+        || limit !== 2000 || heldRowCount === null
+        || !counts || typeof counts !== 'object' || Array.isArray(counts)) throw error
+      const types = STOCK_PREP_DIFF_TYPES.filter(type => Object.hasOwn(counts, type))
+      const expected = counts as Record<string, unknown>
+      if (types.length !== Object.keys(counts).length || !types.includes('added') || !types.includes('removed')) throw error
+      const rowCount = types.reduce((sum, type) => {
+        const count = asNonNegInt(expected[type])
+        if (!count || count > limit) throw error
+        return sum + count
+      }, 0)
+      if (rowCount <= limit || rowCount > 2 * limit || heldRowCount > rowCount) throw error
+      const groups = await Promise.all(types.map(async type => {
+        const group = await listStockPreparationSnapshotDiffRows(snapshotBatchId, scope, { baseSnapshotBatchId, diffType: type })
+        if (group.rowCount !== expected[type] || group.rows.some(row => row.diffType !== type)) {
+          throw new Error(SNAPSHOT_DIFF_ROWS_MALFORMED)
+        }
+        return group.rows
+      }))
+      const rows = groups.flat().sort((a, b) => a.diffId.localeCompare(b.diffId))
+      return { snapshotBatchId, baseSnapshotBatchId, rowCount, heldRowCount, rows }
+    })
   // Check the pair before dropping the handles. The query omits null, so a new predecessor
   // appearing between the summary and this read can only be detected from the echoed base.
   if (raw?.snapshotBatchId !== snapshotBatchId

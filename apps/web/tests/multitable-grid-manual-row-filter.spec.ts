@@ -246,8 +246,9 @@ describe('Manual supplementary row grid filter', () => {
 
 describe('Batch rows (the source table link of a pushed batch)', () => {
   const all = Array.from({ length: 5 }, (_, n) => ({ id: `row-${n + 1}`, version: 1, data: { title: `Row ${n + 1}` } }))
-  const batches: Record<string, string[]> = { one: ['row-2', 'row-3', 'row-5'], two: ['row-4'] }
-  type Mode = 'narrows' | 'refuses' | 'ignores the parameter'
+  const delivery = 'a.145f46c0-b547-45a2-9b42-386643d60d34'
+  const batches: Record<string, string[]> = { one: ['row-2', 'row-3', 'row-5'], two: ['row-4'], [delivery]: ['row-2', 'row-3', 'row-5'] }
+  type Mode = 'narrows' | 'refuses' | 'ignores the parameter' | 'partial'
 
   async function openLink(options: { batchRows?: string; viewId?: string; mode?: Mode } = {}) {
     const state = { mode: options.mode ?? 'narrows' as Mode }
@@ -264,14 +265,15 @@ describe('Batch rows (the source table link of a pushed batch)', () => {
         if (batch !== null && (state.mode === 'refuses' || !batches[batch])) {
           return new Response(JSON.stringify({ ok: false, error: { code: 'BATCH_ROWS_UNAVAILABLE', message: 'refused' } }), { status: 404 })
         }
-        const rows = batch === null ? all : all.filter(row => batches[batch].includes(row.id))
+        const partial = batch !== null && state.mode === 'partial'
+        const rows = batch === null ? all : all.filter(row => batches[batch].includes(row.id) && (!partial || row.id === 'row-5'))
         const offset = Number(url.searchParams.get('offset') ?? 0)
         const limit = Number(url.searchParams.get('limit'))
         return new Response(JSON.stringify({ ok: true, data: {
           fields: [TITLE, { id: 'due', name: 'Due', type: 'date' }], rows: rows.slice(offset, offset + limit),
           view: { id: url.searchParams.get('viewId'), name: 'Grid', type: 'grid', groupInfo: {} },
           page: { offset, limit, total: rows.length, hasMore: offset + limit < rows.length },
-          ...(batch === null ? {} : { meta: { batchRows: { total: batches[batch].length } } }),
+          ...(batch === null ? {} : { meta: { batchRows: { total: rows.length, ...(partial ? { partial } : {}) } } }),
         } }))
       }),
     })
@@ -297,6 +299,29 @@ describe('Batch rows (the source table link of a pushed batch)', () => {
     return { grid, scope, sheetId, viewId, route, opening, ended, requests, state, settle, hold: () => { let release!: () => void; held = new Promise(done => { release = done }); return release } }
   }
   const asked = (requests: { url: URL }[]) => requests.map(({ url }) => url.searchParams.get('batchRows'))
+
+  it('refreshes the visible batch when previously readable rows disappear during pagination', async () => {
+    const { grid, scope, requests, state, settle } = await openLink({ batchRows: delivery })
+    expect(rowIds(grid)).toEqual(['row-2', 'row-3'])
+    expect(grid.batchRowsPartial.value).toBe(false)
+    state.mode = 'partial'
+    await grid.loadMore()
+    expect(asked(requests)).toEqual([delivery, delivery, delivery])
+    expect(rowIds(grid)).toEqual(['row-5'])
+    expect(grid.batchRowsPartial.value).toBe(true)
+    expect(grid.batchRowsTotal.value).toBe(1)
+    scope.endBatchRows()
+    await settle()
+    expect(grid.batchRowsPartial.value).toBe(false)
+  })
+
+  it('clears the previous page if the delivery is refused on the next page', async () => {
+    const { grid, state } = await openLink({ batchRows: delivery })
+    state.mode = 'refuses'
+    await grid.loadMore()
+    expect(rowIds(grid)).toEqual([])
+    expect(grid.loadError.value).toEqual({ kind: 'failed', batchRows: true })
+  })
 
   it('never reads the whole table for a batch link, pages inside the batch, and returns to all rows on request', async () => {
     const { grid, scope, requests, ended, settle } = await openLink()
@@ -414,6 +439,7 @@ describe('Batch rows (the source table link of a pushed batch)', () => {
   it.each([
     [{ shown: 3, total: 3 }, '正在查看本批记录：本批 3 条，当前显示 3 条', ''],
     [{ shown: 1, total: 3 }, '正在查看本批记录：本批 3 条，当前显示 1 条', '其余 2 条被筛选或搜索隐藏。'],
+    [{ shown: 0, total: 0, partial: true }, '正在查看本批记录：当前显示 0 条', '部分行已删除或当前不能查看'],
     [{ shown: 1, total: null }, '正在查看本批记录：当前显示 1 条', ''],
     [{ shown: null, total: 3 }, '正在查看本批记录', ''],
     [{ shown: null, total: null, refused: true }, '无法只显示本批记录：这批记录不存在、其中有记录已删除，或您不能查看。', ''],

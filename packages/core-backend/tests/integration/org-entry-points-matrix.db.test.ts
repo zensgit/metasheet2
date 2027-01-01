@@ -21,12 +21,16 @@ import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type OrgObjects, type Reply } from '../helpers/multi-org-fixture'
 import { CONNECTION_READS, CONNECTION_WRITES, disconnectSources } from '../org-isolation/entry-points/connection-cases'
 import { CREDENTIAL_CASES, DINGTALK_ENV, EMBED_ENV } from '../org-isolation/entry-points/credentials'
+import {
+  ONBOARDING_HTTP_CASES, ONBOARDING_TIMER, prepareOnboarding, publishOnboardingTargets,
+} from '../org-isolation/entry-points/onboarding'
+import { checkOnboardingTimer, pauseOnboardingTimer } from '../org-isolation/entry-points/onboarding-timer'
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { MULTITABLE_READS, openMultitable, type Multitable, type MultitableRead } from '../org-isolation/entry-points/multitable-objects'
 import { MULTITABLE_WRITES } from '../org-isolation/entry-points/multitable-writes'
 import { namedInputError } from '../org-isolation/entry-points/named-inputs'
 import {
-  ACTOR_TARGET, CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, OWNERS, aboutNobody, bodyAboutNobody, injectOrg, nameOrg, namedOnTheWire, probeUrl,
+  ACTOR_TARGET, CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, OWNERS, aboutNobody, bodyAboutNobody, callWithOrg, injectOrg, probeUrl,
   saysWithoutIds, writeRequest, type Leak, type Naming,
 } from '../org-isolation/entry-points/probes'
 import { RECOVERY_READS, RECOVERY_WRITES } from '../org-isolation/entry-points/recovery-cases'
@@ -163,6 +167,7 @@ const answerOf = (reply: Reply): readonly [number, unknown] => [reply.status, re
 
 suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   let fx: MultiOrgFixture
+  let training: Awaited<ReturnType<typeof publishOnboardingTargets>>
   /** Read before the move: could the person to be moved see their own object through this row? */
   const moverSaw = new Map<string, boolean>()
 
@@ -211,6 +216,8 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     // While they still belong to `a`: what the person to be moved sees, and what they make for the writes.
     for (const key of Object.keys(READ_CASES)) moverSaw.set(key, await sees('moved', rowOf(key), 'mover'))
     for (const [key, probe] of Object.entries(SEALED_WRITES)) if (leaksOf(probe).includes('moved')) await objectsOf(rowOf(key), 'mover')
+    pauseOnboardingTimer()
+    training = await publishOnboardingTargets(fx)
     await fx.moveMover()
   }, 600_000)
 
@@ -407,24 +414,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   /** `naming`, for ④: the request also gives A, the organization of the object, under that one name. */
   async function write(actor: ActorKey, row: EntryRow, url: string, body: unknown, naming?: Naming): Promise<Reply> {
     const { method, headers } = writeRequest(row)
-    const plain = { url, headers, body }
-    const sent = naming ? nameOrg(plain, fx.orgs.a, naming) : plain
-    const call = (): Promise<Reply> => fx.call(actor, method, sent.url, { headers: sent.headers, body: sent.body })
-    if (!naming) return call()
-    // A request that lost the name on its way out is refused just the same, so what reached `fetch` is read too.
-    const wire = vi.spyOn(globalThis, 'fetch')
-    try {
-      const pending = call()
-      // `fx.call` hands its request to `fetch` before it first yields: the first call seen is this one.
-      const sentCall = wire.mock.calls[0]
-      // Judged only once the request is over: a failure here must not leave it running into the next case.
-      const reply = await pending
-      const [url, init] = sentCall as [string, RequestInit]
-      expect(namedOnTheWire(url, init), `what was sent to ${url}`).toEqual([[naming.join(' '), fx.orgs.a]])
-      return reply
-    } finally {
-      wire.mockRestore()
-    }
+    return callWithOrg(fx, actor, method, { url, headers, body }, naming)
   }
 
   describe('writes against gap rows: another organization really changes the object', () => {
@@ -552,6 +542,19 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
           `owner: answered ${owner.status}; whether the rows carry what was asked, before and after`).toEqual([false, true])
       }
       if (probe.accepted) expect(probe.accepted(owner), `owner: ${describeReply(owner)}`).toBe(true)
+    })
+  })
+
+  it(`MX-28 object: ${ONBOARDING_TIMER}`, async () => {
+    await checkOnboardingTimer(fx)
+  })
+
+  describe('MX-28 onboarding objects', () => {
+    let context: Awaited<ReturnType<typeof prepareOnboarding>>
+    beforeAll(async () => { context = await prepareOnboarding(fx, training) }, 60_000)
+    it.each(Object.entries(ONBOARDING_HTTP_CASES))('%s', async (key, check) => {
+      expect(rowOf(key).status).toBe('sealed')
+      await check(context, key)
     })
   })
 })

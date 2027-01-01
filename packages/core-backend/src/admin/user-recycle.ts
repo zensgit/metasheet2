@@ -831,6 +831,9 @@ export async function scrubPurgedUserIdentity(
   const aliases = [input.email, input.username, input.mobile]
     .map((value) => (value ? value.trim().toLowerCase() : ''))
     .filter((value) => value.length > 0)
+  if (await relationExists(client, 'user_locale_preferences')) {
+    await client.query('DELETE FROM user_locale_preferences WHERE user_id = $1', [input.userId])
+  }
   if (await relationExists(client, 'directory_member_contacts')) {
     await client.query('DELETE FROM directory_member_contacts WHERE user_id = $1', [input.userId])
   }

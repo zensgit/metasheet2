@@ -481,6 +481,11 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': *taskForbidden
         '404': *taskNotFound
+        '409':
+          description: TASK_GROUP_CHANGED when the task is no longer in expectedGroupId
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
         '422': *taskInvalid
         '500': *taskInternal
   /api/task-groups:
@@ -590,6 +595,11 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': *taskForbidden
         '404': *taskNotFound
+        '409':
+          description: TASK_GROUP_CHANGED when the task is no longer in expectedGroupId
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
         '422': *taskInvalid
         '500': *taskInternal
   /api/task-groups/{groupId}:

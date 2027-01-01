@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto'
 import * as bcrypt from 'bcryptjs'
 import jwt, { type SignOptions } from 'jsonwebtoken'
 import { authService, type User } from '../auth/AuthService'
+import { readAccountLocale, saveAccountLocale } from '../auth/account-locale'
 import { isSessionRenewalBusyError } from '../auth/user-access-lock'
 import { buildOnboardingPacket, getAccessPreset } from '../auth/access-presets'
 import {
@@ -227,6 +228,15 @@ export function buildFeaturePayload(req: Request, authUser: User) {
     integrationAutomationBranchSteps: isBranchStepsEnabled(),
     mode,
   }
+}
+
+// Handle parser errors before the general error handler can log or return the input fragment.
+export function accountLocaleBodyError(error: unknown, req: Request, res: Response, next: NextFunction) {
+  const status = (error as { status?: number })?.status
+  if (req.path !== '/' || (status !== 400 && status !== 413 && status !== 415)) return next(error)
+  res.set('Cache-Control', 'no-store')
+  if (process.env.ACCOUNT_LOCALE_ENABLED !== 'true') return res.status(404).json({ success: false, code: 'NOT_FOUND' })
+  return res.status(status).json({ success: false, code: 'INVALID_ACCOUNT_LOCALE' })
 }
 
 function buildAuthRouter(localStrict?: StrictDingTalkLocalBinding): Router {
@@ -2429,6 +2439,41 @@ authRouter.get('/me', async (req: Request, res: Response) => {
     })
   }
 })
+
+function isAccountLocale(value: unknown): value is 'en' | 'zh-CN' | null {
+  return value === 'en' || value === 'zh-CN' || value === null
+}
+
+async function accountLocale(req: Request, res: Response) {
+  res.set('Cache-Control', 'no-store')
+  const enabled = process.env.ACCOUNT_LOCALE_ENABLED === 'true'
+  if (!enabled) return res.status(404).json({ success: false, code: 'NOT_FOUND' })
+  const current = await requireAuthenticatedUser(req, res)
+  if (!current) return
+  const invalid = () => res.status(400).json({ success: false, code: 'INVALID_ACCOUNT_LOCALE' })
+  if (Object.keys(req.query).length) return invalid()
+  const write = req.method === 'PUT'
+  const body: unknown = req.body
+  if (write) {
+    if (!req.is('application/json') || !body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'locale')) return invalid()
+  } else if (body && Object.keys(body).length) return invalid()
+  const choice: unknown = write ? req.body?.locale : null
+  if (!isAccountLocale(choice)) return invalid()
+  try {
+    const locale = write
+      ? await saveAccountLocale(current.user.id, choice)
+      : await readAccountLocale(current.user.id)
+    if (locale === undefined) return res.status(401).json({ success: false, code: 'UNAUTHORIZED' })
+    if (!isAccountLocale(locale)) return res.status(503).json({ success: false, code: 'ACCOUNT_LOCALE_UNAVAILABLE' })
+    return res.json({ success: true, data: { locale } })
+  } catch {
+    return res.status(503).json({ success: false, code: 'ACCOUNT_LOCALE_UNAVAILABLE' })
+  }
+}
+
+authRouter.get('/me/locale', accountLocale)
+authRouter.put('/me/locale', accountLocale)
 
 /**
  * 管理员用户列表（兼容旧客户端 /api/auth/users）

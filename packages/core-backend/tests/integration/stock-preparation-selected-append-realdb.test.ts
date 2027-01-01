@@ -7523,6 +7523,7 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
     expect(rows.find(r => r.id === w.recordId)).toMatchObject({ data: w.existingData, version: 1 })
     const appended = rows.find(r => r.id === receipt.recordId)
     expect(appended?.data[w.fieldIdMap.totalQuantity]).toBe(quantity)
+    expect(appended?.data[w.fieldIdMap.designUnit]).toBe(w.input.designUnit)
     expect(appended?.data[w.fieldIdMap.componentSpec]).toBe(model)
     expect(appended?.data).not.toHaveProperty(w.fieldIdMap.notes)
     expect(appended?.data).not.toHaveProperty(w.fieldIdMap.warehouseDone)

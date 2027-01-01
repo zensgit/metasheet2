@@ -339,6 +339,42 @@ suite('multitable API token organizations', () => {
       expect((await stored(current)).revoked).toBe(false)
     })
 
+    it.each([['of another organization', { org_id: 'default' }], ['of somebody else', { created_by: 'member' }]])(
+      'neither revokes nor rotates a token that became one %s after it was read', async (_name, moved) => {
+        const { ApiTokenService } = await import('../../src/multitable/api-token-service')
+        const { issuanceCredentialFromSessionClaims } = await import('../../src/multitable/api-token-issuance')
+        const bearer = session('admin-b', 'other').slice('Bearer '.length)
+        const user = await auth.verifyToken(bearer)
+        const credential = issuanceCredentialFromSessionClaims(auth.readTokenPayload(bearer), 'admin-b', user!.access_generation as number)
+        const id = (await create(`Bearer ${bearer}`).expect(201)).body.data.token.id
+        const service = new ApiTokenService(currentSchema())
+        const parts = service as unknown as { tokensForManagement(org?: string): { where(...args: unknown[]): { executeTakeFirst(): Promise<unknown> } } }
+        const tokens = parts.tokensForManagement.bind(service)
+        const [column, value] = Object.entries(moved)[0]!
+        const change = (to: string) => pool.query(`UPDATE multitable_api_tokens SET ${column} = $2 WHERE id = $1`, [id, to])
+        vi.spyOn(parts, 'tokensForManagement').mockImplementation(org => ({
+          where: (...args) => ({
+            executeTakeFirst: async () => {
+              const row = await tokens(org).where(...args).executeTakeFirst()
+              await change(value)
+              return row
+            },
+          }),
+        }))
+        const count = async () => (await pool.query('SELECT count(*)::int AS n FROM multitable_api_tokens')).rows[0].n
+        const before = await count()
+        try {
+          await expect.soft(service.revokeToken(id, 'admin-b', 'other')).rejects.toThrow('revoked concurrently')
+          await pool.query('UPDATE multitable_api_tokens SET revoked = false, org_id = $2, created_by = $3 WHERE id = $1', [id, 'other', 'admin-b'])
+          await expect.soft(service.rotateToken(id, 'admin-b', credential, 'other')).rejects.toThrow('revoked concurrently')
+          expect((await stored(id)).revoked).toBe(false)
+          expect(await count()).toBe(before)
+        } finally {
+          vi.restoreAllMocks()
+          await pool.query('DELETE FROM multitable_api_tokens WHERE id = $1', [id])
+        }
+      })
+
     it('lists tokens a page at a time, newest first, without their hashes', async () => {
       const bearer = session('admin-b', 'other')
       await pool.query(`INSERT INTO multitable_api_tokens (id, name, token_hash, token_prefix, scopes, created_by, created_at, revoked, org_id)

@@ -568,6 +568,7 @@ const rowsOnClipboard: { text: string | null; waiting: boolean } = { text: null,
 import { revealFocusedControl } from '../utils/reveal-focused-control'
 import { canReadClipboardText, copyText, isClipboardCopySource, pasteEventText, readClipboardText } from '../../utils/clipboard'
 import ContextMenu, { type MenuItem } from '../../components/ContextMenu.vue'
+import { fillHistoryLabel } from '../utils/meta-bulk-edit-labels'
 import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import type {
   MetaAttachment,
@@ -688,6 +689,7 @@ const props = defineProps<{
   contextMenuEnabled?: boolean
   /** Row menu: each command acts on the row the menu was opened on (or the checked rows that include it). */
   canCopyAsNewRow?: boolean
+  canUseFillHistory?: boolean
   canPrefillManualRow?: boolean
   canCopyManualSibling?: boolean
   canAddManualChild?: boolean
@@ -803,6 +805,7 @@ const emit = defineEmits<{
   (e: 'duplicate-record', recordId: string): void
   (e: 'copy-as-new-row', recordId: string): void
   (e: 'copy-as-new-rows', recordIds: string[]): void
+  (e: 'use-fill-history', recordIds: string[]): void
   (e: 'copy-rows', recordIds: string[]): void
   (e: 'paste-rows', source: 'menu' | 'keyboard'): void
   (e: 'copy-manual-sibling', recordId: string): void
@@ -1968,6 +1971,13 @@ function rowContextItems(recordId: string): MenuItem[] {
     if (props.canCopyAsNewRow && props.pasteRowCount) {
       clipboard.push({ id: 'paste-rows', label: pasteRowsLabel(props.pasteRowCount, isZh.value) })
     }
+    if (props.canUseFillHistory && ids.some(id => resolveRowActions(id).canEdit && !isRowLocked(id))) {
+      clipboard.push({
+        id: 'use-fill-history',
+        label: fillHistoryLabel('title', isZh.value),
+        ...(ids.length > 200 ? { disabled: true, hint: fillHistoryLabel('limit', isZh.value) } : {}),
+      })
+    }
     const deletable = ids.filter(id => resolveRowActions(id).canDelete)
     if (deletable.length) remove.push({ id: 'delete-rows', label: deleteRowsLabel(deletable.length, isZh.value, ids.length) })
   }
@@ -2232,6 +2242,7 @@ function onContextSelect(item: MenuItem) {
   if (item.id === 'paste-rows') emit('paste-rows', 'menu')
   if (item.id === 'copy-as-new-row') emit('copy-as-new-row', target.recordId)
   if (item.id === 'copy-as-new-rows') emit('copy-as-new-rows', contextRowIds(target.recordId))
+  if (item.id === 'use-fill-history') emit('use-fill-history', contextRowIds(target.recordId))
   if (item.id === 'manual-sibling') emit('copy-manual-sibling', target.recordId)
   if (item.id === 'manual-child') emit('add-manual-child', target.recordId)
   if (item.id === 'delete-rows') {

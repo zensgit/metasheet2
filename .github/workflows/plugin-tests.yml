@@ -1298,6 +1298,7 @@ jobs:
             tests/unit/elearning-media-s3.test.ts \
             tests/unit/elearning-media-storage.test.ts \
             tests/unit/elearning-media-validation.test.ts \
+            tests/unit/elearning-onboarding-inbox.test.ts \
             tests/unit/elearning-pilot-routes.test.ts \
             tests/unit/elearning-pilot-runtime.test.ts \
             tests/unit/elearning-app-installation.test.ts \
@@ -1772,9 +1773,10 @@ jobs:
             tests/integration/elearning-assignment-results-source.db.test.ts \
             tests/integration/elearning-assignment-results-snapshot.db.test.ts \
             tests/integration/elearning-assignment-results-http.db.test.ts \
+            tests/integration/elearning-onboarding-followup.db.test.ts \
             --reporter=dot --reporter=json \
             --outputFile.json="$PWD/artifacts/elearning-assignment-results/vitest.json"
-          node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 3
+          node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 4
 
       # E-learning V0.1 M1 media quota reservation against real Postgres.
       # DATABASE_URL is required (bash :? and the suite throws).
@@ -2413,6 +2415,7 @@ jobs:
             tests/integration/multitable-batch-config-reuse.db.test.ts \
             tests/integration/multitable-batch-config-locks.db.test.ts \
             tests/integration/multitable-batch-workflow-links.db.test.ts \
+            tests/integration/multitable-automation-batch.db.test.ts \
             tests/integration/stock-preparation-prep-line-export-tenant-wall-realdb.test.ts \
             tests/integration/multitable-lock12-partialsuccess-shared-batch-realdb.test.ts \
             tests/integration/multitable-permmatrix-b3-mgmt-403-matrix-realdb.test.ts \
@@ -2591,6 +2594,7 @@ jobs:
             tests/integration/multitable-webhook-floor-realdb.test.ts \
             tests/integration/multitable-webhook-switch-on-realdb.test.ts \
             tests/integration/multitable-webhook-scoping-realdb.test.ts \
+            tests/integration/plugin-sheet-read-authority-realdb.test.ts \
             tests/integration/multitable-ai-shortcut-run.test.ts \
             tests/integration/multitable-ai-bulk-preview.test.ts \
             tests/integration/multitable-ai-bulk-commit.test.ts \
@@ -2927,6 +2931,7 @@ jobs:
             tests/integration/notification-verification-test-send.db.test.ts \
             tests/integration/notification-verification-production.db.test.ts \
             tests/integration/notification-capability-production.db.test.ts \
+            tests/integration/approval-personal-notices.db.test.ts \
             tests/integration/direct-permission-writers.db.test.ts \
             tests/integration/platform-role-assign-transaction.db.test.ts \
             tests/integration/attendance-role-writers-transaction.db.test.ts \
@@ -3712,9 +3717,7 @@ jobs:
 
       - name: Run tests with coverage
         run: |
-          if ! pnpm --filter @metasheet/core-backend exec vitest run --coverage --coverage.reportOnFailure --maxWorkers=3 --minWorkers=1; then
-            echo '::warning::The coverage run returned a nonzero result. Review the test and threshold output.'
-          fi
+          pnpm --filter @metasheet/core-backend exec vitest run --coverage --coverage.reportOnFailure --maxWorkers=3 --minWorkers=1
           test -s packages/core-backend/coverage/lcov.info
 
       - name: Upload backend coverage report

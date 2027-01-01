@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   C3-env validation kit — probe a native-Windows host for MetaSheet backend readiness

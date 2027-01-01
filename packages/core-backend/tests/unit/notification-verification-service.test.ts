@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ fresh: vi.fn(), send: vi.fn(), poolQuery: vi.fn() }))
+const mocks = vi.hoisted(() => ({ fresh: vi.fn(), send: vi.fn(), poolQuery: vi.fn(), strict: false }))
+vi.mock('../../src/org/multi-org-mode', async (original) => ({
+  ...(await original<typeof import('../../src/org/multi-org-mode')>()),
+  isMultiOrgStrict: () => mocks.strict,
+}))
 vi.mock('../../src/db/pg', () => ({ query: mocks.poolQuery, pool: null }))
 vi.mock('../../src/integrations/dingtalk/client', async (original) => ({
   ...(await original<typeof import('../../src/integrations/dingtalk/client')>()),
@@ -39,6 +43,7 @@ function harness() {
 
 beforeEach(() => {
   vi.unstubAllEnvs()
+  mocks.strict = false
   mocks.poolQuery.mockReset()
   mocks.fresh.mockReset().mockResolvedValue('synthetic-token')
   mocks.send.mockReset().mockResolvedValue({ taskId: 'synthetic-task', raw: { errcode: 0, task_id: 'synthetic-task' } })
@@ -62,6 +67,19 @@ describe('production verification wrapper', () => {
     await expect(h.service.verify({ integrationId: ID, level: 'token', verifiedBy: 'admin' })).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
     expect(mocks.fresh).not.toHaveBeenCalled()
     expect(h.transaction).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing in strict mode through credentials that turn out to be of another organization', async () => {
+    mocks.strict = true
+    const h = harness()
+    const input = { integrationId: ID, level: 'send', recipientUserId: 'recipient', verifiedBy: 'admin' } as const
+    // The connection was found for this organization, and the row its credentials are read from names another.
+    h.row.org_id = 'another-org'
+    await expect(h.service.verify({ ...input, orgId: 'this-org' })).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+    expect([mocks.fresh.mock.calls, mocks.send.mock.calls, h.transaction.mock.calls]).toEqual([[], [], []])
+    h.row.org_id = 'this-org'
+    expect(await h.service.verify({ ...input, orgId: 'this-org' })).toMatchObject({ result: { passed: true } })
+    expect(mocks.send).toHaveBeenCalledTimes(1)
   })
 
   it('refuses an organization change during the provider call before evidence persistence', async () => {

@@ -2,11 +2,18 @@ import { shallowRef } from 'vue'
 import { isNavigationFailure, NavigationFailureType, type RouteLocationNormalized, type Router } from 'vue-router'
 import { readAuthSessionSignature } from '../composables/authPrincipal'
 import { onTodoSessionChange } from '../todo/session'
+import { readDispatchIdentity } from './recordTaskDispatchIdentity'
 import type { TaskStatusFilter } from './tasksApi'
 
 type ListSort = 'list' | 'due'
-export type TaskListReturnState = { sort: ListSort, search: string, status: TaskStatusFilter }
-type Origin = TaskListReturnState & { href: string, listId: string, signature: string, keepOnCancel?: boolean }
+export type TaskListReturnState = {
+  sort: ListSort
+  search: string
+  status: TaskStatusFilter
+  overdueOnly: boolean
+  assignee: string | null
+}
+type Origin = TaskListReturnState & { href: string, listId: string, signature: string, identity: string, keepOnCancel?: boolean }
 
 let pending: Origin | null = null
 const hop = shallowRef<Origin | null>(null)
@@ -20,6 +27,7 @@ function clearOrigin(): void {
 
 function sameSession(origin: Origin): boolean {
   return origin.signature !== 'invalid' && origin.signature === readAuthSessionSignature()
+    && origin.identity === readDispatchIdentity()
 }
 
 export function installTaskListReturn(router: Router): () => void {
@@ -67,8 +75,13 @@ export function rememberTaskListOrigin(
   sort: ListSort = 'list',
   search = '',
   status: TaskStatusFilter = 'all',
+  overdueOnly = false,
+  assignee: string | null = null,
 ): void {
-  pending = { href, listId, sort, search, status, signature: readAuthSessionSignature() }
+  pending = {
+    href, listId, sort, search, status, overdueOnly, assignee,
+    signature: readAuthSessionSignature(), identity: readDispatchIdentity(),
+  }
 }
 
 export function keepTaskListOrigin(fullPath: string): void {
@@ -79,8 +92,8 @@ export function takeTaskListState(listId: string): TaskListReturnState {
   const current = returning
   returning = null
   return current && current.listId === listId && sameSession(current)
-    ? { sort: current.sort, search: current.search, status: current.status }
-    : { sort: 'list', search: '', status: 'all' }
+    ? { sort: current.sort, search: current.search, status: current.status, overdueOnly: current.overdueOnly, assignee: current.assignee }
+    : { sort: 'list', search: '', status: 'all', overdueOnly: false, assignee: null }
 }
 
 export function taskListOrigin(fullPath: string | undefined): string | null {

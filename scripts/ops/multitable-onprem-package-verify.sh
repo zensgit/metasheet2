@@ -252,7 +252,16 @@ function verify_integration_plugin_runtime_dependencies() {
   local sdk_package_json="${root}/packages/openapi/dist-sdk/package.json"
   local plugin_entry="${root}/plugins/plugin-integration-core/index.cjs"
 
-  search_fixed_string '"smoke:sqlserver": "tsx scripts/smoke-sqlserver.ts"' "$core_backend_package_json" || die "core-backend package.json must expose the generic SQL Server smoke command"
+  if [[ -f "${root}/packages/core-backend/dist/onprem-migrations.json" ]]; then
+    generic_sqlserver_smoke="${root}/packages/core-backend/scripts/smoke-sqlserver.mjs"
+    [[ -f "${root}/scripts/ops/onprem-migration-inventory.mjs" ]] || die "Packaged migration verifier missing"
+    [[ ! -e "${root}/packages/core-backend/scripts/smoke-sqlserver.ts" ]] || die "Unexpected smoke TypeScript source"
+    search_fixed_string '"smoke:sqlserver": "node scripts/smoke-sqlserver.mjs"' "$core_backend_package_json" || die "Compiled SQL Server smoke command missing"
+    node "${VERIFY_SCRIPT_DIR}/onprem-migration-inventory.mjs" "$root" || die "Compiled migration inventory validation failed"
+  else
+    # Before the migration inventory, the package shipped the TypeScript CLI.
+    search_fixed_string '"smoke:sqlserver": "tsx scripts/smoke-sqlserver.ts"' "$core_backend_package_json" || die "core-backend package.json must expose the generic SQL Server smoke command"
+  fi
   search_fixed_string '"@metasheet/sdk": "workspace:*"' "$web_package_json" || die "web package.json must keep the packaged workspace SDK dependency"
   search_fixed_string 'export function buildConfig' "$generic_sqlserver_smoke" || die "generic SQL Server smoke script must be packaged and export buildConfig for its test seam"
   search_fixed_string '../dist/src/data-adapters/MSSQLAdapter.js' "$generic_sqlserver_smoke" || die "generic SQL Server smoke script must load the deployable compiled MSSQLAdapter path"
@@ -1081,7 +1090,6 @@ required=(
   "packages/core-backend/package.json"
   "packages/core-backend/src/db/migrations/20250925_create_view_tables.sql"
   "packages/core-backend/src/db/migrations/20250926_create_audit_tables.sql"
-  "packages/core-backend/scripts/smoke-sqlserver.ts"
   "packages/openapi/dist-sdk/package.json"
   "packages/openapi/dist-sdk/index.js"
   "packages/core-backend/migrations/056_add_users_must_change_password.sql"

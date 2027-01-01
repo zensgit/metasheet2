@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sourced by both builders. Operate only on the staging copy. The deployment
-# verifiers require runtime templates, migration sources and operator fixtures.
+# verifiers require runtime templates, SQL migrations and operator fixtures.
 # Keep scripts/test-chain.cjs (a pinned runtime file), strip only its input list.
 function prune_non_runtime_artifacts() {
   local root="$1"
@@ -36,12 +36,10 @@ function assert_no_non_runtime_or_sourcemap_entries() {
   elif [[ $? != 1 ]]; then
     die "Cannot validate $label"
   fi
-  # Only the source migration set and the documented SQL Server smoke CLI
-  # still require TypeScript at the installation site. Declarations are public.
+  # SQL is still loaded at runtime. Only declarations may ship as TypeScript.
   if ! LC_ALL=C awk '
+    { $0 = tolower($0) }
     /\.d\.[cm]?ts$/ { next }
-    /^[^/]+\/packages\/core-backend\/src\/db\/migrations\/[^/]+\.ts$/ { next }
-    /^[^/]+\/packages\/core-backend\/scripts\/smoke-sqlserver\.ts$/ { next }
     /\.[cm]?tsx?$/ { exit 1 }
   ' <<< "$entries"; then
     die "$label contains unexpected TypeScript sources"

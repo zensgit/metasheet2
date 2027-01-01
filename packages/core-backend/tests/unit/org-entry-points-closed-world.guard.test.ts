@@ -17,6 +17,7 @@ import http from 'node:http'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation/entry-points/collect-runtime'
+import { ONBOARDING_HTTP_CASES, ONBOARDING_TIMER } from '../org-isolation/entry-points/onboarding'
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, nameOrg, namedOnTheWire, realtimeCase, type Outgoing } from '../org-isolation/entry-points/probes'
 import { entryRows, httpRows, MERGED_SLICES, type EntryRow } from '../org-isolation/entry-points/rows'
@@ -251,7 +252,7 @@ describe('HTTP: the running server and the manifest name the same entries', () =
     const files = new Set([
       'views', 'kanban', 'spreadsheets', 'spreadsheet-permissions', 'snapshots', 'snapshot-labels',
       'workflow', 'workflow-designer', 'plm-workbench', 'plm-embed', 'plm-embed-discussion',
-      'plm-embed-discussion-read', 'federation', 'change-management',
+      'plm-embed-discussion-read', 'federation', 'change-management', 'events',
     ].map(file => 'packages/core-backend/src/routes/' + file + '.ts'))
     expect([...CLOSED_SURFACE_PLUGINS].sort()).toEqual(['plugin-audit-logger', 'plugin-view-gantt'])
     const fromClosedRouter = runtime.routes.filter(route => files.has(route.site)
@@ -441,6 +442,20 @@ describe('the auth column is what the server does without credentials', () => {
 describe('object-level cases: what is proven, and what is still owed', () => {
   const byKey = new Map(entryRows().map(row => [row.key, row]))
   const cases = { ...READ_CASES, ...OPEN_WRITE_CASES, ...SEALED_WRITE_CASES }
+  const onboarding = [...Object.keys(ONBOARDING_HTTP_CASES), ONBOARDING_TIMER]
+
+  it('the onboarding matrix covers all eight session routes and the server timer in MX-28', () => {
+    expect(onboarding).toHaveLength(9)
+    for (const key of onboarding) {
+      const timer = key === ONBOARDING_TIMER
+      expect(byKey.get(key), key).toMatchObject({
+        family: 'MX-28', status: 'sealed', kind: timer ? 'non-http' : 'route',
+        auth: timer ? 'server' : 'session', org: timer ? 'object' : 'session',
+      })
+      expect(key in cases).toBe(false)
+      expect(PENDING_OBJECT_CASES).not.toContain(key)
+    }
+  })
 
   it('every case names a row, and agrees with its status', () => {
     expect(Object.keys(cases).filter(key => !byKey.has(key))).toEqual([])
@@ -502,7 +517,7 @@ describe('object-level cases: what is proven, and what is still owed', () => {
   it('the data rows without an object case are exactly the listed ones', () => {
     const realtime = Object.values(REALTIME_CASES).flatMap(group => [...group.rows])
     const proven = new Set([
-      ...Object.keys(cases), ...focused, ...CROSSINGS.map(crossing => crossing.row), ...realtime,
+      ...Object.keys(cases), ...focused, ...onboarding, ...CROSSINGS.map(crossing => crossing.row), ...realtime,
       ...Object.keys(CLOSED_SURFACE_CASES),
       // Both lookups use the verified claim (platform-apps-router.test.ts).
       'GET /api/platform/apps', 'GET /api/platform/apps/:appId',

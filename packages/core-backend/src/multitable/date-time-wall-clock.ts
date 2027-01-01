@@ -174,7 +174,7 @@ const DATE_ONLY_HOUR_OFFSET_RE = /(\d{1,2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)([+-]\
 // Writes accept the grid's explicit grammars. The more permissive Date.parse fallback is for
 // reading historical values only: it can silently move an impossible day to the next month.
 export function isValidDateOnlyInput(value: unknown, timeZone: string): boolean {
-  if (typeof value === 'number') return Number.isInteger(value) && formatDateOnlyValue(value, timeZone) !== null
+  if (typeof value === 'number') return Number.isInteger(value) && storedDay(value, timeZone) !== null
   if (typeof value !== 'string' || /[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value)) return false
   const text = normalizeDateTimeText(value).replace(DATE_ONLY_HOUR_OFFSET_RE, '$1$2:00')
   if (!text) return true
@@ -185,7 +185,7 @@ export function isValidDateOnlyInput(value: unknown, timeZone: string): boolean 
     const offset = absolute[8].replace(':', '')
     if (offset.length > 1 && (Number(offset.slice(1, 3)) > 23 || Number(offset.slice(3)) > 59)) return false
   }
-  return formatDateOnlyValue(text, timeZone) !== null
+  return storedDay(text, timeZone) !== null
 }
 
 /**
@@ -208,6 +208,15 @@ export function isValidDateOnlyInput(value: unknown, timeZone: string): boolean 
  * outside the grammar is never handed to `Date.parse` on the server (it would read the PROCESS zone).
  */
 export function formatDateOnlyValue(value: unknown, timeZone: string): string | null {
+  const day = storedDay(value, timeZone)
+  // The grid detects an ASCII clock before normalizing punctuation. A valid
+  // full-width clock keeps the day as written, including at a zone boundary.
+  if (typeof value !== 'string' || (day && /[T\s]\d{1,2}:\d{2}/u.test(value))) return day
+  const parts = normalizeDateTimeText(value).split(/[T ]/u, 2)
+  return parts.length === 2 && isValidDateOnlyInput(value, timeZone) ? storedDay(parts[0], timeZone) : day
+}
+
+function storedDay(value: unknown, timeZone: string): string | null {
   if (typeof value === 'string') {
     const wall = WALL_CLOCK_RE.exec(normalizeDateTimeText(value))
     if (wall && wall[5] === undefined) {

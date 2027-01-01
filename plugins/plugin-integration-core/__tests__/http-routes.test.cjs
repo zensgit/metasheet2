@@ -50,6 +50,8 @@ const STOCK_PREPARATION_RESOLVED_FIELD_ID_MAP = Object.fromEntries(
   STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field) => [field.id, `fld_${field.id}`]),
 )
 
+const { sheetReadPort, withSheetReadPort, withElapsedTime } = require('./support/sheet-read-authority-kit.cjs')
+
 const READ_USER = {
   id: 'user_read',
   tenantId: 'tenant_1',
@@ -191,7 +193,10 @@ function createMockContext(options = {}) {
 
   return {
     context: {
-      services: { stockPreparationProjectWriterActivity: options.writerActivity },
+      services: {
+        stockPreparationProjectWriterActivity: options.writerActivity,
+        multitableSheetReadAuthority: 'sheetReadAuthority' in options ? options.sheetReadAuthority : sheetReadPort({ readableFieldIds: ['code', 'name', 'qty'] }),
+      },
       api: {
         http: {
           addRoute(method, routePath, handler) {
@@ -495,6 +500,7 @@ function createMockServices(overrides = {}) {
       },
     },
     deadLetterStore: {
+      async getDeadLetter() { return deadLetter },
       async listDeadLetters(input) {
         calls.push(['listDeadLetters', input])
         return [deadLetter]
@@ -1888,6 +1894,7 @@ async function testPipelineRoutes() {
     pipelineId: 'pipe_1',
     triggeredBy: 'api',
     runAs: 'user',
+    operatorId: 'user_write',
   })
   assert.equal('allowInactive' in runCall[1], false)
   assert.equal('sourceRecords' in runCall[1], false)
@@ -3602,6 +3609,7 @@ async function testRunAndDeadLetterRoutes() {
       workspaceId: 'workspace_1',
       mode: 'replay',
       triggeredBy: 'spoofed_actor',
+      operatorId: 'user_other',
       allowInactive: true,
       sourceRecords: [{ code: 'spoofed' }],
       details: { unsafe: true },
@@ -3616,8 +3624,22 @@ async function testRunAndDeadLetterRoutes() {
     id: 'dl_1',
     triggeredBy: 'api',
     runAs: 'user',
+    operatorId: 'user_write',
   })
   assert.equal('allowInactive' in findCall(calls, 'replayDeadLetter')[1], false)
+  // The answer reports the letter without the stored source row, for an administrator too; the rest is unchanged.
+  const adminReplay = await invoke(routes, 'POST', '/api/integration/dead-letters/:id/replay', {
+    user: ADMIN_USER, params: { id: 'dl_1' }, query: { includePayload: 'true' }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1' },
+  })
+  assertOkResponse(adminReplay, 202)
+  for (const answer of [res, adminReplay]) {
+    assert.equal(answer.body.data.run.id, 'run_replay_1')
+    assert.equal(answer.body.data.deadLetter.id, 'dl_1')
+    assert.equal(answer.body.data.deadLetter.payloadRedacted, true)
+    assert.equal('sourcePayload' in answer.body.data.deadLetter, false, 'the answer carries no source row')
+    assert.equal('transformedPayload' in answer.body.data.deadLetter, false)
+    assert.equal(JSON.stringify(answer.body).includes('MAT-001'), false)
+  }
   assert.equal('sourceRecords' in findCall(calls, 'replayDeadLetter')[1], false)
   assert.equal('details' in findCall(calls, 'replayDeadLetter')[1], false)
 }
@@ -4394,13 +4416,14 @@ async function testTemplatePreviewLiveBulkRead() {
   const { services } = createMockServices()
   services.externalSystemRegistry.getExternalSystemForAdapter = async (input) => ({ ...stagingSystem, id: input.id })
   // a REAL staging source-adapter backed by a mocked recordsApi (the live bulk-read path, not a fixture index)
-  services.adapterRegistry.createAdapter = () => createMetaSheetStagingSourceAdapter({
+  services.adapterRegistry.createAdapter = (_system, deps) => createMetaSheetStagingSourceAdapter({
     system: stagingSystem,
-    context: { api: { multitable: { records: { async queryRecords(input) {
+    operatorId: deps && deps.operatorId,
+    context: withSheetReadPort({ api: { multitable: { records: { async queryRecords(input) {
       queryCalls += 1
       const offset = Number(input.offset || 0); const limit = Number(input.limit || currentRows.length)
       return currentRows.slice(offset, offset + limit)
-    } } } } },
+    } } } } }, sheetReadPort({ readableFieldIds: ['sourceCode', 'fNumber', 'fName', 'enabled'] })),
   })
   const { routes } = mountRoutes(services)
   const previewBody = () => ({
@@ -4460,9 +4483,13 @@ async function testTemplatePreviewBulkReadGuards() {
     input.id === 'erp_sys'
       ? { id: 'erp_sys', tenantId: 'tenant_1', workspaceId: 'workspace_1', name: 'K3', kind: 'erp', role: 'target' }
       : { ...stagingSystem, id: input.id }
-  services.adapterRegistry.createAdapter = (system) => {
+  services.adapterRegistry.createAdapter = (system, deps) => {
     createAdapterCalls += 1
-    return createMetaSheetStagingSourceAdapter({ system, context: { api: { multitable: { records: { async queryRecords() { queryCalls += 1; return [] } } } } } })
+    return createMetaSheetStagingSourceAdapter({
+      system,
+      operatorId: deps && deps.operatorId,
+      context: withSheetReadPort({ api: { multitable: { records: { async queryRecords() { queryCalls += 1; return [] } } } } }, sheetReadPort({ readableFieldIds: [] })),
+    })
   }
   const { routes } = mountRoutes(services)
   const rule = { targetField: 'FUnitGroupID', sourceType: 'from_reference_table', domain: 'unit', sourceField: 'unitGroupSourceCode', shape: 'object-passthrough', completeness: 'require-fnumber-fname' }
@@ -4486,6 +4513,500 @@ async function testTemplatePreviewBulkReadGuards() {
   res = await invoke(routes, 'POST', '/api/integration/templates/preview', { user: WRITE_USER, body: { ...base, referenceMappingSources: [{ domain: 'unit', systemId: 'ms_staging_1', object: 'unit_dict' }] } })
   assert.equal(createAdapterCalls, 1, 'a valid staging source DOES create the adapter')
   assert.ok(queryCalls >= 1, 'a valid staging source DOES read')
+}
+
+
+const K3_READ_CONFIG = {
+  version: 1, systemId: 'sys_1', requiredKind: 'erp:k3-wise-webapi', object: 'material', mode: 'single_record',
+  readPath: '/K3API/Material/GetDetail', readMethod: 'POST', operations: ['read'], keyField: 'FNumber', containerPaths: ['Data'],
+}
+
+const operatorSites = {
+  async 'read-source probe'() {
+    return sourceAdapterDeps({}, (routes) => invoke(routes, 'POST', '/api/integration/external-systems/:id/read-source-probe', {
+      user: WRITE_USER, params: { id: 'sys_1' }, body: { config: K3_READ_CONFIG, inputs: { key: 'M-001' } },
+    }))
+  },
+  async 'configured read'() {
+    return sourceAdapterDeps({
+      readSourceConfigStore: { async getForRuntime(input) { return { id: input.id, systemId: 'sys_1', status: 'approved', config: { ...K3_READ_CONFIG, fieldMap: [{ source: 'FName', target: 'col_name' }] } } } },
+    }, (routes) => invoke(routes, 'POST', '/api/integration/read-source-configs/:id/read', {
+      user: WRITE_USER, params: { id: 'rsc_ok' }, body: { inputs: { key: 'M-001' } },
+    }))
+  },
+  async 'composition run'() {
+    const step = { ...K3_READ_CONFIG, mode: 'resolver_lookup', readPath: '/K3API/Material/GetList', containerPaths: ['Data.Rows'], resolverRule: 'exactly_one', fieldMap: [{ source: 'FItemID', target: 'internal_id' }] }
+    return sourceAdapterDeps({
+      readSourceConfigStore: { async getForRuntime(input) { return { id: input.id, systemId: 'sys_1', status: 'approved', config: step } } },
+      readSourceCompositionConfigStore: { async getForRuntime(input) {
+        return { id: input.id, status: 'approved', name: 'c', config: { version: 1, name: 'c', operations: ['read'], steps: [
+          { id: 'a', readSourceConfigId: 'cfg_a' },
+          { id: 'b', readSourceConfigId: 'cfg_b', input: { fromStep: 'a', sourceTarget: 'internal_id', toInput: 'key' } },
+        ] } }
+      } },
+    }, (routes) => invoke(routes, 'POST', '/api/integration/read-source-compositions/:id/run', {
+      user: WRITE_USER, params: { id: 'rscc_1' }, body: { inputs: { key: 'M-001' } },
+    }))
+  },
+  async 'template preview'() {
+    return sourceAdapterDeps({ externalSystemRegistry: { async getExternalSystemForAdapter(input) { return { id: input.id, kind: 'metasheet:staging', config: {} } } } },
+      (routes) => invoke(routes, 'POST', '/api/integration/templates/preview', { user: WRITE_USER, body: {
+        bodyKey: 'Data', payloadTemplate: {}, sourceRecord: { code: 'STD' },
+        fieldRules: [{ targetField: 'FUnitGroupID', sourceType: 'from_reference_table', domain: 'unit', sourceField: 'code', shape: 'object-passthrough', completeness: 'require-fnumber-fname' }],
+        referenceMappingSources: [{ domain: 'unit', systemId: 'ms_staging_1', object: 'unit_dict' }],
+      } }))
+  },
+  async 'external-write dry-run'() {
+    const world = sheetReadWorld()
+    await world.dryRun()
+    return world.adapterDeps
+  },
+  async 'external-write apply'() {
+    const world = sheetReadWorld()
+    const token = (await world.dryRun()).body.data.dryRunToken
+    world.adapterDeps.length = 0
+    await world.apply(token)
+    return world.adapterDeps
+  },
+}
+
+async function sourceAdapterDeps(overrides, send) {
+  const deps = []
+  const { services } = createMockServices({
+    externalSystemRegistry: { async getExternalSystemForAdapter(input) { return { id: input.id, kind: 'erp:k3-wise-webapi', credentials: {}, config: { objects: {} } } } },
+    adapterRegistry: { createAdapter(_system, given) {
+      deps.push(given)
+      return { async read() { return { records: [], raw: { Data: { FName: 'x', Rows: [{ FItemID: '1' }] } }, done: true } } }
+    } },
+    ...overrides,
+  })
+  await send(mountRoutes(services).routes)
+  return deps
+}
+
+async function testEverySourceReadNamesTheRequester() {
+  const wrong = []
+  for (const [site, run] of Object.entries(operatorSites)) {
+    const deps = await run()
+    assert.ok(deps.length > 0, `${site}: the route built its source adapter`)
+    if (!deps.every((given) => given && given.operatorId === 'user_write')) wrong.push(site)
+  }
+  assert.deepEqual(wrong, [], 'source adapters built without the requester as operator')
+}
+
+async function testRunRoutesNameTheRequester() {
+  const { calls, services } = createMockServices()
+  const { routes } = mountRoutes(services)
+  for (const path of ['/api/integration/pipelines/:id/run', '/api/integration/pipelines/:id/dry-run']) {
+    await invoke(routes, 'POST', path, {
+      user: WRITE_USER, params: { id: 'pipe_1' }, query: { operatorId: 'user_other' },
+      body: { tenantId: 'tenant_1', workspaceId: 'workspace_1', mode: 'manual', operatorId: 'user_other' },
+    })
+  }
+  assert.deepEqual(findCalls(calls, 'runPipeline').map(([, input]) => input.operatorId), ['user_write', 'user_write'])
+}
+
+function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, contextOptions, onQuery } = {}) {
+  const { createAdapterRegistry } = require('../lib/contracts.cjs')
+  const { createMetaSheetStagingSourceAdapterFactory } = require('../lib/adapters/metasheet-staging-source-adapter.cjs')
+  const allowed = { user_creator: ['sheet_src', 'sheet_tgt', 'sheet_unrelated'], ...grants }
+  const hidden = []
+  const sourceHidden = []
+  const port = sheetReadPort(({ userId, sheetId }) => {
+    if (!(allowed[userId] || []).includes(sheetId)) return null
+    if (sheetId === 'sheet_src') return { readableFieldIds: ['c', 'n', 'qty'].filter(field => !sourceHidden.includes(field)), hiddenFieldIds: [...sourceHidden] }
+    return { readableFieldIds: ['code', 'name', 'other'].filter((field) => !hidden.includes(field)), hiddenFieldIds: [...hidden] }
+  })
+  const rows = [
+    { id: 'rec_s1', sheetId: 'sheet_src', version: 1, data: { c: 'MAT-1', n: 'Bolt' } },
+    { id: 'rec_t1', sheetId: 'sheet_tgt', version: 1, data: { code: 'MAT-0', name: 'Nut' } },
+  ]
+  const recordCalls = []
+  const recordsApi = {
+    async queryRecords(input) {
+      recordCalls.push(['queryRecords', input.sheetId])
+      onQuery?.(input.sheetId, allowed, hidden)
+      return rows.filter((row) => row.sheetId === input.sheetId && Object.entries(input.filters || {}).every(([field, value]) => row.data[field] === value))
+        .slice(input.offset || 0, (input.offset || 0) + (input.limit || 1000))
+    },
+    async createRecord(input) { recordCalls.push(['createRecord', input.sheetId]); const row = { id: `rec_${rows.length + 1}`, sheetId: input.sheetId, version: 1, data: { ...input.data } }; rows.push(row); return row },
+    async patchRecord(input) { recordCalls.push(['patchRecord', input.sheetId]); return rows.find((row) => row.id === input.recordId) },
+  }
+  const base = { tenantId: 'tenant_1', workspaceId: 'workspace_1', status: 'active' }
+  const systems = {
+    source_rs: { ...base, id: 'source_rs', name: 'staging', kind: 'metasheet:staging', role: 'source', config: { objects: { items: { sheetId: 'sheet_src', fields: ['c', 'n'] } } } },
+    target_rs: { ...base, id: 'target_rs', name: 'own sheet', kind: 'metasheet:multitable', role: 'target', config: { objects: {
+      unrelated: { sheetId: 'sheet_unrelated', keyFields: ['code'], fieldDetails: [{ id: 'code' }] },
+      approved_materials: { sheetId: 'sheet_tgt', keyFields: ['code'], fieldDetails: [{ id: 'code' }, { id: 'name' }] },
+    } } },
+  }
+  const pipeline = {
+    ...base, id: 'pipe_rs', name: 'sheet to sheet', sourceSystemId: 'source_rs', sourceObject: 'items', targetSystemId: 'target_rs', targetObject: 'approved_materials',
+    createdBy: 'user_creator', options: { source: { filters: { n: 'Bolt' } } },
+    fieldMappings: [{ sourceField: 'c', targetField: 'code' }, { sourceField: 'n', targetField: 'name' }],
+  }
+  const adapterDeps = []
+  const registry = createAdapterRegistry().registerAdapter('metasheet:staging', createMetaSheetStagingSourceAdapterFactory({
+    context: withSheetReadPort({ api: { multitable: { records: recordsApi } } }, contextOptions ? contextOptions.sheetReadAuthority : port),
+  }))
+  const sourcePayload = { ...rows[0].data, _metaSheetId: 'sheet_src', _metaRecordId: rows[0].id, _metaRecordVersion: 1 }
+  const letters = []
+  const { services, calls } = createMockServices({
+    externalSystemRegistry: {
+      async getExternalSystemForAdapter(input) { return systems[input.id] },
+      async getExternalSystem(input) { return publicTargetView(systems[input.id]) },
+      async getExternalSystemAdapterConfig(input) { return systems[input.id] },
+    },
+    deadLetterStore: {
+      async getDeadLetter(input) { return { ...base, id: input.id, pipelineId: pipeline.id, status: 'open', sourcePayload: { ...sourcePayload } } },
+      async markReplayed(input) { return { id: input.id, status: 'replayed' } },
+      async createDeadLetter(input) { letters.push(input); return input },
+    },
+    adapterRegistry: { createAdapter(system, deps) { adapterDeps.push(deps); return registry.createAdapter(system, deps) } },
+    pipelineRegistry: { async getPipeline() { return { ...pipeline } } },
+  })
+  const { createPipelineRunner } = require('../lib/pipeline-runner.cjs')
+  services.pipelineRunner = createPipelineRunner({
+    ...services,
+    context: withSheetReadPort({}, port),
+    pipelineRegistry: { async getPipeline() { return { ...pipeline, idempotencyKeyFields: ['c'] } } },
+    adapterRegistry: { createAdapter() { return {
+      async upsert(input) { calls.push(['replayWrite', input]); return { written: input.records.length } },
+    } } },
+    watermarkStore: { async getWatermark() {}, async setWatermark() {} },
+    runLogger: { async startRun() { return { id: 'run_replay' } }, async finishRun(run) { return run } },
+  })
+  const storage = createMemoryStorage()
+  const { routes } = mountRoutes(services, { storage, recordsApi, sheetReadAuthority: port, ...contextOptions })
+  const send = (path, body) => invoke(routes, 'POST', `/api/integration/pipelines/:id/external-write/${path}`, {
+    user: WRITE_USER, params: { id: pipeline.id }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1', ...body },
+  })
+  return {
+    port, rows, recordCalls, adapterDeps, allowed, hidden, sourceHidden, pipeline, target: systems.target_rs.config.objects.approved_materials,
+    tokens: () => Array.from(storage.map.keys()).filter((key) => key.startsWith('integration:c6-write-dry-run-token:')),
+    dryRun: (body) => send('dry-run', body),
+    apply: (token) => send('apply', { confirm: { dryRunToken: token } }),
+    sourcePayload, source: systems.source_rs, letters,
+    replays: () => findCalls(calls, 'replayWrite'),
+    replay: () => invoke(routes, 'POST', '/api/integration/dead-letters/:id/replay', {
+      user: WRITE_USER, params: { id: 'dl_1' }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1' },
+    }),
+  }
+}
+
+function assertSheetReadRefused(res, name) {
+  assert.equal(res.statusCode, 403, name)
+  assert.equal(res.body.error.code, 'FORBIDDEN', name)
+  assert.match(res.body.error.message, /^Sheet unavailable/, name)
+  assert.equal(/sheet_(src|tgt)|MAT-|Bolt/.test(JSON.stringify(res.body)), false, `${name}: the answer names neither the sheet nor its content`)
+}
+
+function threeUpdates(onQuery) {
+  const world = sheetReadWorld({ onQuery })
+  world.rows[1].data.code = 'MAT-1'
+  for (const code of ['MAT-2', 'MAT-3']) {
+    world.rows.push({ sheetId: 'sheet_src', id: `source_${code}`, data: { c: code, n: 'Bolt' } })
+    world.rows.push({ sheetId: 'sheet_tgt', id: `target_${code}`, data: { code, name: 'Nut' } })
+  }
+  return world
+}
+
+const externalWriteReadCases = {
+  async 'the stored sheet and operator are checked after a source change'() {
+    const world = sheetReadWorld()
+    world.source.kind = 'http'
+    world.source.config = {}
+    delete world.sourcePayload._metaRecordId
+    delete world.sourcePayload._metaRecordVersion
+    world.allowed.user_write = ['sheet_tgt']
+    assertSheetReadRefused(await world.replay(), 'stored sheet')
+    assert.deepEqual(world.port.calls, [{ userId: 'user_write', sheetId: 'sheet_src' }])
+    assert.deepEqual(world.replays(), [])
+    world.allowed.user_write.push('sheet_src')
+    assertOkResponse(await world.replay(), 202)
+    assert.equal(world.replays().length, 1)
+    assert.deepEqual(world.recordCalls, [])
+  },
+  async 'sheet record metadata requires a source sheet'() {
+    const world = sheetReadWorld()
+    world.source.kind = 'http'
+    world.source.config = {}
+    for (const field of ['_metaSheetId', '_metaRecordId', '_metaRecordVersion']) delete world.sourcePayload[field]
+    for (const field of ['_metaRecordId', '_metaRecordVersion', '_metaSheetId']) {
+      world.sourcePayload[field] = null
+      const res = await world.replay()
+      assert.equal(res.statusCode, 403)
+      assert.match(res.body.error.message, /来源表/)
+      delete world.sourcePayload[field]
+    }
+    assert.deepEqual(world.replays(), [])
+    world.source.kind = 'metasheet:staging'
+    world.allowed.user_write = []
+    assertOkResponse(await world.replay(), 202)
+    assert.equal(world.replays().length, 1)
+    assert.deepEqual(world.port.calls, [])
+  },
+  async 'stored row and current source'() {
+    const world = sheetReadWorld()
+    world.allowed.user_write = ['sheet_tgt']
+    assertSheetReadRefused(await world.replay(), 'replay')
+    world.allowed.user_write.push('sheet_src')
+    world.sourceHidden.push('qty')
+    world.sourcePayload.qty = 5
+    assertSheetReadRefused(await world.replay(), 'stored column')
+    delete world.sourcePayload.qty
+    world.pipeline.fieldMappings.push({ sourceField: 'qty', targetField: 'other', defaultValue: null })
+    assertSheetReadRefused(await world.replay(), 'new mapping')
+    world.sourceHidden.length = 0
+    world.sourcePayload._metaSheetId = 'sheet_other'
+    assertSheetReadRefused(await world.replay(), 'other sheet')
+    delete world.sourcePayload._metaSheetId
+    assert.equal((await world.replay()).statusCode, 403)
+    assert.deepEqual(world.replays(), [])
+    world.sourcePayload._metaSheetId = 'sheet_src'
+    assertOkResponse(await world.replay(), 202)
+    assert.equal(world.replays().length, 1)
+    assert.deepEqual(world.recordCalls, [])
+  },
+  async 'several updates in one apply'() {
+    const world = threeUpdates()
+    const dry = await world.dryRun()
+    assert.equal(dry.body.data.counts.update, 3)
+    assert.deepEqual(world.port.calls.map(call => call.sheetId), ['sheet_tgt', 'sheet_src', 'sheet_tgt'])
+    world.port.calls.length = 0
+    const applied = await world.apply(dry.body.data.dryRunToken)
+    assert.equal(applied.body.data.counts.written, 3)
+    assert.deepEqual(world.port.calls.map(call => call.sheetId), ['sheet_tgt', 'sheet_src', 'sheet_tgt', 'sheet_tgt'])
+  },
+  'slow comparison with three rows': () => withElapsedTime(async advance => {
+    let queries = 0
+    const world = threeUpdates(sheetId => {
+      if (sheetId === 'sheet_tgt') advance(++queries === 1 ? 5001 : 5000)
+    })
+    const dry = await world.dryRun()
+    assert.equal(dry.body.data.counts.update, 3)
+    assert.deepEqual(world.port.calls.map(call => call.sheetId), ['sheet_tgt', 'sheet_src', 'sheet_tgt', 'sheet_tgt'])
+  }),
+  'interrupted apply with a third row': () => withElapsedTime(async advance => {
+    let applying = false
+    let queries = 0
+    const world = threeUpdates((sheetId, allowed) => {
+      if (applying && sheetId === 'sheet_tgt' && ++queries === 4) {
+        advance(5001)
+        allowed.user_write = ['sheet_src']
+      }
+    })
+    const dry = await world.dryRun()
+    assert.equal(dry.body.data.counts.update, 3)
+    applying = true
+    const applied = await world.apply(dry.body.data.dryRunToken)
+    assertOkResponse(applied, 200)
+    assert.equal(applied.body.data.counts.written, 1)
+    assert.equal(applied.body.data.counts.failed, 2)
+    assert.deepEqual(world.letters.map(row => row.errorCode), ['FORBIDDEN', 'FORBIDDEN'])
+    assert.equal(new Set(world.letters.map(row => row.idempotencyKey)).size, 2)
+    assert.equal(queries, 4)
+    assert.equal(world.recordCalls.filter(([op]) => op === 'patchRecord').length, 1)
+  }),
+  async 'quantity in the source mapping and transform'() {
+    for (const phase of ['dry-run', 'apply']) {
+      for (const mapping of [
+        { sourceField: 'qty', targetField: 'name', defaultValue: null },
+        { sourceField: 'n', targetField: 'name', transform: { fn: 'concat', args: { fields: ['qty'] } } },
+      ]) {
+        const world = sheetReadWorld()
+        world.pipeline.fieldMappings[1] = mapping
+        world.rows[0].data.qty = 5
+        world.rows[1].data.code = 'MAT-1'
+        const token = phase === 'apply' ? (await world.dryRun()).body.data.dryRunToken : null
+        if (phase === 'apply') assert.ok(token)
+        world.recordCalls.length = 0
+        world.sourceHidden.push('qty')
+        assertSheetReadRefused(token ? await world.apply(token) : await world.dryRun(), phase)
+        assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+      }
+    }
+  },
+  async 'dotted key with a physical field map'() {
+    const world = sheetReadWorld()
+    world.target.keyFields = ['item.code']
+    world.target.fieldDetails[0].id = 'item.code'
+    world.target.fieldIdMap = { 'item.code': 'code' }
+    world.pipeline.fieldMappings[0].targetField = 'item.code'
+    world.rows[1].data.code = 'MAT-1'
+    const dry = await world.dryRun()
+    assertOkResponse(dry, 200)
+    assert.equal(dry.body.data.counts.update, 1)
+    const applied = await world.apply(dry.body.data.dryRunToken)
+    assert.equal(applied.body.data.counts.written, 1)
+    world.hidden.push('code')
+    world.recordCalls.length = 0
+    assertSheetReadRefused(await world.dryRun(), 'key')
+    assert.deepEqual(world.recordCalls, [])
+  },
+  async 'source and target change between steps'() {
+    for (const phase of ['dry-run', 'apply']) {
+      for (const field of [null, 'code', 'name']) {
+        let change = false
+        const world = sheetReadWorld({ onQuery(sheetId, allowed, hidden) {
+          if (!change || sheetId !== 'sheet_src') return
+          if (field) hidden.push(field)
+          else allowed.user_write = ['sheet_src']
+        } })
+        world.rows[1].data.code = 'MAT-1'
+        const token = phase === 'apply' ? (await world.dryRun()).body.data.dryRunToken : null
+        world.recordCalls.length = 0
+        change = true
+        assertSheetReadRefused(token ? await world.apply(token) : await world.dryRun(), phase)
+        assert.deepEqual(world.recordCalls, [['queryRecords', 'sheet_src']])
+        assert.deepEqual(world.tokens(), [])
+      }
+    }
+  },
+  async 'apply checks the matching row again'() {
+    let applying = false
+    const world = sheetReadWorld({ onQuery(sheetId, allowed) {
+      if (applying && sheetId === 'sheet_tgt') allowed.user_write = ['sheet_src']
+    } })
+    world.rows[1].data.code = 'MAT-1'
+    const dry = await world.dryRun()
+    assert.equal(dry.body.data.counts.update, 1)
+    applying = true
+    world.recordCalls.length = 0
+    const result = await world.apply(dry.body.data.dryRunToken)
+    assertOkResponse(result, 200)
+    assert.equal(result.body.data.counts.failed, 1)
+    assert.equal(result.body.data.counts.written, 0)
+    assert.deepEqual(world.recordCalls, [['queryRecords', 'sheet_src'], ['queryRecords', 'sheet_tgt']])
+    assert.deepEqual(world.tokens(), [])
+  },
+  async 'preview and apply for the selected sheet pair'() {
+    const world = sheetReadWorld()
+    const dry = await world.dryRun()
+    assertOkResponse(dry, 200)
+    assert.equal(dry.body.data.counts.add, 1)
+    // The target object is asked first; the other object of the target system is not asked for at all.
+    assert.deepEqual(world.port.calls, ['sheet_tgt', 'sheet_src', 'sheet_tgt'].map(sheetId => ({
+      userId: 'user_write', sheetId, ...(sheetId === 'sheet_tgt' ? { purpose: 'target-lookup' } : {}),
+    })))
+    const applied = await world.apply(dry.body.data.dryRunToken)
+    assertOkResponse(applied, 200)
+    assert.equal(applied.body.data.counts.written, 1)
+    assert.equal(world.port.calls.some((call) => call.sheetId === 'sheet_unrelated' || call.userId !== 'user_write'), false)
+  },
+  async 'target preflight stops before source query'() {
+    const world = sheetReadWorld({ grants: { user_write: ['sheet_src'] } })
+    assertSheetReadRefused(await world.dryRun(), 'dry run')
+    assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+    assert.deepEqual(world.port.calls.map((call) => call.sheetId), ['sheet_tgt'])
+  },
+  async 'a target key or mapped column hidden by its definition: refused before the source read and before a token'() {
+    for (const column of ['code', 'name']) {
+      const world = sheetReadWorld()
+      world.hidden.push(column)
+      assertSheetReadRefused(await world.dryRun(), `dry run, ${column}`)
+      assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+    }
+  },
+  async 'a hidden target column that the pipeline does not map changes nothing'() {
+    const world = sheetReadWorld()
+    world.hidden.push('other')
+    const dry = await world.dryRun()
+    assertOkResponse(dry, 200)
+    assertOkResponse(await world.apply(dry.body.data.dryRunToken), 200)
+  },
+  async 'a mapped target column hidden after the dry run: the apply is refused, uses up its token and writes no row'() {
+    const world = sheetReadWorld()
+    const token = (await world.dryRun()).body.data.dryRunToken
+    world.hidden.push('name')
+    world.recordCalls.length = 0
+    assertSheetReadRefused(await world.apply(token), 'apply')
+    assert.deepEqual([world.tokens(), world.recordCalls, world.rows.length], [[], [], 2])
+  },
+  async 'source stops before row query'() {
+    const world = sheetReadWorld({ grants: { user_write: ['sheet_tgt'] } })
+    assertSheetReadRefused(await world.dryRun(), 'dry run')
+    assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+  },
+  async 'missing host service: refused'() {
+    const world = sheetReadWorld({ contextOptions: { sheetReadAuthority: undefined } })
+    assertSheetReadRefused(await world.dryRun(), 'dry run')
+    assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+  },
+  async 'a refused apply uses up its token and writes no row'() {
+    for (const lost of ['sheet_tgt', 'sheet_src']) {
+      const world = sheetReadWorld()
+      const token = (await world.dryRun()).body.data.dryRunToken
+      assert.equal(world.tokens().length, 1)
+      world.allowed.user_write = ['sheet_src', 'sheet_tgt'].filter((sheetId) => sheetId !== lost)
+      world.recordCalls.length = 0
+      assertSheetReadRefused(await world.apply(token), `apply without ${lost}`)
+      assert.deepEqual([world.tokens(), world.recordCalls, world.rows.length], [[], [], 2], `${lost}: token used up, nothing read or written`)
+      world.allowed.user_write = ['sheet_src', 'sheet_tgt']
+      const again = await world.apply(token)
+      assert.equal(again.body.ok, false, 'the same token does not work a second time')
+      assert.equal(world.rows.length, 2)
+    }
+  },
+}
+
+async function testExternalWriteReadsBothSheetsForTheRequester() {
+  const failures = []
+  for (const [name, run] of Object.entries(externalWriteReadCases)) {
+    await run().catch((error) => failures.push(`${name}: ${error.message}`))
+  }
+  assert.deepEqual(failures, [])
+}
+
+async function testStockPreparationPullEntries() {
+  for (const kind of ['data-source:sql-readonly', 'bridge:legacy-sql-readonly']) {
+    for (const sheetReadAuthority of [undefined, sheetReadPort(() => { throw new Error('not part of the pull') })]) {
+      const records = createTableActionRecordsApi()
+      const adapterDeps = []
+      const { services } = createMockServices({
+        externalSystemRegistry: { async getExternalSystemForAdapter(input) {
+          return { id: input.id, tenantId: input.tenantId, workspaceId: input.workspaceId, name: 'PLM', kind, role: 'source', config: { dataSourceId: 'ds_plm', object: 'DN_PDM_PathExAttrInfo' } }
+        } },
+        adapterRegistry: { createAdapter(_system, deps) {
+          adapterDeps.push(deps)
+          const source = createTableActionSourceAdapter()
+          if (kind !== 'bridge:legacy-sql-readonly') return source
+          return { async read(input) {
+            return { ...await source.read(input), metadata: { limit: input.limit } }
+          } }
+        } },
+      })
+      const { routes, registered } = mountRoutes(services, {
+        recordsApi: records.recordsApi,
+        sheetReadAuthority,
+        config: {
+          stockPreparationTableActions: [tableActionConfig({ source: { externalSystemId: 'plm_source', kind } })],
+          stockPrepApplySandbox: { enabled: true, allowedTargetObjectIds: ['stockPreparationMain'] },
+        },
+      })
+      const send = (path, body) => invoke(routes, 'POST', `/api/integration/table-actions/:actionId/${path}`, {
+        user: WRITE_USER, params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID }, body,
+      })
+      const { createIntegrationRunPort } = require('../lib/integration-run-port.cjs')
+      const port = createIntegrationRunPort({ governedEntries: registered.governedEntries })
+      const automatic = await port.run({
+        context: { user: WRITE_USER, authUser: WRITE_USER, authenticatedTenantId: WRITE_USER.tenantId,
+          query: {}, params: {}, body: { parameters: { projectNo: 'P-001' } } },
+        job: { kind: 'stock_prep_pull', projectNo: 'P-001' },
+        checkpoint: async () => {},
+      })
+      assert.equal(automatic.status, 'succeeded', kind)
+      const dry = await send('dry-run', { parameters: { projectNo: 'P-001' } })
+      assertOkResponse(dry, 200)
+      assert.equal(dry.body.data.status, 'ready')
+      const applied = await send('apply', { parameters: { projectNo: 'P-001' }, confirm: { dryRunToken: dry.body.data.dryRunToken, dryRunRevision: dry.body.data.revision } })
+      assertOkResponse(applied, 200)
+      assert.ok(records.calls.length > 0, `${kind}: the pull reached its own target sheet`)
+      assert.ok(adapterDeps.length > 0)
+      assert.equal(adapterDeps.some((deps) => deps && 'operatorId' in deps), false, `${kind}: no operator on the pull's source adapter`)
+      if (sheetReadAuthority) assert.deepEqual(sheetReadAuthority.calls, [], `${kind}: the authority is not asked`)
+    }
+  }
 }
 
 function tableActionConfig(overrides = {}) {
@@ -4846,7 +5367,8 @@ async function testStockPreparationTargetProvisioningRoutes() {
 
   res = await invoke(routes, 'POST', '/api/integration/stock-preparation/target/ensure', {
     user: ADMIN_USER,
-    body: { projectId: 'tenant_1:integration-core' },
+    body: { projectId: 'tenant_1:integration-core', tenantId: null },
+    query: { tenantId: null }, params: { tenantId: null },
   })
   assertOkResponse(res, 201)
   assert.equal(res.body.data.ready, true)
@@ -5500,6 +6022,16 @@ async function testTableActionRoutes() {
     },
   })
 
+  for (const tenantId of [0, false, {}, [WRITE_USER.tenantId]]) {
+    const invalid = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/dry-run', {
+      user: WRITE_USER, params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+      body: { parameters: { projectNo: 'P-001' } }, query: { tenantId },
+    })
+    assert.equal(invalid.statusCode, 403)
+    assert.equal(invalid.body.error.code, 'OPERATOR_SCOPE_TENANT_MISMATCH')
+    assert.equal(adapterCalls.length, 0)
+  }
+
   let res = await invoke(routes, 'GET', '/api/integration/table-actions', {
     user: READ_USER,
     query: { workspaceId: 'workspace_1' },
@@ -5626,11 +6158,11 @@ async function testTableActionMvpPersistRoute() {
     archiveLogs.push({ level, message, fields })
     if (loggerUnavailable) throw new Error('log sink unavailable')
   }
-  function assertArchiveLog(res, outcome, code = res.body.error?.code ?? null) {
+  function assertArchiveLog(res, outcome) {
     assert.deepEqual(archiveLogs.splice(0), [{
       level: outcome === 'fail' ? 'warn' : 'info',
       message: '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist',
-      fields: { outcome, status: res.statusCode, code },
+      fields: { outcome, status: res.statusCode, code: res.body.error?.code ?? null },
     }])
   }
   const { calls, services } = createMockServices({
@@ -5822,6 +6354,25 @@ async function testTableActionMvpPersistRoute() {
   assertArchiveLog(res, 'skip')
   archiveTablesProvisioned = true
 
+  const sheetId = tableActionConfig().target.sheetId
+  const targetRows = store.sheetFor(sheetId)
+  for (const [code, projectNo, idempotencyKey] of [
+    ['TARGET_SHEET_FOREIGN_PROJECT', 'P-OTHER', 'other-row'],
+    ['STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED', 'P-001', `split:v1:${'b'.repeat(64)}`],
+  ]) {
+    targetRows.set('row', { id: 'row', sheetId, data: { projectNo, idempotencyKey, active: true } })
+    res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+      user: ADMIN_USER,
+      params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+      body: { parameters: { projectNo: 'P-001' } },
+    })
+    assert.equal(res.statusCode, 409)
+    assert.equal(res.body.error.code, code)
+    assertArchiveLog(res, 'fail')
+    assert.equal(store.writes.length, 0)
+  }
+  targetRows.delete('row')
+
   res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
     user: ADMIN_USER,
     params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
@@ -5943,11 +6494,64 @@ async function testTableActionMvpPersistRoute() {
     body: { parameters: { projectNo: 'P-001' } },
   })
   assert.equal(res.statusCode, 409)
-  assert.equal(res.body.error.code, 'PERSIST_PRIVATE_SOURCE_FAILURE')
-  assertArchiveLog(res, 'fail', 'UNLISTED')
+  assert.equal(res.body.error.code, 'UNLISTED')
+  assertArchiveLog(res, 'fail')
+  for (const forbidden of [privateSourceFailure, sourceLoadError.code, sourceLoadError.details.material]) {
+    assert.equal(deepStringIncludes(res.body, forbidden), false)
+  }
+
+  // A recognized code on an arbitrary host error does not make its text or details safe.
+  sourceLoadError.code = 'PERSIST_IDEMPOTENCY_CONFLICT'
+  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+    user: ADMIN_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+    body: { parameters: { projectNo: 'P-001' } },
+  })
+  assert.equal(res.statusCode, 409)
+  assert.equal(res.body.error.code, 'PERSIST_IDEMPOTENCY_CONFLICT')
+  assertArchiveLog(res, 'fail')
+  assert.equal(deepStringIncludes(res.body, privateSourceFailure), false)
+  assert.equal(deepStringIncludes(res.body, sourceLoadError.details.material), false)
   } finally {
     if (previousGate === undefined) delete process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED
     else process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED = previousGate
+  }
+}
+
+async function testDirectMvpSyncPersistDiagnostics() {
+  const path = '/api/integration/stock-preparation/mvp/sync/persist'
+  const store = createInMemoryMvpPersistStore()
+  const logs = []
+  const { routes } = mountRoutes(createMockServices().services, {
+    recordsApi: store.recordsApi,
+    provisioningApi: store.provisioningApi,
+    logger: {
+      logWithoutRequestContext(level, message, fields) { logs.push({ level, message, fields }) },
+      warn() { logs.push('unexpected generic warning') },
+    },
+  })
+  const input = {
+    projectId: 'synthetic_project', syncRunId: 'synthetic_run', snapshotBatchId: 'synthetic_batch',
+    sourceProjectNo: 'SYN-01',
+    expansionResult: [{ componentSourceId: 'SYN', componentCode: 'SYN-02', path: '/root/SYN-02', rawQuantity: 1 }],
+  }
+  for (const [user, body, status, outcome, code] of [
+    [ADMIN_USER, input, 201, 'ok', null],
+    [ADMIN_USER, input, 200, 'ok', null],
+    [READ_USER, input, 403, 'skip', 'FORBIDDEN'],
+    [ADMIN_USER, {}, 422, 'fail', 'SYNC_RUN_PLAN_CONFIG_INVALID'],
+    [ADMIN_USER, { SYN_PRIVATE_FIELD: true }, 400, 'fail', 'STOCK_PREPARATION_MVP_SYNC_PERSIST_REQUEST_INVALID'],
+    [ADMIN_USER, { ...input, syncRunId: 'another_run' }, 409, 'fail', 'PERSIST_IDEMPOTENCY_CONFLICT'],
+  ]) {
+    const res = await invoke(routes, 'POST', path, { user, body })
+    assert.equal(res.statusCode, status)
+    assert.equal(res.body.error?.code ?? null, code)
+    assert.equal(deepStringIncludes(res.body, 'SYN_PRIVATE_FIELD'), false)
+    assert.deepEqual(logs.splice(0), [{
+      level: outcome === 'fail' ? 'warn' : 'info',
+      message: `[plugin-integration-core] archive completed: POST ${path}`,
+      fields: { outcome, status, code },
+    }])
   }
 }
 
@@ -7289,7 +7893,7 @@ async function testPipelineExternalWriteGovernedSheetRoute() {
   const probeModule = require('../lib/stock-preparation-governed-sheet-probe.cjs')
   const GOVERNED = probeModule.GOVERNED_SHEET_WRITE_CODES.REFUSED
 
-  function world(objectKey = 'approved_materials', { probe = true } = {}) {
+  function world(objectKey = 'approved_materials', { probe = true, contextOptions = {} } = {}) {
     const storage = createMemoryStorage()
     const rows = [{ id: 'rec_g2', sheetId: 'sheet_governed_c6', version: 1, data: { code: 'G-2', name: 'Gadget', qty: 5 } }]
     const recordCalls = []
@@ -7330,7 +7934,7 @@ async function testPipelineExternalWriteGovernedSheetRoute() {
       pipelineRegistry: { async getPipeline(input) { return { ...pipeline, id: input.id } } },
       ...(probe ? { stockPreparationGovernedSheetProbe: governedSheetProbe } : {}),
     })
-    const { routes } = mountRoutes(services, { storage, recordsApi })
+    const { routes } = mountRoutes(services, { storage, recordsApi, ...contextOptions })
     const tokens = () => Array.from(storage.map.keys()).filter((key) => key.startsWith('integration:c6-write-dry-run-token:'))
     async function governSheet() {
       const fixture = await refreshKit.candidateHoldFixture()
@@ -7356,6 +7960,15 @@ async function testPipelineExternalWriteGovernedSheetRoute() {
   assert.deepEqual(h1.recordCalls, [], 'no record IO at all')
   const text = JSON.stringify(res.body)
   for (const forbidden of ['sheet_governed_c6', 'CELLVALUE', 'G-1']) assert.equal(text.includes(forbidden), false, `${forbidden} leaked`)
+
+  const unread = sheetReadPort(null)
+  const h1b = world('approved_materials', { contextOptions: { sheetReadAuthority: unread } })
+  await h1b.governSheet()
+  res = await h1b.dryRun(READ_USER)
+  assertSheetReadRefused(res, 'target sheet')
+  assert.deepEqual(unread.calls, [{ userId: READ_USER.id, sheetId: 'sheet_governed_c6', purpose: 'target-lookup' }])
+  assert.deepEqual(h1b.tokens(), [])
+  assert.equal(h1b.sourceReads(), 0)
 
   // H-02: a token minted while NOT governed; the sheet becomes governed; the apply is refused and burns the token.
   const h2 = world()
@@ -9518,7 +10131,7 @@ function createInMemoryMvpPersistStore() {
       return Object.fromEntries((fieldIds || []).map((fieldId) => [fieldId, fieldId]))
     },
   }
-  return { recordsApi, provisioningApi, writes, findObjectSheetCalls }
+  return { recordsApi, provisioningApi, writes, findObjectSheetCalls, sheetFor }
 }
 
 // A records+provisioning facade that COUNTS and THROWS on every call — for the guard/OFF paths, which
@@ -9885,8 +10498,12 @@ function createPlmAutoPersistHarness({ recordsApi, provisioningApi, writerActivi
       },
     },
   })
-  const { routes } = mountRoutes(services, { recordsApi, provisioningApi, writerActivity })
-  return { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls }
+  const logs = []
+  const logger = { logWithoutRequestContext(_level, message, fields) {
+    if (message.endsWith(T3B_SOURCE_RUN_PATH)) logs.push(fields)
+  } }
+  const { routes } = mountRoutes(services, { recordsApi, provisioningApi, writerActivity, logger })
+  return { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls, logs }
 }
 
 function t3bRequestBody(overrides = {}) {
@@ -9918,7 +10535,7 @@ function withPlmAutoPersistFlag(value, run) {
 async function testStockPreparationPlmSourceRunAutoPersistOn() {
   await withPlmAutoPersistFlag('true', async () => {
     const store = createInMemoryMvpPersistStore()
-    const { routes, sourceReadCalls, externalWriteCalls } = createPlmAutoPersistHarness({
+    const { routes, sourceReadCalls, externalWriteCalls, logs } = createPlmAutoPersistHarness({
       recordsApi: store.recordsApi,
       provisioningApi: store.provisioningApi,
     })
@@ -9974,6 +10591,12 @@ async function testStockPreparationPlmSourceRunAutoPersistOn() {
     assert.equal(replay.body.data.evidence.internalWriteExecuted, false)
     assert.equal(replay.body.data.autoPersist.persisted, false)
     assert.equal(replay.body.data.autoPersist.mode, 'skipped_existing')
+    await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: READ_USER, body: t3bRequestBody() })
+    assert.deepEqual(logs, [
+      { outcome: 'ok', status: 201, code: null },
+      { outcome: 'ok', status: 200, code: null },
+      { outcome: 'skip', status: 403, code: 'FORBIDDEN' },
+    ])
     assert.ok(sourceReadCalls.length > readsBeforeReplay, 'the replay reads the source again')
     assert.equal(store.writes.filter((write) => write.op === 'create').length, createsBeforeReplay, 'an exact replay creates no new rows')
   })
@@ -10059,7 +10682,7 @@ async function testStockPreparationPlmSourceRunAutoPersistConfigGuard() {
   ]
   await withPlmAutoPersistFlag('true', async () => {
     const bomb = createCountingThrowMvpApis()
-    const { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls } = createPlmAutoPersistHarness({
+    const { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls, logs } = createPlmAutoPersistHarness({
       recordsApi: bomb.recordsApi,
       provisioningApi: bomb.provisioningApi,
       fieldMap: forbiddenFieldMap,
@@ -10068,6 +10691,7 @@ async function testStockPreparationPlmSourceRunAutoPersistConfigGuard() {
     const res = await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: ADMIN_USER, body: t3bRequestBody() })
     assert.equal(res.statusCode, 422, 'forbidden marker target rejects the whole run')
     assert.equal(res.body.error.code, 'STOCK_PREPARATION_PLM_AUTOPERSIST_CONFIG_TARGET_FORBIDDEN')
+    assert.deepEqual(logs, [{ outcome: 'fail', status: 422, code: res.body.error.code }])
     // The rejection names only the forbidden TARGET vocabulary — never the source column.
     assert.equal(deepStringIncludes(res.body, 'missingChildBom'), true, 'the forbidden target vocabulary is named')
     assert.equal(deepStringIncludes(res.body, 'secretSourceColumn9911'), false, 'the source column name never crosses the response')
@@ -10107,7 +10731,7 @@ async function testStockPreparationPlmSourceRunAutoPersistLineStatus() {
     // at ZERO calls — and the raw lifecycle value never crosses the response.
     for (const rawLifecycle of ['released', 'obsolete', 'WIP']) {
       const bomb = createCountingThrowMvpApis()
-      const { routes, sourceReadCalls } = createPlmAutoPersistHarness({
+      const { routes, sourceReadCalls, logs } = createPlmAutoPersistHarness({
         recordsApi: bomb.recordsApi,
         provisioningApi: bomb.provisioningApi,
         fieldMap: statusFieldMap,
@@ -10119,6 +10743,7 @@ async function testStockPreparationPlmSourceRunAutoPersistLineStatus() {
       const res = await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: ADMIN_USER, body: t3bRequestBody() })
       assert.equal(res.statusCode, 422, `${rawLifecycle}: unsupported lifecycle rejects the whole envelope`)
       assert.equal(res.body.error.code, 'STOCK_PREPARATION_PLM_AUTOPERSIST_LINE_STATUS_UNSUPPORTED', `${rawLifecycle}: dedicated coarse code`)
+      assert.deepEqual(logs, [{ outcome: 'fail', status: 422, code: res.body.error.code }])
       assert.equal(res.body.error.details.unsupportedRowCount, 1, `${rawLifecycle}: only the stable row count is disclosed`)
       assert.equal(deepStringIncludes(res.body, rawLifecycle), false, `${rawLifecycle}: the raw lifecycle value never crosses the response`)
       assert.equal(sourceReadCalls.length, 1, `${rawLifecycle}: the read-only source read ran`)
@@ -10244,6 +10869,39 @@ async function testStockPreparationPlmSourceRunAutoPersistOffInert() {
 
 async function testStockPreparationPlmSourceRunAutoPersistFailureIsCoarse() {
   await withPlmAutoPersistFlag('true', async () => {
+    // Upstream validation normally catches these shapes first. Exercise the route wrapper
+    // with the actual bridge refusals at an injected failure point.
+    const bridge = require('../lib/stock-preparation-plm-source-persist-bridge.cjs')
+    for (const [suffix, reject, details] of [
+      ['CONFIG_SHAPE_INVALID', () => bridge.assertPlmAutoPersistSourceConfigSafe({ fieldMap: [] }),
+        { field: 'fieldMap', reason: 'fieldmap_empty' }],
+      ['INTAKE_INVALID', () => bridge.buildPlmSourcePersistInput({ request: {}, intake: {} }),
+        { field: 'intake.rowErrors', reason: 'empty_array_required' }],
+    ]) {
+      const { recordsApi, provisioningApi } = createInMemoryMvpPersistStore()
+      provisioningApi.findObjectSheet = reject
+      const { routes, logs } = createPlmAutoPersistHarness({ recordsApi, provisioningApi })
+      const reply = await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: ADMIN_USER, body: t3bRequestBody() })
+      assert.equal(reply.statusCode, 422)
+      assert.equal(reply.body.error.code, 'STOCK_PREPARATION_PLM_AUTOPERSIST_' + suffix)
+      assert.deepEqual({ ...reply.body.error.details }, details)
+      assert.deepEqual(logs, [{ outcome: 'fail', status: 422, code: reply.body.error.code }])
+    }
+
+    for (const code of ['SYN_UNKNOWN', 'STOCK_PREPARATION_PLM_AUTOPERSIST_INTAKE_INVALID']) {
+      const { recordsApi, provisioningApi } = createInMemoryMvpPersistStore()
+      provisioningApi.findObjectSheet = async () => {
+        throw Object.assign(new Error('SYN_HOST_MESSAGE'), { status: 503, code, details: { field: 'SYN_HOST_FIELD' } })
+      }
+      const { routes, logs } = createPlmAutoPersistHarness({ recordsApi, provisioningApi })
+      const reply = await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: ADMIN_USER, body: t3bRequestBody() })
+      assert.equal(reply.statusCode, 503)
+      assert.equal(deepStringIncludes(reply.body, 'SYN_HOST_MESSAGE'), false)
+      assert.deepEqual(reply.body.error.details, {})
+      assert.equal(reply.body.error.code, code === 'SYN_UNKNOWN' ? 'UNLISTED' : code)
+      assert.deepEqual(logs, [{ outcome: 'fail', status: 503, code: reply.body.error.code }])
+    }
+
     // OD-4/OD-5: a mid-persist failure surfaces as a coarse values-free error — no intake echo, no
     // partial counters, no business values — and the response never claims the write succeeded.
     const store = createInMemoryMvpPersistStore()
@@ -10442,6 +11100,7 @@ async function main() {
   await testFieldOptionsSyncDisableMissing()
   await testTableActionRoutes()
   await testTableActionMvpPersistRoute()
+  await testDirectMvpSyncPersistDiagnostics()
   await testLargeBomBackgroundExpansionJobRoutes()
   await testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun()
   await testLargeBomBackgroundExpansionJobsSurviveDurableRouteRemount()
@@ -10455,6 +11114,10 @@ async function main() {
   await testTemplatePreviewReferenceMappingResolution()
   await testTemplatePreviewLiveBulkRead()
   await testTemplatePreviewBulkReadGuards()
+  await testEverySourceReadNamesTheRequester()
+  await testRunRoutesNameTheRequester()
+  await testExternalWriteReadsBothSheetsForTheRequester()
+  await testStockPreparationPullEntries()
   await testExternalSystemRoutes()
   await testReadSmokeRoute()
   await testReadSourceProbeRoute()
@@ -10695,6 +11358,22 @@ async function testStockPreparationStructureWriteSteeringHasNoEffect() {
   ]
   let reached = 0
   for (const [routePath, baseBody] of routesUnderTest) {
+    const provisioning = createStockPreparationTargetProvisioningApi({ sheetExists: true })
+    const { routes } = mountRoutes(createMockServices().services, { provisioningApi: provisioning.api })
+    for (const carrier of ['body', 'query', 'params']) {
+      for (const tenantId of [42, false, {}, []]) {
+        const request = { user: admin, body: { ...baseBody }, query: {}, params: {} }
+        request[carrier].tenantId = tenantId
+        const res = await invoke(routes, 'POST', routePath, request)
+        if (routePath.endsWith('/repair') && res.statusCode === 400) {
+          assert.match(res.body.error.code, /^STOCK_PREPARATION_MVP_REPAIR_(STEERING_NOT_ALLOWED|REQUEST_INVALID)$/)
+        } else {
+          assert.equal(res.statusCode, 403, routePath + ' ' + carrier)
+          assert.equal(res.body.error.code, 'OPERATOR_SCOPE_TENANT_MISMATCH')
+        }
+        assert.equal(provisioning.calls.length, 0)
+      }
+    }
     for (const steer of steerings) {
       const { services } = createMockServices()
       services.stockPreparationAuditStore = { async append() {}, async list() { return { rowCount: 0, entries: [] } } }

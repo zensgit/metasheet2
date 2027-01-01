@@ -93,6 +93,7 @@ const {
   // The machine write-back column(s) (today `issueConfirmDate`): out of the ARCHIVE revision only (withoutPeopleOwnedColumns).
   MACHINE_WRITEBACK_FIELD_IDS,
   normalizeStockPreparationTemplate,
+  withOptionalColumns,
 } = require('./stock-preparation-templates.cjs')
 // Batch-refresh step 4 PR-3a: the lane helpers (the consult, the planner input, the one reconcile, the apply's
 // refusals, the execution ledger). The lane module requires this module only lazily (its one call back is the
@@ -117,6 +118,8 @@ const {
   recoverySettlementFor,
   selfSettlementFor,
   specSlotDeclaredFor,
+  unitSlotDeclaredFor,
+  pullActionForRevision,
 } = require('./stock-preparation-refresh-lanes.cjs')
 // Batch-refresh step 6a-1 (S6-1; R-91): the execution intent journal, built from the in-lease recompute.
 const { buildExecutionIntent } = require('./stock-preparation-execution-intent.cjs')
@@ -159,7 +162,7 @@ const {
   resolveFieldExistence,
   __internals: {
     templateFieldIds: templateLogicalFieldIds,
-    missingLogicalFields,
+    missingPullFields,
   },
 } = require('./stock-preparation-target-provisioning.cjs')
 const {
@@ -563,12 +566,17 @@ function normalizeStockPreparationActionConfig(input = {}) {
   const rowErrorLimit = normalizeActionRowErrorLimit(input.rowErrorLimit)
   const rootSelection = normalizeActionRootSelection(input.rootSelection)
   const readConcurrency = normalizeActionReadConcurrency(input.readConcurrency)
+  const source = normalizeSource(input.source)
+  // 保持未配置单位时的任务快照不变，探测时仍检查可缺列。
+  template.fields = unitSlotDeclaredFor({ source })
+    ? withOptionalColumns(template).fields
+    : template.fields.filter(field => !field.optionalColumn)
   return {
     actionId,
     kind,
     label: optionalString(input.label) || 'PLM project BOM -> stock preparation',
     configured: true,
-    source: normalizeSource(input.source),
+    source,
     target: normalizeTarget(input.target),
     template,
     // Spread CONDITIONALLY: an action config is snapshotted and hashed in
@@ -702,7 +710,7 @@ function targetFieldMapHasExplicitBindings(fieldIdMap = {}) {
 
 function plmSystemFieldIds(template) {
   return template.fields
-    .filter((field) => field.ownership === 'plm_system')
+    .filter((field) => field.ownership === 'plm_system' && !field.optionalColumn)
     .map((field) => field.id)
 }
 
@@ -795,7 +803,7 @@ function assertStockPreparationTargetReady(input = {}) {
  *
  * WHAT THIS DOES. Before a single source row is read, and before any plan exists, ask the SAME probe
  * readiness asks — `resolveFieldExistence` from stock-preparation-target-provisioning.cjs — and apply
- * the SAME verdict (`missingLogicalFields`: template fields + the action's declared `ext_` fields),
+ * the SAME verdict (`missingPullFields`: required columns + the action's declared `ext_` fields),
  * refusing with the code readiness/ensure already use when the DB-backed read says a column is gone.
  *
  * THE THREE MODES, AND THE ONE THAT REFUSES:
@@ -894,7 +902,7 @@ async function assertTargetFieldsExist(action, targetFieldExistence, { optionalF
     }
     const judgedSheetId = optionalString(derivedSheetId)
     if (!judgedSheetId || judgedSheetId !== action.target.sheetId) return null
-    const probedFieldIds = templateLogicalFieldIds(action.template).concat(extensionFieldIds)
+    const probedFieldIds = templateLogicalFieldIds(withOptionalColumns(action.template)).concat(extensionFieldIds)
     verdict = await resolveFieldExistence({
       provisioning,
       projectId,
@@ -912,12 +920,17 @@ async function assertTargetFieldsExist(action, targetFieldExistence, { optionalF
     throw unavailable
   }
   const resolvedIds = isPlainObject(verdict.resolved) ? verdict.resolved : {}
+  const bindings = action.target.fieldIdMap
+  const unitId = targetFieldMapHasExplicitBindings(bindings) ? bindings.designUnit : 'designUnit'
+  const installedUnitId = verdict.fieldExistenceMode === 'db' && optionalString(resolvedIds.designUnit)
   const answer = Object.freeze({
     fieldExistenceMode: verdict.fieldExistenceMode,
+    designUnitWritable: Boolean(installedUnitId) && installedUnitId === unitId,
+    unboundUnitId: installedUnitId && installedUnitId !== unitId ? installedUnitId : null,
     optional: Object.freeze(Object.fromEntries(optionalIds.map((id) => [id, typeof resolvedIds[id] === 'string' && resolvedIds[id] ? resolvedIds[id] : null]))),
   })
   if (verdict.fieldExistenceMode !== 'db') return answer
-  const missingFields = missingLogicalFields(action.template, verdict.resolved, extensionFieldIds)
+  const missingFields = missingPullFields(action.template, verdict.resolved, extensionFieldIds)
   if (missingFields.length === 0) return answer
   throw new StockPreparationTableActionError(
     422,
@@ -1256,7 +1269,9 @@ async function readExistingStockPreparationRows(recordsApi, target, projectNo, o
   // the array's non-enumerable Symbol (stock-preparation-manual-rows.cjs EXISTING_ROWS_MANUAL_PREFIX), attached only
   // when the read found one, so a sheet without a prefix row reads byte-identically (continuation golden).
   const prefixRows = createManualPrefixCollector()
-  const filters = {
+  // Only the read-only demand scan needs foreign rows and unbound manual keys.
+  const wholeSheet = options.wholeSheetForDemand === true
+  const filters = wholeSheet ? {} : {
     [mapFieldName('projectNo', target.fieldIdMap)]: projectNo,
   }
   for (let page = 0; page < maxPages; page += 1) {
@@ -1274,10 +1289,24 @@ async function readExistingStockPreparationRows(recordsApi, target, projectNo, o
       const row = withExistingRowRecordRef(unmapRecordWithInverse(record, inverse), record)
       // 批次标识 BI-1b: BEFORE the prefix classification, so a parked manual row carries the Symbol too (BI-2 reads it).
       if (pullBatchBand) stripPullBatchBand(row, record, pullBatchBand)
+      if (wholeSheet) {
+        rows.push(row)
+        continue
+      }
       const prefixKind = manualPrefixKindOf(target, record, row)
       if (prefixKind) {
         prefixRows.add(prefixKind, row, isPlainObject(record) && isPlainObject(record.data) ? record.id : null)
         continue
+      }
+      // 清空后的 null 与旧表缺列等价。
+      const unitKey = options.unboundUnitId || 'designUnit'
+      const unit = options.unboundUnitId ? (record.data || record)[unitKey] : row.designUnit
+      if (unit == null || (typeof unit === 'string' && !unit.trim())) {
+        delete row[unitKey]
+      } else if (options.unboundUnitId) {
+        throw new StockPreparationTableActionError(422, 'TARGET_SCHEMA_INCOMPLETE', '主表中还有单位，请先恢复单位列映射。', {
+          targetObjectId: target.objectId, fieldMapMode: 'explicit', missingFields: ['designUnit'],
+        })
       }
       rows.push(row)
     }
@@ -1332,21 +1361,23 @@ function readSelectedProjectRows(recordsApi, provisioning, scope, target) {
 // equality the project-scoped read pushes down as SQL. A stored "P-001 " is NOT "P-001" to that read
 // (mark_inactive will never sweep it), so it is foreign here too; trimming would open exactly the hole
 // the guard exists to close.
-function stockPreparationRowIsActive(value) {
+function stockPreparationRowIsActive(value, options) {
   // Copied from toComparableBoolean (univer-meta.ts): null/undefined -> null; boolean as is; number
   // -> !== 0; string -> trim+lower: '' -> null, true/1/yes/y -> true, false/0/no/n -> false, any other
   // non-empty string -> true; anything else -> Boolean(value). Only a strict `true` is active here.
-  if (value === null || value === undefined) return false
+  // Demand must distinguish an explicit false from a fallback coercion.
+  const strict = options?.strict === true
+  if (value === null || value === undefined) return strict ? null : false
   if (typeof value === 'boolean') return value
-  if (typeof value === 'number') return value !== 0
+  if (typeof value === 'number') return strict && value !== 0 && value !== 1 ? null : value !== 0
   if (typeof value === 'string') {
     const s = value.trim().toLowerCase()
-    if (s === '') return false
+    if (s === '') return strict ? null : false
     if (s === 'true' || s === '1' || s === 'yes' || s === 'y') return true
     if (s === 'false' || s === '0' || s === 'no' || s === 'n') return false
-    return true
+    return strict ? null : true
   }
-  return Boolean(value)
+  return strict ? null : Boolean(value)
 }
 
 // Only computeDryRun's private review lane collects the physical marker set. All other
@@ -1924,7 +1955,7 @@ function buildRevision({ action, parameters, expansion, existingRows, conflictPo
       workspaceId: action.source.workspaceId,
       readPlan: action.source.readPlan,
     },
-    target: action.target,
+    target: pullActionForRevision(action, plan).target,
     expansion: {
       status: expansion.status,
       // X4: hashed in canonical row-identity order (see canonicalHashOrder). `errors` is
@@ -1992,6 +2023,7 @@ function buildRevision({ action, parameters, expansion, existingRows, conflictPo
           counts: plan.counts,
           valid: plan.valid === true,
           conflictTypes: plan.summary && plan.summary.conflictTypes,
+          ...(plan.summary?.plmSystemFields?.includes('designUnit') ? { designUnitWritable: true } : {}),
           ...(prepFieldTransfers.length > 0 ? { prepFieldTransfers: canonicalHashOrder(prepFieldTransfers, () => '') } : {}),
           // X4-c: same, for `resolvedPolicies` / `heldPolicies` inside the summary.
           duplicateExpandedKeyResolution: canonicalHashOrderDuplicateResolution(
@@ -2655,10 +2687,11 @@ async function assertB2aReadHardeningBeforeExpansion({ b2aTrialRegistration, b2a
 // 422 refuses before any source read. For a GOVERNED project it also replaces `installedFieldProperties` and
 // `extFieldMapping` with the strict inputs the handle reads (TD-22): a governed computation plans, verifies,
 // settles and writes with those only.
-function planRefreshConflicts({ action, parameters, expansion, existingRows, runId, plannedAt,
+function planRefreshConflicts({ action, parameters, expansion, existingRows, runId, plannedAt, designUnitWritable = false,
   review, installedFieldProperties, complete, refresh, sourceContentDigest, reopenProtectedSpecification, acceptIdentityUpdates }) {
   return mapContinuationStraddle(planStockPreparationConflicts)({
     template: action.template,
+    designUnitWritable,
     targetObjectId: action.target.objectId,
     conflictStrategy: action.conflictStrategy,
     expandedRows: expansion.rows,
@@ -3018,7 +3051,8 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   // no records read and no plan ever happens on a schema the writer could not address. Every entry
   // point that plans (dry-run, reconcile, mvp-persist, apply) comes through this one line.
   // 批次标识 BI-1b: while the switch is on, the two band ids ride the same round trip as OPTIONAL ids (never refusing).
-  const pullBatch = pullBatchLanes.pullBatchProbeStanza(pullBatchLane, await assertTargetFieldsExist(action, targetFieldExistence, pullBatchLanes.pullBatchProbeOptions(pullBatchLane)))
+  const fields = await assertTargetFieldsExist(action, targetFieldExistence, pullBatchLanes.pullBatchProbeOptions(pullBatchLane))
+  const pullBatch = pullBatchLanes.pullBatchProbeStanza(pullBatchLane, fields)
   // THE GOVERNANCE CONSULT (PR-3a, P3-G1): before the B2a pre-read pin below (it can read the source schema
   // when B2a is armed), so before every source read.
   const refresh = refreshGovernance === undefined ? null : await consultForPlanning(refreshGovernance, { action, parameters })
@@ -3063,7 +3097,9 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   // R-69 1b-i — CHECKPOINT 3, BEFORE PLANNING: the source read is over; nothing of the plan (the target
   // sheet read, the planner, the ledger readback) starts once the caller must stop. No-op ungoverned.
   await passGovernedCheckpoint(governedEntry, 'plan')
-  const existingRows = await readExistingStockPreparationRows(recordsApi, action.target, parameters.projectNo, { pullBatchBand: pullBatchLanes.readerBandOf(pullBatchLane) })
+  const existingRows = await readExistingStockPreparationRows(recordsApi, action.target, parameters.projectNo, {
+    pullBatchBand: pullBatchLanes.readerBandOf(pullBatchLane), unboundUnitId: fields?.unboundUnitId,
+  })
   // #5860: one sheet = one project. BEFORE the plan (dry-run) and, because apply recomputes this very
   // dry-run before its first write, BEFORE any write on the apply path. Sits after the project-scoped
   // read so the first records read stays the project read every caller and test already pins.
@@ -3091,6 +3127,7 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   function planWithReview(review, acceptIdentityUpdates = false) {
     return planRefreshConflicts({
       action, parameters, expansion, existingRows: reviewOnly?.comparisonRows ?? existingRows, runId, plannedAt, review, installedFieldProperties, complete, refresh,
+      designUnitWritable: fields?.designUnitWritable,
       sourceContentDigest: refresh?.governed ? stockPreparationSourceContentDigest(sourceContentRevision) : null,
       reopenProtectedSpecification,
       acceptIdentityUpdates,
@@ -3913,7 +3950,8 @@ async function applyStockPreparationAction(input = {}) {
   const parameters = normalizeActionParameters(input.parameters)
   const selectedSandbox = input.captureSelectedOriginal === true && applyGate.mode === 'sandbox'
     && action.projectTarget?.status === 'active' && action.projectTarget.projectNo === parameters.projectNo
-  const captureSelectedOriginal = selectedSandbox && action.source.readPlan?.part?.designUnitField && !action.extensionFieldIds?.length
+  const captureSelectedOriginal = selectedSandbox && !action.extensionFieldIds?.length
+    && unitSlotDeclaredFor(action)
   // 批次标识 BI-1b: the route's server-held lane input (band + switch + ledger + holder), validated before any IO.
   const pullBatchLane = pullBatchLanes.normalizePullBatchLaneInput(input.pullBatch)
   // PROJECT WRITE GUARD (S5): held by the route around this whole call. Required — no guard, no write
