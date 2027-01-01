@@ -83,11 +83,13 @@
           :date-attrs="{
             id: 'attendance-leave-card-start',
             name: 'leaveCardStart',
+            'aria-label': tr('Start date', '开始日期'),
             'data-leave-card-start': '',
           }"
           :time-attrs="{
             id: 'attendance-leave-card-start-time',
             name: 'leaveCardStartTime',
+            'aria-label': tr('Start time (required)', '开始时间（必填）'),
             'data-leave-card-start-time': '',
           }"
           @update:date="onStartEdit($event, startTime)"
@@ -107,11 +109,13 @@
           :date-attrs="{
             id: 'attendance-leave-card-end',
             name: 'leaveCardEnd',
+            'aria-label': tr('End date', '结束日期'),
             'data-leave-card-end': '',
           }"
           :time-attrs="{
             id: 'attendance-leave-card-end-time',
             name: 'leaveCardEndTime',
+            'aria-label': tr('End time (required)', '结束时间（必填）'),
             'data-leave-card-end-time': '',
           }"
           @update:date="onEndEdit($event, endTime)"

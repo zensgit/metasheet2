@@ -9,7 +9,7 @@ describe('dedicated leave card derived duration', () => {
 
   function mountCard(
     resolveTimes?: () => { requestedInAt: string; requestedOutAt: string } | null,
-    options: { form?: Partial<{
+    options: { locale?: 'en' | 'zh'; form?: Partial<{
       leaveTypeId: string
       workDate: string
       requestedInAt: string
@@ -27,7 +27,8 @@ describe('dedicated leave card derived duration', () => {
     root = document.createElement('div')
     document.body.appendChild(root)
     app = createApp(AttendanceEmployeeLeaveRequestCard, {
-      tr: (en: string) => en, requestForm: form, todayWorkDate: options.todayWorkDate ?? '2026-04-15',
+      tr: (en: string, zh: string) => options.locale === 'zh' ? zh : en,
+      requestForm: form, todayWorkDate: options.todayWorkDate ?? '2026-04-15',
       leaveTypes: [{ id: 'annual', name: 'Annual' }, { id: 'sick', name: 'Sick' }],
       canQuickFill: true, submitting: false, canSubmit: options.canSubmit ?? true,
       resolveTimes, onInvalid: options.onInvalid, onSubmit: options.onSubmit,
@@ -63,6 +64,15 @@ describe('dedicated leave card derived duration', () => {
     expect(fieldInput(field, 'time').value).toBe('')
     expect(root!.querySelector('[data-leave-card-duration-value]')!.textContent).toBe('—')
     expect(form.reason).toBe('keep')
+  })
+
+  it.each([
+    ['en', ['Start date', 'Start time (required)', 'End date', 'End time (required)']],
+    ['zh', ['开始日期', '开始时间（必填）', '结束日期', '结束时间（必填）']],
+  ] as const)('distinguishes the start and end inputs for screen readers in %s', (locale, labels) => {
+    mountCard(undefined, { locale })
+    const fields = [fieldInput('start'), fieldInput('start', 'time'), fieldInput('end'), fieldInput('end', 'time')]
+    expect(fields.map(input => input.getAttribute('aria-label'))).toEqual(labels)
   })
 
   it('allows a single complete endpoint and both empty endpoints', async () => {
