@@ -83,9 +83,8 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
     if (files) rmSync(files, { recursive: true, force: true })
   }, 120_000)
 
-  async function seed(owner: Owner, arm: Arm): Promise<void> {
+  async function seed(owner: Owner, arm: Arm, id = idOf(owner, arm)): Promise<void> {
     const reader = fx.users.bMember
-    const id = idOf(owner, arm)
     const own = arm === 'own' || arm === 'decided'
     await fx.db.query(
       `INSERT INTO approval_instances (id, status, version, source_system, workflow_key, title, requester_snapshot, current_node_key, org_id)
@@ -139,6 +138,26 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       spy.mockRestore()
     }
     return texts
+  }
+
+  /** Runs it while the database refuses the statements `lookup` names, all of them or only the first. */
+  const failing = async <T>(lookup: RegExp, which: 'all' | 'first', run: () => Promise<T>): Promise<{ answer: T; refused: number }> => {
+    const query = Client.prototype.query
+    let refused = 0
+    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: any[]) {
+      const text = String(args[0]?.text ?? args[0])
+      if (lookup.test(text) && (which === 'all' || refused === 0)) {
+        refused += 1
+        const broken = `${text} AND 1 / 0 = 1`
+        args[0] = typeof args[0] === 'string' ? broken : { ...args[0], text: broken }
+      }
+      return (query as any).apply(this, args)
+    } as never)
+    try {
+      return { answer: await run(), refused }
+    } finally {
+      spy.mockRestore()
+    }
   }
 
   /** Whose seeded instances an answer names. */
@@ -232,6 +251,56 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       }
       await compare()
       await compatible(compare)
+    })
+
+    const ROLE = /^SELECT role FROM users WHERE id = \$1 AND is_active = TRUE$/
+    const ROLES = /^SELECT ur\.role_id, r\.name FROM user_roles ur LEFT JOIN roles r ON r\.id = ur\.role_id WHERE ur\.user_id = \$1$/
+    const INSTANCES = /^SELECT i\.id FROM approval_instances i\s+WHERE i\.id = ANY/
+    const csv = (filter = '') => `/api/approvals?${all}&format=csv&status=pending&limit=500${filter}`
+    /** What an export is as a file: its type and the headers only a file has. */
+    const file = async (route: string) => {
+      const fetched = vi.spyOn(globalThis, 'fetch')
+      try {
+        const { status, code, text } = await fx.call('bMember', 'GET', route)
+        const { headers } = await (fetched.mock.results.at(-1)!.value as Promise<Response>)
+        return { status, code, text, type: headers.get('content-type')?.split(';')[0], named: headers.get('content-disposition') !== null,
+          rows: headers.get('x-approval-export-row-count') }
+      } finally {
+        fetched.mockRestore()
+      }
+    }
+
+    it.each([
+      ['the role of the person', ROLE, 'all'], ['the roles given to the person', ROLES, 'all'], ['the instances', INSTANCES, 'all'],
+      // The scope of the list asks for the roles before the export does: a file without the rows of a role is no export either.
+      ['the role of the person, once', ROLE, 'first'], ['the roles given to the person, once', ROLES, 'first'],
+    ] as const)('fails an export when %s cannot be read, and hands out no file', async (_what, lookup, which) => {
+      const check = async () => {
+        const { answer, refused } = await failing(lookup, which, () => file(csv()))
+        expect(refused).toBeGreaterThan(0)
+        expect.soft({ ...answer, text: undefined }).toEqual(
+          { status: 500, code: 'APPROVAL_EXPORT_FAILED', type: 'application/json', named: false, rows: null })
+      }
+      await check()
+      await compatible(check)
+    })
+
+    it('hands out an empty file when the person may read none of what the list shows, or the list shows nothing', async () => {
+      const check = async (mine: Owner) => {
+        // The queue is in the list and not among what a single read accepts.
+        for (const filter of [`&search=${idOf(mine, 'queue')}`, '&search=nothing-of-this-name']) {
+          const { status, type, text, rows } = await file(csv(filter))
+          expect.soft([status, type, text.trim().split('\n').length, rows], filter).toEqual([200, 'text/csv', 1, '0'])
+        }
+        expect.soft((await get('bMember', `/api/approvals?${all}&status=pending&search=${idOf(mine, 'queue')}`)).data.total).toBe(1)
+      }
+      await check('b')
+      await compatible(() => check('b'))
+    })
+
+    it('shows less in a list when the roles cannot be read, as before', async () => {
+      const { answer } = await failing(ROLES, 'all', () => get('bMember', `/api/approvals?${all}&status=pending`))
+      expect(seen(answer.text)).toEqual(named(['b'], ['own', 'seat', 'queue', 'copy', 'external']))
     })
   })
 
@@ -480,6 +549,23 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
         await fx.db.query('DELETE FROM approval_reads WHERE user_id = $1', [fx.users.bMember])
         await fx.db.query('DELETE FROM attendance_requests WHERE id = ANY($1::uuid[])', [ids.map(([, , request]) => request)])
         await fx.db.query(`UPDATE approval_instances SET workflow_key = 'approval-read-org', business_key = NULL WHERE id = ANY($1)`, [ids.map(([, id]) => id)])
+      }
+    })
+
+    it.each(SINGLE)('%s gives the same answer to the letter for one id before and after the other organization has it', async (_name, ask, refused) => {
+      const id = `read-once-${randomUUID()}`
+      const say = async () => { const { status, text } = await ask(id); return { status, text } }
+      const nobodys = await say()
+      expect(nobodys.status).toBe(refused[0])
+      try {
+        // The reader has a seat on it, which would do in the own organization.
+        await seed('a', 'seat', id)
+        expect(await say()).toEqual(nobodys)
+        await fx.db.query('DELETE FROM approval_instances WHERE id = $1', [id])
+        await seed('b', 'seat', id)
+        expect((await say()).status).toBe(200)
+      } finally {
+        await fx.db.query('DELETE FROM approval_instances WHERE id = $1', [id])
       }
     })
 

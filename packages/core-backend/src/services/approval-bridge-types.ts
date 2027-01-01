@@ -336,6 +336,11 @@ export interface ApprovalQueryOptions {
    * the route only while APPROVAL_MINE_OUTCOME_BADGE_ENABLED is on.
    */
   annotateMineOutcomeUnseen?: boolean
+  /**
+   * The CSV export only: fail when the roles of the actor cannot be read. A list then shows less and is read again in a
+   * moment; a file that lacks the rows of a role looks complete for good.
+   */
+  requireActorRoles?: boolean
 }
 
 /**
