@@ -113,9 +113,10 @@ const assignmentResultExportStep = {
     "  tests/integration/elearning-assignment-results-source.db.test.ts \\",
     "  tests/integration/elearning-assignment-results-snapshot.db.test.ts \\",
     "  tests/integration/elearning-assignment-results-http.db.test.ts \\",
+    "  tests/integration/elearning-onboarding-followup.db.test.ts \\",
     "  --reporter=dot --reporter=json \\",
     "  --outputFile.json=\"$PWD/artifacts/elearning-assignment-results/vitest.json\"",
-    "node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 3",
+    "node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 4",
     "",
   ].join('\n'),
 }
@@ -367,7 +368,7 @@ function assertParallelWorkflow(doc) {
   for (const [id, hash] of Object.entries(baseline.otherJobs)) {
     // The LCOV repair updates only the optional coverage job. Keep the historical fixture intact.
     if (id === 'coverage') {
-      assert.equal(digest(doc.jobs[id]), '3aca32e51ebbe6189ef6b0267d7e8036b77e8c907197743f3da79aa7dad828e6',
+      assert.equal(digest(doc.jobs[id]), 'b985b1a8749ec0c13a2e9d882c60bc5c206303a344b46cee22203aaf87ff7824',
         'coverage must run the V8 reporter and upload the nonempty LCOV artifact')
     } else {
       assert.equal(digest(doc.jobs[id]), hash, `${id} remains unchanged`)
@@ -481,6 +482,11 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(addition).length - 1, 1, 'Gradebook routes must run exactly once')
         assert.ok(step.run.includes(predecessor + addition), 'Keep gradebook routes in the required elearning unit step')
         step.run = step.run.replace(addition, '')
+        const onboarding = '  tests/unit/elearning-onboarding-inbox.test.ts \\\n'
+        const afterMedia = '  tests/unit/elearning-media-validation.test.ts \\\n'
+        assert.equal(step.run.split(onboarding).length - 1, 1, 'Onboarding inbox must run exactly once')
+        assert.ok(step.run.includes(afterMedia + onboarding), 'Keep onboarding inbox in the required elearning unit step')
+        step.run = step.run.replace(onboarding, '')
       }
       if (suite === 'unit' && step.name === 'Run attendance work-date resolver W2 unit') {
         const addition = '  tests/unit/attendance-overnight-preview.test.ts \\\n'
@@ -602,6 +608,9 @@ function assertParallelWorkflow(doc) {
         const notificationCapabilityProductionAddition = '  tests/integration/notification-capability-production.db.test.ts \\\n'
         assert.equal(step.run.split(notificationCapabilityProductionAddition).length - 1, 1, 'Notification production DB suite must run exactly once')
         assert.ok(step.run.includes(notificationVerificationProductionAddition + notificationCapabilityProductionAddition), 'Keep the notification production suite after its registered predecessor')
+        const approvalPersonalNoticesAddition = '  tests/integration/approval-personal-notices.db.test.ts \\\n'
+        assert.equal(step.run.split(approvalPersonalNoticesAddition).length - 1, 1, 'Approval personal notices DB suite must run exactly once')
+        assert.ok(step.run.includes(notificationCapabilityProductionAddition + approvalPersonalNoticesAddition), 'Keep the approval personal notices suite after its registered predecessor')
         step.run = step.run.replace(addition, '')
         step.run = step.run.replace(intakeAddition, '')
         step.run = step.run.replace(comparisonAddition, '')
@@ -632,6 +641,7 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(notificationSendAddition, '')
         step.run = step.run.replace(notificationVerificationProductionAddition, '')
         step.run = step.run.replace(notificationCapabilityProductionAddition, '')
+        step.run = step.run.replace(approvalPersonalNoticesAddition, '')
         const directPermissionAddition = '  tests/integration/direct-permission-writers.db.test.ts \\\n'
         assert.equal(step.run.split(directPermissionAddition).length - 1, 1, 'Direct permission writer DB suite must run exactly once')
         assert.ok(step.run.includes(directPermissionAddition), 'Keep the direct permission writer whole-file suite')
@@ -683,6 +693,7 @@ function assertParallelWorkflow(doc) {
           'tests/integration/multitable-batch-config-reuse.db.test.ts',
           'tests/integration/multitable-batch-config-locks.db.test.ts',
           'tests/integration/multitable-batch-workflow-links.db.test.ts',
+          'tests/integration/multitable-automation-batch.db.test.ts',
         ].map(file => '  ' + file + ' \\\n')
         assert.ok(step.run.includes(requestApprovalSuite + genericBatchSuites.join('')), 'Run generic batch behavior and migration proofs in the migrated database lane')
         for (const addition of genericBatchSuites) {
@@ -735,6 +746,11 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(deliveryAddition).length - 1, 1, 'Delivery-result DB suite must run exactly once')
         assert.ok(step.run.includes(deliveryPredecessor + deliveryAddition), 'Keep the delivery-result suite at its reviewed position')
         step.run = step.run.replace(deliveryAddition, '')
+        const sheetReadAddition = '  tests/integration/plugin-sheet-read-authority-realdb.test.ts \\\n'
+        const sheetReadPredecessor = '  tests/integration/multitable-webhook-scoping-realdb.test.ts \\\n'
+        assert.equal(step.run.split(sheetReadAddition).length - 1, 1, 'Run the plugin sheet suite exactly once')
+        assert.ok(step.run.includes(sheetReadPredecessor + sheetReadAddition), 'Keep the plugin sheet suite after webhook scoping')
+        step.run = step.run.replace(sheetReadAddition, '')
         // View configuration enforcement (owner decision 2026-12-24): explicit additive suite, whole-file, right
         // after the management-surface 403 matrix it extends.
         const viewConfigAddition = '  tests/integration/multitable-view-config-enforcement-realdb.test.ts \\\n'
@@ -828,6 +844,37 @@ test('all 129 original steps retain their commands, conditions and required-gate
     }
   }
   assertParallelWorkflow(parseYamlDocument(workflow))
+})
+
+test('optional coverage requires both a successful Vitest run and a nonempty LCOV report', (t) => {
+  const { steps } = parseYamlDocument(workflow).jobs.coverage
+  const { run } = steps.find(step => step.name === 'Run tests with coverage')
+  for (const [exitCode, report, expected] of [
+    [1, 'nonempty', 1],
+    [0, 'missing', 1],
+    [0, 'empty', 1],
+    [0, 'nonempty', 0],
+  ]) {
+    const cwd = mkdtempSync(join(tmpdir(), 'coverage-step-'))
+    t.after(() => rmSync(cwd, { recursive: true, force: true }))
+    writeFileSync(join(cwd, 'pnpm'), `#!/bin/sh -e
+printf '%s\\n' "$@" >> argv
+mkdir -p packages/core-backend/coverage
+case "$REPORT" in
+  nonempty) echo TN: > packages/core-backend/coverage/lcov.info ;;
+  empty) : > packages/core-backend/coverage/lcov.info ;;
+esac
+exit "$VITEST_EXIT"
+`, { mode: 0o700 })
+    const result = spawnSync('bash', ['-e', '-c', run], {
+      cwd, env: { PATH: `${cwd}:/usr/bin:/bin`, REPORT: report, VITEST_EXIT: String(exitCode) },
+    })
+    assert.equal(readFileSync(join(cwd, 'argv'), 'utf8'), [
+      '--filter', '@metasheet/core-backend', 'exec', 'vitest', 'run',
+      '--coverage', '--coverage.reportOnFailure', '--maxWorkers=3', '--minWorkers=1',
+    ].join('\n') + '\n')
+    assert.equal(result.status, expected, `Vitest exit ${exitCode}, ${report} LCOV`)
+  }
 })
 
 test('Integration Guard floor rejects the old count, duplicate declarations and changes to the command', () => {
@@ -1271,6 +1318,8 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/notification-verification-production.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/notification-capability-production.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/notification-capability-production.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/approval-personal-notices.db.test.ts \\\n', '') },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/approval-personal-notices.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/notification-endpoints-preferences.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/notification-endpoints-preferences.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/notification-endpoints-preferences.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
@@ -1309,6 +1358,10 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => {
       const step = doc.jobs.unit.steps.find(step => step.name === 'Run elearning V0.1 unit canaries')
       step.run = step.run.replace('  tests/unit/elearning-gradebook-routes.test.ts \\\n', '')
+    },
+    doc => {
+      const step = doc.jobs.unit.steps.find(s => s.name === 'Run elearning V0.1 unit canaries')
+      step.run = step.run.replace('  tests/unit/elearning-onboarding-inbox.test.ts \\\n', '')
     },
     doc => { doc.jobs['attendance-db'].steps.find(step => step.id === 'attendance-real-db-integration').if = false },
     doc => { doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration').run = 'echo skipped' },

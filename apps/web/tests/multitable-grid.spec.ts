@@ -782,6 +782,24 @@ describe('useMultitableGrid', () => {
     expect(grid.historyIndex.value).toBe(-1)
   })
 
+  it.each(['shortcut', 'remote'])('keeps the displayed material version when a %s patch skips a revision', (source) => {
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client })
+    grid.rows.value = [{ id: 'r1', version: 7, data: { quantity: 10 } }]
+    const apply = (version: number, note: string) => {
+      if (source === 'remote') grid.applyRemoteRecordPatch('r1', { version, patch: { note } })
+      else grid.applyPatchResult({
+        updated: [{ recordId: 'r1', version }],
+        records: [{ recordId: 'r1', data: { note } }],
+      })
+    }
+
+    apply(9, 'done')
+    expect(grid.rows.value[0]).toMatchObject({ version: 7, data: { quantity: 10, note: 'done' } })
+    grid.mergeRemoteRecord({ id: 'r1', version: 9, data: { quantity: 20, note: 'done' } })
+    apply(10, 'checked')
+    expect(grid.rows.value[0]).toMatchObject({ version: 10, data: { quantity: 20, note: 'checked' } })
+  })
+
   it('patchCell updates row version from backend response', async () => {
     const fetchFn = vi.fn(async (input: string) => {
       if (!input.startsWith('/api/multitable/patch')) throw new Error(`Unexpected request: ${input}`)
@@ -806,6 +824,7 @@ describe('useMultitableGrid', () => {
 
     expect(grid.rows.value[0].data.f1).toBe('patched')
     expect(grid.rows.value[0].version).toBe(2)
+    expect(fetchFn).toHaveBeenCalledTimes(1)
     expect(grid.error.value).toBeNull()
   })
 

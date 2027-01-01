@@ -2415,8 +2415,9 @@ describe('TasksView detail — followers and leave', () => {
     const el = await mountAt('/tasks/t1')
     expect(shown(el, 'tasks-detail-leave')).toBeTruthy()
 
+    const returned = new Promise<void>(resolve => router!.afterEach(() => resolve()))
     clickOn(el, 'tasks-detail-leave')
-    await flush(20)
+    await returned
 
     expect(h_.getTask).toHaveBeenCalledTimes(2)
     expect(shown(el, 'tasks-detail-leave')).toBeNull()

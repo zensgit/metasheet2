@@ -33,7 +33,7 @@ export function filesOrgCases(fixture: () => MultiOrgFixture, setStrict: (strict
       expect(closed.status, closed.text).toBe(200)
       const { filesRouter } = await import('../../src/routes/files')
       // The router on its own: the server of the fixture is strict before a request reaches it.
-      const app = express().use(filesRouter())
+      const app = express().use(express.json(), filesRouter())
       const send = (claims: Record<string, unknown>) => request(app).post('/api/files/upload')
         .set('authorization', 'Bearer ' + jwt.sign({ email: 'upload@example.test', role: 'user', ...claims }, process.env.JWT_SECRET!))
         .set('x-tenant-id', orgs.b)
@@ -58,6 +58,11 @@ export function filesOrgCases(fixture: () => MultiOrgFixture, setStrict: (strict
       setStrict(true)
       const refused = await send(withoutOrg)
       expect([refused.status, refused.body.error?.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
+      const presign = await request(app).post('/api/files/presign')
+        .set('authorization', 'Bearer ' + jwt.sign({ email: 'upload@example.test', role: 'user', ...withoutOrg }, process.env.JWT_SECRET!))
+        .send({ filename: 'evidence.txt' })
+      expect([presign.status, presign.body.error?.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
+      expect(presign.text).not.toContain('fileId')
     })
 
     it('requires the same organization before granting owner or administrator access', async () => {
@@ -222,10 +227,10 @@ export function filesOrgCases(fixture: () => MultiOrgFixture, setStrict: (strict
       expect(await read()).toEqual([orgs.b, orgs.b, orgs.b, null])
     })
 
-    it('fills no file whose uploader has been in two organizations or whose sheet has none yet', async () => {
+    it('fills no file whose uploader is unknown or has been in two organizations, or whose sheet has none yet, and changes none that has one', async () => {
       const { db, orgs, users } = fixture()
       const { backfillFileOrgs } = await import('../../scripts/backfill-file-orgs')
-      const [mover, base, sheet, moverFile, sheetFile] = Array.from({ length: 5 }, () => randomUUID())
+      const [mover, base, sheet, moverFile, sheetFile, anonymousFile, settledFile] = Array.from({ length: 7 }, () => randomUUID())
       await db.query(`INSERT INTO users (id, email, password_hash, role, is_active, activation_status)
         VALUES ($1, $1 || '@example.test', 'x', 'user', true, 'activated')`, [mover])
       await db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, false), ($1, $3, true)', [mover, orgs.a, orgs.b])
@@ -233,17 +238,26 @@ export function filesOrgCases(fixture: () => MultiOrgFixture, setStrict: (strict
       await db.query("INSERT INTO meta_bases (id, name) VALUES ($1, 'undecided')", [base])
       await db.query("INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, 'undecided')", [sheet, base])
       await db.query('INSERT INTO files (id, owner_id) VALUES ($1, $2), ($3, $4)', [moverFile, mover, sheetFile, users.aMember])
+      // An upload without an account is kept under this name. An account of that name is somebody else.
+      await db.query(`INSERT INTO users (id, email, password_hash, role, is_active, activation_status)
+        VALUES ('anonymous', 'anonymous@example.test', 'x', 'user', true, 'activated')`)
+      await db.query("INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('anonymous', $1, true)", [orgs.a])
+      // What one organization has already is not moved to the home of its uploader.
+      await db.query("INSERT INTO files (id, owner_id, org_id) VALUES ($1, 'anonymous', NULL), ($2, $3, $4)", [anonymousFile, settledFile, users.bMember, orgs.a])
+      expect((await db.query("SELECT user_id, org_id FROM user_home_org WHERE user_id IN ('anonymous', $1) ORDER BY org_id = $2", [users.bMember, orgs.b])).rows)
+        .toEqual([{ user_id: 'anonymous', org_id: orgs.a }, { user_id: users.bMember, org_id: orgs.b }])
       await db.query(`INSERT INTO multitable_attachments (id, sheet_id, storage_file_id, filename, mime_type, storage_path)
         VALUES ($1, $2, $3, 'attachment.txt', 'text/plain', 'attachment.txt')`, [randomUUID(), sheet, sheetFile])
       const filled = async () => {
         await backfillFileOrgs(db, { apply: true })
-        const { rows } = await db.query('SELECT id, org_id FROM files WHERE id = ANY($1)', [[moverFile, sheetFile]])
+        const { rows } = await db.query('SELECT id, org_id FROM files WHERE id = ANY($1)', [[moverFile, sheetFile, anonymousFile, settledFile]])
         return Object.fromEntries(rows.map(row => [row.id, row.org_id]))
       }
-      expect(await filled()).toEqual({ [moverFile]: null, [sheetFile]: null })
+      const rest = { [moverFile]: null, [anonymousFile]: null, [settledFile]: orgs.a }
+      expect(await filled()).toEqual({ ...rest, [sheetFile]: null })
       // The sheet decides about its files as soon as its base is decided.
       await db.query('UPDATE meta_bases SET org_id = $2 WHERE id = $1', [base, orgs.b])
-      expect(await filled()).toEqual({ [moverFile]: null, [sheetFile]: orgs.b })
+      expect(await filled()).toEqual({ ...rest, [sheetFile]: orgs.b })
     })
 
     it('fills every file while there is only one organization', async () => {

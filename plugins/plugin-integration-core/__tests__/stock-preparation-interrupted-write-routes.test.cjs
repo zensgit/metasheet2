@@ -139,8 +139,13 @@ async function world({ shared, lines }, run) {
       const answered = send().then((res) => { throw new Error(`the request was answered: ${JSON.stringify(res.body)}`) })
       await Promise.race([died, answered])
     },
-    /** The dead process renews nothing: its lease and the grace after it pass. */
-    leasePasses: () => clock.advance(10 * 60 * 1000),
+    /** The dead process renews nothing: its lease and the grace after it pass. The outcome stamps use the real
+     *  clock and a later pull has to start strictly later, so let that clock move on as well. */
+    leasePasses: () => {
+      clock.advance(10 * 60 * 1000)
+      const at = Date.now()
+      while (Date.now() < at + 2);
+    },
   }
   h.records.createRecord = async (input) => {
     h.records.calls.push(['createRecord', input.sheetId])

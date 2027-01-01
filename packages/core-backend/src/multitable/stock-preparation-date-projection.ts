@@ -18,6 +18,7 @@ const unavailable = { available: false, manualDateFieldId: null, dates: [] }
 
 interface Source {
   id: string
+  version: number
   created_by: string | null
   identity: unknown
   active: boolean
@@ -94,7 +95,7 @@ async function readProjectTree(q: QueryFn, scope: DateSheet, fields: ReadonlySet
   const denied = !scope.auth.access.isAdminRole && await loadRowLevelReadDenyEnabledStrict(q, sheet)
     ? await loadDeniedRecordIds(q, sheet, scope.actor) : new Set<string>()
   const source = (await q(
-    `SELECT r.id, r.created_by, r.data -> $2::text AS identity,
+    `SELECT r.id, r.version, r.created_by, r.data -> $2::text AS identity,
             (r.data -> $3::text IS DISTINCT FROM 'false'::jsonb) AS active,
             r.data -> $4::text AS path, r.data -> $5::text AS manual_date, r.data -> $6::text AS lead,
             r.data ->> $7::text AS code, r.data ->> $8::text AS name,
@@ -166,10 +167,19 @@ export async function readStockPreparationDateProjection(
   scope: DateSheet,
   fields: ReadonlySet<string>,
   recordIds: readonly string[],
+  expectedVersions?: readonly [string, number][],
 ) {
   const { demandDate, leadTimeDays } = scope.ids.byLogical
   if (![demandDate, leadTimeDays].every(id => fields.has(id))) return unavailable
   const { source, manual, rows, byLabel, denied } = await readProjectTree(q, scope, fields)
+  if (expectedVersions) {
+    // Ancestors and duplicate paths can affect the result even when they do not print.
+    const versions = new Map(expectedVersions)
+    if (versions.size !== expectedVersions.length || versions.size !== source.length ||
+      source.some(row => !Number.isSafeInteger(versions.get(row.id)) || versions.get(row.id) !== Number(row.version))) {
+      return { ...unavailable, rowsChanged: true }
+    }
+  }
   if (byLabel) {
     // Before the text pass, `rows` holds only parents by path or link: the map above is read from those.
     source.forEach((row, index) => {

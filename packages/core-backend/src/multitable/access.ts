@@ -65,14 +65,19 @@ export type ResolvedRequestAccess = {
   actingOrgId?: string
 }
 
-export async function resolveRequestAccess(
-  req: Request,
-): Promise<ResolvedRequestAccess> {
-  const userId =
-    req.user?.id?.toString() ??
+/** Same actor as the permission resolver, without starting an RBAC lookup. */
+export function requestAccessUserId(req: Request): string {
+  return req.user?.id?.toString() ??
     req.user?.sub?.toString() ??
     req.user?.userId?.toString() ??
     ''
+}
+
+export async function resolveRequestAccess(
+  req: Request,
+  runQuery?: typeof import('../db/pg').query,
+): Promise<ResolvedRequestAccess> {
+  const userId = requestAccessUserId(req)
   const tokenRoles = normalizePermissionCodes(req.user?.roles)
   const tokenPerms = normalizePermissionCodes(req.user?.perms)
   const resolvedPermissions = normalizePermissionCodes(
@@ -99,8 +104,8 @@ export async function resolveRequestAccess(
 
   return {
     userId,
-    permissions: await listUserPermissions(userId),
-    isAdminRole: await isAdmin(userId),
+    permissions: runQuery ? await listUserPermissions(userId, runQuery) : await listUserPermissions(userId),
+    isAdminRole: runQuery ? await isAdmin(userId, runQuery) : await isAdmin(userId),
     ...tenant,
   }
 }

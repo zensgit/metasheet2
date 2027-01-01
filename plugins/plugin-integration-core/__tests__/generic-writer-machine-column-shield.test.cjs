@@ -30,7 +30,8 @@ const { __internals: c6Internals } = require(path.join(LIB, 'external-write-dry-
 const { MACHINE_WRITEBACK_FIELD_IDS } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
 const ownBase = require(path.join(LIB, 'stock-preparation-own-base.cjs'))
 
-const { createMetaSheetMultitableTargetAdapter, createMetaSheetMultitableWriteSource } = adapterLib
+const { OPERATOR_ID, sheetReadPort, withReadableTarget, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
+const createMetaSheetMultitableWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource)
 
 const tests = []
 const test = (name, fn) => tests.push([name, fn])
@@ -39,6 +40,7 @@ const TENANT = 'tenant_d2w_a'
 const PROJECT_ID = `${TENANT}:integration-core`
 const SHEET = 'sheet_d2w_target'
 const NAMESPACE_OBJECT = ownBase.deriveStockPreparationProjectSheetObjectId(TENANT, 'PRJ-D2W')
+const createMetaSheetMultitableTargetAdapter = withReadableTarget(adapterLib.createMetaSheetMultitableTargetAdapter, [`fld_${NAMESPACE_OBJECT}_idempotencyKey`])
 const MACHINE = MACHINE_WRITEBACK_FIELD_IDS[0]
 const CONFLICT_CODE = 'METASHEET_MULTITABLE_VERSION_CONFLICT'
 const ERP_CONFLICT_REASON = 'ERP_FEEDBACK_VERSION_CONFLICT'
@@ -295,7 +297,8 @@ function feedbackContext({ objectId, between = null, version = 5, persistent = f
     getObjectSheetId(projectId, sheetObjectId) { return projectId === PROJECT_ID && sheetObjectId === objectId ? SHEET : `sheet_${sheetObjectId}` },
     async resolveFieldIds(input) { return Object.fromEntries(input.fieldIds.map((id) => [id, feedbackPhysical(input.objectId, id)])) },
   }
-  return { context: { api: { multitable: { records, provisioning } } }, calls, store }
+  const port = sheetReadPort({ readableFieldIds: Object.keys(row.data) })
+  return { context: withSheetReadPort({ api: { multitable: { records, provisioning } } }, port), calls, store }
 }
 
 // A feedback field map that lands the status on the machine column and the message on `material`.
@@ -306,7 +309,7 @@ test('E-01 ERP feedback updateRecords on a stock-prep NAMESPACE object (and on a
   for (const [objectId, answer] of [[NAMESPACE_OBJECT, NOT_REGISTERED], ['staging_main', REGISTERED]]) {
     const { context, calls, store } = feedbackContext({ objectId })
     const writer = createMultitableFeedbackWriter({ context, governedSheetProbe: probeAnswering(answer, objectId) })
-    const result = await writer.updateRecords({ tenantId: TENANT, projectId: PROJECT_ID, objectId, keyField: 'idempotencyKey', updates: [feedbackUpdate] })
+    const result = await writer.updateRecords({ operatorId: OPERATOR_ID, tenantId: TENANT, projectId: PROJECT_ID, objectId, keyField: 'idempotencyKey', updates: [feedbackUpdate] })
     assert.equal(result.patched, 1, objectId)
     const [patch] = patchesOf(calls)
     assert.equal(Object.prototype.hasOwnProperty.call(patch.changes, feedbackPhysical(objectId, MACHINE)), false, `${objectId}: no machine column`)
@@ -320,6 +323,7 @@ test('E-02 ERP feedback on a stock-prep target: a version change racing EVERY at
   const { context, store } = feedbackContext({ objectId: NAMESPACE_OBJECT, between: true, persistent: true })
   const feedback = createErpFeedbackWriter({ context, clock: () => '2026-11-17T00:00:00.000Z', governedSheetProbe: probeAnswering(NOT_REGISTERED) })
   const out = await feedback.writeBack({
+    operatorId: OPERATOR_ID,
     tenantId: TENANT, runId: 'run_d2w', workspaceId: null,
     pipeline: { id: 'pipe_d2w', projectId: PROJECT_ID, options: { erpFeedback: { objectId: NAMESPACE_OBJECT, keyField: 'idempotencyKey', fieldMap: FIELD_MAP } } },
     cleanRecords: [{ sourceRecord: {}, targetRecord: { idempotencyKey: 'idem-fb' } }],
@@ -337,7 +341,7 @@ test('E-03 REGRESSION ERP feedback on a NON-stock-prep target (registry absent, 
     const objectId = 'standard_materials'
     const { context, calls } = feedbackContext({ objectId, between: true })
     const writer = createMultitableFeedbackWriter({ context, governedSheetProbe: probe })
-    const result = await writer.updateRecords({ tenantId: TENANT, projectId: PROJECT_ID, objectId, keyField: 'idempotencyKey', updates: [feedbackUpdate] })
+    const result = await writer.updateRecords({ operatorId: OPERATOR_ID, tenantId: TENANT, projectId: PROJECT_ID, objectId, keyField: 'idempotencyKey', updates: [feedbackUpdate] })
     assert.deepEqual(result, { ok: true, sheetId: SHEET, objectId, patched: 1, created: 0, written: 1 })
     const [patch] = patchesOf(calls)
     assert.deepEqual(Object.keys(patch).sort(), ['changes', 'recordId', 'sheetId'])
@@ -348,7 +352,7 @@ test('E-03 REGRESSION ERP feedback on a NON-stock-prep target (registry absent, 
 test('E-04 ERP feedback on a stock-prep target: an update whose only field is the machine column sends no patch (and counts nothing)', async () => {
   const { context, calls, store } = feedbackContext({ objectId: NAMESPACE_OBJECT })
   const writer = createMultitableFeedbackWriter({ context, governedSheetProbe: probeAnswering(NOT_REGISTERED) })
-  const result = await writer.updateRecords({ tenantId: TENANT, projectId: PROJECT_ID, objectId: NAMESPACE_OBJECT, keyField: 'idempotencyKey', updates: [{ key: 'idem-fb', fields: { [MACHINE]: 'synced' } }] })
+  const result = await writer.updateRecords({ operatorId: OPERATOR_ID, tenantId: TENANT, projectId: PROJECT_ID, objectId: NAMESPACE_OBJECT, keyField: 'idempotencyKey', updates: [{ key: 'idem-fb', fields: { [MACHINE]: 'synced' } }] })
   assert.deepEqual(result, { ok: true, sheetId: SHEET, objectId: NAMESPACE_OBJECT, patched: 0, created: 0, written: 0 })
   assert.equal(patchesOf(calls).length, 0)
   assert.equal(store[0].version, 5)
@@ -394,11 +398,11 @@ test('K-03 ERP feedback on a stock-prep target, NEW key: an update whose only fi
   for (const [objectId, answer] of [[NAMESPACE_OBJECT, NOT_REGISTERED], ['staging_main', REGISTERED]]) {
     const { context, calls, store } = feedbackContext({ objectId })
     const writer = createMultitableFeedbackWriter({ context, governedSheetProbe: probeAnswering(answer, objectId) })
-    const result = await writer.updateRecords({ tenantId: TENANT, projectId: PROJECT_ID, objectId, keyField: 'idempotencyKey', updates: [{ key: 'idem-new', fields: { [MACHINE]: '2026-12-01' } }] })
+    const result = await writer.updateRecords({ operatorId: OPERATOR_ID, tenantId: TENANT, projectId: PROJECT_ID, objectId, keyField: 'idempotencyKey', updates: [{ key: 'idem-new', fields: { [MACHINE]: '2026-12-01' } }] })
     assert.deepEqual(result, { ok: true, sheetId: SHEET, objectId, patched: 0, created: 0, written: 0 }, objectId)
     assert.equal(createsOf(calls).length, 0, `${objectId}: no key-only row created`)
     assert.equal(store.length, 1)
-    const withField = await writer.updateRecords({ tenantId: TENANT, projectId: PROJECT_ID, objectId, keyField: 'idempotencyKey', updates: [{ key: 'idem-new2', fields: { [MACHINE]: '2026-12-01', material: 'M-FB-NEW' } }] })
+    const withField = await writer.updateRecords({ operatorId: OPERATOR_ID, tenantId: TENANT, projectId: PROJECT_ID, objectId, keyField: 'idempotencyKey', updates: [{ key: 'idem-new2', fields: { [MACHINE]: '2026-12-01', material: 'M-FB-NEW' } }] })
     assert.equal(withField.created, 1, objectId)
     const [create] = createsOf(calls)
     assert.equal(Object.prototype.hasOwnProperty.call(create.data, feedbackPhysical(objectId, MACHINE)), false, objectId)

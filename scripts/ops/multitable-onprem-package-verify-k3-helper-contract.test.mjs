@@ -17,7 +17,7 @@ test('on-prem verifier follows the helper-backed K3 SQL Server executor seam', (
   assert.match(
     buildScript,
     /"packages\/core-backend\/scripts\/smoke-sqlserver\.ts"/,
-    'the deploy package must include the generic SQL Server smoke script referenced by core-backend package.json',
+    'the build must require the generic SQL Server smoke source as a compile input',
   )
   assert.match(
     buildScript,
@@ -27,7 +27,17 @@ test('on-prem verifier follows the helper-backed K3 SQL Server executor seam', (
   assert.match(
     verifyScript,
     /packages\/core-backend\/scripts\/smoke-sqlserver\.ts/,
-    'the verifier must require the packaged generic SQL Server smoke script',
+    'the verifier must still support legacy archives with the original smoke command',
+  )
+  assert.match(
+    verifyScript,
+    /packages\/core-backend\/scripts\/smoke-sqlserver\.mjs/,
+    'new archives must include the compiled SQL Server smoke script',
+  )
+  assert.match(
+    verifyScript,
+    /smoke:sqlserver": "node scripts\/smoke-sqlserver\.mjs"/,
+    'the new package command must invoke the compiled script',
   )
   assert.match(
     verifyScript,

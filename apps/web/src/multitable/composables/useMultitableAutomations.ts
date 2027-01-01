@@ -5,6 +5,7 @@ import { useLocale } from '../../composables/useLocale'
 import { automationLabel } from '../utils/meta-automation-labels'
 import { webhookTargetSaveErrorMessage } from '../utils/webhookTargetHint'
 import { callConnectionSaveRefusalText } from '../callConnectionStepView'
+import { mergeRefusalText } from '../automationMergeRefusals'
 
 export function useMultitableAutomations(client?: MultitableApiClient) {
   const api = client ?? multitableClient
@@ -15,7 +16,9 @@ export function useMultitableAutomations(client?: MultitableApiClient) {
 
   function errorMessage(e: any, fallbackKey: Parameters<typeof automationLabel>[0]): string {
     // A refused send_webhook target (WEBHOOK_TARGET_REJECTED) reads as plain copy, never the raw code.
-    return webhookTargetSaveErrorMessage(e, isZh.value) ?? callConnectionSaveRefusalText(e, isZh.value) ?? e?.message ?? automationLabel(fallbackKey, isZh.value)
+    return mergeRefusalText(e?.message, isZh.value) ?? mergeRefusalText(e?.code, isZh.value)
+      ?? webhookTargetSaveErrorMessage(e, isZh.value) ?? callConnectionSaveRefusalText(e, isZh.value)
+      ?? (e?.message && e.message !== 'VALIDATION_ERROR' ? e.message : automationLabel(fallbackKey, isZh.value))
   }
 
   async function loadRules(sheetId: string): Promise<void> {

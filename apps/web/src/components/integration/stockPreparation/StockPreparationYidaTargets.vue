@@ -121,6 +121,7 @@ import { useLocale } from '../../../composables/useLocale'
 import type { YidaCellLookup } from '../../../composables/useYidaTargetDelivery'
 import { useYidaTargetSettings } from '../../../composables/useYidaTargetSettings'
 import type { MetaField, MetaView } from '../../../multitable/types'
+import { formatDateOnlyValue } from '../../../multitable/utils/business-timezone'
 import { filterPropertyVisibleFields } from '../../../multitable/utils/field-permissions'
 import MtButton from '../../../multitable/ui/MtButton.vue'
 import MtPopover from '../../../multitable/ui/MtPopover.vue'
@@ -186,7 +187,11 @@ const hiddenLabels = ref(new Set<string>())
 const readableFieldIds = computed(() => new Set(filterPropertyVisibleFields(columns.value).map(field => field.id)))
 function readSourceCell(recordId: string, fieldId: string) {
   if (hiddenLabels.value.has(recordId) || !readableFieldIds.value.has(fieldId)) return
-  return props.readCell?.(recordId, fieldId)
+  const cell = props.readCell?.(recordId, fieldId)
+  if (cell && columns.value.find(field => field.id === fieldId)?.type === 'date') {
+    return { ...cell, value: formatDateOnlyValue(cell.value) ?? cell.value }
+  }
+  return cell
 }
 const sourceRows = computed(() => {
   const rows = new Map<string, { id: string; label: string }>()

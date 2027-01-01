@@ -43,7 +43,8 @@ vi.mock('../src/todo/api', async (importOriginal) => {
 })
 
 const quick = vi.hoisted(() => ({
-  canWrite: false, get: vi.fn(), post: vi.fn(), viewer: vi.fn(), notify: vi.fn(),
+  canWrite: false, enabled: true, focused: false,
+  create: vi.fn(), get: vi.fn(), post: vi.fn(), viewer: vi.fn(), notify: vi.fn(),
 }))
 // Company-zone display (2026-12-17): attendance todo items. `attendanceRead` gates the company-zone
 // read; the device zone is pinned so the fallback text does not follow the host zone.
@@ -76,7 +77,7 @@ vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async (importOri
 })
 vi.mock('../src/tasks/tasksApi', async importOriginal => ({
   ...await importOriginal<typeof import('../src/tasks/tasksApi')>(),
-  getTask: quick.get, completeTask: quick.post,
+  createTask: quick.create, getTask: quick.get, completeTask: quick.post,
 }))
 vi.mock('../src/tasks/tasksBadgeBus', () => ({ notifyTasksChanged: quick.notify }))
 vi.mock('../src/composables/useAuth', () => ({
@@ -86,7 +87,7 @@ vi.mock('../src/composables/useAuth', () => ({
   }),
 }))
 vi.mock('../src/stores/featureFlags', () => ({
-  useFeatureFlags: () => ({ hasFeature: () => true, isAttendanceFocused: () => false, isPlmWorkbenchFocused: () => false }),
+  useFeatureFlags: () => ({ hasFeature: () => quick.enabled, isAttendanceFocused: () => quick.focused, isPlmWorkbenchFocused: () => false }),
 }))
 
 type CountsCallback = (payload: { count: number; sources: Record<string, string> }) => void
@@ -127,6 +128,8 @@ describe('todo center view', () => {
   beforeEach(() => {
     mocks.isZh = true
     quick.canWrite = false
+    quick.enabled = true
+    quick.focused = false
     zoneMocks.attendanceRead = true
     zoneMocks.deviceZone = 'America/New_York'
     zoneMocks.deviceZoneReads = 0
@@ -2026,6 +2029,193 @@ describe('todo center view', () => {
       } finally {
         stop()
       }
+    })
+  })
+
+  describe('personal task creation', () => {
+    const input = (root: HTMLElement) => root.querySelector<HTMLInputElement>('[data-testid="todo-create-title"]')!
+    const save = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('[data-testid="todo-create-submit"]')!
+    const notice = (root: HTMLElement) => root.querySelector('[data-testid="todo-create-notice"]')
+    const saved = { kind: 'ok', id: 'tsk_1' }
+    async function typeTitle(root: HTMLElement, title: string) {
+      input(root).value = title
+      input(root).dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    function enter(target: HTMLElement, options: KeyboardEventInit = {}) {
+      return target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...options }))
+    }
+
+    beforeEach(() => {
+      localStorage.setItem(TOKEN_KEYS[0], 'session-one')
+      quick.canWrite = true
+      quick.create.mockReset().mockResolvedValue(saved)
+    })
+
+    it.each(['canWrite', 'enabled', 'focused'] as const)('requires a visible, writable tasks entry (%s)', async gate => {
+      quick[gate] = !quick[gate]
+      const root = await mountView()
+      expect(input(root)).toBeNull()
+      expect(save(root)).toBeNull()
+      quick[gate] = !quick[gate]
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
+      await flushUi()
+      expect(input(root)).not.toBeNull()
+    })
+
+    it('creates only a title, keeps filters and links to the hidden task after refreshing', async () => {
+      getTodoItemsSpy.mockResolvedValue({ items: rows('task', 1), sources: { task: 'ok', approval: 'ok' } })
+      const root = await mountView()
+      root.querySelector<HTMLButtonElement>('[data-testid="todo-filter-task"]')!.click()
+      await search(root, 'task')
+      const due = root.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')!
+      due.value = 'today'
+      due.dispatchEvent(new Event('change'))
+      expect(input(root).getAttribute('aria-label')).toBe('记给自己')
+      await typeTitle(root, '  查看设备  ')
+      enter(input(root))
+      await flushUi()
+      expect(quick.create).toHaveBeenCalledWith({ title: '查看设备', createKey: expect.any(String) })
+      expect(quick.notify).toHaveBeenCalledTimes(1)
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+      expect(input(root).value).toBe('')
+      expect(due.value).toBe('today')
+      expect(root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')!.value).toBe('task')
+      expect(root.querySelector('[data-testid="todo-filter-task"]')?.getAttribute('aria-pressed')).toBe('true')
+      expect(root.querySelector('[data-testid="todo-no-match"]')).not.toBeNull()
+      expect(notice(root)?.textContent).toContain('已记下')
+      expect(notice(root)?.querySelector('a')?.getAttribute('href')).toBe('/tasks/tsk_1')
+    })
+
+    it('rejects invalid titles and ignores composition, held Enter and duplicate clicks', async () => {
+      const root = await mountView()
+      for (const invalid of ['  ', '\u200b', 'a\0b', '\ud800']) {
+        await typeTitle(root, invalid)
+        enter(input(root))
+        save(root).click()
+      }
+      await typeTitle(root, '巡线')
+      input(root).dispatchEvent(new Event('compositionstart'))
+      enter(input(root))
+      input(root).dispatchEvent(new Event('compositionend'))
+      enter(input(root), { isComposing: true })
+      enter(input(root), { keyCode: 229 })
+      enter(input(root), { repeat: true })
+      expect(enter(save(root), { repeat: true })).toBe(false)
+      expect(quick.create).not.toHaveBeenCalled()
+      save(root).click()
+      save(root).click()
+      await flushUi()
+      expect(quick.create).toHaveBeenCalledTimes(1)
+    })
+
+    it('lets the title shrink beside the button in normal flow', async () => {
+      const root = await mountView()
+      root.style.width = '320px'
+      const { default: source } = await import('../src/todo/views/TodoCenterView.vue?raw')
+      const style = document.createElement('style')
+      style.textContent = source.split('<style scoped>')[1].split('</style>')[0]
+      root.append(style)
+      const row = getComputedStyle(input(root).parentElement!)
+      expect(row.display).toBe('flex')
+      expect(['fixed', 'absolute', 'sticky']).not.toContain(row.position)
+      expect(getComputedStyle(input(root)).minWidth).toMatch(/^0(px)?$/)
+    })
+
+    it('discards unfinished composition and late input from the previous account', async () => {
+      const root = await mountView()
+      const field = input(root)
+      field.dispatchEvent(new Event('compositionstart'))
+      await typeTitle(root, '旧草稿')
+      localStorage.setItem(TOKEN_KEYS[0], 'session-two')
+      window.dispatchEvent(new StorageEvent('storage', { key: TOKEN_KEYS[0] }))
+      field.dispatchEvent(new Event('input'))
+      await flushUi()
+      expect(input(root).value).toBe('')
+      field.dispatchEvent(new Event('compositionend'))
+      field.dispatchEvent(new Event('input'))
+      await flushUi()
+      expect(input(root).value).toBe('')
+    })
+
+    it('rejects a silent session change before submit or before a response', async () => {
+      const root = await mountView()
+      await typeTitle(root, 'old')
+      localStorage.setItem(TOKEN_KEYS[0], 'second')
+      save(root).click()
+      await flushUi()
+      expect(quick.create).not.toHaveBeenCalled()
+      expect(input(root).value).toBe('')
+      window.dispatchEvent(new StorageEvent('storage', { key: TOKEN_KEYS[0] }))
+      await flushUi()
+      await typeTitle(root, 'second')
+      save(root).click()
+      localStorage.setItem(TOKEN_KEYS[0], 'third')
+      await flushUi()
+      expect(quick.create).toHaveBeenCalledTimes(1)
+      expect(quick.notify).not.toHaveBeenCalled()
+      expect(notice(root)).toBeNull()
+      expect(input(root).value).toBe('')
+    })
+
+    it('warns before using a fresh key after a conflict', async () => {
+      quick.create.mockResolvedValueOnce({ kind: 'error', status: 409 })
+      const root = await mountView()
+      await typeTitle(root, 'Inspect')
+      save(root).click()
+      await flushUi()
+      expect(notice(root)?.textContent).toContain('请先核对')
+      expect(quick.create).toHaveBeenCalledTimes(1)
+      save(root).click()
+      expect(quick.create.mock.calls[1][0].createKey).not.toBe(quick.create.mock.calls[0][0].createKey)
+    })
+
+    it.each([0, 200, 408, 503])('only retries on request with the same key after status %s', async status => {
+      mocks.isZh = false
+      quick.create.mockResolvedValueOnce({ kind: 'error', status })
+      const root = await mountView()
+      await typeTitle(root, 'Inspect')
+      save(root).click()
+      await flushUi()
+      expect(quick.create).toHaveBeenCalledTimes(1)
+      expect(quick.notify).not.toHaveBeenCalled()
+      expect(input(root).value).toBe('Inspect')
+      expect(notice(root)?.textContent).toContain('may already')
+      expect(save(root).textContent).toBe('Retry')
+      save(root).click()
+      await flushUi()
+      expect(quick.create.mock.calls[1][0].createKey).toBe(quick.create.mock.calls[0][0].createKey)
+      expect(notice(root)?.textContent).toContain('Saved')
+      await typeTitle(root, 'Inspect')
+      save(root).click()
+      expect(quick.create.mock.calls[2][0].createKey).not.toBe(quick.create.mock.calls[0][0].createKey)
+    })
+
+    it.each(['account', 'organization'])('drops the draft, key and late result on %s change', async change => {
+      const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+      let finish!: (value: unknown) => void
+      quick.create.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const root = await mountView()
+      await typeTitle(root, 'Inspect')
+      save(root).click()
+      await nextTick()
+      expect(input(root).readOnly).toBe(true)
+      if (change === 'account') localStorage.setItem(TOKEN_KEYS[0], 'session-two')
+      notifyAuthPrincipalChange()
+      await flushUi()
+      expect(input(root).value).toBe('')
+      await typeTitle(root, 'Inspect')
+      save(root).click()
+      await flushUi()
+      expect(quick.create.mock.calls[1][0].createKey).not.toBe(quick.create.mock.calls[0][0].createKey)
+      finish({ kind: 'ok', id: 'tsk_old' })
+      await flushUi()
+      expect(notice(root)?.querySelector('a')?.getAttribute('href')).toBe('/tasks/tsk_1')
+      expect(quick.notify).toHaveBeenCalledTimes(1)
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(3)
+      notifyAuthPrincipalChange()
+      await nextTick()
+      expect(notice(root)).toBeNull()
     })
   })
 

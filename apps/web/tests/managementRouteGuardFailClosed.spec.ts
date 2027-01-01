@@ -196,7 +196,48 @@ describe('installed management route guard fails closed', () => {
     seen.inputs = []
     window.localStorage.clear()
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
   })
+
+  it.each(['locale', 'capabilities'])('rechecks the account if another tab signs in during %s on the way to the profile', async point => {
+    vi.stubEnv('VITE_ACCOUNT_LOCALE_ENABLED', 'true')
+    const { router, requests } = await boot()
+    const { useAuth } = await import('../src/composables/useAuth')
+    const { installAccountLocaleSync, useAccountLocale } = await import('../src/composables/useAccountLocale')
+    const auth = useAuth()
+    auth.clearToken()
+    await go(router, '/login', requests)
+    expect(router.currentRoute.value.path).toBe('/login')
+    const dispose = installAccountLocaleSync(() => router.currentRoute.value.path !== '/login')
+    try {
+      const original = window.fetch
+      const accounts: string[] = []
+      let switched = false
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(input), window.location.href).pathname
+        const locale = path === '/api/auth/me/locale'
+        if (locale) accounts.push(auth.getToken() ?? '')
+        if (!switched && (point === 'locale' ? locale : path === '/api/admin/access-capabilities')) {
+          switched = true
+          for (const key of ['auth_token', 'jwt']) localStorage.setItem(key, 'second')
+          window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+          await Promise.resolve()
+        }
+        if (locale) return jsonResponse({ success: true, data: { locale: accounts.length === 1 ? 'en' : 'zh-CN' } })
+        return original(input, init)
+      })
+      auth.setToken('first')
+      await go(router, '/profile?from=login', requests)
+      expect(switched).toBe(true)
+      expect(router.currentRoute.value.fullPath).toBe('/profile?from=login')
+      expect(accounts).toEqual(['first', 'second'])
+      expect(useAccountLocale().state.value).toBe('ready')
+      expect(useAccountLocale().choice.value).toBe('zh-CN')
+      expect(document.title).toBe('个人资料 - MetaSheet')
+    } finally {
+      dispose()
+    }
+  }, 30000)
 
   it('opens the directory admin page in the session issued by a fresh password login', async () => {
     vi.resetModules()

@@ -19,6 +19,7 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { listStockPreparationPrepLines, listStockPreparationExceptions } = require('../lib/stock-preparation-confirm-reads.cjs')
 
 const {
   runStockPreparationGeneration,
@@ -196,8 +197,8 @@ function seedGenerationFixture(api, { snapshotBatchId = 'batch_g1' } = {}) {
   const syncRunId = `run_${snapshotBatchId}`
   api.seed(SHEET.batch, { snapshotBatchId, projectId: BUSINESS_PROJECT_ID, snapshotVersion: 1, syncRunId })
   api.seed(SHEET.run, { runId: syncRunId, status: 'succeeded' })
-  api.seed(SHEET.line, { snapshotLineId: 'g_l1', snapshotBatchId, projectId: BUSINESS_PROJECT_ID, childDrawingNo: `A_${SECRET}`, childVersion: 'V1', designUnit: 'pcs', designQty: 3 })
-  api.seed(SHEET.line, { snapshotLineId: 'g_l2', snapshotBatchId, projectId: BUSINESS_PROJECT_ID, childDrawingNo: 'B-200', childVersion: 'V1', designUnit: `u_${SECRET}`, designQty: 2 })
+  api.seed(SHEET.line, { snapshotLineId: 'g_l1', snapshotBatchId, projectId: BUSINESS_PROJECT_ID, childDrawingNo: `A_${SECRET}`, childVersion: 'V1', designUnit: 'pcs', designQty: 3, totalQuantity: 6, pathKey: '["B","A"]' })
+  api.seed(SHEET.line, { snapshotLineId: 'g_l2', snapshotBatchId, projectId: BUSINESS_PROJECT_ID, childDrawingNo: 'B-200', childVersion: 'V1', designUnit: `u_${SECRET}`, designQty: 2, totalQuantity: 2, pathKey: '["B"]' })
   api.seed(SHEET.mapping, { mappingId: 'map_a', plmDrawingNo: `A_${SECRET}`, plmVersion: 'V1', erpMaterialCode: `A_${SECRET}`, erpMaterialInternalId: 'ITM_A', versionPolicy: 'drawing_and_version', matchStatus: 'matched', isActive: true, confirmedBy: OPERATOR, confirmedAt: 'x' })
   api.seed(SHEET.material, { erpMaterialId: 'erp_a', erpMaterialCode: `A_${SECRET}`, erpMaterialInternalId: 'ITM_A', issueUnit: 'pcs', isActive: true })
   api.seed(SHEET.rule, { conversionRuleId: 'rule_g', plmUnit: 'pcs', erpIssueUnit: 'pcs', conversionFactor: 1, scopeType: 'generic', roundingRule: 'none', requiresConfirmation: true, isActive: true, confirmedBy: OPERATOR, confirmedAt: 'x' })
@@ -275,6 +276,7 @@ async function main() {
       const failed = api.rowsOf(SHEET.exception).find(row => row.data.snapshotLineId === 'g_l1')
       assert.equal(failed.data.exceptionType, 'invalid_qty')
       assert.equal(failed.data.severity, 'blocking')
+      assert.match(failed.data.message, /核对数量和.*换算规则.*check.*quantity.*conversion rule/i)
     }
   })
 
@@ -339,6 +341,46 @@ async function main() {
   })
 
   // ---- (d) re-run semantics ----
+  await run('regeneration replaces or clears old per-level issue quantities without touching human cells', async () => {
+    for (const failure of ['missing_total', 'invalid_rule', null]) {
+      const api = makeRecordsApi()
+      seedGenerationFixture(api)
+      const input = baseRunInput(api, makeProvisioning())
+      await runStockPreparationGeneration(input)
+      const [stored] = api.rowsOf(SHEET.prepLine)
+      const note = physicalFieldId(STAGING_PROJECT_ID, objectIdForSheet(SHEET.prepLine), 'plannerNote')
+      api.seedPatch(SHEET.prepLine, stored.id, { plannerNote: 'keep', conversionFactor: 1.5, lossRate: 0.1, issueQtyRaw: 3, issueQtyFinal: 3 })
+      if (failure === 'invalid_rule') api.seedPatch(SHEET.rule, api.rowsOf(SHEET.rule)[0].id, { conversionFactor: 0 })
+      if (failure === 'missing_total') api.seedPatch(SHEET.line, api.rowsOf(SHEET.line)[0].id, { totalQuantity: null })
+      const result = await runStockPreparationGeneration(input)
+      assert.equal(result.patched.lines, 1)
+      assert.equal(result.created.lines, 0)
+      const [refreshed] = api.rowsOf(SHEET.prepLine)
+      assert.equal(refreshed.id, stored.id)
+      assert.equal(refreshed.data[note], 'keep')
+      assert.equal(refreshed.data.designQty, 3)
+      assert.equal(refreshed.data.issueQtyRaw, failure ? null : 6)
+      assert.equal(refreshed.data.issueQtyFinal, failure ? null : 6)
+      assert.equal(refreshed.data.conversionFactor, failure ? null : 1)
+      assert.equal(refreshed.data.lossRate, failure ? null : 0)
+      assert.equal(refreshed.data.unitStatus, failure ? null : 'converted')
+      assert.equal(refreshed.data.erpMaterialInternalId, 'ITM_A')
+      assert.equal(refreshed.data.mappingStatus, 'matched')
+      assert.equal(refreshed.data.prepStatus, failure ? 'held' : 'draft')
+      assert.equal(refreshed.data.exceptionCount, failure ? 1 : 0)
+      const summary = await listStockPreparationPrepLines(input)
+      assert.equal(summary.rows[0].hasIssueQty, !failure)
+      if (failure) {
+        assert.equal(result.status, 'blocked')
+        assert.equal(result.ready, false)
+        const queue = await listStockPreparationExceptions(input)
+        const error = queue.rows.find(row => row.stockPrepLineId === stored.data.stockPrepLineId)
+        assert.deepEqual([error.exceptionType, error.severity], ['invalid_qty', 'blocking'])
+        assert.ok(!('message' in error))
+      }
+    }
+  })
+
   await run('re-run upserts prep lines (patch, no duplicate), skips existing exception ids, keeps the run row', async () => {
     const api = makeRecordsApi()
     const provisioning = makeProvisioning()
@@ -376,6 +418,11 @@ async function main() {
     const after = api.rowsOf(SHEET.exception)[0]
     assert.equal(after.data.status, 'resolved', 're-run preserved the human resolution')
     assert.equal(after.data.resolvedBy, OPERATOR)
+    api.seedPatch(SHEET.mapping, mappingRecord.id, { isActive: false })
+    await runStockPreparationGeneration(baseRunInput(api, provisioning))
+    const held = api.rowsOf(SHEET.prepLine)[0].data
+    assert.equal(held.prepStatus, 'held')
+    assert.deepEqual([held.erpMaterialCode, held.mappingStatus, held.issueUnit], [null, null, null])
   })
 
   // ---- (e) resolve ----

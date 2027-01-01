@@ -35,6 +35,9 @@ import {
 // supersedes the earlier R05-opt assumption (2026-10-07) that an assignee add stays quiet. The array
 // literal stays the single point of truth for which events notify; rows are still written only
 // while the three delivery switches are on (task-notification-flags.ts).
+// `nudged` is the one entry that is not a `task_events` type: the creator asked the unfinished
+// assignees to finish (task-nudge.ts).
+export const TASK_NUDGE_EVENT = 'nudged'
 export const TASK_NOTIFIABLE_EVENTS = [
   'created',
   'assignee_added',
@@ -43,6 +46,7 @@ export const TASK_NOTIFIABLE_EVENTS = [
   'reopened',
   'deleted',
   'commented',
+  TASK_NUDGE_EVENT,
 ] as const
 export type TaskNotifiableEvent = (typeof TASK_NOTIFIABLE_EVENTS)[number]
 
@@ -100,17 +104,18 @@ function assigneeRecipients(ids: readonly string[], actorId: string): TaskNotifi
  * result; the pack does not specify an output order). Throws for an event outside
  * `TASK_NOTIFIABLE_EVENTS` (a caller must not silently no-op-fan-out an unrecognized event name).
  *
- * Two events do not use the union (package 2, 2-D1):
+ * Three events do not use the union (package 2, 2-D1, and the nudge):
  * - `created`: every assignee (post-write set) other than the actor, as `assignee`; followers and
  *   list members are not consulted.
  * - `assignee_added`: only `targetUserId`, as `assignee`, when it is set, is not the actor and is in
  *   the assignee set; otherwise nobody (a missing target never falls back to the union).
+ * - `nudged`: as `created`; the caller passes the unfinished assignees only.
  */
 export function resolveNotificationRecipients(input: ResolveNotificationRecipientsInput): TaskNotificationRecipient[] {
   if (!(TASK_NOTIFIABLE_EVENTS as readonly string[]).includes(input.event)) {
     throw new TypeError(`resolveNotificationRecipients: unknown event "${String(input.event)}"`)
   }
-  if (input.event === 'created') return assigneeRecipients(input.assigneeIds, input.actorId)
+  if (input.event === 'created' || input.event === TASK_NUDGE_EVENT) return assigneeRecipients(input.assigneeIds, input.actorId)
   if (input.event === 'assignee_added') {
     const target = input.targetUserId
     if (typeof target !== 'string' || target.length === 0 || !input.assigneeIds.includes(target)) return []

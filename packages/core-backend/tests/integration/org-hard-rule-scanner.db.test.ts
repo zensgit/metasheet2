@@ -251,6 +251,15 @@ suite('MO-H0 hard-rule scan', () => {
   const query = (sql: string, params?: unknown[]) => client.query(sql, params as unknown[])
 
   describe('the schema as shipped', () => {
+    it('runs the inbox checks in full, now that a sheet has the organization of its base', async () => {
+      const catalog = await readScanCatalog(query)
+      for (const id of ['p-live:meta_record_subscription_notifications.user_id',
+        ...['record_id', 'sheet_id', 'comment_id', 'revision_id'].map(column => `x:meta_record_subscription_notifications.${column}`)]) {
+        const check = HARD_RULE_SPEC.checks.find(c => c.id === id)!
+        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check), id).toMatchObject({ state: 'ran', partial: false })
+      }
+    })
+
     it('runs every check or names the organization column a later slice adds, without a database error', async () => {
       const report = await readHardRuleScan(query)
       expect(report.ran + Object.values(report.pending).reduce((sum, n) => sum + n, 0)).toBe(report.checks)
@@ -693,6 +702,17 @@ suite('MO-H0 hard-rule scan', () => {
       expect(good).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
     })
 
+    it.each([
+      ['elearning_onboarding_batches', 'assignment_id', 'elearning_assignments'],
+      ['elearning_onboarding_followups', 'assignment_id', 'elearning_assignments'],
+      ['elearning_onboarding_rules', 'course_version_id', 'elearning_course_versions'],
+    ] as const)('checks a registered organization against the onboarding parent of %s', async (table, column, parent) => {
+      // The scratch schema allows an inconsistent import that the composite FK normally rejects.
+      await proves(checkOf(`org:${table}.org_id`), async org => {
+        await seeder.insert(table, { org_id: A, [column]: await object(parent, org) })
+      })
+    })
+
     const referenceChecks = HARD_RULE_SPEC.checks.filter((c): c is Extract<ScanCheck, { kind: 'x' }> => c.kind === 'x')
     it.each(referenceChecks.map(c => [c.id, c] as const))('%s', async (_id, check) => {
       const { target } = check
@@ -1087,12 +1107,31 @@ suite('MO-H0 hard-rule scan', () => {
           await seeder.insert(check.person.table, { [check.person.key]: value, [check.person.userColumn]: user })
         }
         const over: Row = { [check.column]: seeder.wrap(check.table, check.column, value), [condition.column]: ENDED[condition.is] }
+        // finished_at is generated. Plant the inputs that make PostgreSQL set it.
+        if (check.table === 'approval_personal_notices' && condition.column === 'finished_at') {
+          over.status = 'sent'
+          over.updated_at = ENDED.set
+        }
         if (check.when) over[check.when.column] = check.when.value
         if (!hasOrg(check.table) && sibling) Object.assign(over, await targetRow(sibling.target as Extract<ScanTarget, { kind: 'table' }>, sibling.column, A))
         await seeder.row(check.table, A, over)
       })
       expect(found.violations, `${check.id}: ${condition.column}`).toBe(0)
       if (hasOrg(check.table) || sibling) expect(found.listed, `${check.id}: ${condition.column}`).toBe(1)
+    })
+
+    it.each([
+      ['pending', true], ['preparing', true], ['sending', true],
+      ['sent', false], ['skipped', false], ['failed', false], ['outcome_unknown', false],
+    ] as const)('checks a %s approval notice recipient only while delivery remains live', async (status, live) => {
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'p-live:approval_personal_notices.recipient_user_id')!
+      const found = await planted(check, async () => {
+        const row = await seeder.row(check.table, A, {
+          recipient_user_id: await seeder.person([B]), status, updated_at: ENDED.set,
+        })
+        expect(row.finished_at).toEqual(live ? null : new Date(String(ENDED.set)))
+      })
+      expect(found).toEqual({ violations: live ? 1 : 0, dangling: 0, unresolved: 0, listed: live ? 0 : 1 })
     })
 
     it('counts a completed approval seat as history, a queued one as live, and a role seat as no person', async () => {
@@ -1355,6 +1394,57 @@ suite('MO-H0 hard-rule scan', () => {
       })
       expect(await notice(A)).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
       expect(await notice(B)).toEqual({ violations: 1, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    it.each([
+      ['elearning_assignments', '学习任务\n/learn'],
+      ['elearning_assignments', '已有学员完成培训，请查看培训记录。\n/admin/elearning'],
+      ['elearning_course_versions', '新人培训规则执行异常，请检查课程及规则设置。\n/admin/elearning'],
+      ['elearning_course_versions', '新人培训催办或跟进通知发送失败，系统会自动重试，请检查培训记录。\n/admin/elearning'],
+      ['elearning_course_versions', '新人培训钉钉通知发送失败或结果待确认，请检查通知配置和培训记录。\n/admin/elearning'],
+    ] as const)('checks the recipient and record of a sheetless %s notice: %s', async (table, message) => {
+      const other = table === 'elearning_assignments' ? 'elearning_course_versions' : 'elearning_assignments'
+      const notice = async (org: string) => {
+        const id = await object(table, org)
+        // Same identifier, different kind and organization: the other row must not decide ownership.
+        await seeder.row(other, org === A ? B : A, { id })
+        await seeder.insert('meta_record_subscription_notifications', {
+          sheet_id: '', record_id: id, event_type: 'notification.sent', message, user_id: await seeder.person([A]),
+        })
+      }
+      await proves(checkOf('p-live:meta_record_subscription_notifications.user_id'), notice)
+      const record = checkOf('x:meta_record_subscription_notifications.record_id')
+      expect(await planted(record, () => notice(A))).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+      expect(await planted(record, async () => {
+        await seeder.insert('meta_record_subscription_notifications', {
+          sheet_id: '', record_id: await object(other, A), event_type: 'notification.sent', message,
+        })
+      })).toMatchObject({ dangling: 1 })
+    })
+
+    it('leaves the inbox checks pending when a base has no organization column, instead of counting nothing', async () => {
+      const without = new Map(catalog)
+      const bases = new Map(catalog.get('meta_bases')!)
+      bases.delete('org_id')
+      without.set('meta_bases', bases)
+      for (const id of ['p-live:meta_record_subscription_notifications.user_id', 'x:meta_record_subscription_notifications.record_id']) {
+        const check = checkOf(id)
+        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, without, check))
+          .toEqual({ state: 'pending', slice: check.owner, missing: 'meta_bases.org_id' })
+      }
+    })
+
+    it('does not resolve an invalid learning route or malformed UUID to an organization', async () => {
+      const malformed = async () => {
+        const user = await seeder.person([A])
+        for (const [id, message] of [[await object('elearning_assignments', A), 'task\n/learn-other'], ['not-a-uuid', 'task\n/learn']]) {
+          await seeder.insert('meta_record_subscription_notifications', {
+            sheet_id: '', record_id: id, event_type: 'notification.sent', message, user_id: user,
+          })
+        }
+      }
+      expect(await planted(checkOf('p-live:meta_record_subscription_notifications.user_id'), malformed)).toMatchObject({ unresolved: 2 })
+      expect(await planted(checkOf('x:meta_record_subscription_notifications.record_id'), malformed)).toMatchObject({ dangling: 2 })
     })
 
     // The detail route carries its id as `encodeURIComponent` wrote it.

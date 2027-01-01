@@ -463,6 +463,9 @@ function normalizeStockPreparationTemplate(input) {
     throw new StockPreparationTemplateError('fields must be a non-empty array', { field: 'fields' })
   }
   const byId = new Map(fields.map((field) => [field.id, field]))
+  // 旧主表可以缺列，其他字段不能通过配置放宽检查。
+  const unit = byId.get('designUnit')
+  if (unit?.ownership === 'plm_system') unit.optionalColumn = true
   if (byId.size !== fields.length) {
     throw new StockPreparationTemplateError('field ids must be unique', { field: 'fields' })
   }
@@ -884,8 +887,15 @@ const STOCK_PREPARATION_MAIN_TABLE_TEMPLATE = Object.freeze(normalizeStockPrepar
     // open, so nothing in the read plan or the planner produces a `projectSpecModel` key -- the column
     // stays empty (a pull never invents a source column). Filling it is a later slice (PR-6).
     field('projectSpecModel', 'Project Spec Model', 'string', 'plm_system', { labelZh: '项目规格型号' }),
+    field('designUnit', 'Design Unit', 'string', 'plm_system', { labelZh: '单位' }),
   ],
 }))
+
+function withOptionalColumns(template) {
+  const missing = STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.filter(field =>
+    field.optionalColumn && !template.fields.some(current => current.id === field.id))
+  return missing.length ? { ...template, fields: template.fields.concat(missing) } : template
+}
 
 // MACHINE_WRITEBACK_FIELD_IDS checked against the frozen template at load, not trusted: each id must be a
 // plm_system column (so the human lock covers it), never the key or a REQUIRED_SYSTEM_FIELDS member (a
@@ -1577,6 +1587,7 @@ module.exports = {
   STOCK_PREPARATION_MVP_REQUIRED_OBJECT_IDS,
   StockPreparationTemplateError,
   normalizeStockPreparationTemplate,
+  withOptionalColumns,
   normalizeStockPreparationMvpTableTemplate,
   normalizeBomReadFeasibilityGate,
   buildSheetStructureFromTemplate,

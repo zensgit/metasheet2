@@ -120,6 +120,10 @@ function markFailure(item: YidaDelivery, error: unknown, props: DeliveryProps) {
     item.error = '此目标已有授权或投递，请先核对。未提交的有效授权须撤销或等它过期。'
   } else if (code.endsWith('_CONFLICT')) {
     item.error = '配置、权限或记录已变化，请重新预览。'
+  } else if (code === 'YIDA_OWNER_HTTP_REFRESH_REQUIRED') {
+    item.error = '请刷新页面后重试。'
+  } else if (code === 'YIDA_SHEET_SOURCE_DATE_MAPPING') {
+    item.error = '请核对日期列的唯一标识和选项对应，日期请按 YYYY-MM-DD 填写。'
   } else if (rowDataErrors[code]) {
     item.error = computed(() => rowDataMessage(item, code, props.readCell) ?? rowDataErrors[code])
   } else {

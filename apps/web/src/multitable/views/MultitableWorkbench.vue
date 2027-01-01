@@ -401,6 +401,7 @@
         <MetaBatchRowsBanner
           v-if="batchRows !== undefined && !showDashboardView && !assistantFollowUpActive"
           :is-zh="isZh" :refused="batchRowsRefused" :total="grid.batchRowsTotal?.value ?? null"
+          :partial="grid.batchRowsPartial?.value"
           :shown="grid.loading.value || viewLoadError ? null : grid.page.value.total"
           @show-all="onShowWholeTable"
         />
@@ -436,6 +437,7 @@
             :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value])"
             :sheet-id="workbench.activeSheetId.value" :initial-batch-id="linkedHandoffId" :client="workbench.client"
             :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh" :fill-page="stockPrepFillPage"
+            :displayed-records="gridTableRef?.displayedRecords ?? []"
             @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
           />
         </template>
@@ -621,6 +623,7 @@
           :manual-row-menu-applicability="manualRowMenuApplicability"
           :paste-row-count="pasteRowCount"
           :can-prefill-manual-row="manualRowPrefillAvailable"
+          :can-use-fill-history="fillHistoryFields.length > 0"
           :manual-row-filter-available="manualRowsFilterAvailable"
           :effective-demand-dates="effectiveDemandDates"
           :manual-rows-only="manualRowsOnly"
@@ -664,6 +667,7 @@
           @add-manual-child="onAddManualChild"
           @delete-rows="onDeleteMenuRows"
           @prefill-manual-row="onPrefillManualRow"
+          @use-fill-history="openFillHistory"
           @set-frozen="onSetFrozen"
           @set-frozen-rows="onSetFrozenRows"
           @set-aggregation="onSetAggregation"
@@ -784,6 +788,12 @@
       :result-message="bulkEditDialog.resultMessage"
       @apply="onBulkEditApply"
       @cancel="onBulkEditCancel"
+    />
+    <MetaFillHistoryDialog
+      v-if="fillHistorySession"
+      :session="fillHistorySession"
+      @close="fillHistorySession = null"
+      @saved="onFillHistorySaved"
     />
     <MetaBulkFillDialog
       :visible="bulkEditDialog.visible && bulkEditDialog.mode === 'set'"
@@ -1137,6 +1147,7 @@ import {
   bulkSuccess as fmtBulkSuccess,
   bulkVersionConflict as fmtBulkVersionConflict,
   bulkEditLabel,
+  fillHistoryLabel,
 } from '../utils/meta-bulk-edit-labels'
 import type {
   CellChange,
@@ -1283,6 +1294,8 @@ import MetaToast, { type ToastAction } from '../components/MetaToast.vue'
 import MetaImportModal from '../components/MetaImportModal.vue'
 import MetaBulkEditDialog from '../components/MetaBulkEditDialog.vue'
 import MetaBulkFillDialog from '../components/MetaBulkFillDialog.vue'
+import MetaFillHistoryDialog from '../components/MetaFillHistoryDialog.vue'
+import type { FillHistorySession } from '../utils/fill-history-plan'
 import MetaBatchPush from '../components/MetaBatchPush.vue'
 import MetaWorkflowLinks from '../components/MetaWorkflowLinks.vue'
 import MetaMaterialChangeRules from '../components/MetaMaterialChangeRules.vue'
@@ -1321,7 +1334,7 @@ import {
   createFieldNameTooLong as fmtCreateFieldNameTooLong,
   importPersonValueTooBroad as fmtImportPersonValueTooBroad,
 } from '../utils/meta-import-labels'
-import { filterPropertyVisibleFields } from '../utils/field-permissions'
+import { filterPropertyVisibleFields, isFieldAlwaysReadOnly, isFieldBulkEditable } from '../utils/field-permissions'
 import { writableFormSubmission } from '../utils/form-submission'
 import { isLinkField, isNativePersonField, isPersonField } from '../utils/link-fields'
 import {
@@ -1564,6 +1577,7 @@ const grid = useMultitableGrid({
     resetRecordCopies()
   },
   holdsHistory: () => attachmentWrites > 0 || gridTableRef.value?.attachmentEditPending?.() === true,
+  canReplayFill: (fieldId): boolean | null => fillHistoryAccess.value?.some(field => field.id === fieldId) ?? null,
 })
 
 // W2 exact-anchor recovery entry wiring. Both capability signals already encode canManageSheetAccess; the picker
@@ -2364,7 +2378,8 @@ type PendingExternalContext = {
   openRouteRecord?: (applied: WorkbenchContext) => void
 }
 const pendingExternalContext = ref<PendingExternalContext | null>(null)
-let externalContextApplyGeneration = 0
+let contextMoveGeneration = 0
+let activeMove: Promise<boolean> | null = null
 let replayingExternalContext: {
   request: PendingExternalContext
   result: Promise<boolean>
@@ -4082,7 +4097,7 @@ async function onAddRecord() {
     let opened = false
     const stop = watch(selectedRecordId, (id) => { if (id === newRecordId) opened = true }, { flush: 'sync' })
     try {
-      await resolveDeepLink(newRecordId, { isCurrentOpen })
+      await openSavedRow(newRecordId, { isCurrentOpen })
     } finally {
       stop()
     }
@@ -4164,7 +4179,7 @@ async function onDuplicateRecord(recordId?: string | null) {
     const before = operation.sheetId === (workbench.activeSheetId.value || undefined) ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
     if (newRecordId) {
       showSuccess(before + wb('toast.recordDuplicated', isZh.value))
-      await resolveDeepLink(newRecordId, {
+      await openSavedRow(newRecordId, {
         isCurrentOpen: () => navigation === rowsNavigation && operation.isCurrent() && selectedRecordId.value === selectedAtCopy
           && notificationNavigation === navigationAtCopy,
       })
@@ -4368,7 +4383,7 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   else showSuccess(before + fmtRowsPasted(done, isZh.value))
   if (done || unknown) await refreshAfterPaste(operation.isCurrent)
   if (report || !isSameUser()) return
-  if (created.length === 1 && isCurrentOpen()) await resolveDeepLink(created[0], { isCurrentOpen })
+  if (created.length === 1 && isCurrentOpen()) await openSavedRow(created[0], { isCurrentOpen })
 }
 
 /** Also after leaving and coming back: the page shown may have been read before the rows were added. */
@@ -4538,6 +4553,10 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     }
   }
   manualRowDialog.value = { ...manualRowDialog.value, submitting: true, error: null, fieldErrors: {} }
+  const selectionAtSave = selectedRecordId.value
+  const navigationAtSave = notificationNavigation
+  const selectionUnchanged = () => selectedRecordId.value === selectionAtSave
+    && notificationNavigation === navigationAtSave
   let record: MetaRecord
   try {
     const result = parentRef ? await workbench.client.createManualRow(sheetId, data, parentRef) : await workbench.client.createManualRow(sheetId, data)
@@ -4556,29 +4575,15 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     return
   }
   if (!isActive()) return
-  const selectionAtSave = selectedRecordId.value
-  const navigationAtSave = notificationNavigation
-  const selectionUnchanged = () => selectedRecordId.value === selectionAtSave
-    && notificationNavigation === navigationAtSave
   showSuccess(manualRowLabel('toast.created', isZh.value))
   resetManualRowDialog()
   // Refresh even if navigation fails and the user stays here. The grid drops a late page for a different view.
   await grid.loadViewData(grid.page.value.offset)
   if (!record?.id) return
-  if (!preview) {
-    if (sheetId === workbench.activeSheetId.value) await resolveDeepLink(record.id, { isCurrentOpen: selectionUnchanged })
-    return
-  }
-  if (pendingExternalContext.value) return
-  const replay = replayingExternalContext
-  const generation = replay?.generation ?? externalContextApplyGeneration
-  // Only a confirmed failed replay can leave the new record to open on the source sheet.
-  if (replay && (await replay.result.catch(() => undefined)) !== false) return
-  const isCurrentOpen = () => preview.isCurrent()
-    && externalContextApplyGeneration === generation
-    && !pendingExternalContext.value && !replayingExternalContext
-    && !manualRowDialog.value.visible && selectionUnchanged()
-  if (isCurrentOpen()) await resolveDeepLink(record.id, { isCurrentOpen })
+  await openSavedRow(record.id, {
+    isCurrentOpen: () => sheetId === workbench.activeSheetId.value && (!preview || preview.isCurrent())
+      && !manualRowDialog.value.visible && selectionUnchanged(),
+  })
 }
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
@@ -4607,7 +4612,7 @@ async function onManualCopyRecord(recordId?: string | null, copied?: CopiedParen
     if (!operation.isCurrent()) return
     showSuccess(manualRowLabel('toast.copied', isZh.value))
     await grid.loadViewData(grid.page.value.offset)
-    if (record?.id) await resolveDeepLink(record.id, {
+    if (record?.id) await openSavedRow(record.id, {
       isCurrentOpen: () => operation.isCurrent() && selectedRecordId.value === selectedAtCopy
         && notificationNavigation === navigationAtCopy,
     })
@@ -6705,11 +6710,25 @@ async function sheetOperation<T>(operation: () => Promise<T>): Promise<T> {
     sheetOperations.value--
   }
 }
-async function moveContext<T>(move: () => Promise<T>): Promise<T> {
+async function openSavedRow(recordId: string, options: { isCurrentOpen: () => boolean }) {
+  if (pendingExternalContext.value || !options.isCurrentOpen()) return
+  const generation = contextMoveGeneration
+  const move = replayingExternalContext?.generation === generation ? replayingExternalContext.result : activeMove
+  // Only a failed switch leaves the saved row to open on the source sheet.
+  if (move && (await move.catch(() => undefined)) !== false) return
+  const isCurrentOpen = () => generation === contextMoveGeneration && !activeMove
+    && !pendingExternalContext.value && !replayingExternalContext && options.isCurrentOpen()
+  if (isCurrentOpen()) await resolveDeepLink(recordId, { isCurrentOpen })
+}
+
+async function moveContext(move: () => Promise<boolean>): Promise<boolean> {
+  const generation = ++contextMoveGeneration
   contextMove.value = true
   try {
-    return await move()
+    activeMove = move()
+    return await activeMove
   } finally {
+    if (generation === contextMoveGeneration) activeMove = null
     if (!workbench.loading.value) contextMove.value = false
   }
 }
@@ -6854,7 +6873,6 @@ function resolveAppliedExternalContextEcho(request: { baseId: string; sheetId: s
 async function applyExternalContext(input: { baseId: string; sheetId: string; viewId: string }) {
   const isCurrent = captureBaseSession()
   if (!isCurrent()) return false
-  externalContextApplyGeneration += 1
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
@@ -6887,7 +6905,7 @@ async function replayPendingExternalContextIfReady() {
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
   const result = applyExternalContext(replay.context)
-  const application = { request: replay, result, generation: externalContextApplyGeneration }
+  const application = { request: replay, result, generation: contextMoveGeneration }
   replayingExternalContext = application
   let ok: boolean
   try {
@@ -7647,6 +7665,90 @@ const visiblePageFields = computed(() => filterPropertyVisibleFields(scopedGridF
 // A dashboard round trip remounts the handoff panel but can reuse the original grid.
 // Verify the grid's row owner as well as workspace hints that are independent of login.
 const fillWorkspace = readStockPrepBrowserScope()
+const fillHistorySession = shallowRef<FillHistorySession | null>(null)
+// null means the current page cannot establish permissions yet. Keep undo/redo
+// retryable even though the menu must be hidden in both this case and a denial.
+const fillHistoryAccess = computed<MetaField[] | null>(() => {
+  const capabilities = workbench.capabilities.value
+  const history = capabilities?.stockPreparationFillHistory
+  const sheet = workbench.activeSheetId.value
+  const view = workbench.activeViewId.value
+  if (!sheet || !view || workbench.capabilitiesSheetId?.value !== sheet || activeViewType.value !== 'grid'
+    || showDashboardView.value || assistantFollowUpActive.value || !grid.rowsMatchQuery?.value
+    || grid.error.value || workbench.loading.value || workbench.error.value
+    || fillWorkspace === null || readStockPrepBrowserScope() !== fillWorkspace) return null
+  if (!history || !Array.isArray(history.fieldIds) || !history.fieldIds.length
+    || capabilities?.canRead !== true || capabilities.canEditRecord !== true
+    || history.readOnlyViewIds?.includes(view) || isSharedViewSettingsLocked(view)
+    || grid.viewPermission.value?.canAccess === false || workbench.viewPermissions.value[view]?.canAccess === false
+    || currentViewPermission.value?.canAccess === false) return []
+  if (currentViewPermission.value?.canAccess !== true) return null
+  return visiblePageFields.value.filter(field => history.fieldIds.includes(field.id) && ['select', 'string', 'number'].includes(field.type)
+    && !workbench.fieldPermissions.value[field.id]?.readOnly
+    && !isFieldAlwaysReadOnly(field) && isFieldBulkEditable({
+      field, canEdit: true, fieldPermission: effectiveFieldPermissions.value[field.id],
+    }))
+})
+// The menu needs an editable row on this page. A previous batch can belong to another page.
+const fillHistoryFields = computed<MetaField[]>(() => {
+  const fields = fillHistoryAccess.value
+  if (!fields?.length) return []
+  if (grid.rowActions.value?.canEdit !== true && !Object.values(grid.rowActionOverrides.value).some(row => row.canEdit)) return []
+  // Replay checks the same grants in patchRange, where missing grants can be retried.
+  return fields.filter(field => grid.fieldPermissions.value[field.id]?.readOnly === false)
+})
+// Invalidate synchronously, even for a switch away and back in the same tick.
+watch([workbench.activeSheetId, workbench.activeViewId, rowsOwnerGeneration, demandDateSessionEpoch, currentUserId,
+  () => JSON.stringify(fillHistoryFields.value), () => fillHistoryFields.value.length ? visiblePageFields.value : null,
+], () => { fillHistorySession.value = null }, { flush: 'sync' })
+watch(() => grid.rows.value, rows => {
+  if (!fillHistorySession.value) return
+  const present = new Set(rows.map(row => row.id))
+  if (fillHistorySession.value.targets.some(({ row }) => !present.has(row.id))) fillHistorySession.value = null
+}, { flush: 'sync' })
+
+function openFillHistory(recordIds: string[]) {
+  const fields = fillHistoryFields.value
+  if (fillHistorySession.value || !fields.length || !recordIds.length || new Set(recordIds).size !== recordIds.length) return
+  if (recordIds.length > 200) return showError(fillHistoryLabel('limit', isZh.value))
+  const sheetId = workbench.activeSheetId.value
+  const viewId = workbench.activeViewId.value
+  const identity = grid.captureWriteIdentity()
+  const sameSession = captureBaseSession()
+  const visible = new Set(visiblePageFields.value.map(field => field.id))
+  const codeId = manualRowDependentsCodeFieldId.value
+  const displayed: readonly Pick<MetaRecord, 'id' | 'version'>[] | undefined = gridTableRef.value?.displayedRecords
+  const positions = new Map<string, number>(displayed?.map(({ id }, i) => [id, pageStartIndex.value + i + 1]))
+  const currentRows = new Map(grid.rows.value.map(row => [row.id, row]))
+  const targets: FillHistorySession['targets'] = []
+  for (const id of recordIds) {
+    const row = currentRows.get(id)
+    if (!row) return showError(fillHistoryLabel('changed', isZh.value))
+    const locked = row.locked || grid.resolveRowActions(id)?.canEdit !== true
+    const code = codeId && visible.has(codeId) ? row.data[codeId] : null
+    const label = [positions.get(id), typeof code === 'string' && code.trim()].filter(Boolean).join(' · ')
+    const data = Object.fromEntries(fields.map(field => [field.id, row.data[field.id]]))
+    targets.push({ label: label || `#${targets.length + 1}`, row: { id, version: row.version, data, locked } })
+  }
+  if (!targets.some(target => !target.row.locked)) return
+  const current = (): boolean => workbenchAlive && fillHistorySession.value === session && sameSession()
+    && fillWorkspace !== null && readStockPrepBrowserScope() === fillWorkspace && grid.isWriteIdentityCurrent(identity)
+  const session: FillHistorySession = {
+    fields, targets, current,
+    async read(signal) {
+      const { rows } = await workbench.client.readStockPrepFillHistory(sheetId, recordIds, viewId, signal)
+      return rows
+    },
+    commit: changes => grid.patchRange(changes, { current, mode: 'fill' }),
+  }
+  fillHistorySession.value = session
+}
+
+function onFillHistorySaved() {
+  fillHistorySession.value = null
+  showSuccess(fillHistoryLabel('saved', isZh.value), historyLinkAction(grid.lastBatchId.value))
+}
+
 const stockPrepFillPage = computed<StockPrepFillPage | null>(() => {
   if (!canReadRowHandoffs.value || !canShowRowHandoffs.value || activeViewType.value !== 'grid'
     || !grid.rowsMatchQuery?.value || grid.loading.value || grid.error.value || viewLoadError.value
