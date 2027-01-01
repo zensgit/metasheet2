@@ -1954,20 +1954,55 @@ async function testSiblingDedupeRespectsDeclaredDetailUnits() {
   assert.equal((await expand(plan)).summary.duplicateSiblingsCollapsed, 1)
 }
 
+async function testSiblingDedupeUsesResolvedUnits() {
+  const plan = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
+  plan.part.designUnitField = 'PartUnit'
+  plan.bomDetail.designUnitField = 'LineUnit'
+  for (const readConcurrency of [1, 4]) {
+    const data = baseData()
+    const parts = data.DN_PDM_PartLibraryInfo
+    parts[1].PartUnit = 'kg'
+    parts.push({ ...parts[1], OBJ_ID: 'PART-C', PartUnit: 'pcs' })
+    const details = data.DN_PDM_BomDetailsInfo
+    details.push({ ...details[0], part_id: 'PART-C', sort_id: 2, LineUnit: '  ' })
+    const expand = async (readPlan) => {
+      const { adapter, calls } = createAdapter(data)
+      const result = await expandPlmProjectBom({ sourceAdapter: adapter, projectNo: 'P-001', readPlan, readConcurrency })
+      assert.equal(result.valid, true)
+      assert.equal(calls.length, result.summary.readCount, 'read-ahead must not descend into a collapsed sibling')
+      return result
+    }
+
+    for (const readPlan of [plan, { ...plan, bomDetail: PLM_STOCK_PREPARATION_BOM_READ_PLAN.bomDetail }]) {
+      const distinct = await expand(readPlan)
+      assert.deepEqual(distinct.rows.slice(1).map(row => [row.componentSourceId, row.designUnit]), [
+        ['PART-B', 'kg'], ['PART-C', 'pcs'],
+      ])
+      assert.equal('duplicateSiblingsCollapsed' in distinct.summary, false)
+    }
+
+    details[1].part_id = 'PART-B'
+    details[1].LineUnit = 'kg'
+    const repeated = await expand(plan)
+    assert.deepEqual(repeated.rows.slice(1).map(row => row.designUnit), ['kg'])
+    assert.equal(repeated.summary.duplicateSiblingsCollapsed, 1)
+    assert.equal(planStockPreparationConflicts({ expandedRows: repeated.rows, existingRows: [] }).counts.manual_confirm, 0)
+  }
+}
+
 // A changing source can answer two lookups of the same part differently. Keep both observations
 // under the original idempotency key so the planner holds the conflict for review.
-async function testChangedSpecOnTheSamePartIsHeld() {
+async function testChangedPartFieldIsHeld(field, values) {
   const plan = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
-  plan.part.specField = 'Specification'
+  plan.part[field] = 'PartValue'
   const data = baseData()
   data.DN_PDM_BomDetailsInfo.push({ ...data.DN_PDM_BomDetailsInfo[0] })
   const { adapter } = createAdapter(data)
-  const specs = ['M8', 'M10']
   const sourceAdapter = {
     async read(input) {
       const result = await adapter.read(input)
       if (input.object === plan.part.object && input.filters.OBJ_ID === 'PART-B') {
-        result.records[0].Specification = specs.shift()
+        result.records[0].PartValue = values.shift()
       }
       return result
     },
@@ -2422,9 +2457,11 @@ async function main() {
   await testScaleLimitsRemainDiagnosableAndValuesFree()
   await testTwoActiveBomHeadsCollapseOneChild()
   await testSameDrawingDifferentStandardPartsSurvive()
-  await testChangedSpecOnTheSamePartIsHeld()
+  await testChangedPartFieldIsHeld('specField', ['M8', 'M10'])
+  await testChangedPartFieldIsHeld('designUnitField', ['kg', 'pcs'])
   await testSiblingDedupeUsesTheEmittedSpecOnlyWhenDeclared()
   await testSiblingDedupeRespectsDeclaredDetailUnits()
+  await testSiblingDedupeUsesResolvedUnits()
   await testSiblingsThatDisagreeOnQuantityAreNotCollapsed()
   await testRootSelectionKeepsHighestMainDrawingAndSheetMetal()
   await testRootSelectionDropsDashDescendantsWhenNoMainDrawing()
