@@ -116,6 +116,35 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     }))
   })
 
+  test('synthetic-shortage: a second-pass query failure leaves only the verified local snapshot', async () => {
+    await configure()
+    expect((await refresh()).statusCode).toBe(200)
+    const original = (await read()).body.data
+    expect(demo.state.reads).toBe(2)
+    const changed = demo.state.input.find(lot => lot.MaterialCode === 'SYN-STEEL' && lot.OnHand === '4.5')
+    expect(changed).toBeDefined()
+    changed!.OnHand = '9.75'
+    demo.state.failOnRead = 4
+    const failed = await refresh()
+    expect(failed.statusCode).toBe(422)
+    expect(failed.body.error).toMatchObject({
+      code: 'STOCK_PREP_INVENTORY_REFRESH_FAILED', details: { reason: 'source_read_failed' },
+    })
+    expect(failed.body.data).toBeUndefined()
+    expect(demo.state.reads).toBe(4)
+    const rechecked = await read()
+    expect(rechecked.statusCode).toBe(200)
+    expect(rechecked.body.data.inventorySnapshot).toBe(original.inventorySnapshot)
+    expect(rechecked.body.data.items).toEqual(original.items)
+    expect(rechecked.body.data.codeMatch).toEqual(original.codeMatch)
+    expect(demo.state.reads).toBe(4)
+    expect((await refresh()).statusCode).toBe(200)
+    const recovered = (await read()).body.data
+    expect(recovered.inventorySnapshot).not.toBe(original.inventorySnapshot)
+    expect(recovered.items).toContainEqual(expect.objectContaining({ componentCode: 'SYN-STEEL', shortage: '0' }))
+    expect(demo.state.reads).toBe(6)
+  })
+
   test('synthetic-shortage: reject drift, expire the old snapshot and recover with fresh stock', async () => {
     await configure()
     expect((await refresh()).statusCode).toBe(200)

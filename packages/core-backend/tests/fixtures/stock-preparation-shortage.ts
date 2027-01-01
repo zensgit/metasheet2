@@ -90,7 +90,7 @@ export async function createShortageDemo(context: PluginContext) {
   const sheets = new Set<string>()
   const asOf = new Date().toISOString()
   const input = stock(tenantId, asOf)
-  const state = { reads: 0, now: Date.parse(asOf), input, drift: false }
+  const state = { reads: 0, now: Date.parse(asOf), input, drift: false, failOnRead: 0 }
   const system = {
     id: 'stock-' + tenantId, name: 'Synthetic stock',
     kind: 'erp:k3-wise-sqlserver',
@@ -110,6 +110,7 @@ export async function createShortageDemo(context: PluginContext) {
       assert.deepEqual(request.filters, { TenantKey: tenantId, LedgerKey: ledger })
       assert.equal(request.table, table)
       state.reads++
+      if (state.reads === state.failOnRead) throw new Error('Synthetic inventory query failed')
       const records = structuredClone(input)
       if (state.drift && state.reads % 2 === 0) records[0].OnHand = '7'
       return { records }

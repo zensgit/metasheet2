@@ -13,7 +13,9 @@ pnpm --filter @metasheet/web exec vitest run tests/StockPreparationShortageView.
 pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep-verification.config.ts stock-prep-shortage.spec.ts
 ```
 
-第二条使用 CI 测试库环境，须看到 `synthetic-shortage` 用例实际通过。后台测试通过插件路由建表、试算、确认写入、导出和汇总。浏览器回归使用合成响应，单独核对页面行为。最后一条命令可去掉文件名，运行整组备料浏览器回归。
+第二条使用 CI 测试库环境，须看到 5 项 `synthetic-shortage` 用例实际通过。后台测试通过插件路由建表、试算、确认写入、导出和汇总。浏览器回归使用合成响应，单独核对页面行为。最后一条命令可去掉文件名，运行整组备料浏览器回归。
+
+另用专属空库复验 [PLM 归档测试](../../../packages/core-backend/tests/integration/stock-preparation-selected-append-realdb.test.ts) 中的 `archives a paired name and model write` 两项。测试文件的 `isolatedDatabase` 约束了本机测试实例和端口，未设置 `ISOLATED_PORT` 时整组跳过。名称和规格一起变化时，人工确认仍只包含这两项。核对来料批次与主表的单位，并检查恢复用的执行记录同时覆盖名称、规格和单位。
 
 ## 演示核对表
 
@@ -30,6 +32,10 @@ pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep
 | SYN-WIRE | 米与卷不一致，待核，不换算 |
 
 4. 模拟 K3 两遍读取内容变化。拒绝发布不完整快照，页面只重查本地汇总。原快照满 24 小时后，缺口和匹配率均须隐藏。重新取得一致快照，钢料第一批现存变为 9.75 kg，可用量为 10.25 kg，钢料缺口归零。垫圈仍缺 4 件。参见[库存读取不一致时的页面](../../pr/stock-prep-shortage-expired.png)。
+
+5. 模拟第二遍合成查询中断。此时页面提示未能读取库存来源。第 4 步中两遍读到的明细不一致，页面提示校验失败。两种情况都不发布新快照，页面先撤下原数字，再复核本地汇总。参见[查询中断后复核原快照的页面](../../pr/stock-prep-shortage-rechecked.png)。
+
+翻页或重试若仍使用原来有效的库存批次，页面继续提示刷新失败。仅计算时间变化不会清除此提示。换成新批次、成功刷新或切换组织后清除旧提示。重试汇总不会再次请求 K3。
 
 独立回归还会在第一个项目写入合成备注，重新拉取同一项目，检查备注没有丢失、没有串到第二个项目、需求没有翻倍。另模拟预留无权限与在途未配置，分别核对待核原因和在途未知标记。
 
