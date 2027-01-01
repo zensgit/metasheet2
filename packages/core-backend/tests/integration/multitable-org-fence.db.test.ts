@@ -119,7 +119,8 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     for (const actor of outsiders) {
       // The refusal names the sheet that was asked for.
       const [missing, foreign] = [await lookup(actor, 'absent-sheet'), await lookup(actor, sheet!)]
-      expect.soft(missing.status, actor).toBe(404)
+      // A session without an organization is told so before any sheet is looked up.
+      expect.soft(missing.status, actor).toBe(actor === 'noOrg' ? 403 : 404)
       expect.soft([foreign.status, foreign.text.replaceAll(sheet!, 'absent-sheet')], actor).toEqual([missing.status, missing.text])
     }
     // The sheet is there for its own organization, and is no stock-preparation sheet.
