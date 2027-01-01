@@ -476,7 +476,10 @@ test('cache expires after 60 seconds, with fresh checks of snapshot, warehouse v
     assert.equal(h.state.reads.length, 1)
     assert.equal(h.state.loads, 1)
     advance(1)
-    assert.notEqual(ok(await h.get()).computedAt, first.computedAt)
+    const recomputed = ok(await h.get())
+    assert.notEqual(recomputed.computedAt, first.computedAt)
+    assert.match(first.resultVersion, /^[0-9a-f]{64}$/)
+    assert.equal(recomputed.resultVersion, first.resultVersion)
     assert.equal(h.state.loads, 2)
     h.state.version++
     ok(await h.get())
@@ -494,6 +497,29 @@ test('cache expires after 60 seconds, with fresh checks of snapshot, warehouse v
     h.registryRows().splice(0, 1)
     assert.equal(ok(await h.get()).total, 0)
     assert.equal(h.state.loads, 8)
+  })
+})
+
+test('page identity includes off-page detail changes even with identical totals and computation time', async h => {
+  const p = h.project('P1')
+  const q = h.project('P2')
+  p.add('A', 8)
+  p.add('B', 2)
+  q.add('B', 3)
+  await withElapsedTime(async () => {
+    const first = ok(await h.get({ pageSize: '1' }))
+    const second = ok(await h.get({ pageSize: '1', page: '2' }))
+    assert.equal(first.resultVersion, second.resultVersion)
+    assert.equal(second.items[0].componentCode, 'B')
+    changeQuantity(p, 3, 1)
+    changeQuantity(q, 2)
+    h.state.version++ // invalidate the cache without advancing the clock
+    const refreshed = ok(await h.get({ pageSize: '1' }))
+    assert.deepEqual(refreshed.items, first.items)
+    assert.equal(refreshed.computedAt, first.computedAt)
+    assert.notEqual(refreshed.resultVersion, first.resultVersion)
+    h.snapshot.id += '-replacement'
+    assert.notEqual(ok(await h.get()).resultVersion, refreshed.resultVersion)
   })
 })
 
@@ -635,6 +661,65 @@ test('a preview is not a pull, but does not erase evidence of an earlier complet
   assert.equal(ok(await h.get()).items[0].demand, '6')
   p.registry.last_pull_code = 'STOCK_PREP_PULL_HELD'
   assert.equal(ok(await h.get()).incompleteProjects[0].reason, 'pull_incomplete')
+})
+
+function changeQuantity(project, quantity, index = 0) {
+  const row = project.rows[index]
+  row.data[project.field('totalQuantity')] = quantity
+  row.version++
+}
+
+test('a retry cannot mix newer demand with a previously settled project or cache that combination', async h => {
+  const p = h.project('P1')
+  const q = h.project('P2')
+  const stable = h.project('P3')
+  p.add('A', 3)
+  q.add('A', 5)
+  stable.add('B', 1)
+  h.state.duringRead = sheet => {
+    if (h.state.reads.length === 2) changeQuantity(p, 6)
+    if (sheet === p && h.state.reads.length === 4) {
+      changeQuantity(q, 8)
+      changeQuantity(p, 7)
+    }
+  }
+  // A's only possible totals were 8, 11, 14 and 15. A mixed read used to return 12.
+  for (let i = 0; i < 2; i++) {
+    const { items } = ok(await h.get())
+    assert.equal(items[0].demand, '15')
+    assert.equal(items[0].shortage, '12')
+    assert.deepEqual(items[0].projects, [{ projectNo: 'P1', quantity: '7' }, { projectNo: 'P2', quantity: '8' }])
+  }
+  assert.equal(h.state.loads, 1)
+  assert.equal(h.state.reads.filter(id => id === stable.sheetId).length, 1)
+})
+
+test('a completed write on a settled sheet during a retry cannot be lost with the previous observations', async h => {
+  const p = h.project('P1')
+  const q = h.project('P2')
+  p.add('A', 3)
+  q.add('A', 5)
+  h.state.duringRead = async () => {
+    if (h.state.reads.length === 2) changeQuantity(p, 6)
+    if (h.state.reads.length === 3) {
+      await h.projectWriteLock.withProjectWriteLease(sheetWriteScopeKey(q.sheetId),
+        { tenantId, purpose: 'small_apply', runId: 'second' }, async () => {})
+    }
+  }
+  assert.equal(ok(await h.get()).items[0].demand, '11')
+  assert.deepEqual(h.state.reads, [p.sheetId, q.sheetId, p.sheetId, q.sheetId])
+})
+
+test('a newly enlarged settled project counts towards the organization limit during a retry', async h => {
+  const p = h.project('P1')
+  const q = h.project('P2')
+  p.add('A', 3)
+  q.add('A', 5)
+  h.state.duringRead = () => {
+    if (h.state.reads.length === 2) changeQuantity(p, 6)
+    if (h.state.reads.length === 3) q.count = 50000
+  }
+  conflict(await h.get(), 'row_limit_exceeded', 2)
 })
 
 test('only continuous demand changes exhaust three reads', async h => {
