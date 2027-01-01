@@ -21,6 +21,7 @@ import { isRealtimeRevalidationEnabled } from '../realtime-authz/revalidation-fl
 import { isOrgPinEnabled } from '../services/approval-instance-readability'
 import { isMetricsStreamEnabled } from '../services/metrics-stream-flag'
 import type { IsolationRulesQuery } from './isolation-rules'
+import { readClosedSurfaces, type ClosedSurfaceReadiness } from './strict-mode-surface-gate'
 
 /** `exact-true`: the literal 'true'. `loose-true`: the parser takes it as on although it is not that literal.
  *  `default-on`: unset, and unset means on. `off`: the parser takes it as off. */
@@ -46,8 +47,13 @@ export interface SignInApplication {
 }
 
 export interface StrictModeReadiness {
-  /** True when every switch requirement is met and every sign-in application resolves. */
+  /** Every switch and sign-in requirement is met, no sample or test plugin is active and the closed surfaces are closed. */
   ready: boolean
+  activePlugins: string[]
+  /** The sample and test plugins among them. Their routes look at no organization, so each has to be switched off. */
+  pluginsToDisable: string[]
+  /** The surfaces that close in strict mode, and whether this server closes them. */
+  closedSurfaces: ClosedSurfaceReadiness
   switches: SwitchReadiness[]
   /** Every DingTalk application users can sign in with must resolve. */
   loginSource: {
@@ -191,13 +197,22 @@ async function readLoginSource(query: IsolationRulesQuery, registry: boolean): P
   return { webSelection, environment, met }
 }
 
-/** `registry`: the database has the organization registry (MO-A2a). */
-export async function readStrictModeReadiness(query: IsolationRulesQuery, registry = true): Promise<StrictModeReadiness> {
+const SAMPLE_AND_TEST_PLUGINS = new Set(['hello-world', 'plugin-test-a', 'plugin-test-b', 'sample-basic'])
+
+/** `registry`: the database has the organization registry (MO-A2a). Without `closedSurfaces` nobody looked: not met. */
+export async function readStrictModeReadiness(
+  query: IsolationRulesQuery, registry = true, activePlugins: readonly string[] = [],
+  closedSurfaces: ClosedSurfaceReadiness = readClosedSurfaces(undefined),
+): Promise<StrictModeReadiness> {
   const switches = SWITCHES.map(readSwitch)
   const loginSource = await readLoginSource(query, registry)
   const admins = (await query(platformAdminWithoutOrgSql(registry))).rows[0]
+  const pluginsToDisable = activePlugins.filter(name => SAMPLE_AND_TEST_PLUGINS.has(name)).sort()
   return {
-    ready: loginSource.met && switches.every(item => item.met),
+    ready: loginSource.met && switches.every(item => item.met) && pluginsToDisable.length === 0 && closedSurfaces.met,
+    activePlugins: [...activePlugins].sort(),
+    pluginsToDisable,
+    closedSurfaces,
     switches,
     loginSource,
     platformAdministratorsWithoutOrganization: Number(admins?.count ?? 0),

@@ -1,4 +1,4 @@
-import { requireActingOrg } from '../org/acting-org'
+import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
@@ -1078,7 +1078,7 @@ function isDatabaseUniqueConstraintError(error: unknown): boolean {
   return false
 }
 
-async function fetchDingTalkAccessSnapshot(userId: string) {
+async function fetchDingTalkAccessSnapshot(userId: string, orgId?: string) {
   const [grantResult, identityResult, linkedDirectoryResult] = await Promise.all([
     query<AdminDingTalkGrantRow>(
       `SELECT enabled, granted_by, created_at, updated_at
@@ -1109,7 +1109,9 @@ async function fetchDingTalkAccessSnapshot(userId: string) {
   const grant = grantResult.rows[0] ?? null
   const identity = identityResult.rows[0] ?? null
   const runtime = webLoginStatus(getDingTalkRuntimeStatus(), await readDirectoryWebLogin())
-  const workNotification = await getDingTalkWorkNotificationRuntimeStatusFromStore()
+  const workNotification = orgId
+    ? await getDingTalkWorkNotificationRuntimeStatusFromStore(undefined, orgId)
+    : await getDingTalkWorkNotificationRuntimeStatusFromStore()
   const linkedCount = Number(linkedDirectoryResult.rows[0]?.linked_count || 0)
 
   return {
@@ -2754,7 +2756,7 @@ async function fetchMemberAdmissionSnapshot(userId: string, orgId: string | unde
     fetchUserProfile(userId),
     fetchUserRoleIds(userId),
     fetchDirectoryMemberships(userId),
-    fetchDingTalkAccessSnapshot(userId),
+    fetchDingTalkAccessSnapshot(userId, orgId),
     fetchPlatformMemberGroupMembershipsForUser(orgId, userId),
     listUserNamespaceAdmissionSnapshots(userId),
   ])
@@ -5660,7 +5662,7 @@ export function adminUsersRouter(): Router {
       return jsonOk(res, {
         userId,
         actorId: adminUserId,
-        ...(await fetchDingTalkAccessSnapshot(userId)),
+        ...(await fetchDingTalkAccessSnapshot(userId, isMultiOrgStrict() ? actingOrgOf(req) ?? undefined : undefined)),
       })
     } catch (error) {
       return sendAdminUsersServerFailure(req, res, 'DINGTALK_ACCESS_FAILED', 'Failed to load DingTalk access', error)
@@ -5851,7 +5853,7 @@ export function adminUsersRouter(): Router {
       return jsonOk(res, {
         userId,
         actorId: adminUserId,
-        ...(await fetchDingTalkAccessSnapshot(userId)),
+        ...(await fetchDingTalkAccessSnapshot(userId, isMultiOrgStrict() ? actingOrgOf(req) ?? undefined : undefined)),
       })
     } catch (error) {
       if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {

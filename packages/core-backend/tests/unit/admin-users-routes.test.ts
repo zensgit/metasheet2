@@ -1189,6 +1189,26 @@ describe('admin-users routes', () => {
     expect(auditMocks.auditLog).not.toHaveBeenCalled()
   })
 
+  it('shows work-notification availability for the verified organization of a platform admin', async () => {
+    const mode = vi.spyOn(await import('../../src/org/multi-org-mode'), 'isMultiOrgStrict').mockReturnValue(true)
+    state.authenticatedTenantId = 'org-b'
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    pgMocks.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('FROM directory_integrations')) {
+        return { rows: params.includes('org-b') ? [{ id: 'integration-b', org_id: 'org-b', status: 'active', config: {} }] : [] }
+      }
+      return { rows: [{ id: 'user-1' }] }
+    })
+    try {
+      const response = await invokeRoute('get', '/api/admin/users/:userId/dingtalk-access', {
+        params: { userId: 'user-1' }, query: { orgId: 'org-a' },
+      })
+      expect(response.body).toMatchObject({ data: { workNotification: { integration: { id: 'integration-b' } } } })
+    } finally {
+      mode.mockRestore()
+    }
+  })
+
   it('returns dingtalk access details for a user', async () => {
     vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
     vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '0')

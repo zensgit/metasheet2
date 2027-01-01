@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Router } from 'express'
 import type { LoadedPlugin } from '../../src/core/plugin-loader'
+import { markRequestStrict } from '../../src/org/multi-org-mode'
 
 const queryMock = vi.fn()
 const queryForTenantMock = vi.fn()
@@ -509,6 +510,62 @@ describe('platform apps router permission filter', () => {
   function listedIds(response: { body: unknown }): string[] {
     return ((response.body as { list?: Array<{ id: string }> }).list ?? []).map((item) => item.id).sort()
   }
+
+  describe.each(['/', '/:appId'])('organization of GET /api/platform/apps%s', (route) => {
+    async function read(role: string, strict: boolean, claim?: string) {
+      const response = createMockResponse()
+      const req = {
+        params: { appId: 'open-app' },
+        headers: { 'x-tenant-id': 'header-org' },
+        user: { id: 'caller', role, tenantId: 'fallback-org' },
+        authenticatedTenantId: claim,
+      }
+      markRequestStrict(req, strict)
+      await getRouteHandler(createRouter(), 'get', route)(req, response)
+      return response
+    }
+
+    it.each(['user', 'admin'])('selects the verified organization for %s only in strict mode', async (role) => {
+      queryForTenantMock.mockImplementation(async (orgId: string) => ({
+        rows: [{
+          id: 'instance', app_id: 'open-app', plugin_id: 'plugin-open-app', instance_key: 'primary',
+          tenant_id: orgId, workspace_id: orgId, project_id: 'project',
+        }],
+      }))
+      for (const [on, orgId] of [[false, 'fallback-org'], [true, 'session-org']] as const) {
+        const response = await read(role, on, 'session-org')
+        expect(response.statusCode).toBe(200)
+        const app = route === '/'
+          ? (response.body as { list: { id: string }[] }).list.find(item => item.id === 'open-app')
+          : response.body
+        expect(app).toMatchObject({ id: 'open-app', instance: { tenantId: orgId, workspaceId: orgId } })
+        expect(queryForTenantMock).toHaveBeenLastCalledWith(
+          orgId, expect.stringContaining('FROM platform_app_instances'), expect.arrayContaining([orgId]),
+        )
+      }
+      expect(queryMock).not.toHaveBeenCalled()
+    })
+
+    it('refuses a missing verified organization before reading instances', async () => {
+      queryForTenantMock.mockResolvedValue({ rows: [] })
+      const response = await read('admin', true)
+      expect(response.statusCode).toBe(403)
+      expect(response.body).toMatchObject({ error: { code: 'SESSION_ORG_REQUIRED' } })
+      expect(queryForTenantMock).not.toHaveBeenCalled()
+      expect(queryMock).not.toHaveBeenCalled()
+    })
+
+    it('treats an instance owned by a different tenant as absent', async () => {
+      queryForTenantMock.mockResolvedValueOnce({ rows: [{
+        id: 'instance', app_id: 'open-app', plugin_id: 'plugin-open-app', instance_key: 'primary',
+        tenant_id: 'other-org', workspace_id: 'session-org', project_id: 'project',
+      }] }).mockResolvedValueOnce({ rows: [] })
+      const mismatch = await read('admin', true, 'session-org')
+      const absent = await read('admin', true, 'session-org')
+      expect(mismatch.statusCode).toBe(200)
+      expect(mismatch.body).toEqual(absent.body)
+    })
+  })
 
   it('hides an app whose declared codes the caller holds none of', async () => {
     const response = await list({ id: 'u_1', role: 'user', permissions: ['elearning:read'] })

@@ -290,12 +290,16 @@ export default defineConfig({
       'tests/integration/multitable-org-fence-resolvers.db.test.ts',
       // Background work on sheets of two organizations (own scratch database).
       'tests/integration/multitable-org-fence-background.db.test.ts',
+      // Multitable API token organizations (own scratch database).
+      'tests/integration/multitable-api-token-org.db.test.ts',
       // MO-H0 hard-rule scan: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-hard-rule-scanner.db.test.ts',
       // Multitable base ownership and inherited sheet isolation (own scratch database).
       'tests/integration/org-multitable-bases.db.test.ts',
       'tests/integration/multitable-org-fence-bases.db.test.ts',
       'tests/integration/multitable-org-fence.db.test.ts',
+      'tests/integration/dingtalk-outbound-org.db.test.ts',
+      'tests/integration/strict-mode-closed-surfaces.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.
@@ -593,6 +597,7 @@ export default defineConfig({
       'tests/integration/realtime-authority-read.db.test.ts',
       'tests/integration/realtime-revalidation.db.test.ts',
       'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
+      'tests/integration/realtime-acting-org.db.test.ts',
       // The stop of the whole server with client connections open: one server process per case on a
       // real PostgreSQL, started by the file itself. Excluded from the no-DB job so describe.skip cannot
       // report it green.

@@ -17,11 +17,12 @@
 
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
-import { usePlugins } from '../composables/usePlugins'
+import { onBeforeRouteUpdate, useRoute } from 'vue-router'
+import { guardPluginView, usePlugins } from '../composables/usePlugins'
 import { resolvePluginViewComponent } from '../plugins/viewRegistry'
 
 const route = useRoute()
+onBeforeRouteUpdate(guardPluginView)
 const { plugins, views, loading, error, fetchPlugins } = usePlugins()
 
 const pluginName = computed(() => String(route.params.plugin || ''))

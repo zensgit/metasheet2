@@ -3,7 +3,7 @@ import { Logger } from '../core/logger'
 import { actingForSheet } from '../org/object-org'
 import type { AutomationAction } from './automation-actions'
 import { batchMessageTitle, readMergeRowsConfig, safeBatchPath } from './automation-batch-config'
-import { insertBatchNotification, resolveBatchRecipients, sendBatchDingTalk, sendBatchDingTalkGroup } from './automation-batch-channels'
+import { insertBatchNotification, resolveBatchRecipients, sendBatchDingTalk, sendBatchDingTalkGroup, type Unreachable } from './automation-batch-channels'
 import { batchMessage } from './automation-batch-message'
 import type { AutomationDeps } from './automation-executor'
 import { loadReadableAutomationRows } from './batch-rows'
@@ -56,7 +56,7 @@ async function lockBatch(query: Query, batch: Claim, unsentId?: string) {
 }
 
 async function finish(
-  query: Query, id: string, stop?: 'cancelled' | 'failed' | 'exhausted', reason?: string, retrySeconds?: number,
+  query: Query, id: string, stop?: 'cancelled' | 'failed' | 'exhausted', reason?: string, retrySeconds?: number, unreached = 0,
 ): Promise<Prepared> {
   // Called while holding the batch row lock. Keep only counts and a closed reason code in the run log.
   await query(`WITH counts AS (
@@ -75,14 +75,18 @@ async function finish(
         WHEN sent>0 AND (failed+skipped>0 OR $2::text IS NOT NULL) THEN 'partly'
         WHEN sent>0 THEN 'sent' WHEN failed>0 THEN 'failed' ELSE coalesce($2,'cancelled') END,
       reason=CASE WHEN $4::int IS NOT NULL THEN $3 ELSE coalesce(unknown_reason,$3,failure_reason,skip_reason) END,
-      sent_count=sent, failed_count=failed, skipped_count=skipped, unknown_count=uncertain,
+      sent_count=sent, failed_count=failed+$5::int, skipped_count=skipped, unknown_count=uncertain,
       next_attempt_at=statement_timestamp()+$4::int*interval '1 second',
       finished_at=CASE WHEN $4::int IS NULL THEN statement_timestamp() END,
       purge_at=CASE WHEN $4::int IS NULL THEN statement_timestamp()+interval '90 days' END,
       lease_token=NULL, lease_until=NULL
-    FROM counts WHERE id=$1`, [id, stop ?? null, reason ?? null, retrySeconds ?? null])
+    FROM counts WHERE id=$1`, [id, stop ?? null, reason ?? null, retrySeconds ?? null, unreached])
   return { done: true }
 }
+
+/** What was named and could not be reached has no delivery to be counted by. */
+const finishUnreached = (query: Query, id: string, { reason, count }: Unreachable): Promise<Prepared> =>
+  finish(query, id, 'failed', reason, undefined, count)
 
 const PURGE_CHECK_MS = 10 * 60 * 1000
 
@@ -163,7 +167,10 @@ export class AutomationBatchWorker {
       }
       return finish(query, id, 'failed', targets.reason)
     }
-    if (!targets.recipients.length) return finish(query, id, 'cancelled', 'no_recipients')
+    const { unreachable } = targets
+    if (!targets.recipients.length) {
+      return unreachable ? finishUnreached(query, id, unreachable) : finish(query, id, 'cancelled', 'no_recipients')
+    }
 
     const deliveries = (await query(`SELECT coalesce(recipient_id,destination_id) AS recipient_id,status,reason FROM meta_automation_batch_deliveries
       WHERE batch_id=$1`, [id])).rows as Array<{ recipient_id: string; status: string; reason: string | null }>
@@ -196,14 +203,14 @@ export class AutomationBatchWorker {
           WHERE id=$1`, [id])
         const send = group
           ? () => sendBatchDingTalkGroup(group, text, path, this.deps.fetchFn)
-          : () => sendBatchDingTalk(binding!, text, path, this.deps.fetchFn)
+          : () => sendBatchDingTalk(binding!, text, path, this.deps.fetchFn, acting.actingOrgId)
         return { done: false, deliveryId, send }
       }
     }
     if (deliveries.some(d => d.status === 'failed' && d.reason === 'dingtalk_unavailable')) {
       return { done: true, retry: 'dingtalk_unavailable' }
     }
-    await finish(query, id)
+    await (unreachable ? finishUnreached(query, id, unreachable) : finish(query, id))
     return { done: true, publish }
   }
 

@@ -1619,6 +1619,7 @@ export interface MultitableDashboardsTable {
 
 export interface MultitableApiTokensTable {
   id: string
+  org_id: string | null
   name: string
   token_hash: string
   token_prefix: string
@@ -1748,4 +1749,5 @@ export interface DingTalkPersonDeliveriesTable {
   initiated_by: string | null
   created_at: CreatedAt
   delivered_at: NullableTimestamp
+  org_id: string | null
 }

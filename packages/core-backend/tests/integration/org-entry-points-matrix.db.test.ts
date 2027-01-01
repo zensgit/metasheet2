@@ -391,8 +391,15 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
       expect(Object.keys(CREDENTIAL_CASES).sort()).toEqual(credential.map(row => row.key).sort())
     })
 
-    it.each(Object.entries(CREDENTIAL_CASES).map(([key, probe]) => [rowOf(key).caseId, probe] as const))('%s', async (_name, probe) => {
+    it.each(Object.entries(CREDENTIAL_CASES).map(([key, probe]) => [rowOf(key).caseId, probe, rowOf(key)] as const))('%s', async (_name, probe, row) => {
       const forged = await probe.forged(fx)
+      if (row.target === 'close') {
+        const { reply } = await probe.genuine(fx)
+        for (const response of [forged, reply]) {
+          expect([response.status, response.code]).toEqual([404, 'SURFACE_DISABLED_IN_MULTI_ORG'])
+        }
+        return
+      }
       const [status, reason] = probe.refused
       expect([forged.status, forged.text.includes(reason)], `forged: ${describeReply(forged)}`).toEqual([status, true])
       const { reply, taken } = await probe.genuine(fx)

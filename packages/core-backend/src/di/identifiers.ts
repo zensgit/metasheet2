@@ -54,16 +54,20 @@ export interface ILogger {
 export interface ICollabService {
   initialize(httpServer: HttpServer): void;
   setTokenVerifier(verifier: (token: string) => Promise<string | null>): void;
-  setSheetRoomAuthChecker(checker: (input: { sheetId: string; userId: string; socketId: string }) => Promise<boolean>): void;
-  setCommentRoomAuthChecker(checker: (input: { spreadsheetId: string; rowId?: string; userId: string; socketId: string }) => Promise<boolean>): void;
+  setSheetRoomAuthChecker(checker: (input: { authenticatedTenantId?: string; sheetId: string; userId: string; socketId: string }) => Promise<boolean>): void;
+  setCommentRoomAuthChecker(checker: (input: { authenticatedTenantId?: string; spreadsheetId: string; rowId?: string; userId: string; socketId: string }) => Promise<boolean>): void;
   /** Attaches realtime protection; in baseline mode the service behaves as it does without one. */
   setRealtimeProtection(
     protection: import('../realtime-authz/protection').RealtimeProtection,
     connections: import('../realtime-authz/protected-connections').ProtectedConnections,
   ): void;
   broadcast(event: string, data: unknown): void;
-  broadcastTo(room: string, event: string, data: unknown): void;
-  sendTo(userId: string, event: string, data: unknown): void;
+  /**
+   * `source` names whose event it is. In strict mode it waits with the event and only connections of that organization
+   * get it. An event about a comment (`comment:…`) goes to nobody without one.
+   */
+  broadcastTo(room: string, event: string, data: unknown, source?: { readonly organizationId: string }): void;
+  sendTo(userId: string, event: string, data: unknown, source?: { readonly organizationId: string }): void;
   join(room: string, options?: { userId?: string; socketId?: string }): Promise<void>;
   leave(room: string, options?: { userId?: string; socketId?: string }): Promise<void>;
   onConnection(handler: (socket: Socket) => void): void;

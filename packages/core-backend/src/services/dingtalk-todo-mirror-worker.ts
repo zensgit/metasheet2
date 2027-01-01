@@ -30,6 +30,9 @@
 import { randomBytes } from 'crypto'
 import { query as defaultQuery } from '../db/pg'
 import { Logger } from '../core/logger'
+import { DINGTALK_LIVE_SOURCE_JOIN, dingTalkAccountSourceJoin, dingTalkLiveConnectionSql } from '../integrations/dingtalk/runtime-policy'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { activeMemberInOrgSql } from '../org/org-membership'
 import {
   DingTalkBusinessError,
   DingTalkRequestError,
@@ -37,6 +40,7 @@ import {
   completeDingTalkTodoTask,
   fetchDingTalkAppAccessToken,
   isDingTalkOutcomeUnknown,
+  type DingTalkInteractiveCardConfig,
   type DingTalkMessageConfig,
   type DingTalkTodoTaskInput,
   type DingTalkTodoTaskResult,
@@ -61,6 +65,8 @@ const MAX_LEASE_MS = 10 * 60_000
 /** The fixed `last_error` vocabulary — values-free by construction (design §7). */
 export const TODO_MIRROR_ERROR_CODES = {
   recipientNotBound: 'todo_recipient_not_bound',
+  /** With several organizations: the person is no active member of the to-do's organization (any more). */
+  recipientNotMember: 'todo_recipient_not_member',
   recipientAmbiguous: 'todo_recipient_ambiguous',
   orgIntegrationInactive: 'todo_org_integration_inactive',
   operatorMissing: 'todo_operator_union_id_missing',
@@ -178,20 +184,20 @@ export interface DingTalkTodoMirrorWorkerOptions {
   logger?: Pick<Logger, 'info' | 'warn' | 'error'>
   env?: NodeJS.ProcessEnv
   /** DI seams — the unit suite injects fakes so nothing ever reaches the network. */
-  readConfig?: (integrationId?: string) => Promise<DingTalkMessageConfig>
+  readConfig?: typeof readDingTalkMessageConfigFromRuntime
   fetchAccessToken?: (config: DingTalkMessageConfig) => Promise<string>
   resolveOperatorUnionId?: (integrationId: string, orgId: string) => Promise<string>
   createTodoTask?: (
     accessToken: string,
     operatorUnionId: string,
     input: DingTalkTodoTaskInput,
-    config?: { openApiBaseUrl?: string; appKey?: string; integrationId?: string },
+    config?: DingTalkInteractiveCardConfig,
   ) => Promise<DingTalkTodoTaskResult>
   completeTodoTask?: (
     accessToken: string,
     operatorUnionId: string,
     taskId: string,
-    config?: { openApiBaseUrl?: string; appKey?: string; integrationId?: string },
+    config?: DingTalkInteractiveCardConfig,
   ) => Promise<DingTalkTodoTaskResult>
 }
 
@@ -232,7 +238,7 @@ export class DingTalkTodoMirrorWorker {
   private readonly now: () => Date
   private readonly logger: Pick<Logger, 'info' | 'warn' | 'error'>
   private readonly env: NodeJS.ProcessEnv
-  private readonly readConfig: (integrationId?: string) => Promise<DingTalkMessageConfig>
+  private readonly readConfig: typeof readDingTalkMessageConfigFromRuntime
   private readonly fetchAccessToken: (config: DingTalkMessageConfig) => Promise<string>
   private readonly resolveOperatorUnionId: (integrationId: string, orgId: string) => Promise<string>
   private readonly createTodoTask: NonNullable<DingTalkTodoMirrorWorkerOptions['createTodoTask']>
@@ -422,7 +428,9 @@ export class DingTalkTodoMirrorWorker {
 
     let config: DingTalkMessageConfig
     try {
-      config = await this.readConfig(recipient.integrationId)
+      config = isMultiOrgStrict()
+        ? await this.readConfig(recipient.integrationId, { orgId: row.org_id })
+        : await this.readConfig(recipient.integrationId)
     } catch {
       return this.retryOrFail(row, attemptCount, TODO_MIRROR_ERROR_CODES.configUnavailable, true)
     }
@@ -449,7 +457,7 @@ export class DingTalkTodoMirrorWorker {
     // pre-send stage (recipient / operator / config / token), is what makes `send_issued_at` mean
     // exactly "a create request left this process": a crash in any earlier stage is re-claimed as a
     // normal create instead of being judged ambiguous. See `deliver` for the discriminator.
-    if (!await this.markSendIssued(row.id, attemptCount)) return 'lost-lease'
+    if (!await this.markSendIssued(row.id, attemptCount, isMultiOrgStrict() ? recipient.integrationId : undefined)) return 'lost-lease'
 
     // Only the remote call is classified here: an error from the ledger writes below must never be read
     // as a failed create.
@@ -465,7 +473,7 @@ export class DingTalkTodoMirrorWorker {
           executorUnionIds: [recipient.unionId],
           ...(detailUrl ? { detailUrl } : {}),
         },
-        { appKey: config.appKey, integrationId: recipient.integrationId },
+        { appKey: config.appKey, integrationId: recipient.integrationId, ...(isMultiOrgStrict() ? { orgId: row.org_id } : {}) },
       )
     } catch (error) {
       if (isDingTalkOutcomeUnknown(error)) {
@@ -528,7 +536,9 @@ export class DingTalkTodoMirrorWorker {
 
     let config: DingTalkMessageConfig
     try {
-      config = await this.readConfig(integrationId)
+      config = isMultiOrgStrict()
+        ? await this.readConfig(integrationId, { orgId: row.org_id })
+        : await this.readConfig(integrationId)
     } catch {
       return this.retryOrFail(row, attemptCount, TODO_MIRROR_ERROR_CODES.configUnavailable, true)
     }
@@ -548,7 +558,9 @@ export class DingTalkTodoMirrorWorker {
     }
 
     try {
-      await this.completeTodoTask(accessToken, operatorUnionId, taskId, { appKey: config.appKey, integrationId })
+      await this.completeTodoTask(accessToken, operatorUnionId, taskId, {
+        appKey: config.appKey, integrationId, ...(isMultiOrgStrict() ? { orgId: row.org_id } : {}),
+      })
       return await this.markTerminal(row.id, 'completed', attemptCount, null, false) ? 'completed' : 'lost-lease'
     } catch (error) {
       if (isDingTalkTodoTaskMissing(error)) {
@@ -599,7 +611,8 @@ export class DingTalkTodoMirrorWorker {
               last_error = $3,
               claim_expires_at = NULL,
               claim_worker_id = NULL,
-              send_issued_at = NULL,
+              send_issued_at = NULL,${isMultiOrgStrict() && nextStatus === 'pending' ? `
+              integration_id = NULL,` : ''}
               updated_at = $4::timestamptz
         WHERE id = $1::uuid
           AND status = $8
@@ -612,19 +625,21 @@ export class DingTalkTodoMirrorWorker {
 
   /**
    * Stamp `send_issued_at` under the lease CAS, immediately before the create request is issued.
-   * Returns false when the lease is no longer ours (nothing is sent in that case).
+   * Returns false when the lease is no longer ours (nothing is sent in that case). Strict mode names the connection
+   * here already: the to-do can exist before its creation is recorded, and a connection with an open to-do is kept.
    */
-  private async markSendIssued(id: string, attemptCount: number): Promise<boolean> {
+  private async markSendIssued(id: string, attemptCount: number, integrationId?: string): Promise<boolean> {
     const now = this.now().toISOString()
     const result = await this.query(
       `UPDATE ${DINGTALK_TODO_MIRRORS_TABLE}
-          SET send_issued_at = $2::timestamptz,
+          SET send_issued_at = $2::timestamptz,${integrationId ? `
+              integration_id = $5::uuid,` : ''}
               updated_at = $2::timestamptz
         WHERE id = $1::uuid
           AND status = 'sending'
           AND claim_worker_id = $3
           AND attempt_count = $4::int`,
-      [id, now, this.workerId, attemptCount],
+      [id, now, this.workerId, attemptCount, ...(integrationId ? [integrationId] : [])],
     )
     return Number(result.rowCount ?? 0) === 1
   }
@@ -756,6 +771,11 @@ export class DingTalkTodoMirrorWorker {
    * the wrong corp account, so it fails instead (same posture as the attendance worker).
    */
   private async resolveRecipient(row: TodoMirrorRow): Promise<RecipientResolution> {
+    if (isMultiOrgStrict()) {
+      // The account and the identity of somebody who left stay in the directory of the organization.
+      const member = await this.query(`SELECT 1 WHERE ${activeMemberInOrgSql('$1::text', '$2')}`, [row.recipient_user_id, row.org_id])
+      if (member.rows.length === 0) return { ok: false, outcome: 'skipped', code: TODO_MIRROR_ERROR_CODES.recipientNotMember }
+    }
     const linked = await this.query<{ integration_id: string; union_id: string | null }>(
       `SELECT i.id::text AS integration_id,
               a.union_id
@@ -768,7 +788,7 @@ export class DingTalkTodoMirrorWorker {
            ON i.id = a.integration_id
           AND i.provider = 'dingtalk'
           AND i.status = 'active'
-          AND i.org_id = $2
+          AND i.org_id = $2${dingTalkAccountSourceJoin()}
         WHERE l.local_user_id = $1
           AND l.link_status = 'linked'
           AND a.union_id IS NOT NULL
@@ -795,7 +815,7 @@ export class DingTalkTodoMirrorWorker {
            ON i.corp_id = e.corp_id
           AND i.provider = 'dingtalk'
           AND i.status = 'active'
-          AND i.org_id = $2
+          AND i.org_id = $2${isMultiOrgStrict() ? ' ' + DINGTALK_LIVE_SOURCE_JOIN : ''}
         WHERE e.local_user_id = $1
           AND e.provider = 'dingtalk'
           AND e.provider_union_id IS NOT NULL
@@ -820,7 +840,8 @@ export class DingTalkTodoMirrorWorker {
     const orgProbe = await this.query<{ has_active: boolean }>(
       `SELECT EXISTS (
          SELECT 1 FROM directory_integrations
-          WHERE org_id = $1 AND provider = 'dingtalk' AND status = 'active'
+          WHERE org_id = $1 AND provider = 'dingtalk' AND status = 'active'${
+            isMultiOrgStrict() ? ' AND ' + dingTalkLiveConnectionSql('directory_integrations.id') : ''}
        ) AS has_active`,
       [row.org_id],
     )

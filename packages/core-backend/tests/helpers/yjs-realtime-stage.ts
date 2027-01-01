@@ -19,6 +19,7 @@ import { YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { YjsWebSocketAdapter } from '../../src/collab/yjs-websocket-adapter'
 import { FieldWritePermissionDeniedError } from '../../src/multitable/permission-derivation'
 import { VersionConflictError } from '../../src/multitable/record-write-service'
+import { SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
 import { createMemoryDocumentWorld, MemoryYjsDocumentStore, type MemoryDocumentWorld } from './yjs-memory-document-store'
 import {
   REVALIDATION,
@@ -219,9 +220,14 @@ export async function stage(options: StageOptions = {}): Promise<Stage> {
       // As the write service does: what a write made from a record document does inside the write
       // transaction comes before anything of the record is touched, and a throw gives the write up.
       world.documentWriteHooks.push(input.documentWrite ? 'supplied' : 'missing')
-      if (input.documentWrite) await input.documentWrite.beforeRecordLocks(async (statement: string, args: unknown[]) => ({
-        rows: statement.includes('yjs_incarnation') && typeof args[0] === 'string' && input.changesByRecord.has(args[0]) && args[1] === world.incarnation ? [{}] : [],
-      }))
+      if (input.documentWrite) await input.documentWrite.beforeRecordLocks(async (statement: string, args: unknown[]) => {
+        if (statement === SHEETS_OF_ORG_SQL) return { rows: args[1] === 'a' ? [{ id: 'sheet-1' }] : [] }
+        if (statement.includes('SELECT o.status FROM user_orgs')) {
+          const active = args[1] === 'a' && !harness?.facts.revokedUsers.has(String(args[0]))
+          return { rows: active ? [{ status: 'active' }] : [] }
+        }
+        return { rows: statement.includes('yjs_incarnation') && typeof args[0] === 'string' && input.changesByRecord.has(args[0]) && args[1] === world.incarnation ? [{}] : [] }
+      })
       const updated: Array<{ recordId: string; version: number }> = []
       for (const [recordId, changes] of input.changesByRecord) {
         // As the write service does under the row lock of the record: a write that expects another
@@ -272,7 +278,10 @@ export async function stage(options: StageOptions = {}): Promise<Stage> {
           if (world.forbiddenFields.get(writer)?.has(fieldId)) throw new FieldWritePermissionDeniedError()
         }
       }
-      return { actorId, changesByRecord: new Map([[recordId, Object.entries(patch).map(([fieldId, value]) => ({ fieldId, value }))]]) } as never
+      return {
+        actorId, sheetId: 'sheet-1', access: { authenticatedTenantId: adapter.contributionOrganization(contributions) },
+        changesByRecord: new Map([[recordId, Object.entries(patch).map(([fieldId, value]) => ({ fieldId, value }))]]),
+      } as never
     }) as never),
     { mergeWindowMs: options.mergeWindowMs ?? 60, maxDelayMs: 400, ...(options.bridgeOptions ?? {}) },
     (socketId) => adapter.getSocketUserId(socketId),

@@ -7,11 +7,12 @@
  * case-fold repair zzzz20261223090000), so a report with every blocker at zero is exactly a report the guard lets
  * through. An enterprise is its provider and key without regard to case (I-02): every comparison is case-folded. Nothing here names a person, an account or an
  * enterprise, an actor or a timestamp: the response type below is the whole allowed shape (the switch's mode, booleans
- * and counts), and the route tests assert its exact keys. Later slices add their own sections next to this one.
+ * and counts, plus the names of active plugins), and the route tests assert its exact keys.
  */
 import type { HardRuleReport } from './hard-rule-scanner'
 import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
 import { readStrictModeReadiness, type StrictModeReadiness } from './strict-mode-readiness'
+import type { ClosedSurfaceReadiness } from './strict-mode-surface-gate'
 
 export interface DirectorySourcesBlockers {
   /** Source rows whose claim number is not 0: another organization claimed the (case-folded) enterprise earlier.
@@ -301,17 +302,21 @@ export type ReadinessReport = DirectorySourcesReadiness & {
   hardRules: HardRuleReport | null
 }
 
-export async function readReadiness(query: IsolationRulesQuery): Promise<ReadinessReport> {
+export async function readReadiness(
+  query: IsolationRulesQuery, activePlugins?: readonly string[], closedSurfaces?: ClosedSurfaceReadiness,
+): Promise<ReadinessReport> {
   const sources = await readDirectorySourcesReadiness(query)
   const organization = await readOrganizationReadiness(query)
   const home = await readHomeOrganizationReadiness(query)
-  const strictMode = await readStrictModeReadiness(query, organization !== null)
+  const strictMode = await readStrictModeReadiness(query, organization !== null, activePlugins, closedSurfaces)
   return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode, hardRules: null }
 }
 
 /** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */
-export function readReadinessSnapshot(transaction: ReadTransaction): Promise<ReadinessReport> {
-  return inReadOnlySnapshot(transaction, readReadiness)
+export function readReadinessSnapshot(
+  transaction: ReadTransaction, activePlugins?: readonly string[], closedSurfaces?: ClosedSurfaceReadiness,
+): Promise<ReadinessReport> {
+  return inReadOnlySnapshot(transaction, query => readReadiness(query, activePlugins, closedSurfaces))
 }
 
 /** The source rows and the switch in one read-only snapshot (route entry point). */

@@ -2,7 +2,7 @@
  * MO-A2b, ADR v5 C.0 "严格方式在测试里怎么打开": strict mode needs the build seal, which stays false until MO-S3. Tests reach
  * it only through a parameter that code passes to a router or server factory; production never passes it. This guard
  * pins that: the override is named only by its definition (src/org/multi-org-mode.ts) and the server's options
- * (src/index.ts), and the production entry point and mounts call every factory that takes it with no argument.
+ * (src/index.ts), and the production entry point and mounts never pass mode options.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -33,14 +33,16 @@ describe('MO-A2b strict mode seal', () => {
     expect(index).toContain('strict: () => isMultiOrgStrict(process.env, { buildCompleteOverride: multiOrg.buildCompleteOverride }),')
   })
 
-  it('mounts every router that takes the mode options, and starts the server, with no argument', () => {
+  it('mounts every router and starts the server without passing mode options', () => {
     const index = readFileSync(path.join(SRC, 'index.ts'), 'utf8')
+    expect(index).toContain('const directoryOptions = { pluginStatus: this.pluginStatus }')
     for (const factory of ['adminDirectoryRouter', 'adminDirectoryLocalRouter', 'adminDirectoryRoutingPolicyRouter',
       'adminDirectoryDepartmentBindingsRouter', 'adminDirectoryOrgTransfersRouter', 'adminDirectoryCapabilitiesRouter',
       'adminNotificationVerificationsRouter', 'adminOrgsRouter']) {
       const calls = index.match(new RegExp(`\\b${factory}\\(([^)]*)\\)`, 'g')) ?? []
       expect(calls.length, factory).toBeGreaterThan(0)
-      expect(calls.every(call => call === `${factory}()`), `${factory}: ${calls.join(', ')}`).toBe(true)
+      const args = factory === 'adminDirectoryRouter' ? 'directoryOptions' : ''
+      expect(calls.every(call => call === `${factory}(${args})`), `${factory}: ${calls.join(', ')}`).toBe(true)
     }
     expect(index).toContain('const server = new MetaSheetServer()')
   })

@@ -7,6 +7,7 @@ import { prefersStockPrepHome } from '../utils/siteHome'
 export type ProductMode = 'platform' | 'attendance' | 'plm-workbench'
 
 export interface ProductFeatures {
+  multiOrgStrict: boolean
   attendanceApprovalCenter: boolean
   attendance: boolean
   workflow: boolean
@@ -133,6 +134,7 @@ interface LoadProductFeatureOptions {
 }
 
 const DEFAULT_FEATURES: ProductFeatures = {
+  multiOrgStrict: false,
   attendanceApprovalCenter: false,
   attendance: false,
   workflow: false,
@@ -293,6 +295,7 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
   }
 
   return {
+    multiOrgStrict: featuresNode.multiOrgStrict === true,
     attendanceApprovalCenter: featuresNode.attendanceApprovalCenter === true,
     attendance: typeof featuresNode.attendance === 'boolean' ? featuresNode.attendance : undefined,
     workflow: typeof featuresNode.workflow === 'boolean' ? featuresNode.workflow : undefined,
@@ -429,13 +432,14 @@ function resolveFeatures(
   pluginInference: { attendance: boolean; workflow: boolean },
   isAdmin: boolean,
 ): ProductFeatures {
+  const multiOrgStrict = backend.multiOrgStrict === true
   const attendance = boolOrDefault(
     override.attendance,
     backend.attendance,
     pluginInference.attendance,
   )
 
-  const workflow = boolOrDefault(
+  const workflow = !multiOrgStrict && boolOrDefault(
     override.workflow,
     backend.workflow,
     pluginInference.workflow,
@@ -462,7 +466,7 @@ function resolveFeatures(
     mode === 'plm-workbench',
     mode === 'platform',
   )
-  const plm = mode === 'attendance' ? false : inferredPlm
+  const plm = !multiOrgStrict && mode !== 'attendance' && inferredPlm
   if (mode === 'plm-workbench' && !plm) {
     mode = 'platform'
   }
@@ -570,6 +574,7 @@ function resolveFeatures(
   )
 
   return {
+    multiOrgStrict,
     attendance,
     workflow,
     attendanceAdmin,

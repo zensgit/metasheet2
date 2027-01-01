@@ -453,9 +453,11 @@ import { adminOrgsRouter } from './routes/admin-orgs'
 import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fence'
 import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
 import { strictSessionOrgMiddleware } from './routes/strict-session-org-middleware'
+import { refuseClosedSurface, strictModeSurfaceGate } from './org/strict-mode-surface-gate'
 import { actingOrgOf } from './org/acting-org'
-import { actingForSheet, fenceOrgOf } from './org/object-org'
+import { isSheetInsideFence } from './org/object-org'
 import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
+import { isRealtimeRevalidationEnabled, REALTIME_REVALIDATION_FLAG } from './realtime-authz/revalidation-flag'
 import { secretManager } from './security/SecretManager'
 import { adminDirectoryLocalRouter } from './routes/admin-directory-local'
 import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory-department-bindings'
@@ -508,6 +510,7 @@ import { apiTokensRouter } from './routes/api-tokens'
 import { SnapshotService } from './services/SnapshotService'
 import { MetricsStreamService } from './services/MetricsStreamService'
 import { DingTalkInteractiveCardStreamWorker } from './integrations/dingtalk/interactive-card-stream'
+import { DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED, isDingTalkIntegrationScopedCredentialsEnabled } from './integrations/dingtalk/integration-scoped-credentials-flag'
 import { notificationService } from './services/NotificationService'
 import { AfterSalesApprovalBridgeService } from './services/AfterSalesApprovalBridgeService'
 import {
@@ -1852,6 +1855,7 @@ export class MetaSheetServer {
         if (!registration.active) {
           return next()
         }
+        if (refuseClosedSurface(req, res, pluginName)) return
 
         const endTimer = (res as unknown as Record<string, unknown>).__metricsTimer as ((opts: { route: string; method: string }) => (statusCode: number) => void) | undefined
         try {
@@ -2324,6 +2328,7 @@ export class MetaSheetServer {
     // Below the override on purpose: its exceptions are by method and path, and it must judge the verb the router
     // will dispatch, so a rewritten request can only lose an exception. No route sits between the gate and here.
     this.app.use(strictSessionOrgMiddleware())
+    this.app.use(strictModeSurfaceGate)
 
     // 健康检查
     const healthHandler = (req: Request, res: Response) => {
@@ -2587,7 +2592,8 @@ export class MetaSheetServer {
     // Transfer MVP T1 — mounted BEFORE the broader /api/admin/directory router so the more
     // specific path wins outright; same `ensurePlatformAdmin` RBAC gate.
     this.app.use('/api/admin/directory/org-transfers', adminDirectoryOrgTransfersRouter())
-    this.app.use('/api/admin/directory', adminDirectoryRouter())
+    const directoryOptions = { pluginStatus: this.pluginStatus }
+    this.app.use('/api/admin/directory', adminDirectoryRouter(directoryOptions))
     // MO-A2b: organization lifecycle and registry close (platform administrators; ensurePlatformAdmin in each handler).
     this.app.use('/api/admin/orgs', adminOrgsRouter())
     // Canonical Org MVP B2 (local departments/accounts/memberships CRUD) — mounted alongside
@@ -4793,12 +4799,18 @@ export class MetaSheetServer {
       if (this.multiOrgFence.isProvisional()) this.multiOrgFence.start()
       return
     }
+    if (this.multiOrgFence.isStrict() && !isRealtimeRevalidationEnabled()) {
+      throw new Error(`Strict multi-organization mode requires ${REALTIME_REVALIDATION_FLAG}=true`)
+    }
+    if (this.multiOrgFence.isStrict() && !isDingTalkIntegrationScopedCredentialsEnabled()) {
+      throw new Error(`Strict multi-organization mode requires ${DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED}=true`)
+    }
     // Not fenced: re-read the latch from now on (also while starting); finding it down stops and exits this process.
     this.multiOrgFence.start()
 
     // The BPMN runtime (ENABLE_BPMN_RUNTIME, default off; its timer poller needs ENABLE_BPMN_TIMER_POLLER): initialized
     // here, after the latch check, and no longer when routes/workflow.ts loads.
-    startWorkflowEngine()
+    if (!this.multiOrgFence.isStrict()) startWorkflowEngine()
 
     // 初始化可观测性（可选）
     const observabilityConfig = loadObservabilityConfig()
@@ -5470,13 +5482,14 @@ export class MetaSheetServer {
         const user = await authService.verifyToken(token, { ...this.strictTokenOptions()[0], throwOnReadFailure: true })
         return user?.id?.toString() ?? null
       })
-      collabService.setSheetRoomAuthChecker(async ({ sheetId, userId }) => {
+      collabService.setSheetRoomAuthChecker(async ({ sheetId, userId, authenticatedTenantId }) => {
         try {
           const pool = poolManager.get()
           const { capabilities } = await resolveSheetCapabilitiesForUser(
             pool.query.bind(pool),
             sheetId,
             userId,
+            authenticatedTenantId,
           )
           if (!capabilities.canRead) return false
           // SHEET LIVENESS (soft delete). resolveSheetCapabilitiesForUser does not report it, so a
@@ -5491,7 +5504,7 @@ export class MetaSheetServer {
           return false
         }
       })
-      collabService.setCommentRoomAuthChecker(async ({ spreadsheetId, rowId, userId }) => {
+      collabService.setCommentRoomAuthChecker(async ({ spreadsheetId, rowId, userId, authenticatedTenantId }) => {
         try {
           const pool = poolManager.get()
           const query = pool.query.bind(pool)
@@ -5499,6 +5512,7 @@ export class MetaSheetServer {
             query,
             spreadsheetId,
             userId,
+            authenticatedTenantId,
           )
           if (!capabilities.canRead) return false
           // Liveness before the admin short-circuit: a deleted sheet's comment rooms are closed to all.
@@ -5518,12 +5532,15 @@ export class MetaSheetServer {
       const commentService = this.injector.get(ICommentService)
       commentService.setCommentTargetReadChecker(async ({ spreadsheetId, rowId, userId }) => {
         try {
+          // Mention and inbox recipients may be offline. Only their one active organization can receive a push.
+          const authenticatedTenantId = isMultiOrgStrict() ? await authService.resolveSessionTenantId(userId) : undefined
           const pool = poolManager.get()
           const query = pool.query.bind(pool)
           const { capabilities, isAdminRole } = await resolveSheetCapabilitiesForUser(
             query,
             spreadsheetId,
             userId,
+            authenticatedTenantId,
           )
           if (!capabilities.canRead) return false
           // No mention notification about a comment on a soft-deleted sheet.
@@ -5620,7 +5637,7 @@ export class MetaSheetServer {
         const sheetCaps = await import('./multitable/sheet-capabilities')
         const { resolveSheetCapabilitiesForUser, canWriteRecord } = sheetCaps
         const { isRecordReadDeniedForUser } = await import('./multitable/permission-service')
-        yjsWsAdapter.setAuthChecker(async (userId, recordId) => {
+        yjsWsAdapter.setAuthChecker(async (userId, recordId, authenticatedTenantId) => {
           try {
             const pool = poolManager.get()
             const recResult = await pool.query(
@@ -5632,10 +5649,13 @@ export class MetaSheetServer {
             const createdBy = typeof (recResult.rows[0] as any).created_by === 'string'
               ? (recResult.rows[0] as any).created_by : null
 
+            // A foreign record answers exactly like a missing one, including for administrators.
+            if (authenticatedTenantId && !await isSheetInsideFence(pool.query.bind(pool), sheetId, { authenticatedTenantId })) return null
             const { capabilities, sheetScope, isAdminRole } = await resolveSheetCapabilitiesForUser(
               pool.query.bind(pool),
               sheetId,
               userId,
+              authenticatedTenantId,
             )
             // Soft delete: a deleted sheet's records are not subscribable (the flush below already
             // refuses writes). Same answer as a caller without read, so not a liveness oracle.
@@ -5734,9 +5754,9 @@ export class MetaSheetServer {
               // THROWN, not null-returned: null is the answer "nothing to write", which would make the
               // refusal metric-invisible and leave the content of this write in the document. This follows the FieldWritePermissionDeniedError
               // precedent below — rethrown past the generic catch so it reaches flushNow's failure counter.
-              const org = await actingForSheet(pool.query.bind(pool), sheetId)
-              if (fenceOrgOf(org) === null) throw new SheetNotLiveError(sheetId, 'absent')
-              await assertSheetLive(pool.query.bind(pool), sheetId)
+              // A delayed write belongs to the original contributors, even if the sheet has since moved.
+              const org = isMultiOrgStrict() ? { authenticatedTenantId: yjsWsAdapter.contributionOrganization(contributions) } : {}
+              await assertSheetLive(pool.query.bind(pool), sheetId, org)
 
               const fieldResult = await pool.query(
                 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
@@ -5790,14 +5810,14 @@ export class MetaSheetServer {
               // permissions of a further writer the same way they are derived for the flushing actor
               // (one capability resolution and one indexed scope read per further writer).
               const loadWriterFieldPermissions = async (writerId: string) => {
-                const writer = await resolveSheetCapabilitiesForUser(pool.query.bind(pool), sheetId, writerId)
+                const writer = await resolveSheetCapabilitiesForUser(pool.query.bind(pool), sheetId, writerId, org.authenticatedTenantId)
                 const writerScopeMap = await loadFieldPermissionScopeMap(pool.query.bind(pool), sheetId, writerId)
                 return deriveFieldPermissions(visibleFields as any, writer.capabilities, { fieldScopeMap: writerScopeMap })
               }
 
               // Resolve real user capabilities — same path as REST
               const { capabilities, sheetScope, isAdminRole, permissions: actorPerms } =
-                await resolveSheetCapabilitiesForUser(pool.query.bind(pool), sheetId, actorId)
+                await resolveSheetCapabilitiesForUser(pool.query.bind(pool), sheetId, actorId, org.authenticatedTenantId)
 
               // W1-3 (multitable-per-subject-field-write-gate-w13-designlock-20260705, LOCK-F1/F3/F4):
               // Layer-3 per-subject field-WRITE gate. `RecordWriteService.patchRecords` (below, via
@@ -5866,7 +5886,7 @@ export class MetaSheetServer {
         // record write decision comes from the auth checker above; this one answers for the fields
         // the change touches, with the same property guards and per-subject field permissions the
         // flush below applies. A field that is not a field of the record's sheet is refused.
-        yjsWsAdapter.setFieldWriteChecker(async (userId, recordId, fieldIds, fieldTypes) => {
+        yjsWsAdapter.setFieldWriteChecker(async (userId, recordId, fieldIds, fieldTypes, authenticatedTenantId) => {
           try {
             const query = pool.query.bind(pool)
             const recResult = await query('SELECT sheet_id FROM meta_records WHERE id = $1', [recordId])
@@ -5892,7 +5912,7 @@ export class MetaSheetServer {
               fieldTypes?.set(fieldId, field.type)
             }
             const visibleSheetFields = sheetFields.filter((f) => !(f.property.hidden === true || f.property.permissionHidden === true))
-            const { capabilities } = await resolveSheetCapabilitiesForUser(query, sheetId, userId)
+            const { capabilities } = await resolveSheetCapabilitiesForUser(query, sheetId, userId, authenticatedTenantId)
             const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, userId)
             const fieldPermissions = deriveFieldPermissions(visibleSheetFields as any, capabilities, { fieldScopeMap })
             return !fieldIds.some((fieldId) => isFieldWriteForbidden(fieldPermissions[fieldId]))

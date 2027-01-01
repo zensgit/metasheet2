@@ -7,20 +7,21 @@
  */
 import * as encoding from 'lib0/encoding'
 import * as syncProtocol from 'y-protocols/sync'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
+import * as orgMode from '../../src/org/multi-org-mode'
 import { YjsDocUnavailableError, YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { stageYjsUpdate } from '../../src/collab/yjs-websocket-adapter'
 import { SESSION_ENDED_EVENT } from '../../src/realtime-authz/protected-connections'
+import { bindVerifiedSessionClaims } from '../../src/realtime-authz/session-binding'
 import {
   REVALIDATION,
+  allow,
+  collect,
   connectClient,
-  createProtectionHarness,
-  listen,
   once,
   settle,
   until,
-  type ProtectionHarness,
 } from '../helpers/realtime-protection-harness'
 
 import {
@@ -30,6 +31,7 @@ import {
   editor,
   fieldsOf,
   persistenceOf,
+  requestMissing,
   sendAsSyncMessage,
   sendUpdate,
   shared,
@@ -677,5 +679,264 @@ describe('realtime protection on the record editing namespace', () => {
     expect(s.world.patches).toEqual([])
     expect(s.world.records.get(RECORD)).toEqual({ f1: 'one', f2: 'two' })
     expect(s.world.updates.get(RECORD) ?? []).toEqual([])
+  })
+})
+
+describe('strict organization checks on the record editing namespace', () => {
+  async function open(protectedMode = true): Promise<Stage> {
+    vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
+    return current = await stage({
+      protectedMode, mergeWindowMs: 250,
+      harness: {
+        bindCredential(token) {
+          const userId = token.slice('token:'.length)
+          const tenantId = userId === 'unbound' ? undefined : userId === 'other' ? 'b' : 'a'
+          return bindVerifiedSessionClaims({ userId, tenantId }, () => 'standard')
+        },
+      },
+    })
+  }
+
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it.each(['off', 'held', 'unbound'])('refuses the handshake when protection is %s or no organization is bound', async (mode) => {
+    const s = await open(mode === 'unbound')
+    if (mode === 'held') {
+      s.harness!.facts.installation = { strictScope: { state: 'unknown' }, enablement: { state: 'unknown' } }
+      await s.harness!.protection.refresh()
+    }
+    const socket = connectClient(`${s.url}/yjs`, mode === 'unbound' ? 'token:unbound' : 'token:writer')
+    s.clients.push(socket)
+    const errors = collect<Error & { data?: { code: string } }>(socket, 'connect_error')
+    await until(() => socket.connected || errors.length > 0 || s.adapter.heldHandshakeCount() > 0)
+    expect(errors[0]?.data?.code).toBe(mode === 'unbound' ? 'SESSION_NOT_CURRENT' : 'REALTIME_UNAVAILABLE')
+    expect(s.harness!.connections.size()).toBe(0)
+  })
+
+  it('keeps every relayed change checked when the protection calls itself the baseline', async () => {
+    const s = await open()
+    const writer = await editor(s, 'writer')
+    const reader = await editor(s, 'reader')
+    const revoked = await editor(s, 'revoked')
+    vi.spyOn(s.harness!.protection, 'mode').mockReturnValue('baseline')
+    s.harness!.facts.revokedUsers.add('revoked')
+    sendUpdate(writer, change(writer, 'f1', 'checked'))
+    await until(() => reader.fields().f1 === 'checked')
+    await settle()
+    expect(revoked.fields().f1).not.toBe('checked')
+    expect(revoked.received).toEqual([])
+  })
+
+  it('takes no note of the field of somebody who may no longer read the record', async () => {
+    const s = await open()
+    const former = await editor(s, 'writer')
+    const other = await editor(s, 'other')
+    const snapshots = collect<{ users: Array<{ id: string; fieldIds: string[] }> }>(other.socket, 'yjs:presence')
+    const noted = vi.spyOn(s.adapter as unknown as { upsertPresence: (...args: unknown[]) => void }, 'upsertPresence')
+    // The permission it got when it opened the record is still cached; the record is read again before anything is noted.
+    s.adapter.setAuthChecker(async user => (user === 'writer' ? null : { canRead: true, canWrite: true }))
+    former.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f1' })
+    await until(() => former.errors.length > 0)
+    other.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f2' })
+    await until(() => snapshots.some(snapshot => snapshot.users.some(user => user.fieldIds.includes('f2'))))
+    expect(noted.mock.calls.map(([, , userId, fieldId]) => [userId, fieldId])).toEqual([['other', 'f2']])
+    expect(snapshots.every(snapshot => snapshot.users.every(user => !user.fieldIds.includes('f1')))).toBe(true)
+  })
+
+  it('ends existing subscriptions and refuses pending writes when revalidation is turned off', async () => {
+    const s = await open()
+    const writer = await editor(s, 'writer')
+    sendUpdate(writer, change(writer, 'f1', 'pending'))
+    await until(() => shared(s).f1 === 'pending')
+    delete s.harness!.facts.env[REVALIDATION]
+    await s.harness!.protection.refresh()
+    await allow(() => !writer.socket.connected || s.world.patches.length > 0)
+    expect([writer.socket.connected, s.world.patches]).toEqual([false, []])
+    await allow(() => !s.bridge.hasPendingRecord(RECORD))
+    expect([s.bridge.hasPendingRecord(RECORD), s.world.patches]).toEqual([false, []])
+  })
+
+  it('lets nobody write without an organization, a listener or the two checks, whoever asks', async () => {
+    const s = await open()
+    const adapter = s.adapter as unknown as {
+      mayWrite(userId: string, recordId: string, fieldIds: string[], binding: unknown): Promise<string>
+      authChecker: unknown; fieldWriteChecker: unknown
+    }
+    s.adapter.setAuthChecker(async () => ({ canRead: true, canWrite: true }))
+    s.adapter.setFieldWriteChecker(async () => true)
+    const bound = bindVerifiedSessionClaims({ userId: 'writer', tenantId: 'a' }, () => 'standard')
+    const ask = (binding: unknown = bound) => adapter.mayWrite('writer', RECORD, ['f1'], binding)
+    expect(await ask()).toBe('allowed')
+    expect([await ask(null), await ask({ ...bound, organizationId: null })]).toEqual(['denied', 'denied'])
+    for (const check of ['authChecker', 'fieldWriteChecker'] as const) {
+      const set = adapter[check]
+      adapter[check] = null
+      expect(await ask(), check).toBe('denied')
+      adapter[check] = set
+    }
+    vi.spyOn(s.harness!.protection, 'decision').mockReturnValue({ ...s.harness!.protection.decision(), listenerRequired: false })
+    expect(await ask()).toBe('denied')
+  })
+
+  it('uses the verified organization for the open, sync, field check, retained writer and save', async () => {
+    const s = await open()
+    const reads: Array<string | undefined> = []
+    const edits: Array<string | undefined> = []
+    s.adapter.setAuthChecker(async (_user, _record, org) => {
+      reads.push(org)
+      return { canRead: true, canWrite: true }
+    })
+    s.adapter.setFieldWriteChecker(async (_user, _record, _fields, _types, org) => {
+      edits.push(org)
+      return true
+    })
+    const writer = await editor(s, 'writer')
+    const originId = writer.socket.id!
+    const reader = await editor(s, 'reader')
+    sendUpdate(writer, change(writer, 'f1', 'accepted'))
+    await until(() => reader.fields().f1 === 'accepted')
+    writer.socket.close()
+    await until(() => s.world.patches.length === 1)
+    expect(reads.length).toBeGreaterThan(4)
+    expect(new Set(reads)).toEqual(new Set(['a']))
+    expect(edits).toEqual(['a', 'a'])
+    const contribution = { originId, actorId: 'writer', fieldIds: ['f1'] }
+    expect(s.adapter.contributionOrganization([contribution])).toBe('a')
+    expect(s.adapter.contributionOrganization([{ ...contribution, actorId: 'reader' }])).toBeUndefined()
+    expect(s.adapter.contributionOrganization([{ ...contribution, originId: null }])).toBeUndefined()
+  })
+
+  it('does not subscribe when the sheet leaves while its document is loading', async () => {
+    const s = await open()
+    let release!: () => void
+    s.world.loadDelay = new Promise<void>((resolve) => { release = resolve })
+    const opening = vi.spyOn(s.sync, 'getOrCreateDoc')
+    const socket = connectClient(`${s.url}/yjs`, 'token:reader')
+    s.clients.push(socket)
+    await once(socket, 'connect')
+    const subscribed = collect(socket, 'yjs:subscribed')
+    const messages = collect(socket, 'yjs:message')
+    const errors = collect<{ code: string }>(socket, 'yjs:error')
+    socket.emit('yjs:subscribe', { recordId: RECORD, protocol: 1, generation: null })
+    await until(() => opening.mock.calls.length > 0)
+    s.adapter.setAuthChecker(async () => null)
+    release()
+    await until(() => errors.length + subscribed.length > 0)
+    expect(subscribed).toEqual([])
+    expect(errors[0].code).toBe('NOT_FOUND')
+    expect(messages).toEqual([])
+    expect(s.adapter.getPresenceSnapshot(RECORD).users).toEqual([])
+  })
+
+  it('does not relay presence from a previous organization when the sheet changes organization', async () => {
+    const s = await open()
+    const former = await editor(s, 'writer')
+    const other = await editor(s, 'other')
+    const snapshots = collect<{ users: Array<{ id: string; fieldIds: string[] }> }>(other.socket, 'yjs:presence')
+    s.adapter.setAuthChecker(async (user, _record, org) => user === 'other' && org !== 'a'
+      ? { canRead: true, canWrite: true } : null)
+    former.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f1' })
+    await until(() => former.errors.length > 0)
+    other.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f2' })
+    await until(() => snapshots.some(snapshot => snapshot.users.some(user => user.fieldIds.includes('f2'))))
+    expect(snapshots.every(snapshot => snapshot.users.every(user => user.id === 'other'))).toBe(true)
+    expect(s.adapter.getPresenceSnapshot(RECORD).users).toEqual([{ id: 'other', fieldIds: ['f2'] }])
+  })
+
+  it('shows each organization its own editors only while the record has editors of two', async () => {
+    const s = await open()
+    const one = await editor(s, 'writer')
+    const two = await editor(s, 'other')
+    type Snapshot = { users: Array<{ id: string; fieldIds: string[] }> }
+    const seen = [collect<Snapshot>(one.socket, 'yjs:presence'), collect<Snapshot>(two.socket, 'yjs:presence')]
+    one.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f1' })
+    two.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f2' })
+    await until(() => s.adapter.getPresenceSnapshot(RECORD).users.filter(user => user.fieldIds.length > 0).length === 2)
+    expect(s.adapter.getPresenceSnapshot(RECORD, 'a').users).toEqual([{ id: 'writer', fieldIds: ['f1'] }])
+    expect(s.adapter.getPresenceSnapshot(RECORD, 'b').users).toEqual([{ id: 'other', fieldIds: ['f2'] }])
+    await until(() => seen.every(snapshots => snapshots.length > 0))
+    for (const snapshots of seen) expect(snapshots[0]).toMatchObject({ users: expect.any(Array) })
+    await until(() => seen.every(snapshots => snapshots.some(snapshot => snapshot.users.some(user => user.fieldIds.length > 0))))
+    await settle()
+    expect(seen.map(snapshots => [...new Set(snapshots.flatMap(snapshot => snapshot.users.map(user => user.id)))])).toEqual([['writer'], ['other']])
+  })
+
+  it('writes nothing of a merged change whose contributors are of two organizations', async () => {
+    const s = await open()
+    const one = await editor(s, 'writer')
+    const two = await editor(s, 'other')
+    const originOf = { writer: one.socket.id!, other: two.socket.id! }
+    sendUpdate(one, change(one, 'f1', 'of a'))
+    sendUpdate(two, change(two, 'f2', 'of b'))
+    await until(() => shared(s).f1 === 'of a' && shared(s).f2 === 'of b')
+    const of = (actorId: 'writer' | 'other', fieldId: string) => ({ originId: originOf[actorId], actorId, fieldIds: [fieldId] })
+    const [first, second] = [of('writer', 'f1'), of('other', 'f2')]
+    expect([[first], [second]].map(list => s.adapter.contributionOrganization(list))).toEqual(['a', 'b'])
+    expect([[first, second], [second, first]].map(list => s.adapter.contributionOrganization(list))).toEqual([undefined, undefined])
+    await until(() => !s.bridge.hasPendingRecord(RECORD))
+    expect(s.world.patches).toEqual([])
+  })
+
+  it('reads no permission for a connection that has lost its organization, and gives it nothing', async () => {
+    const s = await open()
+    const socket = connectClient(`${s.url}/yjs`, 'token:reader')
+    s.clients.push(socket)
+    await once(socket, 'connect')
+    const permission = vi.fn(async () => ({ canRead: true, canWrite: true }))
+    s.adapter.setAuthChecker(permission)
+    const connections = s.harness!.connections
+    const read = connections.ensureCurrent.bind(connections)
+    vi.spyOn(connections, 'ensureCurrent').mockImplementation(async (who) => {
+      const binding = await read(who)
+      return binding && { ...binding, organizationId: null }
+    })
+    const subscribed = collect(socket, 'yjs:subscribed')
+    const errors = collect<{ code: string }>(socket, 'yjs:error')
+    socket.emit('yjs:subscribe', { recordId: RECORD, protocol: 1, generation: null })
+    await until(() => errors.length + subscribed.length > 0)
+    expect(errors).toMatchObject([{ code: 'NOT_FOUND' }])
+    expect(subscribed).toEqual([])
+    expect(permission).not.toHaveBeenCalled()
+  })
+
+  it.each(['update', 'save'])('rejects a change when the sheet has left the organization before %s', async (boundary) => {
+    const s = await open()
+    const writer = await editor(s, 'writer')
+    let moved = boundary === 'update'
+    s.adapter.setAuthChecker(async (_user, _record, org) => moved && org === 'a' ? null : { canRead: true, canWrite: true })
+    sendUpdate(writer, change(writer, 'f1', 'pending'))
+    if (!moved) {
+      await until(() => shared(s).f1 === 'pending')
+      moved = true
+    }
+    await until(() => writer.errors.length > 0 || s.bridge.getMetrics().flushFailureCount > 0 || s.world.patches.length > 0)
+    expect(s.world.patches).toEqual([])
+    expect(s.world.updates.get(RECORD) ?? []).toEqual([])
+    expect(shared(s).f1).not.toBe('pending')
+  })
+
+  it('sends no invalidation to a former member, even before the next idle sweep', async () => {
+    const s = await open()
+    const gone = await editor(s, 'writer')
+    const kept = await editor(s, 'reader')
+    s.harness!.facts.revokedUsers.add('writer')
+    s.adapter.notifyInvalidated([RECORD])
+    await until(() => kept.invalidated.length > 0)
+    expect(gone.invalidated).toEqual([])
+    expect(gone.socket.connected).toBe(false)
+  })
+
+  it('withholds even the resync notice while the record organization is unknown', async () => {
+    const s = await open()
+    const writer = await editor(s, 'writer')
+    const reader = await editor(s, 'reader')
+    s.world.readFailsFor.add('reader')
+    sendUpdate(writer, change(writer, 'f1', 'new value'))
+    await until(() => s.world.patches.length === 1)
+    expect(reader.received).toEqual([])
+    expect(reader.invalidated).toEqual([])
+    s.world.readFailsFor.delete('reader')
+    requestMissing(reader)
+    await until(() => reader.fields().f1 === 'new value')
   })
 })

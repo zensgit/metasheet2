@@ -62,8 +62,6 @@ const CreateTokenSchema = z.object({
   scopes: z.array(z.enum(ALL_API_TOKEN_SCOPES as [string, ...string[]])).min(1),
   expiresAt: z.string().datetime().optional(),
   // OAPI-4a per-base/sheet least-privilege scope (opt-in). Omitted/empty → unscoped (creator-wide).
-  // Scoping only TIGHTENS (the guard ANDs it with capability scope + creator RBAC), so accepting
-  // arbitrary ids cannot widen access beyond what the creator's RBAC already allows.
   baseIds: z.array(z.string().min(1)).optional(),
   sheetIds: z.array(z.string().min(1)).optional(),
 })
@@ -164,10 +162,6 @@ const CHECK_ERROR_CODE_SHAPE = /^[0-9A-Z_]{2,32}$/
 function describeCheckErrorCode(err: unknown): string {
   const code = err !== null && typeof err === 'object' ? (err as { code?: unknown }).code : undefined
   return typeof code === 'string' && CHECK_ERROR_CODE_SHAPE.test(code) ? code : 'unknown'
-}
-
-function sessionOrgIdOf(req: Request): string | undefined {
-  return typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined
 }
 
 /**
@@ -327,6 +321,15 @@ function strictDestinationOrg(req: Request): [] | [string | undefined] {
   return isMultiOrgStrict() ? [actingOrgOf(req) ?? undefined] : []
 }
 
+function sessionOrgIdOf(req: Request): string | undefined {
+  if (isMultiOrgStrict()) return actingOrgOf(req) ?? undefined
+  return typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined
+}
+
+function tokenSessionOrg(req: Request, res: Response): string | null | undefined {
+  return isMultiOrgStrict() ? requireActingOrg(req, res) : sessionOrgIdOf(req) || undefined
+}
+
 /** Delivery list item: status fields only (the stored request and response bodies are not returned). */
 function toDeliveryListItem(delivery: WebhookDelivery) {
   return {
@@ -419,7 +422,9 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
     status = 404
     // Strict mode: the word for "there is no such object", whatever was asked of it.
     if (isMultiOrgStrict()) code = 'NOT_FOUND'
-  } else if (message === 'Not authorized') {
+  } else if (message === 'Not authorized'
+    // Strict mode only: in compatibility mode the two keep the answer they always had.
+    || (isMultiOrgStrict() && (message === 'Not authorized to revoke this token' || message === 'Not authorized to rotate this token'))) {
     status = 403
     code = 'FORBIDDEN'
   } else if (message === 'Webhook sheetId cannot be changed') {
@@ -504,7 +509,15 @@ export function apiTokensRouter(): Router {
       res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED' } })
       return
     }
-    const tokens = await apiTokenService.listTokens(userId)
+    const org = tokenSessionOrg(req, res)
+    if (org === null) return
+    if (isMultiOrgStrict()) {
+      const page = listPage(req.query)
+      const { rows: tokens, hasMore } = pageOf(await apiTokenService.listTokens(userId, org, page), page)
+      res.json({ ok: true, data: { tokens, hasMore } })
+      return
+    }
+    const tokens = await apiTokenService.listTokens(userId, org)
     res.json({ ok: true, data: { tokens } })
   })
 
@@ -514,6 +527,8 @@ export function apiTokensRouter(): Router {
       res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED' } })
       return
     }
+    const org = tokenSessionOrg(req, res)
+    if (org === null) return
     try {
       const input = CreateTokenSchema.parse(req.body)
       const result = await apiTokenService.createToken(userId, {
@@ -522,7 +537,7 @@ export function apiTokensRouter(): Router {
         expiresAt: input.expiresAt,
         baseIds: input.baseIds,
         sheetIds: input.sheetIds,
-      }, issuanceCredential(req, userId))
+      }, issuanceCredential(req, userId), org)
       res.status(201).json({
         ok: true,
         data: {
@@ -535,6 +550,10 @@ export function apiTokensRouter(): Router {
         zodError(res, err)
         return
       }
+      if (err instanceof Error && (err.message === 'Base not found' || err.message === 'Sheet not found')) {
+        res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
+        return
+      }
       tokenIssuanceErrorResponse(res, err, 'create')
     }
   })
@@ -545,8 +564,10 @@ export function apiTokensRouter(): Router {
       res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED' } })
       return
     }
+    const org = tokenSessionOrg(req, res)
+    if (org === null) return
     try {
-      await apiTokenService.revokeToken(req.params.id, userId)
+      await apiTokenService.revokeToken(req.params.id, userId, org)
       res.status(204).end()
     } catch (err) {
       logger.error('Failed to revoke token', err instanceof Error ? err : undefined)
@@ -560,8 +581,10 @@ export function apiTokensRouter(): Router {
       res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED' } })
       return
     }
+    const org = tokenSessionOrg(req, res)
+    if (org === null) return
     try {
-      const result = await apiTokenService.rotateToken(req.params.id, userId, issuanceCredential(req, userId))
+      const result = await apiTokenService.rotateToken(req.params.id, userId, issuanceCredential(req, userId), org)
       res.json({
         ok: true,
         data: {

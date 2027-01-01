@@ -11,6 +11,7 @@ import {
 } from '../integrations/dingtalk/work-notification-settings'
 import { DingTalkMessageConfigError } from '../integrations/dingtalk/config-validation-error'
 import { notificationTupleFingerprint } from '../integrations/dingtalk/notification-fingerprint'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { resolveProviderCapabilityDescriptor, type IntegrationScope } from '../integrations/provider-capability-registry'
 import { mapBusy, type NotificationDbDeps } from './notification-tx'
 import { NotificationHttpError, isNotificationHttpError } from './notification-errors'
@@ -65,9 +66,12 @@ function tupleIdentity(tuple: DingTalkIntegrationScopedMessageTuple): {
   return { scope, tupleFingerprint: fingerprint.ok ? fingerprint.value : null }
 }
 
-async function assertDefaultOrganization(db: Db, integrationId: string, lock = false): Promise<void> {
+async function assertOrganization(db: Db, integrationId: string, orgId: string | undefined, lock = false): Promise<void> {
+  const strict = isMultiOrgStrict()
+  if (strict && !orgId?.trim()) throw new NotificationHttpError(404, 'NOT_FOUND')
   const result = await db.query(`SELECT id FROM directory_integrations
-    WHERE id = $1::uuid AND provider = 'dingtalk' AND org_id = 'default'${lock ? ' FOR SHARE' : ''}`, [integrationId])
+    WHERE id = $1::uuid AND provider = 'dingtalk' AND org_id = ${strict ? '$2' : "'default'"}${lock ? ' FOR SHARE' : ''}`,
+  strict ? [integrationId, orgId] : [integrationId])
   if (result.rows.length !== 1) throw new NotificationHttpError(404, 'NOT_FOUND')
 }
 
@@ -76,13 +80,14 @@ export function createNotificationVerificationService(
 ): NotificationVerificationService {
   return {
     async verify(input) {
-      await assertDefaultOrganization(deps.db, input.integrationId)
+      const orgId = isMultiOrgStrict() ? input.orgId : 'default'
+      await assertOrganization(deps.db, input.integrationId, orgId)
       // Captured before token/send: no later read can substitute credentials or anchor for this run.
       let tested: ReturnType<typeof tupleIdentity> = { scope: null, tupleFingerprint: null }
       const result = await verifyDingTalkWorkNotificationIntegration(input, {
         client: deps.db,
         onResolvedTuple: (tuple) => {
-          if (tuple.sourceScope?.orgId !== 'default') throw new NotificationHttpError(404, 'NOT_FOUND')
+          if (tuple.sourceScope?.orgId !== orgId) throw new NotificationHttpError(404, 'NOT_FOUND')
           tested = tupleIdentity(tuple)
           if (!tested.scope || !tested.tupleFingerprint) {
             throw new NotificationHttpError(409, 'VERIFICATION_TUPLE_UNSUPPORTED')
@@ -93,7 +98,7 @@ export function createNotificationVerificationService(
         await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
         await client.query("SET LOCAL lock_timeout = '5s'")
         await client.query("SET LOCAL statement_timeout = '5s'")
-        await assertDefaultOrganization(client, input.integrationId, true)
+        await assertOrganization(client, input.integrationId, orgId, true)
         await writeNotificationVerification(client, {
           connectionId: input.integrationId, provider: 'dingtalk', verifiedBy: input.verifiedBy,
           report: result, ...tested,
@@ -101,7 +106,7 @@ export function createNotificationVerificationService(
         // Display checks current credentials, while the persisted evidence always binds the tested tuple.
         let current: ReturnType<typeof tupleIdentity> = { scope: null, tupleFingerprint: null }
         try {
-          current = tupleIdentity(await readDingTalkIntegrationScopedMessageTuple(input.integrationId, client))
+          current = tupleIdentity(await readDingTalkIntegrationScopedMessageTuple(input.integrationId, client, orgId))
         } catch (error) {
           if (!(error instanceof DingTalkMessageConfigError)) throw error
           // A tuple that no longer resolves cannot produce a valid verification summary.

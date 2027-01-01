@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp } from 'vue'
+import PlmEmbedBomReviewView from '../src/views/PlmEmbedBomReviewView.vue'
 
 // Exercise the REAL plmEmbed service (the embed component spec mocks this module away, so without
 // this file the security-relevant parsing -- '*' stripping, fail-closed config, the {ok,data}
@@ -29,6 +31,19 @@ const CONTEXT = {
 
 describe('getPlmEmbedConfig (P3-D2 — single-source allowlist, fail-closed)', () => {
   beforeEach(() => apiFetchMock.mockReset())
+
+  it('hides the sessionless embed when its configuration endpoint reports strict mode', async () => {
+    apiFetchMock.mockResolvedValue(rawJsonResponse({ error: { code: 'SURFACE_DISABLED_IN_MULTI_ORG' } }, 404))
+    const root = document.createElement('div')
+    const app = createApp(PlmEmbedBomReviewView)
+    app.mount(root)
+    try {
+      await vi.waitFor(() => expect(root.querySelector('[data-testid="plm-embed-bom-review"]')).toBeNull())
+      expect(apiFetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      app.unmount()
+    }
+  })
 
   it('reads the allowlist + frame-ancestors from the {ok,data} envelope', async () => {
     apiFetchMock.mockResolvedValue(

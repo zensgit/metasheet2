@@ -1,3 +1,4 @@
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet } from '../org/object-org'
 import { classifyDingTalkPersonFailure, preflightDingTalkIntegrations } from '../services/automation-dingtalk'
 import {
@@ -24,6 +25,7 @@ import {
 import { classifyFetchError, classifyOutboundResult } from './automation-outbound-intent'
 import {
   DINGTALK_PERSON_RECIPIENT_STATUS_SQL,
+  readDingTalkRecipientsInOrg,
   resolveDingTalkPersonRecipientRows,
   type DingTalkPersonReachableRecipient,
 } from './dingtalk-person-recipient-status'
@@ -49,14 +51,18 @@ interface BatchAudience {
   rows: ReadonlyArray<{ id: string; data: Record<string, unknown> }>
 }
 
-type BatchRecipients = { ok: true; recipients: BatchRecipient[] } | { ok: false; reason: string }
+/** How many of what the rule names are not among the recipients, and why. The batch counts them; no delivery names them. */
+export interface Unreachable { reason: string; count: number }
+
+type BatchRecipients = { ok: true; recipients: BatchRecipient[]; unreachable?: Unreachable } | { ok: false; reason: string }
 
 /** Personal links are narrowed before sending. A group has no single reader, so its
  * membership is narrowed on every open using that session's current authority. */
 export async function resolveBatchRecipients(query: QueryFn, input: BatchAudience): Promise<BatchRecipients> {
   const { sheetId, createdBy, config, rows } = input
+  const acting = await actingForSheet(query, sheetId)
   const creator = await evaluateWebhookOwnerSheetAccess(query, createdBy, sheetId, {
-    ...await actingForSheet(query, sheetId),
+    ...acting,
     requireManageAutomation: true,
     refuseHiddenSheet: true,
   })
@@ -86,13 +92,19 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
     if (!assignments.size) return { ok: false, reason: 'no_recipients' }
     const destinations = await loadDingTalkDestinations(query, [...assignments.keys()], sheetId, createdBy)
     const recipients: BatchRecipient[] = []
+    let unreached = 0
     for (const [userId, ids] of assignments) {
       const group = destinations.get(userId)
+      // It may be a destination of another organization, which a delivery of this one must not hold on to.
+      if (!group && isMultiOrgStrict()) {
+        unreached += 1
+        continue
+      }
       recipients.push(group?.enabled === true
         ? { userId, recordIds: [...ids], group }
         : { userId, recordIds: [], failureReason: 'dingtalk_refused' })
     }
-    return { ok: true, recipients }
+    return { ok: true, recipients, unreachable: unreached ? { reason: 'dingtalk_refused', count: unreached } : undefined }
   }
 
   if (input.type !== 'send_dingtalk_person_message') return { ok: false, reason: 'action_changed' }
@@ -101,7 +113,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   // once, but expand them per row so a group from one record never gains another's link.
   const sources = rows.map(({ id, data }) => ({ id, ...resolveDingTalkSources(config, data) }))
   const groups = [...new Set(sources.flatMap((row) => row.memberGroupIds))]
-  const { missingGroupIds, usersByGroup } = await loadDingTalkGroupRecipients(query, groups, true)
+  const { missingGroupIds, usersByGroup } = await loadDingTalkGroupRecipients(query, groups, acting.actingOrgId, true)
   if (missingGroupIds.length) return { ok: false, reason: 'member_group_missing' }
 
   const assignments = new Map<string, Set<string>>()
@@ -114,7 +126,9 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
     }
   }
   if (!assignments.size) return { ok: false, reason: 'no_recipients' }
-  const result = await query(DINGTALK_PERSON_RECIPIENT_STATUS_SQL, [[...assignments.keys()]])
+  const result = isMultiOrgStrict()
+    ? await readDingTalkRecipientsInOrg(query, [...assignments.keys()], acting.actingOrgId)
+    : await query(DINGTALK_PERSON_RECIPIENT_STATUS_SQL, [[...assignments.keys()]])
   const { reachable } = resolveDingTalkPersonRecipientRows(result.rows)
   const recipients: BatchRecipient[] = []
   const integrations = new Set<string>()
@@ -132,7 +146,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   // Match the ordinary scoped-credentials preflight across all integrations before any send.
   // No credential leaves this call. The client resolves the recipient's own integration again
   // after the worker commits the attempt and enforces the connection-disable lock at egress.
-  if (!await preflightDingTalkIntegrations(query, integrations)) return { ok: false, reason: 'dingtalk_unavailable' }
+  if (!await preflightDingTalkIntegrations(query, integrations, acting.actingOrgId)) return { ok: false, reason: 'dingtalk_unavailable' }
   return { ok: true, recipients }
 }
 
@@ -208,13 +222,14 @@ export async function sendBatchDingTalk(
   text: string,
   path: string,
   fetchFn?: typeof fetch,
+  orgId?: string,
 ): Promise<SendOutcome> {
   let sending = false
   try {
     const message = batchMarkdown(text, path)
     if (!message) return { status: 'failed', reason: 'dingtalk_unavailable' }
     const { title, content } = message
-    const credentials = await resolveDingTalkCredentials(binding.integrationId, fetchFn)
+    const credentials = await resolveDingTalkCredentials(binding.integrationId, fetchFn, undefined, orgId)
     sending = true
     const result = await sendDingTalkPersonBatch(credentials, [binding], title, content, fetchFn)
     if (!result.taskId?.trim()) return { status: 'unknown', reason: 'dingtalk_unknown' }

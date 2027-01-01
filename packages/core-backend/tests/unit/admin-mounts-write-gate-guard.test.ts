@@ -360,7 +360,7 @@ const MOUNTS: Record<MountKey, MountSpec> = {
   },
   'admin-directory': {
     mountPath: '/api/admin/directory',
-    source: "this.app.use('/api/admin/directory', adminDirectoryRouter())",
+    source: "this.app.use('/api/admin/directory', adminDirectoryRouter(directoryOptions))",
     factory: adminDirectoryRouter,
     routeFile: 'routes/admin-directory.ts',
     build: () => adminDirectoryRouter(),

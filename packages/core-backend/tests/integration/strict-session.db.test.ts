@@ -24,6 +24,8 @@ const scratchName = `ms2_strict_${randomUUID().replace(/-/g, '').slice(0, 12)}`
 const uid = () => randomUUID().slice(0, 8)
 const ENV_KEYS = [
   'DATABASE_URL', 'JWT_SECRET', 'RBAC_BYPASS', 'RBAC_TOKEN_TRUST', 'DISABLE_EVENT_BUS', 'MULTI_ORG_ENABLED',
+  'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
+  'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
   'DINGTALK_CLIENT_ID', 'DINGTALK_APP_KEY', 'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS',
 ] as const
 
@@ -102,6 +104,8 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
     process.env.RBAC_TOKEN_TRUST = 'false'
     process.env.DISABLE_EVENT_BUS = 'true'
     process.env.MULTI_ORG_ENABLED = 'true'
+    process.env.EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED = 'true'
+    process.env.DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED = 'true'
 
     const hash = await bcrypt.hash(password, 4)
     await db.query(`INSERT INTO roles (id, name) VALUES ('admin', 'Admin'), ('user', 'User') ON CONFLICT DO NOTHING`)

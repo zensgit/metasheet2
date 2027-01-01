@@ -15,6 +15,8 @@
  * is verified once per distinct session of the batch. Nothing is cached between reads.
  */
 import { bindingKey, type RealtimeSessionBinding } from './session-binding'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { readSessionOrgState } from '../org/org-membership'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
 
 export type AuthorityDeniedReason =
@@ -56,7 +58,7 @@ export interface RealtimeAuthorityReaderDeps {
 
 export const DEFAULT_AUTHORITY_READ_TIMEOUT_MS = 2000
 
-export const ORDINARY_SUBJECT_AUTHORITY_SQL = `
+const subjectAuthoritySql = (requireOrg: boolean): string => `
 SELECT w.ord::int AS ord,
        (u.id IS NOT NULL) AS user_found,
        u.is_active AS is_active,
@@ -66,14 +68,17 @@ SELECT w.ord::int AS ord,
        (to_jsonb(u) ->> 'purged_at') AS purged_at,
        (r.user_id IS NOT NULL) AS watermark_found,
        (EXTRACT(EPOCH FROM r.revoked_after) * 1000)::float8 AS revoked_after_ms,
-       (w.org_id IS NULL OR EXISTS (
-          SELECT 1 FROM user_orgs uo
+       (${requireOrg ? '' : 'w.org_id IS NULL OR '}EXISTS (
+          SELECT 1 FROM user_orgs uo${requireOrg ? " JOIN orgs o ON o.org_id = uo.org_id AND o.status = 'active'" : ''}
            WHERE uo.user_id = w.user_id AND uo.org_id = w.org_id AND uo.is_active = true
              AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
        )) AS membership_ok
   FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w(user_id, org_id, ord)
   LEFT JOIN users u ON u.id = w.user_id
   LEFT JOIN user_session_revocations r ON r.user_id = w.user_id`
+
+export const ORDINARY_SUBJECT_AUTHORITY_SQL = subjectAuthoritySql(false)
+const ORG_BOUND_SUBJECT_AUTHORITY_SQL = subjectAuthoritySql(true)
 
 export const ORDINARY_SESSION_AUTHORITY_SQL = `
 SELECT s.id AS id, s.user_id AS user_id, (s.revoked_at IS NULL) AS open
@@ -138,7 +143,8 @@ export function createRealtimeAuthorityReader(deps: RealtimeAuthorityReaderDeps)
     out: Map<string, AuthorityVerdict>,
   ): Promise<void> {
     if (subjects.length === 0) return
-    const subjectRows = await deps.query(ORDINARY_SUBJECT_AUTHORITY_SQL, [
+    const sql = isMultiOrgStrict() ? ORG_BOUND_SUBJECT_AUTHORITY_SQL : ORDINARY_SUBJECT_AUTHORITY_SQL
+    const subjectRows = await deps.query(sql, [
       subjects.map((binding) => binding.userId),
       subjects.map((binding) => binding.organizationId),
     ])
@@ -176,7 +182,18 @@ export function createRealtimeAuthorityReader(deps: RealtimeAuthorityReaderDeps)
         continue
       }
       try {
-        out.set(key, (await deps.verifyStrict(binding)) === true ? ALLOWED : denied('strict-session-not-current'))
+        if (await deps.verifyStrict(binding) !== true) {
+          out.set(key, denied('strict-session-not-current'))
+          continue
+        }
+        if (isMultiOrgStrict()) {
+          const orgId = binding.organizationId
+          if (!orgId || await readSessionOrgState((sql, params = []) => deps.query(sql, params), binding.userId, orgId) !== 'active') {
+            out.set(key, denied('membership-lost'))
+            continue
+          }
+        }
+        out.set(key, ALLOWED)
       } catch {
         out.set(key, unknown('authority-read-failed'))
       }

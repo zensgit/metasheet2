@@ -877,7 +877,7 @@ export function createAutomationRoutes(
   // the form-share roster. Local user ids are random UUIDs on every creation path, so these booleans only
   // describe ids the caller already holds; and the same canManageAutomation caller already reads name,
   // email and active state of every user a rule tried to reach in the per-rule DingTalk person delivery
-  // records. Roster scoping would answer "no such user" for exactly the roleless, directory-synced
+  // records (in strict mode: of its organization's people). Roster scoping would answer "no such user" for exactly the roleless, directory-synced
   // recipients the sender does reach (the 2026-10-21 field case).
 
   router.post('/sheets/:sheetId/automations/dingtalk-person-recipient-status', async (req: Request, res: Response) => {
@@ -886,15 +886,17 @@ export function createAutomationRoutes(
       return res.status(400).json({ ok: false, error: { code: 'SHEET_ID_REQUIRED', message: 'sheetId is required' } })
     }
 
+    let access: OrgBoundAccess
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access: caller, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
         return sendForbidden(res, { sheetLiveness })
       }
       if (sheetLiveness !== 'live') {
         return sendSheetNotLive(res, sheetLiveness)
       }
+      access = caller
     } catch (err) {
       return sendFailClosedResolutionError(res, err, 'PERMISSION_CHECK_FAILED', 'Failed to resolve permissions')
     }
@@ -915,7 +917,7 @@ export function createAutomationRoutes(
 
     try {
       const pool = poolManager.get()
-      const items = await readDingTalkPersonRecipientStatuses(pool.query.bind(pool), parsed.userIds)
+      const items = await readDingTalkPersonRecipientStatuses(pool.query.bind(pool), parsed.userIds, access)
       return res.json({ ok: true, data: { items } })
     } catch (err) {
       return sendFailClosedResolutionError(res, err, 'RECIPIENT_STATUS_FAILED', 'Failed to read recipient status')

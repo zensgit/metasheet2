@@ -13,6 +13,8 @@
  * module.
  */
 import { inspect } from 'node:util'
+import { dingTalkLiveConnectionSql } from '../integrations/dingtalk/runtime-policy'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   resolveProviderCapabilityDescriptor,
   type IntegrationScope,
@@ -169,6 +171,15 @@ export interface RecipientResolverDeps {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Strict mode, appended to the condition on the connections of a statement: a DingTalk connection counts only while
+ * its organization is active and holds the enterprise. It is the same for every row of one connection, so in the
+ * candidate statement it may follow the window.
+ */
+function liveDingTalkConnection(provider = 'i.provider', connectionId = 'i.id'): string {
+  return isMultiOrgStrict() ? ` AND (${provider} <> 'dingtalk' OR ${dingTalkLiveConnectionSql(connectionId)})` : ''
+}
 
 // $1 user ids, $2 connection ids (aligned arrays), $3 organization, $4 configuration keys the scope anchor reads.
 const CANDIDATE_SQL = `WITH q AS (SELECT * FROM unnest($1::text[], $2::uuid[]) AS q(user_id, connection_id)),
@@ -422,7 +433,7 @@ export function createRecipientResolver(deps: RecipientResolverDeps): RecipientR
     if (directory.length > 0) {
       const users = directory.map(([, r]) => r.userId)
       const connections = directory.map(([, r]) => r.connectionId)
-      const found = await db.query(CANDIDATE_SQL, [users, connections, orgId, scopeKeys])
+      const found = await db.query(CANDIDATE_SQL + liveDingTalkConnection('c.provider', 'c.connection_id::uuid'), [users, connections, orgId, scopeKeys])
       const groups = new Map<string, Array<Record<string, unknown>>>()
       for (const row of found.rows) {
         const key = pairKey(text(row.requested_user_id), text(row.connection_id))
@@ -485,7 +496,7 @@ export function createRecipientResolver(deps: RecipientResolverDeps): RecipientR
 
     if (identity.length > 0) {
       const connections = [...new Set(identity.map(([, r]) => r.connectionId))]
-      const found = await db.query(CONNECTION_SQL, [connections, orgId, scopeKeys])
+      const found = await db.query(CONNECTION_SQL + liveDingTalkConnection(), [connections, orgId, scopeKeys])
       const byId = new Map(found.rows.map((row) => [text(row.connection_id), row]))
       for (const [key, request] of identity) {
         const row = byId.get(request.connectionId)
@@ -543,7 +554,7 @@ export function createRecipientResolver(deps: RecipientResolverDeps): RecipientR
       return false
     })
     if (valid.length > 0) {
-      const found = await db.query(VERIFY_SQL, [valid.map(([, r]) => r.endpointId), valid.map(([, r]) => r.userId), orgId, scopeKeys])
+      const found = await db.query(VERIFY_SQL + liveDingTalkConnection(), [valid.map(([, r]) => r.endpointId), valid.map(([, r]) => r.userId), orgId, scopeKeys])
       const rows = new Map(found.rows.map((row) => [pairKey(text(row.endpoint_id), text(row.endpoint_user_id)), row]))
       for (const [key, ref] of valid) {
         const row = rows.get(pairKey(ref.endpointId, ref.userId))

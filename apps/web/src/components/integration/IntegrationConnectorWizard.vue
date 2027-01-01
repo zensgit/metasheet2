@@ -235,6 +235,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import { useFeatureFlags } from '../../stores/featureFlags'
 import {
   ConnectorConnectError,
   CONNECTOR_NAME_CONFLICT_CODE,
@@ -273,6 +274,7 @@ const emit = defineEmits<{
 }>()
 
 const { isZh } = useLocale()
+const { hasFeature } = useFeatureFlags()
 
 function bi(zh: string, en: string): string {
   return isZh.value ? zh : en
@@ -282,7 +284,7 @@ const kindOptions = computed(() => [
   { id: 'sql' as const, label: bi('SQL 数据库', 'SQL database') },
   { id: 'http' as const, label: bi('HTTP 接口', 'HTTP API') },
   { id: 'k3' as const, label: 'K3 WISE' },
-  { id: 'plm' as const, label: 'PLM' },
+  ...(hasFeature('multiOrgStrict') ? [] : [{ id: 'plm' as const, label: 'PLM' }]),
   { id: 'yida' as const, label: bi('宜搭', 'Yida') },
 ])
 
@@ -340,7 +342,7 @@ const httpSubmitLabel = computed(() => {
 let session = 0
 
 function resetState(): void {
-  activeKind.value = props.initialKind ?? null
+  activeKind.value = kindOptions.value.find(kind => kind.id === props.initialKind)?.id ?? null
   busy.value = false
   connected.value = false
   errorMessage.value = ''

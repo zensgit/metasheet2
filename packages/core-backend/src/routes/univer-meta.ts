@@ -25548,7 +25548,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const automationService = getAutomationServiceInstance()
@@ -25568,8 +25568,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (status === null) {
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'status must be one of success, failed, skipped, outcome_unknown' } })
       }
-      const deliveries = status
-        ? await listAutomationDingTalkPersonDeliveries(pool.query.bind(pool), ruleId, limit, { status })
+      const strict = isMultiOrgStrict()
+      const deliveries = status || strict
+        ? await listAutomationDingTalkPersonDeliveries(pool.query.bind(pool), ruleId, limit, { status, ...(strict ? { sessionOrgId: access.authenticatedTenantId } : {}) })
         : await listAutomationDingTalkPersonDeliveries(pool.query.bind(pool), ruleId, limit)
       return res.json({ ok: true, data: { deliveries } })
     } catch (err) {

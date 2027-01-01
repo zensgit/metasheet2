@@ -130,6 +130,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { apiFetch } from '../utils/api'
+import { useFeatureFlags } from '../stores/featureFlags'
 
 type PluginStatus = 'active' | 'inactive' | 'failed'
 
@@ -165,6 +166,7 @@ interface IntegrationItem {
 }
 
 const plugins = ref<PluginEntry[]>([])
+const { hasFeature } = useFeatureFlags()
 const integrationItems = ref<IntegrationItem[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -200,14 +202,16 @@ const refresh = async () => {
   try {
     const [pluginResponse, integrationResponse] = await Promise.all([
       apiFetch('/api/admin/plugins'),
-      apiFetch('/api/federation/integration-status'),
+      hasFeature('multiOrgStrict') ? null : apiFetch('/api/federation/integration-status'),
     ])
 
     if (!pluginResponse.ok) throw new Error(`${pluginResponse.status} ${pluginResponse.statusText}`)
     const pluginPayload = await pluginResponse.json()
     plugins.value = Array.isArray(pluginPayload?.list) ? pluginPayload.list : []
 
-    if (integrationResponse.ok) {
+    if (!integrationResponse) {
+      integrationItems.value = []
+    } else if (integrationResponse.ok) {
       const integrationPayload = await integrationResponse.json()
       integrationItems.value = Array.isArray(integrationPayload?.data?.items) ? integrationPayload.data.items : []
     } else {

@@ -1344,7 +1344,7 @@
     },
     {
       "path": "packages/core-backend/tsconfig.json",
-      "sha256": "cb6055e7f00c71357a7f7adb30669ca99d3ceb5b0f57bd95fa53cdbdded086b6"
+      "sha256": "8a389b9144569562d52964a83d79fb08559a8e5a4dc2778848bb3f0d68268377"
     },
     {
       "path": "packages/mssql-readonly-utils/package.json",

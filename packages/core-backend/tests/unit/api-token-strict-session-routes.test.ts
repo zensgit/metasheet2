@@ -245,6 +245,7 @@ describe('api token strict session route fence', () => {
         'user-ordinary',
         { name: 'bounded', scopes: ['records:read'], expiresAt: undefined, baseIds: undefined, sheetIds: undefined },
         credential,
+        undefined,
       )
       expect(response.status).toBe(201)
       expect(response.body).toEqual({
@@ -256,7 +257,7 @@ describe('api token strict session route fence', () => {
     expect(trace).toEqual(['authenticate', 'rotate'])
     expect(tokenService.createToken).not.toHaveBeenCalled()
     expect(tokenService.rotateToken).toHaveBeenCalledTimes(1)
-    expect(tokenService.rotateToken).toHaveBeenCalledWith('route-token-1', 'user-ordinary', credential)
+    expect(tokenService.rotateToken).toHaveBeenCalledWith('route-token-1', 'user-ordinary', credential, undefined)
     expect(response.status).toBe(200)
     expect(response.body).toEqual({
       ok: true,

@@ -97,6 +97,8 @@ const FIXTURE_ENV: Readonly<Record<string, string>> = (() => {
     RBAC_TOKEN_TRUST: 'false',
     DISABLE_EVENT_BUS: 'true',
     MULTI_ORG_ENABLED: 'true',
+    EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED: 'true',
+    DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED: 'true',
     // Surfaces that answer "disabled" before they look at the organization would prove nothing.
     DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED: 'true',
   }
@@ -357,7 +359,6 @@ async function createObjects(call: MultiOrgFixture['call'], db: Pool, set: {
 
   await make('task', '/api/tasks', { title: tag('task') }, d => d.id)
   await make('taskList', '/api/task-lists', { name: tag('task-list') }, d => d.id ?? d.data?.id)
-  await make('spreadsheet', '/api/spreadsheets', { name: tag('spreadsheet') }, d => d.data.spreadsheet.id)
   await make('dataSource', '/api/data-sources', {
     id: `ds-${marker}-${randomUUID()}`, name: tag('data-source'), type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: tag('db') },
   }, d => d.data?.id ?? d.id)

@@ -174,7 +174,7 @@ describe('commercial editions on HTTP routes', () => {
     const server = new MetaSheetServer({ port: 0, host: '127.0.0.1', pluginDirs: [] })
     pinned.setApp((server as unknown as { app: Parameters<typeof pinned.setApp>[0] }).app)
     const headers = { Authorization: 'Bearer test-session' }
-    expect(buildFeaturePayload(admin)).toMatchObject({
+    expect(buildFeaturePayload({} as never, admin)).toMatchObject({
       attendance: false, attendanceAdmin: false, workflow: false, plm: false, elearning: false,
     })
     const getPool = vi.spyOn(poolManager, 'get')
@@ -195,7 +195,7 @@ describe('commercial editions on HTTP routes', () => {
     expect((await request(pinned.url()).post('/api/elearning-app/installation').set(headers).send({ bogus: true })).status).toBe(400)
     expect((await request(pinned.url()).get('/api/plm/products').set(headers)).body).toEqual(denied)
     delete process.env.COMMERCIAL_LICENSE_ENFORCEMENT_ENABLED
-    expect(buildFeaturePayload(admin)).toMatchObject({ attendance: true, attendanceAdmin: true, elearning: true })
+    expect(buildFeaturePayload({} as never, admin)).toMatchObject({ attendance: true, attendanceAdmin: true, elearning: true })
   }, 120_000)
 
   it('checks signed playback after ticket verification and before database or media access', async () => {

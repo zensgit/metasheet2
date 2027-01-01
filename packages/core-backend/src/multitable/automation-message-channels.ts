@@ -284,15 +284,19 @@ export function resolveDingTalkSources(
   return { staticUserIds, recipientFieldPaths, memberGroupRecipientFieldPaths, recordUserIds, recordMemberGroupIds, memberGroupIds }
 }
 
-/** Batched resolution keeps the membership relation to partition rows by the groups on each record. */
-export async function loadDingTalkGroupRecipients(query: QueryFn, memberGroupIds: string[], byGroup = false) {
+/**
+ * Batched resolution keeps the membership relation to partition rows by the groups on each record. Strict mode finds the
+ * groups of the given organization only: one of another organization is missing, like one nobody has.
+ */
+export async function loadDingTalkGroupRecipients(query: QueryFn, memberGroupIds: string[], orgId: string | undefined, byGroup = false) {
   const usersByGroup = new Map<string, string[]>()
   const memberGroupUserIds = new Set<string>()
   if (!memberGroupIds.length) return { missingGroupIds: [] as string[], memberGroupUserIds: [] as string[], usersByGroup }
 
+  const strict = isMultiOrgStrict()
   const existing = await query(
-    'SELECT id::text AS id FROM platform_member_groups WHERE id::text = ANY($1::text[])',
-    [memberGroupIds],
+    `SELECT id::text AS id FROM platform_member_groups WHERE id::text = ANY($1::text[])${strict ? ' AND org_id = $2' : ''}`,
+    [memberGroupIds, ...(strict ? [orgId ?? null] : [])],
   )
   const existingGroupIds = new Set((existing.rows as { id: string }[]).map((row) => row.id?.trim()).filter(Boolean))
   const missingGroupIds = memberGroupIds.filter((groupId) => !existingGroupIds.has(groupId))
@@ -342,13 +346,14 @@ export function resolveDingTalkGroupSources(
 
 /** Authorize using the rule creator. Org destinations require both an active membership
  * at home and an active platform user (#4526). Both senders also require enabled=true.
- * Strict mode finds the destinations of the organization of the sheet only. */
+ * Strict mode finds the destinations of the organization of the sheet only, while it is active. */
 export async function loadDingTalkDestinations(
   query: QueryFn, destinationIds: string[], sheetId: string, createdBy: string,
 ) {
   const strict = isMultiOrgStrict()
   const { actingOrgId } = await actingForSheet(query, sheetId)
-  const owner = strict ? ' AND dg.owner_org_id = $4 AND (dg.org_id IS NULL OR dg.org_id = $4)' : ''
+  const owner = strict ? ` AND dg.owner_org_id = $4 AND (dg.org_id IS NULL OR dg.org_id = $4)
+        AND EXISTS (SELECT 1 FROM orgs WHERE org_id = dg.owner_org_id AND status = 'active')` : ''
   const destinationResult = await query(
     `SELECT id, name, webhook_url, secret, enabled
        FROM dingtalk_group_destinations dg
