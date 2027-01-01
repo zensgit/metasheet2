@@ -6674,7 +6674,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 12,
-      "sha256": "d82c73d4240648f0d4b5dd2c540628abd09dd5dd85979a3646ac7c17bf2fc1bc",
+      "sha256": "01746e2234a2fb09f365d83961c2bcd7d18f91fac59247168716329dd1ca26e9",
       "coverage": "pending_other_source"
     },
     {
