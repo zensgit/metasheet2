@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // auditLog hits the DB; no-op it for these in-memory tests.
 vi.mock('../../src/audit/audit', () => ({ auditLog: vi.fn(async () => {}) }))
+const mode = vi.hoisted(() => ({ strict: false }))
+vi.mock('../../src/org/multi-org-mode', async (original) => ({
+  ...await original<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => mode.strict,
+}))
 
 import { BaseDataAdapter } from '../../src/data-adapters/BaseAdapter'
 import type {
@@ -96,10 +101,10 @@ class UrlFailAdapter extends FakeBase {
   async testConnection(): Promise<boolean> { return false }
 }
 
-function appAs(userId: string) {
+function appAs(userId: string, authenticatedTenantId?: string) {
   const a = express()
   a.use(express.json())
-  a.use((req, _res, next) => { req.user = { id: userId, role: 'admin' } as never; next() })
+  a.use((req, _res, next) => { req.user = { id: userId, role: 'admin' } as never; Object.assign(req, { authenticatedTenantId }); next() })
   a.use(dataSourcesRouter())
   return a
 }
@@ -181,6 +186,26 @@ describe('DataSourceManager.testEphemeralConnection (helper)', () => {
 })
 
 describe('POST /api/data-sources/test (route)', () => {
+  it('opens no connection for a request without an organization in strict mode, by itself', async () => {
+    const tried = vi.spyOn(getDataSourceManager(), 'testEphemeralConnection').mockResolvedValue({ success: true, latency: 1 })
+    const ask = async (org?: string) => {
+      pinned.setApp(appAs('tester', org))
+      return request(pinned.url()).post('/api/data-sources/test')
+        .send({ id: 'x', name: 'x', type: 'postgres', connection: { host: 'unreachable.example' } })
+    }
+    mode.strict = true
+    try {
+      for (const org of [undefined, '']) {
+        const { status, body } = await ask(org)
+        expect([status, body.error.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
+      }
+      expect(tried).not.toHaveBeenCalled()
+      expect((await ask('org-a')).status).toBe(200)
+      expect(tried).toHaveBeenCalledOnce()
+    } finally { mode.strict = false }
+    expect((await ask()).status).toBe(200)
+  })
+
   it('400s on an unsupported type (create allowlist)', async () => {
     pinned.setApp(appAs('tester'))
     const res = await request(pinned.url()).post('/api/data-sources/test').send({

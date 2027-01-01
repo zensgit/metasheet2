@@ -40,14 +40,13 @@
  * is an owner ruling, not a style preference — do not "improve" it into a
  * maintenance announcement.
  *
- * WHY LOCALE IS READ FROM STORAGE AND NOT FROM `useLocale()`. `utils/api.ts` is a
+ * WHY LOCALE USES THE SHARED RESOLVER INSTEAD OF `useLocale()`. `utils/api.ts` is a
  * leaf imported by hundreds of specs, 10+ of which `vi.mock` the `useLocale`
  * composable with partial stubs; importing it here would make this module's import
  * depend on every one of those stubs (the same failure mode documented at the top of
- * composables/authPrincipal.ts). `useLocale.setLocale()` PERSISTS the explicit choice,
- * so reading it live is equivalent to — and never staler than — the composable. The
- * read itself is `utils/localePreference.ts`, the dependency-free module the composable
- * resolves its own initial value with, so the two cannot disagree.
+ * composables/authPrincipal.ts). `utils/localePreference.ts` reads the confirmed
+ * session choice in account mode or the device preference in legacy mode. The
+ * composable resolves its initial value from the same dependency-free module.
  */
 import { resolvePreferredLocale } from './localePreference'
 

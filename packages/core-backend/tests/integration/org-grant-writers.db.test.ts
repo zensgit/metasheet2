@@ -766,7 +766,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
   describe('sees every holder of a role', () => {
     const role = `stock-prep_c_${suffix}`
     const custom = (actor: ActorKey) => fx.call(actor, 'PATCH', `/api/integration/stock-preparation/members/custom-roles/${role}`,
-      { body: { permissionCodes: ['stock-prep:read', 'stock-prep:pull'] } })
+      { body: { permissionCodes: ['stock-prep:read', 'stock-prep:pull'], expectedPermissionCodes: ['stock-prep:read'] } })
     beforeAll(async () => {
       vi.stubEnv('STOCK_PREP_MEMBERS_PAGE_ENABLED', 'true')
       await q('INSERT INTO roles (id, name) VALUES ($1, $1)', [role])

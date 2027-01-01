@@ -25,8 +25,8 @@ const SRC_ROOT = resolve(__dirname, '../src')
 const SERVICE_FILE = /^services\/elearning[A-Za-z]*\.ts$/
 const BOUND_FETCH = /^[A-Za-z_$][\w$]*\.fetch$/
 const SEND_PARAM = /^send\s*:\s*typeof\s+apiFetch\b/
-const EXPECTED_FUNCTIONS = 73
-const EXPECTED_CALL_SITES = 82
+const EXPECTED_FUNCTIONS = 81
+const EXPECTED_CALL_SITES = 91
 
 function listSourceFiles(dir: string): string[] {
   const out: string[] = []

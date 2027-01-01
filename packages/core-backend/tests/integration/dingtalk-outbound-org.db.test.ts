@@ -10,15 +10,21 @@ import type { Database } from '../../src/db/types'
 import { DingTalkGroupDestinationService } from '../../src/multitable/dingtalk-group-destination-service'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { readDingTalkApprovalCardDeliveryOrg } from '../../src/integrations/dingtalk/approval-card-deliveries'
-import { __resetDingTalkAppAccessTokenCacheForTests } from '../../src/integrations/dingtalk/client'
-import { AutomationExecutor, type AutomationRule } from '../../src/multitable/automation-executor'
+import { __resetDingTalkAppAccessTokenCacheForTests, sendDingTalkWorkNotification } from '../../src/integrations/dingtalk/client'
+import { notificationTupleFingerprint } from '../../src/integrations/dingtalk/notification-fingerprint'
+import { AutomationBatchWorker } from '../../src/multitable/automation-batch-worker'
+import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
+import { listAutomationDingTalkPersonDeliveries } from '../../src/multitable/dingtalk-person-delivery-service'
 import { readDingTalkPersonRecipientStatuses } from '../../src/multitable/dingtalk-person-recipient-status'
 import { createRecipientResolver } from '../../src/notifications/recipient-resolver'
+import { writeNotificationVerification } from '../../src/notifications/verification-evidence'
 import {
   AttendanceNotificationDeliveryWorker, DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME, DingTalkAttendanceDeliveryChannel,
   EMAIL_SMTP_CHANNEL_NAME, WECOM_WORK_NOTIFICATION_CHANNEL_NAME,
 } from '../../src/services/AttendanceNotificationDeliveryWorker'
 import { createDingTalkTodoMirrorSink, subscribeDingTalkTodoMirrorBus } from '../../src/services/dingtalk-todo-mirror-service'
+import { enqueueApprovalNotice } from '../../src/services/approval-personal-enqueue'
+import { startApprovalPersonalNoticeWorker } from '../../src/services/approval-personal-worker'
 import { DingTalkTodoMirrorWorker } from '../../src/services/dingtalk-todo-mirror-worker'
 import { DingTalkTaskDeliveryChannel } from '../../src/services/task-notification-dingtalk'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
@@ -38,6 +44,7 @@ let db: Pool
 const query = (sql: string, params?: unknown[]) => db.query(sql, params)
 vi.mock('../../src/db/pg', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/db/pg')>(),
+  get pool() { return db },
   query: (sql: string, params?: unknown[]) => query(sql, params),
   transaction: async (work: (client: PoolClient) => Promise<unknown>) => {
     const client = await db.connect()
@@ -152,11 +159,11 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
   const person = 'send_dingtalk_person_message'
   const card = 'send_dingtalk_approval_card'
   const alert = 'send_dingtalk_group_message'
-  function run(type: typeof person | typeof card | typeof alert, sheetId = 'sheet-b', { group = false, instanceId = 'pending-b' } = {}) {
+  function run(type: typeof person | typeof card | typeof alert, sheetId = 'sheet-b', { group = false, instanceId = 'pending-b', memberGroupIds }: { group?: boolean; instanceId?: string; memberGroupIds?: string[] } = {}) {
     const rule: AutomationRule = {
       id: 'outbound', name: 'outbound', createdAt: new Date().toISOString(), sheetId,
       trigger: { type: type === card ? 'approval.task_created' : 'record.created', config: {} }, enabled: true, createdBy: user,
-      actions: [{ type, config: type === person ? { userIds: [user], titleTemplate: 'T', bodyTemplate: 'B' }
+      actions: [{ type, config: type === person ? { ...(memberGroupIds ? { memberGroupIds } : { userIds: [user] }), titleTemplate: 'T', bodyTemplate: 'B' }
         : group ? { destinationIds: ['group-b'], titleTemplate: 'T', bodyTemplate: 'B' } : {} }],
     }
     return new AutomationExecutor({ eventBus: new EventBus(), queryFn, fetchFn }).execute(rule, {
@@ -191,6 +198,41 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     expect(deliveryInserts).toHaveLength(1)
     expect(deliveryInserts[0]).not.toContain('org_id')
     expect((await query('SELECT status, org_id FROM dingtalk_person_deliveries')).rows).toEqual([{ status: 'success', org_id: null }])
+  })
+
+  it('lists the deliveries of the organization only: a former member by name, and somebody who never was one like an id of nobody', async () => {
+    await query('DELETE FROM dingtalk_person_deliveries')
+    const people = ['listed-former', 'listed-outsider']
+    for (const id of people) {
+      await query(`INSERT INTO users (id, username, name, email, password_hash, role, is_active, activation_status)
+        VALUES ($1, $1, $1, $1 || '@example.invalid', 'x', 'user', true, 'activated')`, [id])
+    }
+    await query("INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('listed-former', $1, false), ('listed-outsider', $2, true)", [orgB, orgA])
+    try {
+      const recipients = [user, ...people, 'listed-nobody']
+      for (const [org, recipient] of [...recipients.map(id => [orgB, id]), [orgA, user]]) {
+        await query(`INSERT INTO dingtalk_person_deliveries
+          (id, local_user_id, dingtalk_user_id, source_type, subject, content, success, status, error_message, automation_rule_id, org_id)
+          VALUES ($1::text || '-' || $2::text, $2::text, 'ding-' || $2::text, 'automation', 'T', 'B', false, 'failed', 'error of ' || $2::text, 'listed', $1::text)`, [org, recipient])
+      }
+      const list = async (sessionOrgId: string) => Object.fromEntries((await listAutomationDingTalkPersonDeliveries(queryFn, 'listed', 50, { sessionOrgId }))
+        .map(({ id, localUserId, localUserLabel, localUserSubtitle, dingtalkUserId, errorMessage, localUserExists, localUserIsActive, localUserDingTalkLinked }) =>
+          [id, { localUserId, localUserLabel, localUserSubtitle, dingtalkUserId, errorMessage, localUserExists, localUserIsActive, localUserDingTalkLinked }]))
+      const ofB = await list(orgB)
+      expect(Object.keys(ofB).sort()).toEqual(recipients.map(id => `${orgB}-${id}`).sort())
+      expect(Object.keys(await list(orgA))).toEqual([`${orgA}-${user}`])
+      const row = (id: string) => ofB[`${orgB}-${id}`]!
+      expect(row(user)).toMatchObject({ dingtalkUserId: 'ding-' + user, errorMessage: 'error of ' + user })
+      expect(row('listed-former')).toMatchObject({ localUserLabel: 'listed-former', dingtalkUserId: undefined, errorMessage: undefined })
+      expect(JSON.stringify(row('listed-former'))).not.toMatch(/example\.invalid|ding-|error of/)
+      const asNobody = JSON.parse(JSON.stringify(row('listed-outsider')).replaceAll('listed-outsider', 'listed-nobody'))
+      expect(asNobody).toEqual(JSON.parse(JSON.stringify(row('listed-nobody'))))
+      expect(JSON.stringify(row('listed-outsider'))).not.toMatch(/example\.invalid|ding-|error of/)
+    } finally {
+      await query('DELETE FROM dingtalk_person_deliveries')
+      await query('DELETE FROM user_orgs WHERE user_id = ANY($1)', [people])
+      await query('DELETE FROM users WHERE id = ANY($1)', [people])
+    }
   })
 
   describe('the organization of deliveries already recorded', () => {
@@ -750,6 +792,196 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
       await sending
     }
     expect(requests).toEqual(['token-b', 'notice-b'])
+  })
+
+  /** One merged message of a rule on a sheet, collected from one record and sent: what left, and what is kept of it. */
+  async function merged(sheetId: string, type: typeof person | typeof alert, sources: Record<string, unknown>, data: Record<string, unknown> = {}) {
+    const [ruleId, viewId, recordId] = [randomUUID(), randomUUID(), randomUUID()]
+    const deps: AutomationDeps = {
+      eventBus: new EventBus(), queryFn, fetchFn,
+      transaction: async work => {
+        const client = await db.connect()
+        try {
+          await client.query('BEGIN')
+          const result = await work({ query: (text, params) => client.query(text, params) })
+          await client.query('COMMIT')
+          return result
+        } catch (error) {
+          await client.query('ROLLBACK')
+          throw error
+        } finally {
+          client.release()
+        }
+      },
+    }
+    const config = { ...sources, mergeRows: { viewId, quietSeconds: 60, maxWaitSeconds: 300 } }
+    await query("INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, $1, 'grid', '{}')", [viewId, sheetId])
+    await query('INSERT INTO meta_records (id, sheet_id, version, data) VALUES ($1, $2, 1, $3)', [recordId, sheetId, data])
+    await query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled, created_by)
+      VALUES ($1, $2, 'merged', 'record.created', $3, $4, true, $5)`, [ruleId, sheetId, type, JSON.stringify(config), user])
+    const collected = await new AutomationExecutor(deps).execute({
+      id: ruleId, name: 'merged', enabled: true, sheetId, trigger: { type: 'record.created', config: {} },
+      actions: [{ type, config }], createdBy: user, createdAt: new Date().toISOString(),
+    }, { sheetId, recordId, data, _eventId: ruleId })
+    expect(collected.steps[0], collected.error).toMatchObject({ status: 'success', output: { message: '已加入批次' } })
+    const before = requests.length
+    await query("UPDATE meta_automation_batches SET due_at = statement_timestamp() - interval '1 second' WHERE rule_id = $1", [ruleId])
+    await new AutomationBatchWorker(deps).scan()
+    const batch = (await query('SELECT status, reason, sent_count, failed_count, skipped_count FROM meta_automation_batches WHERE rule_id = $1', [ruleId])).rows[0]
+    const deliveries = (await query(`SELECT coalesce(d.recipient_id, d.destination_id) AS target, d.status FROM meta_automation_batch_deliveries d
+      JOIN meta_automation_batches b ON b.id = d.batch_id WHERE b.rule_id = $1 ORDER BY 1`, [ruleId])).rows
+    return { sent: requests.slice(before), batch, deliveries }
+  }
+
+  it.each([['b', ['token-b', 'notice-b'], 'sent', null], ['a', [], 'cancelled', 'dingtalk_not_linked']] as const)(
+    'sends the merged message of a rule on the sheet of %s only through the connection of its organization', async (sheet, expected, status, reason) => {
+      const { sent, batch } = await merged('sheet-' + sheet, person, { userIds: [user] })
+      expect(sent).toEqual(expected)
+      expect(batch).toMatchObject({ status, reason })
+    })
+
+  it('takes a member group of another organization for one nobody has, in a merged message and in a single one', async () => {
+    const [own, foreign, unknown, outsider] = [randomUUID(), randomUUID(), randomUUID(), 'group-outsider']
+    await query("INSERT INTO users (id, username, password_hash, role, is_active, activation_status) VALUES ($1, $1, 'x', 'user', true, 'activated')", [outsider])
+    await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [outsider, orgA])
+    await query("INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, 'own', $3), ($2, 'foreign', $4)", [own, foreign, orgB, orgA])
+    // Somebody of this organization and somebody of the other are in the group of the other one.
+    await query('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $3), ($2, $3), ($2, $4)', [own, foreign, user, outsider])
+    try {
+      const both = async (id: string) => [
+        await merged('sheet-b', person, { memberGroupIds: [id] }),
+        await merged('sheet-b', person, { memberGroupIdFieldPath: 'groups' }, { groups: id }),
+      ]
+      for (const { sent, batch } of await both(own)) {
+        expect.soft(sent).toContain('notice-b')
+        expect.soft(batch).toMatchObject({ status: 'sent', sent_count: 1 })
+      }
+      const missing = await both(unknown)
+      expect(missing).toMatchObject(Array(2).fill({ sent: [], batch: { status: 'failed', reason: 'member_group_missing' }, deliveries: [] }))
+      expect.soft(await both(foreign)).toEqual(missing)
+
+      const single = async (id: string) => {
+        const result = await run(person, 'sheet-b', { memberGroupIds: [id] })
+        return { status: result.steps[0]?.status, error: result.steps[0]?.error?.replaceAll(id, 'the group') }
+      }
+      expect.soft(await single(own)).toMatchObject({ status: 'success' })
+      requests.length = 0
+      expect.soft(await single(foreign)).toEqual(await single(unknown))
+      expect(requests).toEqual([])
+    } finally {
+      await query('DELETE FROM platform_member_groups WHERE id = ANY($1::uuid[])', [[own, foreign]])
+      await query('DELETE FROM user_orgs WHERE user_id = $1', [outsider])
+      await query('DELETE FROM users WHERE id = $1', [outsider])
+    }
+  })
+
+  it('keeps nothing of a chat of another organization that a merged message names, and says that one was not reached', async () => {
+    await query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, org_id, owner_org_id)
+      VALUES ('group-a', 'group-a', 'test-group', $1, $2, $2)`, [user, orgA])
+    try {
+      const send = (...destinationIds: string[]) => merged('sheet-b', alert, { destinationIds, titleTemplate: 'T', bodyTemplate: 'B' })
+      const missing = await send('group-nobody')
+      expect(missing).toMatchObject({ sent: [], batch: { status: 'failed', reason: 'dingtalk_refused' }, deliveries: [] })
+      expect.soft(await send('group-a')).toEqual(missing)
+      expect.soft(await send('group-a', 'group-b')).toMatchObject({
+        sent: ['group'], batch: { status: 'partly', reason: 'dingtalk_refused' }, deliveries: [{ target: 'group-b', status: 'sent' }],
+      })
+      expect(await send('group-b')).toMatchObject({ sent: ['group'], batch: { status: 'sent', reason: null } })
+    } finally {
+      await query("DELETE FROM dingtalk_group_destinations WHERE id = 'group-a'")
+    }
+  })
+
+  it('fetches the token of a learning notice for the connection of its organization', async () => {
+    vi.stubGlobal('fetch', fetchFn)
+    try {
+      const { prepareElearningDingTalkNotification } = await import('../../src/services/elearning-notification-dingtalk')
+      const prepare = (orgId: string) => prepareElearningDingTalkNotification(query, { orgId, recipientUserId: user, kind: 'assignment_reminder' })
+      const prepared = await prepare(orgB)
+      expect(prepared).toMatchObject({ outcome: 'prepared' })
+      if (prepared.outcome === 'prepared') expect(await prepared.send()).toEqual({ outcome: 'sent' })
+      expect(requests).toEqual(['token-b', 'notice-b'])
+      expect(await prepare(orgA)).toMatchObject({ outcome: 'failed' })
+      expect(requests).toEqual(['token-b', 'notice-b'])
+    } finally {
+      vi.stubGlobal('fetch', async () => { throw new Error('No request may leave this test') })
+    }
+  })
+
+  it('sends the notice of an approval through the connection of its organization, and none to somebody who left it', async () => {
+    for (const key of ['EXTERNAL_NOTIFICATION_DELIVERY_ENABLED', 'USER_NOTIFICATION_PREFERENCES_ENABLED',
+      'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED', 'APPROVAL_PERSONAL_DINGTALK_ENABLED']) vi.stubEnv(key, 'true')
+    vi.stubGlobal('fetch', fetchFn)
+    const { rows: before } = await query('SELECT id, config FROM directory_integrations')
+    const identity = (corpId: string, appKey: string) => ({ appKey, corpId, corpName: corpId, appName: 'Approvals' })
+    for (const app of [a, b]) {
+      const corpId = app.org.toUpperCase()
+      const config = {
+        ...identity(corpId, app.appKey), appSecret: app.appSecret, workNotificationAgentId: '1',
+        identityVerification: {
+          ...identity(corpId, app.appKey), source: 'admin_console', appCorpId: corpId, appCorpName: corpId,
+          checkedBy: user, checkedAt: new Date().toISOString(),
+        },
+      }
+      await query('UPDATE directory_integrations SET config = $2 WHERE id = $1', [app.id, JSON.stringify(config)])
+      await query(`INSERT INTO directory_integration_capabilities (integration_id, bound_provider, bound_org_id,
+          notification_enabled, notification_bound_tenant, notification_bound_app_scope, revision, created_by, updated_by)
+        VALUES ($1, 'dingtalk', $2, true, $3, $4, 1, $5, $5)`, [app.id, app.org, corpId, app.appKey, user])
+      const fingerprint = notificationTupleFingerprint({ appKey: app.appKey, appSecret: app.appSecret, agentId: '1' })
+      if (!fingerprint.ok) throw new Error('No fingerprint for the test application')
+      await writeNotificationVerification(db, {
+        connectionId: app.id, provider: 'dingtalk', verifiedBy: user, scope: { tenant: corpId, appScope: app.appKey },
+        tupleFingerprint: fingerprint.value, report: { requestedLevel: 'send', reachedLevel: 'send', failure: null },
+      })
+      await query(`INSERT INTO approval_instances (id, org_id, status, version, source_system, workflow_key, requester_snapshot)
+        VALUES ($1, $2, 'approved', 1, 'platform', 'native', $3)`, ['decided-' + app.account, app.org, JSON.stringify({ id: user })])
+    }
+    const enqueue = async (instanceId: string) => {
+      const { rows } = await query(`INSERT INTO approval_records (instance_id, action, actor_id, from_status, to_status, to_version)
+        VALUES ($1, 'approve', 'approver', 'pending', 'approved', 1) RETURNING id::text`, [instanceId])
+      await enqueueApprovalNotice(db, instanceId, rows[0].id)
+    }
+    const notices = async () => (await query('SELECT instance_id, status, reason FROM approval_personal_notices')).rows
+    try {
+      // Still linked in A, whose application would answer, but no longer a member there.
+      await enqueue('decided-a')
+      expect(await notices()).toEqual([])
+      await enqueue('decided-b')
+      const onError = vi.fn()
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      const stop = startApprovalPersonalNoticeWorker(onError)
+      try {
+        vi.advanceTimersByTime(15_000)
+        await vi.waitFor(async () => {
+          expect(await notices()).toEqual([{ instance_id: 'decided-b', status: 'sent', reason: null }])
+        }, { timeout: 10_000 })
+      } finally {
+        await stop?.()
+        vi.useRealTimers()
+      }
+      expect(onError).not.toHaveBeenCalled()
+      expect(requests).toEqual(['token-b', 'notice-b'])
+    } finally {
+      vi.stubGlobal('fetch', async () => { throw new Error('No request may leave this test') })
+      await query('DELETE FROM approval_personal_notices')
+      await query("DELETE FROM approval_records WHERE instance_id LIKE 'decided-%'")
+      await query("DELETE FROM approval_instances WHERE id LIKE 'decided-%'")
+      for (const row of before) await query('UPDATE directory_integrations SET config = $2 WHERE id = $1', [row.id, JSON.stringify(row.config)])
+    }
+  })
+
+  it('asks whoever looks once more before a message leaves only on a connection of the named organization', async () => {
+    const beforeWorkNotificationSend = vi.fn(async () => {})
+    const send = (orgId?: string) => sendDingTalkWorkNotification('issued', { userIds: ['b'], title: 'T', content: 'C' },
+      { appKey: b.appKey, appSecret: b.appSecret, agentId: '1', integrationId: b.id, orgId }, { fetchFn, beforeWorkNotificationSend })
+    for (const orgId of [undefined, orgA]) {
+      await expect(send(orgId)).rejects.toMatchObject({ code: 'DIRECTORY_CONNECTION_SCOPE_REQUIRED' })
+    }
+    expect(beforeWorkNotificationSend).not.toHaveBeenCalled()
+    expect(requests).toEqual([])
+    await send(orgB)
+    expect(beforeWorkNotificationSend).toHaveBeenCalledTimes(1)
+    expect(requests).toEqual(['notice-b'])
   })
 
   it('still picks the newest linked account in compatibility mode', async () => {

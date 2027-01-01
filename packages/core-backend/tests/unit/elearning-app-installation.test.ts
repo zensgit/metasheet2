@@ -19,21 +19,24 @@ const authServiceMocks = vi.hoisted(() => ({ verifyToken: vi.fn() }))
 vi.mock('../../src/auth/AuthService', () => ({ authService: authServiceMocks }))
 
 const pinned = usePinnedServer()
+const version = expect.stringMatching(/^[a-f0-9]{64}$/)
+const OFF = { assignment: false, reminder: false, retake: false, completion: false, overdue: false, exception: false }
+const PREFER = 'include="onboardingDingTalk"'
 
 function database() {
   let state: { status: string; config_json: { notificationsEnabled: boolean } } | null = null
   const query = vi.fn(async (sql: string, params?: unknown[]) => {
     if (sql.includes('FROM user_orgs')) return { rows: [{ user_id: 'admin' }], rowCount: 1 }
     if (sql.includes('INSERT INTO platform_app_instances')) {
-      state ??= { status: 'inactive', config_json: { notificationsEnabled: false } }
+      state ??= { status: 'inactive', config_json: JSON.parse(params![2] as string) }
       return { rows: [], rowCount: 1 }
     }
     if (sql.includes('UPDATE platform_app_instances')) {
       if (!state) return { rows: [], rowCount: 0 }
-      state = { status: params![2] as string, config_json: { notificationsEnabled: params![3] as boolean } }
+      state = { status: params![2] as string, config_json: JSON.parse(params![3] as string) }
       return { rows: [{ id: 'instance' }], rowCount: 1 }
     }
-    return { rows: state ? [state] : [], rowCount: state ? 1 : 0 }
+    return { rows: state ? [{ ...state, changed_at: '2026-12-28T10:20:30.123Z' }] : [], rowCount: state ? 1 : 0 }
   })
   const db: ElearningAdminAccessDb = {
     query,
@@ -47,11 +50,13 @@ describe('organization-scoped app installation', () => {
   test('missing remains uninstalled; install is inactive and notifications OFF; reinstall never changes state', async () => {
     const { db } = database()
     expect(await readElearningAppInstallation(db, actor.orgId)).toEqual({ status: 'not-installed', notificationsEnabled: false })
-    expect(await changeElearningAppInstallation(db, actor)).toEqual({ status: 'inactive', notificationsEnabled: false })
+    const installed = { status: 'inactive', notificationsEnabled: false, onboardingDingTalk: OFF, configurationVersion: version }
+    expect(await changeElearningAppInstallation(db, actor)).toEqual(installed)
     const enabled = { enabled: true, notificationsEnabled: true }
-    expect(await changeElearningAppInstallation(db, actor, enabled)).toEqual({ status: 'active', notificationsEnabled: true })
-    expect(await changeElearningAppInstallation(db, actor)).toEqual({ status: 'active', notificationsEnabled: true })
-    expect(await changeElearningAppInstallation(db, actor, { ...enabled, enabled: false })).toEqual({ status: 'inactive', notificationsEnabled: false })
+    const active = { status: 'active', notificationsEnabled: true, onboardingDingTalk: OFF, configurationVersion: version }
+    expect(await changeElearningAppInstallation(db, actor, enabled)).toEqual(active)
+    expect(await changeElearningAppInstallation(db, actor)).toEqual(active)
+    expect(await changeElearningAppInstallation(db, actor, { ...enabled, enabled: false })).toEqual(installed)
   })
 
   test('cannot enable missing instance or mutate without administrator authority', async () => {
@@ -75,6 +80,14 @@ describe('organization-scoped app installation', () => {
     query.mockResolvedValueOnce({ rows: [{ status, config_json: { notificationsEnabled: false } }] as never[], rowCount: 1 })
     await expect(readElearningAppInstallation(db, 'org-a')).rejects.toMatchObject({ code: 'unavailable' })
   })
+
+  test('a malformed stored preference cannot fall back to legacy assignment delivery', async () => {
+    const { db, query } = database()
+    query.mockResolvedValueOnce({ rows: [{
+      status: 'active', config_json: { notificationsEnabled: true, onboardingDingTalk: { assignment: true } },
+    }] as never[], rowCount: 1 })
+    await expect(readElearningAppInstallation(db, actor.orgId)).rejects.toMatchObject({ code: 'unavailable' })
+  })
 })
 
 function http() {
@@ -93,6 +106,51 @@ function http() {
   return { app, db, query, business }
 }
 const PATH = '/api/elearning-app/installation'
+
+test('only active global administrators can request per-event choices and legacy writes preserve them', async () => {
+  const { app } = http()
+  pinned.setApp(app)
+  const preferred = { Authorization: 'admin', Prefer: PREFER }
+  const install = await request(pinned.url()).post(PATH).set(preferred).send({})
+  expect(install.body).toEqual({ status: 'inactive', notificationsEnabled: false, canManage: true, onboardingDingTalk: OFF, configurationVersion: version })
+  expect(install.headers['cache-control']).toBe('private, no-store')
+  const onboardingDingTalk = { ...OFF, reminder: true, overdue: true }
+  const command = { enabled: true, notificationsEnabled: true, onboardingDingTalk, expectedVersion: install.body.configurationVersion }
+  expect((await request(pinned.url()).put(PATH).set('Authorization', 'user').send(command)).status).toBe(403)
+  const legacy = { status: 'active', notificationsEnabled: true, canManage: true }
+  const save = await request(pinned.url()).put(PATH).set('Authorization', 'admin').send(command)
+  expect(save.body).toEqual({ ...legacy, onboardingDingTalk, configurationVersion: version })
+  expect(save.headers['cache-control']).toBe('private, no-store')
+  expect((await request(pinned.url()).get(PATH).set('Authorization', 'user').set('Prefer', PREFER)).body)
+    .toEqual({ ...legacy, canManage: false })
+  expect((await request(pinned.url()).get(PATH).set('Authorization', 'admin')).body).toEqual(legacy)
+  const stale = await request(pinned.url()).put(PATH).set(preferred).send({ ...command, enabled: false })
+  expect([stale.status, stale.body]).toEqual([409, { error: 'configuration_changed' }])
+  const oldClient = await request(pinned.url()).put(PATH).set('Authorization', 'admin')
+    .send({ enabled: true, notificationsEnabled: true })
+  expect(oldClient.body).toEqual(legacy)
+  const load = await request(pinned.url()).get(PATH).set(preferred)
+  expect(load.headers['cache-control']).toBe('private, no-store')
+  expect(load.body).toEqual({ ...legacy, onboardingDingTalk, configurationVersion: version })
+})
+
+test('rejects incomplete, non-boolean and expanded DingTalk choices before querying storage', async () => {
+  const { app, query } = http()
+  pinned.setApp(app)
+  const valid = { enabled: true, notificationsEnabled: true, onboardingDingTalk: OFF, expectedVersion: 'a'.repeat(64) }
+  for (const body of [
+    ...[null, [], { assignment: true }, { ...OFF, assignment: 'true' }, { ...OFF, exception: 1 },
+      { ...OFF, extra: true }].map(onboardingDingTalk => ({ ...valid, onboardingDingTalk })),
+    { ...valid, expectedVersion: undefined }, { ...valid, expectedVersion: 'invalid' },
+    { ...valid, orgId: 'other' }, { ...valid, onboardingDingTalkSince: {} },
+  ]) {
+    const response = await request(pinned.url()).put(PATH).set('Authorization', 'admin').send(body)
+    expect([response.status, response.body]).toEqual([400, { error: 'invalid_input' }])
+  }
+  expect((await request(pinned.url()).post(PATH).set('Authorization', 'admin').send({ onboardingDingTalk: OFF })).status)
+    .toBe(400)
+  expect(query).not.toHaveBeenCalled()
+})
 
 test('HTTP requires authenticated authority and closed command; installed inactive cannot bypass business gate', async () => {
   const { app, business } = http()

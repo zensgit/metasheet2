@@ -628,8 +628,8 @@ describe('TasksView return from a named task list', () => {
     expectBack('/task-lists/tl_1', '返回清单')
     shown(container!, 'tasks-detail-back-link')!.click()
     await vi.waitFor(() => expect(nav.currentRoute.value.fullPath).toBe('/task-lists/tl_1'))
-    expect(takeTaskListState('tl_1')).toEqual({ sort: 'due', search: '  Plan  ', status: 'done' })
-    expect(takeTaskListState('tl_1')).toEqual({ sort: 'list', search: '', status: 'all' })
+    expect(takeTaskListState('tl_1')).toEqual({ sort: 'due', search: '  Plan  ', status: 'done', overdueOnly: false, assignee: null })
+    expect(takeTaskListState('tl_1')).toEqual({ sort: 'list', search: '', status: 'all', overdueOnly: false, assignee: null })
   })
 
   it.each(['another list', 'another account', 'another organization', 'a detour'])('drops the return state for %s', async (change) => {
@@ -642,7 +642,22 @@ describe('TasksView return from a named task list', () => {
     await nav.push('/task-lists/' + listId)
     if (change === 'another account') localStorage.setItem(TOKEN_KEYS[0], 'session-two')
     if (change === 'another organization') selectOrganization('org2')
-    expect(takeTaskListState(listId)).toEqual({ sort: 'list', search: '', status: 'all' })
+    expect(takeTaskListState(listId)).toEqual({ sort: 'list', search: '', status: 'all', overdueOnly: false, assignee: null })
+  })
+
+  it('drops the list search and people filter when only the organization header changes', async () => {
+    localStorage.setItem(TOKEN_KEYS[0], 'session-one')
+    localStorage.setItem('tenantId', 'org1')
+    try {
+      const nav = await mountNamed('/task-lists/tl_1')
+      rememberTaskListOrigin('/tasks/t1', 'tl_1', 'due', 'Private', 'open', true, 'u1')
+      await nav.push('/tasks/t1')
+      await nav.push('/task-lists/tl_1')
+      localStorage.setItem('tenantId', 'org2')
+      expect(takeTaskListState('tl_1')).toEqual({ sort: 'list', search: '', status: 'all', overdueOnly: false, assignee: null })
+    } finally {
+      localStorage.removeItem('tenantId')
+    }
   })
 
   it('rejects a remembered href for another task', async () => {
@@ -823,8 +838,8 @@ describe('TasksView return from a named task list', () => {
     shown(container!, 'tasks-description-discard')!.click()
     await flush(30)
     expect(nav.currentRoute.value.path).toBe('/task-lists/tl_1')
-    expect(takeTaskListState('tl_1')).toEqual({ sort: 'due', search: '', status: 'all' })
-    expect(takeTaskListState('tl_1')).toEqual({ sort: 'list', search: '', status: 'all' })
+    expect(takeTaskListState('tl_1')).toEqual({ sort: 'due', search: '', status: 'all', overdueOnly: false, assignee: null })
+    expect(takeTaskListState('tl_1')).toEqual({ sort: 'list', search: '', status: 'all', overdueOnly: false, assignee: null })
   })
 
   it('keeps the return to the originating list after continuing a description edit', async () => {

@@ -44,6 +44,7 @@ import {
   down as downNotificationEvents,
   up as upNotificationEvents,
 } from '../../src/db/migrations/zzzz20260908170000_extend_elearning_notification_events'
+import { down as downOnboardingChannel, up as upOnboardingChannel } from '../../src/db/migrations/zzzz20261228190000_elearning_onboarding_dingtalk'
 
 const DATABASE_URL = process.env.DATABASE_URL
 if (!DATABASE_URL) {
@@ -1555,6 +1556,7 @@ describe('elearning L1 scope/access gate (real DB)', () => {
       })).rejects.toBe(rollback)
 
       await expect(migrationDb.transaction().execute(async (trx) => {
+        await downOnboardingChannel(trx)
         await downNotificationEvents(trx)
         await downCourseEnrollments(trx)
         await downScopeAccess(trx)
@@ -1583,6 +1585,7 @@ describe('elearning L1 scope/access gate (real DB)', () => {
         await upScopeAccess(trx)
         await upCourseEnrollments(trx)
         await upNotificationEvents(trx)
+        await upOnboardingChannel(trx)
         const restored = await sql<{
           enrollment_table: string | null
           scope_table: string | null

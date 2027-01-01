@@ -153,8 +153,7 @@ function createStockPreparationHandoffStore({ db, idGenerator = crypto.randomUUI
   }
 
   /**
-   * Move the cursor from `expectedStepIndex` to `toStepIndex`, and CLAIM the notification for the
-   * step being completed — both inside one transaction.
+   * Move the cursor from `expectedStepIndex` to `toStepIndex`.
    *
    * Returns `{ handoff, changed }` — the notification claim is NOT taken here; see
    * `claimNotification` below, and the ordering note that follows for why they are separate writes.
@@ -355,8 +354,8 @@ function createStockPreparationHandoffStore({ db, idGenerator = crypto.randomUUI
    *
    * The compare-and-set is the same shape as `advance`'s and for the same reason — row lock for
    * serialization, write predicate so a binding whose lock disappoints us still fails closed. A lost
-   * race here is NOT an error: it means the other writer is sending the message, so this caller is
-   * told `claimed: false` and stays quiet rather than 409-ing a turn that really did move.
+   * race here returns `claimed: false` because the step was claimed or superseded.
+   * The winner records skipped steps via `recordLostWithin(trx, index)` before commit.
    */
   async function claimNotification(input = {}) {
     const scope = normalizeScope(input)
@@ -373,17 +372,22 @@ function createStockPreparationHandoffStore({ db, idGenerator = crypto.randomUUI
       const priorNotified = existing.notified_step_index === null || existing.notified_step_index === undefined
         ? null
         : Number(existing.notified_step_index)
-      if (priorNotified !== null && priorNotified >= stepIndex) {
+      // Only the latest completed step can still be announced, including on replay.
+      if (Number(existing.step_index) !== stepIndex + 1 || (priorNotified !== null && priorNotified >= stepIndex)) {
         return { claimed: false, notifiedStepIndex: priorNotified }
       }
       const row = firstRow(await trx.updateRow(
         HANDOFF_TABLE,
         { notified_step_index: stepIndex, updated_at: new Date() },
-        { ...where, notified_step_index: priorNotified },
+        { ...where, step_index: stepIndex + 1, notified_step_index: priorNotified },
       ))
       if (!row) {
         // Somebody else claimed it between our read and our write. Not an error — they are sending.
         return { claimed: false, notifiedStepIndex: priorNotified }
+      }
+      // Once the maximum moves, only the audit can show which steps it skipped.
+      for (let lost = (priorNotified ?? -1) + 1; lost < stepIndex; lost += 1) {
+        await input.recordLostWithin(trx, lost)
       }
       return { claimed: true, notifiedStepIndex: stepIndex }
     })

@@ -40,7 +40,7 @@ const refreshState = require(path.join(LIB, 'stock-preparation-refresh-state.cjs
 const lanes = require(path.join(LIB, 'stock-preparation-refresh-lanes.cjs'))
 const decisions = require(path.join(LIB, 'stock-preparation-refresh-decisions.cjs'))
 const tableActions = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
-const { DECISIONS, EXISTING_ROW_RECORD_REF, RUN_FIELD_IDS } = require(path.join(LIB, 'stock-preparation-conflict-planner.cjs'))
+const { CHANGE_PLAN_UPDATE_TYPE, DECISIONS, EXISTING_ROW_RECORD_REF, RUN_FIELD_IDS } = require(path.join(LIB, 'stock-preparation-conflict-planner.cjs'))
 const { STOCK_PREPARATION_PULL_BATCH_FIELD_IDS } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
 
 const { buildExecutionIntent, assertExecutionIntent, classifyExecutionIntent, intentKeyDigest, bandDigest, INTENT_CHUNK_SIZE } = intentModule
@@ -227,6 +227,30 @@ test('XI-01 one entry per ADD / UPDATE / INACTIVE / controlled update (none for 
   assert.throws(() => assertExecutionIntent(ok, { planDigest: 'b'.repeat(64) }), (error) => error.details.field === 'intent.digest', 'a journal of another plan')
   assert.throws(() => buildExecutionIntent({ plan: {}, planDigest: PLAN_DIGEST }), (error) => error.details.field === 'plan')
   assert.throws(() => buildExecutionIntent({ plan: { decisions: [] }, planDigest: PLAN_DIGEST, expectedRecords: {} }), (error) => error.details.field === 'expectedRecords')
+})
+
+test('a confirmed unit write keeps the full recovery digests and the original reviewed fields', () => {
+  const decision = updateDecision(6, { componentName: 'Changed' })
+  decision.conflictSummary = { type: CHANGE_PLAN_UPDATE_TYPE }
+  const expectedRecords = mixedExpected()
+  const prior = expectedRecords.get(key(6)).row
+  prior.designUnit = '件'
+  const build = () => buildExecutionIntent({ plan: { decisions: [decision] }, planDigest: PLAN_DIGEST, expectedRecords })
+  const legacy = build()
+  assert.equal(Object.hasOwn(legacy.chunks[0].entries[0], 'reviewPre'), false)
+  decision.patch.designUnit = '箱'
+  const current = build()
+  const [entry] = current.chunks[0].entries
+  assert.equal(entry.reviewPre, legacy.chunks[0].entries[0].pre)
+  assert.equal(entry.pre, bandDigest(prior, ['componentName', 'designUnit']))
+  assert.equal(entry.post, bandDigest(decision.patch, ['componentName', 'designUnit']))
+  assert.doesNotMatch(JSON.stringify(current), /件|箱|Changed/)
+  for (const journal of [legacy, current]) assertExecutionIntent(journal, { planDigest: PLAN_DIGEST })
+  for (const journal of [legacy, current]) {
+    const invalid = structuredClone(journal)
+    invalid.chunks[0].entries[0].reviewPre = journal === legacy ? entry.reviewPre : 'invalid'
+    assert.throws(() => assertExecutionIntent(invalid, { planDigest: PLAN_DIGEST }), error => error.details.field === 'intent.chunks.entries')
+  }
 })
 
 // ── XI-02 ────────────────────────────────────────────────────────────────────────────────────────

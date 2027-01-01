@@ -385,6 +385,8 @@ export const AUTHORIZATION_INPUT_SCRIPT_CLASSES: readonly AuthorizationInputScri
       'scripts/ops/dingtalk-lifecycle-staging-canary-remote.sh',
       'scripts/ops/attendance-staging-window-runner-remote.sh',
       'scripts/ops/stock-preparation-synth-large-bom.mjs',
+      // The offline installer seeds only its isolated empty database and is exercised as a fixture.
+      'scripts/ops/stock-prep-offline-users.mjs',
       // The Qian runner builds an isolated loopback cluster. The fixture owns
       // the connection and calls the source helper in its seed transaction.
       'scripts/ops/qian-cross-system-fixture.mjs',

@@ -326,6 +326,15 @@
 //       64. POST …/projects/:projectNo/target/material-change-rules/apply-plan  `stockPreparationProjectMaterialRulePlanApply`
 //           ADMIN. Copies a shared plan of the proven tenant into that tenant's registry row for the project.
 //           Items 63 and 64 repeat recheckOperatorAccess under the store's locks and audit in the same transaction.
+//       65. GET  …/default-warehouse  `stockPreparationDefaultWarehouseGet`
+//       66. PUT  …/default-warehouse  `stockPreparationDefaultWarehouseSet`
+//           READ returns the proven tenant's K3 warehouse code; ADMIN changes that tenant's one setting by CAS.
+//       67. GET  …/inventory/status  `stockPreparationInventoryStatus`
+//           Platform admin with a verified tenant claim. Reports snapshot metadata for that tenant's K3 source and ledger.
+//       68. POST …/inventory/refresh  `stockPreparationInventoryRefresh`
+//           Same identity requirements as item 67. Captures inventory through the K3 read authorization channel.
+//       69. GET  …/shortage  `stockPreparationShortage`
+//           READ and access to all active project sheets in the proven tenant, rechecked before delivery.
 //
 // A NEW surface of either kind must join this list, not invent another way to decide tenancy. The
 // static enumeration guard in __tests__/stock-preparation-tenant-scoped-write-guard.test.cjs pins
@@ -423,6 +432,16 @@ class StockPreparationOperatorScopeError extends Error {
   }
 }
 
+// Some callers represent an omitted tenant with null. Reject other non-strings
+// before coercion, even if their string representation would match the principal.
+function normalizeExplicitTenantId(value) {
+  if (value === undefined || value === null) return ''
+  if (typeof value !== 'string') {
+    throw new StockPreparationOperatorScopeError(403, 'OPERATOR_SCOPE_TENANT_MISMATCH', 'tenant scope mismatch')
+  }
+  return value.trim()
+}
+
 /**
  * The caller's flattened permission list, in the SAME shape http-routes.cjs's `listUserPermissions`
  * produces (real codes plus synthesized `role:<x>` pseudo-codes). Kept here so this module can be
@@ -461,8 +480,8 @@ function holdsOperatorValueTier(user, tier = OPERATOR_VALUE_TIER) {
  * rather than silently resolved in either direction.
  */
 function ownTenantId(user, authenticatedTenantId) {
-  const verified = optionalString(authenticatedTenantId) || ''
-  const carried = optionalString(user && user.tenantId) || ''
+  const verified = normalizeExplicitTenantId(authenticatedTenantId)
+  const carried = normalizeExplicitTenantId(user?.tenantId)
   if (verified && carried && verified !== carried) return { tenantId: '', contradicted: true }
   return { tenantId: verified || carried, contradicted: false }
 }
@@ -513,7 +532,7 @@ async function resolveProvenOwnTenant({
     throw new StockPreparationOperatorScopeError(401, 'OPERATOR_SCOPE_UNAUTHENTICATED', 'authentication is required for a value-bearing operator read')
   }
 
-  const verifiedClaim = optionalString(authenticatedTenantId) || ''
+  const verifiedClaim = normalizeExplicitTenantId(authenticatedTenantId)
   const { tenantId, contradicted } = ownTenantId(user, verifiedClaim)
   if (contradicted) {
     // A header tenant that disagrees with the verified token claim. There is no reading of that which
@@ -528,7 +547,7 @@ async function resolveProvenOwnTenant({
   }
 
   for (const explicit of explicitTenantIds) {
-    const candidate = optionalString(explicit)
+    const candidate = normalizeExplicitTenantId(explicit)
     if (candidate && candidate !== tenantId) {
       throw new StockPreparationOperatorScopeError(403, 'OPERATOR_SCOPE_TENANT_MISMATCH', 'tenant scope mismatch')
     }
@@ -642,6 +661,7 @@ async function resolveOperatorValueScope({
 module.exports = {
   OPERATOR_VALUE_TIER,
   StockPreparationOperatorScopeError,
+  normalizeExplicitTenantId,
   resolveOperatorValueScope,
   resolveProvenOwnTenant,
   __internals: {

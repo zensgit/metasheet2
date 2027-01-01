@@ -288,6 +288,20 @@ describe('StockPreparationExceptionQueueView (view 6: queue reads + human resolu
     }
   })
 
+  it.each([
+    ['zh-CN', /核对数量和单位换算规则.*下级物料.*总用量/],
+    ['en', /check the quantity and the unit conversion rule.*child item.*total quantity/i],
+  ] as const)('says what to do about an unusable quantity in %s', async (locale, hint) => {
+    h.locale = locale
+    const rows = [{ exceptionType: 'invalid_qty', message: PLANTED_MESSAGE }, { exceptionType: 'unit_missing' }]
+    h.apiFetch.mockResolvedValueOnce(ok({ ...exceptionsData(), rowCount: 2, rows }))
+    const root = mountView()
+    await waitForSelector(root, '[data-testid="stock-prep-exception-row"]')
+    const shown = root.querySelectorAll('[data-testid="stock-prep-exception-row"]')
+    expect(shown[0].textContent).toMatch(hint)
+    expect(shown[1].textContent).not.toMatch(hint)
+  })
+
   it('re-reads the queue with the exact status/exceptionType filter key sets', async () => {
     mockRoutes()
     const root = mountView()

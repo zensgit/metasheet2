@@ -52,6 +52,10 @@ function main() {
   assert.equal(byId.idempotencyKey.required, true, 'idempotencyKey is required')
   assert.equal(byId.totalQuantity.type, 'number')
   assert.equal(byId.active.type, 'boolean')
+  assert.deepEqual(template.fields.filter(field => field.optionalColumn).map(field => field.id), ['designUnit'])
+  const custom = baseTemplate()
+  custom.fields.find(field => field.id === 'componentCode').optionalColumn = true
+  assert.deepEqual(normalizeStockPreparationTemplate(custom).fields.filter(field => field.optionalColumn).map(field => field.id), ['designUnit'])
 
   // Human-owned preserve whitelist is exact and every field is preserveOnRefresh.
   const humanIds = template.fields.filter((field) => field.ownership === 'human_preserved').map((field) => field.id)
@@ -73,6 +77,7 @@ function main() {
     ['parentComponentCode', '父组件图号'],
     ['parentComponentName', '父组件名称'],
     ['componentSpec', '组件规格'],
+    ['designUnit', '单位'],
   ]) {
     assert.ok(byId[fieldId], `备料主表 persists ${fieldId}`)
     assert.equal(byId[fieldId].type, 'string', `${fieldId} is a string`)

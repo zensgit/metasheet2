@@ -2,6 +2,47 @@ import { onAuthPrincipalChange, readAuthSessionSignature } from '../../../compos
 import { apiFetch } from '../../../utils/api'
 import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 
+/** Check the same session before a follow-up read and before apiFetch handles a 401. */
+export function captureStockPrepSession() {
+  const session = readAuthSessionSignature()
+  const scope = readStockPrepBrowserScope()
+  const current = () => session !== 'invalid' && scope !== null
+    && readAuthSessionSignature() === session && readStockPrepBrowserScope() === scope
+  const assertSession = () => {
+    if (!current()) throw new Error('Stock preparation session changed')
+  }
+  return { current, assertSession }
+}
+
+/** The deadline includes reading the body, even if the transport ignores cancellation. */
+export async function readHandoffPage<T>(
+  path: string,
+  parse: (response: Response) => Promise<T>,
+): Promise<T | undefined> {
+  const session = captureStockPrepSession()
+  const controller = new AbortController()
+  const { signal } = controller
+  const assertSession = () => {
+    signal.throwIfAborted()
+    session.assertSession()
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => {
+      resolve(undefined)
+      controller.abort()
+    }, 3000)
+  })
+  try {
+    const read = apiFetch(path, { signal, assertSession }).then(parse)
+    const result = await Promise.race([read, deadline])
+    session.assertSession()
+    return result
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Bind both transport side effects and body parsing to the requesting session. */
 async function privateRequest<T>(
   path: string,

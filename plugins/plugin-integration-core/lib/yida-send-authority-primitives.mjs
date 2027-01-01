@@ -121,6 +121,20 @@ function targeted(input, keys) {
   return { parsed: record(input, keys), targetRef: undefined }
 }
 
+function hasManualRequiredFields(approved, compiled, payload) {
+  if (approved.target.slot !== 1 || compiled.source.sourceBinding?.profileDigest) return true
+  const { fieldCatalog, fieldMap } = compiled.source.config
+  for (const field of approved.checked.compiled.source.config.fieldCatalog) {
+    if (!field.required) continue
+    // Reused operations can predate the corrected mapping. The replayed row omits blank values.
+    if (payload) {
+      if (!Object.hasOwn(payload, field.id)) return false
+    } else if (!fieldCatalog.some(item => item.id === field.id && item.required)
+      || !fieldMap.some(entry => entry.target === field.id && entry.required)) return false
+  }
+  return true
+}
+
 function reconstructRows(compiled) {
   const config = compiled.source.config
   if (config.intent !== 'create') fail('CONFLICT')
@@ -253,6 +267,7 @@ function createPrimitives(options) {
         || !same(approved.envelope.locator, compiled.locator)
         || !same(approved.envelope.keyDefinition, compiled.keyDefinition)) fail('CONFLICT')
       if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config.fieldCatalog)) fail('CONFLICT')
+      if (!hasManualRequiredFields(approved, compiled)) fail('CONFLICT')
       return await writeDraft(db, compiled.source)
     } catch (error) { closed(error) }
   }
@@ -278,6 +293,7 @@ function createPrimitives(options) {
       const { sourceRows, verified } = reconstructRows(compiled)
       const planned = verified.rows[member.ordinal]
       if (!planned || createHash('sha256').update(planned.localBusinessKey).digest('hex') !== member.business_key_digest) fail('UNAVAILABLE')
+      if (!hasManualRequiredFields(approved, compiled, planned.payload)) fail('CONFLICT')
       // The draft reader already compared the durable binding digests with the recompiled row spec; the
       // selection carries the recompiled values (null for an unbound row) and the per-row binding.
       const spec = compiled.rowSpecs[member.ordinal]
@@ -381,8 +397,7 @@ function createPrimitives(options) {
   // The host's draft transaction already holds the approved-target row FOR UPDATE (the same slot lock the sealer's
   // transaction holds), so a concurrent first seal is serialized there and this read sees it committed. The draft must
   // first be one this target can take (create intent, its locator and key definition), exactly as prepareDraftInTransaction
-  // checks: otherwise the closed CONFLICT it always was. Answers { admissible: true, sealed: false } or
-  // { admissible: false, code: 'GENERATED_LAYOUT_CONFLICT' }, the sealer's verdict shape (sealed is always false here).
+  // checks. A missing mandatory mapping uses the required-field verdict at draft time only.
   async function checkGeneratedLayoutInTransaction(trx, input) {
     try {
       const db = crud(trx)
@@ -395,6 +410,7 @@ function createPrimitives(options) {
         || !same(approved.envelope.locator, compiled.locator)
         || !same(approved.envelope.keyDefinition, compiled.keyDefinition)) fail('CONFLICT')
       if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config.fieldCatalog)) fail('CONFLICT')
+      if (!hasManualRequiredFields(approved, compiled)) return Object.freeze({ admissible: false, code: 'SOURCE_REQUIRED_EMPTY' })
       const target = approved.target.target_ref
       const existing = await db.selectOne(GENERATED_LAYOUT, { target_ref: target })
       if (!existing) return layoutAdmissible(false)
@@ -504,7 +520,8 @@ function createPrimitives(options) {
       const { targetRef } = targeted(input, ['operationId', 'rowKey'])
       const selection = await resolveSelectionInTransaction(trx, input)
       const approved = await readTarget(crud(trx), targetRef)
-      const compiled = compileYidaSendDraft(selection.source)
+      const { projectionVersion: _projectionVersion, ...source } = selection.source
+      const compiled = compileYidaSendDraft(source)
       if (approved.target.target_ref !== selection.targetRef
         || approved.target.credential_ref !== selection.credentialRef
         || approved.target.credential_generation !== selection.credentialGeneration
