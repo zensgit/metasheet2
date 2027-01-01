@@ -92,7 +92,7 @@ import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, missingAutomationTa
 import { memberOrgOfSheet } from '../org/org-membership'
 import { assertPrincipals } from '../org/principal-wall'
 import { assertGroupDestinationReferences, assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
-import { assertConfigReferences } from './field-reference-wall'
+import { assertConfigReferences, assertTargetReferences, type TargetReference } from './field-reference-wall'
 import { referenceIds } from './relation-field-references'
 // F9c: the save-time recipient gate resolves the SAME roster as the execution path and the button
 // route (one resolver, zero drift) — see assertNotificationRecipientsAtSave.
@@ -115,7 +115,7 @@ import { poolManager, type QueryOptions } from '../integration/db/connection-poo
 import { randomBytes } from 'crypto'
 import { AutomationLogService } from './automation-log-service'
 import { AutomationJobService } from './automation-job-service'
-import { AutomationSuspensionService, computeActionFingerprint } from './automation-suspension-service'
+import { AutomationSuspensionService, computeActionFingerprint, type SuspensionRow } from './automation-suspension-service'
 import { deriveRuleActionSetFingerprint } from './automation-rule-fingerprint'
 import {
   deriveTestRunScopedRoot,
@@ -1032,13 +1032,33 @@ function isCrossBaseWriteback(writeback: Record<string, unknown>): boolean {
 
 type RuleSettings = Pick<AutomationRule, 'trigger_config' | 'action_type' | 'action_config'>
 
+const TARGET_ACTIONS = new Set(['update_record', 'delete_record', 'lock_record'])
+
+/** The record a step works on when it names one, and where the result of an approval is written. */
+function targetReferences(type: string, config: Record<string, unknown>): TargetReference[] {
+  const id = (from: Record<string, unknown>, key: string): string | undefined => {
+    const value = from[key]
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined
+  }
+  const of = (from: Record<string, unknown>, fieldIds: string[]): TargetReference =>
+    ({ sheetId: id(from, 'targetSheetId'), baseId: id(from, 'targetBaseId'), recordId: id(from, 'targetRecordId'), fieldIds })
+  const targets: TargetReference[] = []
+  if (TARGET_ACTIONS.has(type) && id(config, 'targetRecordId')) targets.push(of(config, isRecord(config.fields) ? Object.keys(config.fields) : []))
+  const { resultWriteback } = config
+  if (type === 'start_approval' && isRecord(resultWriteback)) {
+    targets.push(of(resultWriteback, RESULT_WRITEBACK_FIELDS.flatMap(field => id(resultWriteback, field) ?? [])))
+  }
+  return targets
+}
+
 /** What a rule names: the field and the approval template of its trigger, the fields it writes, the target sheets and bases,
- *  the templates it starts, the people, member groups and DingTalk groups it writes to. */
+ *  the records and columns there, the templates it starts, the people, member groups and DingTalk groups it writes to. */
 function ruleReferences(rule: RuleSettings, actions: AutomationAction[]) {
   const trigger = isRecord(rule.trigger_config) ? rule.trigger_config : {}
   const fieldIds: unknown[] = [trigger.fieldId]
   const templateIds: unknown[] = [trigger.templateId]
   const targets: Record<string, unknown>[] = []
+  const named: TargetReference[] = []
   const userIds: unknown[] = []
   const groupIds: unknown[] = []
   const destinationIds: unknown[] = []
@@ -1047,6 +1067,7 @@ function ruleReferences(rule: RuleSettings, actions: AutomationAction[]) {
     if (!isRecord(config)) continue
     const values = type === 'update_record' ? config.fields : type === 'create_record' ? config.data : undefined
     if (isRecord(values)) fieldIds.push(...Object.keys(values))
+    named.push(...targetReferences(type, config))
     targets.push({ foreignSheetId: config.sheetId })
     for (const target of [config, config.resultWriteback]) {
       if (isRecord(target)) targets.push({ foreignSheetId: target.targetSheetId, foreignBaseId: target.targetBaseId })
@@ -1059,28 +1080,41 @@ function ruleReferences(rule: RuleSettings, actions: AutomationAction[]) {
   }
   return {
     settings: { fieldIds, targets },
+    targets: named,
     templateIds: referenceIds(templateIds),
-    userIds: referenceIds(userIds),
-    groupIds: referenceIds(groupIds),
+    // Each time they are named: another use of somebody is a new one.
+    userIds: userIds.flatMap(id => referenceIds([id])),
+    groupIds: groupIds.flatMap(id => referenceIds([id])),
     destinationIds: referenceIds(destinationIds),
   }
 }
 
+/** The ids `named` has more often than `stored`. */
+function newlyNamed(named: readonly string[], stored: readonly string[] = []): string[] {
+  const left = [...stored]
+  return named.filter(id => {
+    const at = left.indexOf(id)
+    if (at >= 0) left.splice(at, 1)
+    return at < 0
+  })
+}
+
 // Check the stored pair and every flattened action before any target-specific refusal. What `before`, the stored rule,
-// named may be gone, and its people and groups may stay: a run skips those who left.
+// named may be gone. Its people and groups may stay where they are, for a run skips those who left; named once more, or in
+// a rule that is switched on again, they have to be there.
 async function assertRuleReferences(
-  query: AutomationQueryFn, sheetId: string, rule: RuleSettings, actions: AutomationAction[], before?: AutomationRule,
+  query: AutomationQueryFn, sheetId: string, rule: RuleSettings, actions: AutomationAction[],
+  { before, switchedOn = false }: { before?: AutomationRule; switchedOn?: boolean } = {},
 ): Promise<void> {
   if (!isMultiOrgStrict()) return
-  const { settings, templateIds, userIds, groupIds, destinationIds } = ruleReferences(rule, actions)
+  const { settings, targets, templateIds, userIds, groupIds, destinationIds } = ruleReferences(rule, actions)
   const stored = before && ruleReferences(before, collectNestedAutomationActions(
     before.action_type, before.action_config ?? {}, before.actions ?? null, before.execution_mode ?? null,
   ))
   await assertConfigReferences(query, sheetId, settings, stored?.settings)
-  await assertPrincipals(query, { sheetId }, {
-    userIds: userIds.filter(id => !stored?.userIds.includes(id)),
-    groupIds: groupIds.filter(id => !stored?.groupIds.includes(id)),
-  })
+  await assertTargetReferences(query, sheetId, targets, stored?.targets)
+  const kept = switchedOn ? undefined : stored
+  await assertPrincipals(query, { sheetId }, { userIds: newlyNamed(userIds, kept?.userIds), groupIds: newlyNamed(groupIds, kept?.groupIds) })
   await assertGroupDestinationReferences(query, { sheetId }, destinationIds, stored?.destinationIds)
   for (const id of templateIds) {
     if (!await approvalTemplateInSheetOrg(query, id, sheetId, stored?.templateIds.includes(id))) throw new CrossOrgReferenceError()
@@ -2605,7 +2639,7 @@ export class AutomationService {
         trigger_config: input.triggerConfig !== undefined ? input.triggerConfig : existing.trigger_config,
         action_type: nextActionType,
         action_config: persistedNextActionConfig,
-      }, actionsForValidation, existing)
+      }, actionsForValidation, { before: existing, switchedOn: !existing.enabled && input.enabled === true })
       // S3 fix round 2 (F2): the same overview refusal as createRule, on every action-shaped edit.
       const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
         this.queryFn as StockPreparationOverviewQueryFn,
@@ -2791,7 +2825,7 @@ export class AutomationService {
       if (!shouldValidateActions && !isSwitchOffOnlyUpdate(input)) {
         await assertRuleReferences(this.queryFn, sheetId, {
           trigger_config: nextTriggerConfig, action_type: nextActionType, action_config: nextActionConfig,
-        }, approvalActions, existingForApproval)
+        }, approvalActions, { before: existingForApproval, switchedOn: !existingForApproval.enabled && input.enabled === true })
       }
       const previousActionConfig = (existingForApproval.action_config ?? {}) as Record<string, unknown>
       const previousActions = collectNestedAutomationActions(
@@ -3485,6 +3519,8 @@ export class AutomationService {
     if (!rule.enabled) return
     const execRule = toExecutorRule(rule)
     if (execRule.trigger.type !== 'schedule.date_field') return
+    // Like the timer: a scan for an organization that is not active would use up the reminders of its return.
+    if (isMultiOrgStrict() && !(await this.actingForRules(rule.sheet_id)).actingOrgId) return
     await this.evaluateDateReminders(execRule)
   }
 
@@ -3547,6 +3583,10 @@ export class AutomationService {
       })
       throw new AutomationRuleValidationError(AUTOMATION_SAVE_ROSTER_UNAVAILABLE_ERROR, 'ROSTER_UNAVAILABLE')
     }
+
+    // Strict mode tells the two apart: who is no member of the organization is a wrong reference, like anywhere else. A
+    // member who may not be picked for this sheet is refused below, in the words of compatibility mode.
+    await assertPrincipals(queryFn, { sheetId }, { userIds: requested })
 
     let memberSet: Set<string>
     try {
@@ -3772,7 +3812,9 @@ export class AutomationService {
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0))]
     if (tenantIds.length !== 1) {
       throw new AutomationRuleValidationError(tenantIds.length === 0
-        ? `${label} rules need a creator bound to exactly one active tenant (none found): a tenantless principal cannot bind the job`
+        ? isMultiOrgStrict()
+          ? `${label} rules need a creator who is an active member of the active organization of the sheet (none found)`
+          : `${label} rules need a creator bound to exactly one active tenant (none found): a tenantless principal cannot bind the job`
         : `${label} rules need a creator bound to exactly one active tenant (several found)`, refusals?.notOne.code)
     }
     return { principalId, tenantId: tenantIds[0] }
@@ -4180,9 +4222,8 @@ export class AutomationService {
         logger.warn(`integration.run_finished rule ${rule.id} skipped: binding does not match its creator`)
         continue
       }
-      if (!(await this.integrationRunFinishedCreatorAuthorized({ principalId: creatorId, tenantId: route.tenantId }))
-        // Strict mode: the run of a creator who left the organization is not passed over, executeRule refuses and records it.
-        && !(isMultiOrgStrict() && await this.ownerRefusal(toExecutorRule(rule)) === RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE)) {
+      const refused = await this.ownerLeft(rule)
+      if (!refused && !(await this.integrationRunFinishedCreatorAuthorized({ principalId: creatorId, tenantId: route.tenantId }))) {
         logger.warn(`integration.run_finished rule ${rule.id} skipped: creator not authorized at fire time`)
         continue
       }
@@ -4198,7 +4239,7 @@ export class AutomationService {
           occurredAt: event.occurredAt,
           run,
         }
-        await this.runWithEventDedup(rule.id, `${INTEGRATION_RUN_FINISHED_EVENT_TYPE}:${event.eventId}`, () => this.executeRule(toExecutorRule(rule), payload), env)
+        await this.runWithEventDedup(rule.id, `${INTEGRATION_RUN_FINISHED_EVENT_TYPE}:${event.eventId}`, () => this.executeRule(toExecutorRule(rule), payload, undefined, 'live', undefined, refused), env)
       } catch (err) {
         logger.error(`integration.run_finished rule ${rule.id} failed`, err instanceof Error ? err : undefined)
       }
@@ -4919,6 +4960,16 @@ export class AutomationService {
   }
 
   /**
+   * Strict mode: the refusal of a rule whose owner is no member of the organization of its sheet. An event of the
+   * organization does not pass such a rule over in silence, whatever else its owner may no longer do: the run is recorded
+   * as refused, and that by the look that found it out.
+   */
+  private async ownerLeft(rule: AutomationRule): Promise<string | undefined> {
+    if (!isMultiOrgStrict()) return undefined
+    return await this.ownerRefusal(toExecutorRule(rule)) === RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE ? RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE : undefined
+  }
+
+  /**
    * Execute a rule via the V1 executor and log the result.
    *
    * In strict mode a rule acts for the organization of its sheet through its owner. Without one there the run is recorded as
@@ -4930,6 +4981,8 @@ export class AutomationService {
     retryMeta?: { rerunOfExecutionId: string; initiatedBy: string; rootExecutionId?: string },
     dispatchMode: AutomationDispatchMode = 'live',
     executionIdentity?: { rootExecutionId?: string; ledgerKind?: ExecutionLedgerKind },
+    /** What the caller has found out already. It is recorded as it was found, whatever has changed since. */
+    refused?: string,
   ): Promise<AutomationExecution> {
     // A merged approval preview is a pure description. It must not allocate
     // a workflow job, a row-level approval bridge, a plan or a run log.
@@ -4937,7 +4990,7 @@ export class AutomationService {
       && Object.hasOwn(rule.actions[0].config ?? {}, 'mergeRows')) {
       return this.executor.execute(rule, triggerEvent, undefined, undefined, dispatchMode)
     }
-    const refusal = isMultiOrgStrict() ? await this.ownerRefusal(rule) : null
+    const refusal = refused ?? (isMultiOrgStrict() ? await this.ownerRefusal(rule) : null)
     const persistJobs = rule.executionMode === 'workflow_job_v1'
     const rootExecutionId = executionIdentity?.rootExecutionId ?? retryMeta?.rootExecutionId
     const ledgerKind = executionIdentity?.ledgerKind ?? 'execution'
@@ -5123,8 +5176,9 @@ export class AutomationService {
     executionId: string,
     initiatedBy: string,
     canReadSheet?: AutomationStoredRunSheetCheck,
+    access: OrgBoundAccess = {},
   ): Promise<{ execution: AutomationExecution } | { status: number; code: string; message: string }> {
-    const original = await this.logService.getById(executionId)
+    const original = await this.logService.getById(executionId, access)
     if (!original || (canReadSheet && !(await canReadSheet(original.sheetId)))) {
       return { status: 404, code: 'NOT_FOUND', message: `Execution ${executionId} not found` }
     }
@@ -5333,9 +5387,17 @@ export class AutomationService {
       executions.push(current)
       const parentId = current.rerunOfExecutionId
       if (!parentId || seen.has(parentId)) break
-      current = (await this.logService.getById(parentId)) ?? null
+      current = (await this.logService.getById(parentId, 'continuation')) ?? null
     }
     return executions
+  }
+
+  /** Strict mode: whether what waits belongs to the organization of the access, its sheet and the run it is part of alike. */
+  private async suspensionInsideFence(suspension: Pick<SuspensionRow, 'sheetId' | 'executionId'>, access: OrgBoundAccess): Promise<boolean> {
+    if (!isMultiOrgStrict()) return true
+    if (!suspension.sheetId || !await isSheetInsideFence(this.queryFn, suspension.sheetId, access)) return false
+    const execution = await this.logService.getById(suspension.executionId, 'continuation')
+    return !execution || execution.sheetId === suspension.sheetId
   }
 
   /**
@@ -5350,9 +5412,10 @@ export class AutomationService {
     resumeToken: string,
     initiatedBy: string,
     canReadSheet?: AutomationStoredRunSheetCheck,
+    access: OrgBoundAccess = {},
   ): Promise<{ execution: AutomationExecution } | { status: number; code: string; message: string }> {
     const suspension = await this.suspensionService.findByToken(resumeToken)
-    if (!suspension || (canReadSheet && !(await canReadSheet(suspension.sheetId)))) {
+    if (!suspension || !(await this.suspensionInsideFence(suspension, access)) || (canReadSheet && !(await canReadSheet(suspension.sheetId)))) {
       return { status: 404, code: 'NOT_FOUND', message: 'Unknown resume token' }
     }
     if (suspension.status !== 'pending') {
@@ -5463,7 +5526,7 @@ export class AutomationService {
     }
     // B3: read the execution BEFORE claiming — a missing/unreadable execution must NOT consume the
     // single-use token (it stays `pending`, recoverable). ALL validation precedes the claim.
-    const execution = await this.logService.getById(suspension.executionId)
+    const execution = await this.logService.getById(suspension.executionId, 'continuation')
     if (!execution) {
       return { status: 409, code: 'EXECUTION_GONE', message: 'Suspended execution record is missing; cannot resume' }
     }
@@ -5592,7 +5655,7 @@ export class AutomationService {
    * status `resumed`, and such an execution.
    */
   private async resumeApprovalBridgeContinuation(bridge: AutomationApprovalBridgeRow, event: ApprovalCompletionEventV1): Promise<void> {
-    const execution = await this.logService.getById(bridge.executionId)
+    const execution = await this.logService.getById(bridge.executionId, 'continuation')
     if (!execution) {
       logger.error(`start_approval bridge ${bridge.id} references missing execution ${bridge.executionId}`)
       return
@@ -5808,11 +5871,12 @@ export class AutomationService {
       if (isMultiOrgStrict() && await this.rulesHaveToWait(rule.sheet_id)) return
       // Q2 fire-time re-check (both legs): deny + skip when the creator no longer holds approvals:read OR
       // can no longer see the template per visibility_scope — completion data must not leak past either.
-      if (!(await this.approvalCompletedCreatorAuthorized(rule.created_by))) {
+      const refused = await this.ownerLeft(rule)
+      if (!refused && !(await this.approvalCompletedCreatorAuthorized(rule.created_by))) {
         logger.warn(`approval.completed rule ${rule.id} skipped: creator lacks approvals:read at fire time`)
         continue
       }
-      if (!(await this.approvalTemplateVisibleToCreator(templateId, rule.created_by, rule.sheet_id))) {
+      if (!refused && !(await this.approvalTemplateVisibleToCreator(templateId, rule.created_by, rule.sheet_id))) {
         logger.warn(`approval.completed rule ${rule.id} skipped: template ${templateId} not visible to creator at fire time`)
         continue
       }
@@ -5833,7 +5897,7 @@ export class AutomationService {
           requester: event.requester,
         }
         await this.runWithEventDedup(rule.id, `approval.completed:${event.eventId}`, async () => {
-          const execution = await this.executeRule(toExecutorRule(rule), payload)
+          const execution = await this.executeRule(toExecutorRule(rule), payload, undefined, 'live', undefined, refused)
           if (hasRetryableFwbFailure(execution)) {
             throw new Error('approval_completed_fwb_retryable_failure')
           }
@@ -5880,11 +5944,12 @@ export class AutomationService {
 
     for (const rule of rules) {
       if (isMultiOrgStrict() && await this.rulesHaveToWait(rule.sheet_id)) return
-      if (!(await this.approvalCompletedCreatorAuthorized(rule.created_by))) {
+      const refused = await this.ownerLeft(rule)
+      if (!refused && !(await this.approvalCompletedCreatorAuthorized(rule.created_by))) {
         logger.warn(`approval.task_created rule ${rule.id} skipped: creator lacks approvals:read at fire time`)
         continue
       }
-      if (!(await this.approvalTemplateVisibleToCreator(templateId, rule.created_by, rule.sheet_id))) {
+      if (!refused && !(await this.approvalTemplateVisibleToCreator(templateId, rule.created_by, rule.sheet_id))) {
         logger.warn(`approval.task_created rule ${rule.id} skipped: template ${templateId} not visible to creator at fire time`)
         continue
       }
@@ -5902,7 +5967,7 @@ export class AutomationService {
           task: event.task,
           requester: event.requester,
         }
-        await this.runWithEventDedup(rule.id, `approval.task_created:${event.eventId}`, () => this.executeRule(toExecutorRule(rule), payload))
+        await this.runWithEventDedup(rule.id, `approval.task_created:${event.eventId}`, () => this.executeRule(toExecutorRule(rule), payload, undefined, 'live', undefined, refused))
       } catch (err) {
         logger.error(`approval.task_created rule ${rule.id} failed`, err instanceof Error ? err : undefined)
       }

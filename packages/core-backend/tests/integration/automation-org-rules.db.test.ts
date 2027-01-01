@@ -22,7 +22,10 @@ vi.mock('../../src/integrations/dingtalk/robot', async (importOriginal) => ({
 
 /** Whom a message reached: DingTalk accounts have the id of their user, group addresses the id of their destination. */
 const sent: string[] = []
-/** Happens once, while a message is on its way: when its token is fetched, or when the group before it answers. */
+/**
+ * Happens once, while a message is on its way: when its token is fetched, or when the address before it answers. What a send
+ * holds until it is answered cannot change then, so nothing that is changed here may belong to the send that is answered.
+ */
 let meanwhile: (() => Promise<unknown>) | undefined
 const passing = async (): Promise<void> => {
   const change = meanwhile
@@ -91,8 +94,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
   const organization = (org: Org, status: string) => q('UPDATE orgs SET status = $2 WHERE org_id = $1', [fx.orgs[org], status])
 
   /**
-   * `change` in a session of its own, when the server is about to make the first statement `at` names in a transaction. The
-   * statement is made once the change is done or is seen to wait. Answers what `run` does, and whether the change had to wait.
+   * `change` in a session of its own, when the server is about to make the first statement `at` names. The statement is made once the change is done or is seen to wait. Answers what `run` does, and whether the change had to wait.
    */
   async function against<T>(at: RegExp, change: () => Promise<unknown>, run: () => Promise<T>): Promise<{ value: T; waited: boolean }> {
     const { Client } = await import('pg')
@@ -107,9 +109,11 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       }
     }
     const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: InstanceType<typeof Client>, ...args: any[]) {
-      if (changed || typeof args.at(-1) === 'function' || !at.test(String(args[0]?.text ?? args[0]))) return (query as any).apply(this, args)
+      if (changed || !at.test(String(args[0]?.text ?? args[0]))) return (query as any).apply(this, args)
       changed = Promise.resolve()
-      return settled().then(() => (query as any).apply(this, args))
+      const made = settled().then(() => (query as any).apply(this, args))
+      // A pool hands a callback over and looks at no answer.
+      return typeof args.at(-1) === 'function' ? undefined : made
     } as never)
     try {
       const value = await run()
@@ -157,7 +161,9 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     return [reply.status, Object.entries(names).reduce((said, [key, id]) => said.replaceAll(id, `<${key}>`), reply.text)]
   }
 
-  const target = (to: Named) => ({ targetBaseId: to.base, targetSheetId: to.sheet, targetRecordId: to.record })
+  const target = (to: Pick<Named, 'base' | 'sheet' | 'record'>) => ({ targetBaseId: to.base, targetSheetId: to.sheet, targetRecordId: to.record })
+  /** The record of the own organization, with one part of its address replaced. */
+  const mixed = (part: Partial<Named>) => target({ ...named.a, ...part })
   const notify = (userIds: string[], message = 'Hello'): Step => ({ type: 'send_notification', config: { userIds, message } })
   const dingTalk = (config: Record<string, unknown>): Step => ({ type: 'send_dingtalk_person_message', config: { ...config, ...text } })
   const group = (config: Record<string, unknown>): Step => ({ type: 'send_dingtalk_group_message', config: { ...config, ...text } })
@@ -176,7 +182,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       'the sheet of a deleted record': [OBJECT, to => body({ type: 'delete_record', config: target(to) })],
       'the sheet of a locked record': [OBJECT, to => body({ type: 'lock_record', config: { ...target(to), locked: true } })],
       'the sheet of a new record': [OBJECT, to => body({ type: 'create_record', config: { sheetId: to.sheet, data: { [named.a.field]: 'x' } } })],
-      'the receiver of a notification': [[400, 'RECIPIENT_NOT_AUTHORIZED'], to => body(notify([to.person]))],
+      'the receiver of a notification': [PEOPLE, to => body(notify([to.person]))],
       'the receiver of a DingTalk message': [PEOPLE, to => body(dingTalk({ userIds: [to.person] }))],
       'the group that receives a DingTalk message': [PEOPLE, to => body(dingTalk({ memberGroupIds: [to.group] }))],
       'DingTalk groups': [OBJECT, to => body(group({ destinationIds: [to.destination] }))],
@@ -192,9 +198,23 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       'a sheet in a parallel branch': [OBJECT, to => flow({ type: 'parallel_branch', config: {
         joinMode: 'all', branches: [{ key: 'one', actions: [{ type: 'update_record', config: { ...target(to), fields: { [named.a.field]: 'x' } } }] }],
       } })],
-      'a notified person in a parallel branch': [[400, 'RECIPIENT_NOT_AUTHORIZED'], to => flow({ type: 'parallel_branch', config: {
+      'a notified person in a parallel branch': [PEOPLE, to => flow({ type: 'parallel_branch', config: {
         joinMode: 'all', branches: [{ key: 'one', actions: [notify([to.person])] }],
       } })],
+      // What belongs together, with one part of it from elsewhere.
+      'the record that is changed, alone': [OBJECT, to => body({ type: 'update_record', config: { ...mixed({ record: to.record }), fields: { [named.a.field]: 'x' } } })],
+      'the record that is deleted, alone': [OBJECT, to => body({ type: 'delete_record', config: mixed({ record: to.record }) })],
+      'the record that is locked, alone': [OBJECT, to => body({ type: 'lock_record', config: { ...mixed({ record: to.record }), locked: true } })],
+      'the base of the record that is changed, alone': [OBJECT, to => body({ type: 'update_record', config: { ...mixed({ base: to.base }), fields: { [named.a.field]: 'x' } } })],
+      'a column of the record that is changed, alone': [OBJECT, to => body({ type: 'update_record', config: { ...target(named.a), fields: { [named.a.field]: 'x', [to.field]: 'x' } } })],
+      'the record a parallel branch changes, alone': [OBJECT, to => flow({ type: 'parallel_branch', config: {
+        joinMode: 'all', branches: [{ key: 'one', actions: [{ type: 'update_record', config: { ...mixed({ record: to.record }), fields: { [named.a.field]: 'x' } } }] }],
+      } })],
+      'the record the result of an approval goes to, alone': [OBJECT, to => flow(approval(named.a.template, { resultWriteback: { statusField: named.a.field, ...mixed({ record: to.record }) } }))],
+      ...Object.fromEntries((['statusField', 'approverField', 'completedAtField'] as const).map(key => [
+        `the column of the result of an approval, alone (${key})`, [OBJECT, (to: Named) => flow(approval(named.a.template, { resultWriteback: { [key]: to.field, ...target(named.a) } }))],
+      ] as const)),
+      'the column of the result on the own sheet': [OBJECT, to => flow(approval(named.a.template, { resultWriteback: { statusField: to.field } }))],
       'a receiver of a later step': [PEOPLE, to => body(notify([named.a.person]), { actions: [notify([named.a.person]), dingTalk({ userIds: [named.a.person, to.person] })] })],
     }
     const root = () => `/api/multitable/sheets/${named.a.sheet}/automations`
@@ -241,7 +261,70 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       await leave(receiver)
       const off = await edit(id, { enabled: false })
       expect([off.status, off.data?.data?.rule?.enabled], off.text).toEqual([200, false])
-      expect((await edit(id, { enabled: true })).code).toBe('RECIPIENT_NOT_AUTHORIZED')
+      expect((await edit(id, { enabled: true })).code).toBe('PRINCIPAL_NOT_IN_ORG')
+      expect(await q('SELECT enabled FROM automation_rules WHERE id = $1', [id])).toEqual([{ enabled: false }])
+    })
+
+    it('refuses a notification to a member who may not be picked for the sheet in other words than one to a stranger', async () => {
+      const member = await person()
+      await q('DELETE FROM user_roles WHERE user_id = $1', [member])
+      expect(await create(body(notify([member])))).toMatchObject({ status: 400, code: 'RECIPIENT_NOT_AUTHORIZED' })
+      expect(await create(body(notify([randomUUID()])))).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
+    })
+
+    it('refuses a record or a column of another sheet than the one it is named with, in the own organization too', async () => {
+      const [base, sheet, field, record] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()]
+      await q('INSERT INTO meta_bases (id, name, org_id) VALUES ($1, $1, $2)', [base, fx.orgs.a])
+      await q('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [sheet, base])
+      await q("INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, 'Other', 'string', '{}')", [field, sheet])
+      await q("INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, '{}')", [record, sheet])
+      const other = { ...named.a, base, sheet, field, record }
+      const change = (to: object, column: string) => body({ type: 'update_record', config: { ...to, fields: { [column]: 'x' } } })
+      const result = (to: object, column: string) => flow(approval(named.a.template, { resultWriteback: { statusField: column, ...to } }))
+      const before = await table()
+      for (const make of [change, result]) {
+        for (const [to, column] of [
+          [mixed({ record }), named.a.field], [mixed({ sheet }), named.a.field], [mixed({ base }), named.a.field], [target(named.a), field],
+          [target({ ...other, record: named.a.record }), field], [target(other), named.a.field],
+        ] as const) expect.soft((await create(make(to, column))).code, JSON.stringify([to, column])).toBe('CROSS_ORG_REFERENCE')
+      }
+      expect(await table()).toEqual(before)
+      // All of it from one place is a target like any other, in another base as well.
+      for (const make of [change, result]) expect((await create(make(target(other), field))).status).toBe(200)
+      // A rule whose target went can be renamed and switched off, and pointed at nothing else.
+      const id = (await create(change(target(other), field))).data.data.rule.id
+      await q('DELETE FROM meta_records WHERE id = $1', [record])
+      expect((await edit(id, { name: 'renamed' })).status).toBe(200)
+      expect((await edit(id, change({ ...target(other), targetRecordId: randomUUID() }, field))).code).toBe('CROSS_ORG_REFERENCE')
+    })
+
+    it.each([
+      ['somebody', (userIds: string[], _: string[]) => dingTalk({ userIds })], ['a group', (_: string[], memberGroupIds: string[]) => dingTalk({ memberGroupIds })],
+    ] as const)('lets %s who is no longer there stay a receiver of a DingTalk message, and be one again only after coming back', async (_, step) => {
+      const [receiver, members] = [await person(), randomUUID()]
+      await q("INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $1::text, $2)", [members, fx.orgs.a])
+      const gone = () => step([receiver], [members])
+      const id = await store({ steps: [gone()] })
+      await leave(receiver)
+      await q('DELETE FROM platform_member_groups WHERE id = $1', [members])
+      const PRINCIPAL = [422, 'PRINCIPAL_NOT_IN_ORG']
+      const answer = async (change: object) => {
+        const reply = await edit(id, change)
+        return [reply.status, reply.code]
+      }
+      // The same use of it: a new title, and the step moved behind another one.
+      expect(await answer({ name: 'renamed' })).toEqual([200, undefined])
+      expect(await answer({ ...flow(notify([named.a.person])), actions: [notify([named.a.person]), gone()] })).toEqual([200, undefined])
+      // Another use of it, in another step or in a branch.
+      const before = await q('SELECT * FROM automation_rules WHERE id = $1', [id])
+      expect(await answer({ actions: [notify([named.a.person]), gone(), gone()] })).toEqual(PRINCIPAL)
+      expect(await answer({ actions: [gone(), { type: 'parallel_branch', config: { joinMode: 'all', branches: [{ key: 'one', actions: [gone()] }] } }] })).toEqual(PRINCIPAL)
+      expect(await q('SELECT * FROM automation_rules WHERE id = $1', [id])).toEqual(before)
+      // Off is always possible, on again is a new use.
+      expect(await answer({ enabled: false })).toEqual([200, undefined])
+      expect(await answer({ name: 'renamed again' })).toEqual([200, undefined])
+      expect(await answer({ enabled: true })).toEqual(PRINCIPAL)
+      expect(await answer({ enabled: true, name: 'on again' })).toEqual(PRINCIPAL)
       expect(await q('SELECT enabled FROM automation_rules WHERE id = $1', [id])).toEqual([{ enabled: false }])
     })
 
@@ -713,7 +796,6 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     /** The next message fetches its token anew. */
     const fresh = async () => (await import('../../src/integrations/dingtalk/client')).__resetDingTalkAppAccessTokenCacheForTests()
 
-    const first = () => group({ destinationIds: [named.a.destination] })
     const webhook = (): Step => ({ type: 'send_webhook', config: { url: 'https://hook.example.test/in', method: 'POST' } })
     const later: Array<[kind: string, step: (message: string) => Step]> = [
       ['a webhook', webhook],
@@ -725,9 +807,9 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
 
     it.each(later)('sends %s in the same run while nothing changed', async (_, step) => {
       const message = randomUUID()
-      const { status, steps } = await run({ owner: await person(), steps: [first(), step(message)] })
+      const { status, steps } = await run({ owner: await person(), steps: [webhook(), step(message)] })
       expect([status, steps.map((one: any) => one.status)], JSON.stringify(steps)).toEqual(['success', ['success', 'success']])
-      expect(outside.length + sent.length - 1 + (await notified(message)).length).toBe(1)
+      expect(outside.length - 1 + sent.length + (await notified(message)).length).toBe(1)
     })
 
     it.each(later.flatMap(([kind, step]) => ['false', 'true'].map(ledger => [kind, ledger, step] as const)))(
@@ -735,26 +817,27 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
         vi.stubEnv('AUTOMATION_CLASSB_OUTBOUND_ENABLED', ledger)
         const [owner, message] = [await person(), randomUUID()]
         meanwhile = () => leave(owner)
-        const { steps } = await run({ owner, steps: [first(), step(message)] })
+        const { steps } = await run({ owner, steps: [webhook(), step(message)] })
         expect([steps[1].status, steps[1].error]).toEqual(['failed', MAY_NOT])
-        expect([outside, sent, await notified(message)]).toEqual([[], [named.a.destination], []])
+        expect([outside, sent, await notified(message)]).toEqual([['webhook'], [], []])
       })
 
     it.each(later)('sends no %s after the organization was suspended during the run', async (_, step) => {
       const message = randomUUID()
       meanwhile = () => organization('a', 'suspended')
-      const { steps } = await run({ owner: await person(), steps: [first(), step(message)] })
+      const { steps } = await run({ owner: await person(), steps: [webhook(), step(message)] })
       expect(steps[1].status).not.toBe('success')
-      expect([outside, sent, await notified(message)]).toEqual([[], [named.a.destination], []])
+      expect([outside, sent, await notified(message)]).toEqual([['webhook'], [], []])
     })
 
     it('records a send that was called off as one that never left, so that a retry may send', async () => {
       vi.stubEnv('AUTOMATION_CLASSB_OUTBOUND_ENABLED', 'true')
       const owner = await person()
       meanwhile = () => leave(owner)
-      const { id } = await run({ owner, steps: [first(), webhook()] })
-      expect(await q("SELECT action_type, status, last_error FROM meta_automation_outbound_intent WHERE execution_id = $1 AND action_type = 'send_webhook'", [id]))
-        .toEqual([{ action_type: 'send_webhook', status: 'failed', last_error: 'rule_may_not_send' }])
+      const { id } = await run({ owner, steps: [webhook(), later[1]![1]('')] })
+      expect(await q('SELECT * FROM meta_automation_outbound_intent WHERE root_execution_id = $1 ORDER BY status', [id])).toMatchObject([
+        { status: 'failed', last_error: 'rule_may_not_send' }, { status: 'sent' },
+      ])
     })
 
     it('does not repeat a webhook for an owner who left while it failed', async () => {
@@ -822,7 +905,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
   })
 
   describe('an approval', () => {
-    afterEach(() => organization('a', 'active'))
+    afterEach(async () => { await organization('a', 'active') })
     const changes: Array<[string, (requester: string) => Promise<unknown>]> = [
       ['its requester leaves', requester => leave(requester)], ['the organization is suspended', () => organization('a', 'suspended')],
     ]
@@ -869,6 +952,42 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       if (lane === 'a test') expect(await runs(id)).toMatchObject([{ status: 'failed', error: 'SIMULATION_FAILED' }])
       else refused(await runs(id))
       expect([await notified(message), sent]).toEqual([[], []])
+    })
+
+    it.each(['an approval that ended', 'a new task of an approval', 'an integration run'])('who left has a run refused and recorded for %s, also when nothing else would let them see it', async lane => {
+      const owner = await person()
+      const template = { templateId: named.a.template }
+      const [trigger, when, deliver] = {
+        'an approval that ended': ['approval.completed', template, async () => service.handleApprovalCompletionTrigger(completion(await instance('a'), named.a.template))],
+        'a new task of an approval': ['approval.task_created', template, async () => service.handleApprovalTaskCreatedTrigger(task(await instance('a'), named.a.template))],
+        'an integration run': ['integration.run_finished', jobOf('a', owner), async () => finish('a')()],
+      }[lane]! as [string, object, () => Promise<void>]
+      const id = await store({ owner, trigger, when, steps: [group({ destinationIds: [named.a.destination] })] })
+      await leave(owner)
+      await q('DELETE FROM user_roles WHERE user_id = $1', [owner])
+      await deliver()
+      refused(await runs(id))
+      expect(sent).toEqual([])
+    })
+
+    it('who was found to have left has the run recorded as refused, though they are back before it is recorded', async () => {
+      const owner = await person()
+      const id = await store({ owner, trigger: 'integration.run_finished', when: jobOf('a', owner), steps: [group({ destinationIds: [named.a.destination] })] })
+      await leave(owner)
+      const ask = (service as any).runWithEventDedup.bind(service)
+      const dedup = vi.spyOn(service as any, 'runWithEventDedup').mockImplementation(async (...args: unknown[]) => {
+        await comeBack(owner)
+        return ask(...args)
+      })
+      try { await finish('a')() } finally { dedup.mockRestore() }
+      refused(await runs(id))
+      expect(sent).toEqual([])
+    })
+
+    it('hears of no run of another organization, whatever pipeline the rule names', async () => {
+      const id = await store({ trigger: 'integration.run_finished', when: jobOf('a'), steps: [group({ destinationIds: [named.a.destination] })] })
+      await finish('b')()
+      expect([await runs(id), sent]).toEqual([[], []])
     })
 
     it('is somebody: a rule without an owner has no runs', async () => {
@@ -957,6 +1076,77 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       await status('active')
       await tick(id)
       expect([(await runs(id)).map(row => row.status), sent]).toEqual([['success'], [named.b.destination]])
+    })
+
+    /** The scheduler of the server with its own callback, whose waits are kept here and end when they are told to. */
+    async function clock() {
+      const { AutomationScheduler } = await import('../../src/multitable/automation-scheduler')
+      const { toExecutorRule } = await import('../../src/multitable/automation-service')
+      const scheduler = new AutomationScheduler((service as any).scheduler.callback) as any
+      const waits: Array<{ until: number; end: () => void }> = []
+      const arm = scheduler.armRuleTimer.bind(scheduler)
+      vi.spyOn(scheduler, 'armRuleTimer').mockImplementation((...args: unknown[]) => {
+        const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((end: () => void, wait: number) => {
+          waits.push({ until: Date.now() + wait, end })
+          return { unref() {} }
+        }) as never)
+        try { arm(...args) } finally { timer.mockRestore() }
+      })
+      return {
+        waits,
+        start: async (id: string) => scheduler.register(toExecutorRule((await service.getRule(id))!)),
+        /** The time the last timer waits for has come. */
+        async pass() {
+          const { until, end } = waits.at(-1)!
+          const now = vi.spyOn(Date, 'now').mockReturnValue(until)
+          try { end() } finally { now.mockRestore() }
+          await Promise.all(scheduler.inFlight)
+        },
+        stop: () => scheduler.destroy(),
+      }
+    }
+    const hours = (ahead: number) => `0 ${(new Date().getUTCHours() + ahead) % 24} * * *`
+
+    it.each([
+      ['a daily rule', 'schedule.cron', () => ({ expression: hours(6) }), 1],
+      // Longer than one timer can wait: the first one only waits on.
+      ['a rule that runs every forty days', 'schedule.interval', () => ({ intervalMs: 40 * 86_400_000 }), 2],
+    ] as const)('has no run of %s, whose timer goes on and runs it after its return', async (_, trigger, when, legs) => {
+      const id = await store({ org: 'b', trigger, when: when(), steps: steps() })
+      const { waits, start, pass, stop } = await clock()
+      const due = async () => { for (let leg = 0; leg < legs; leg += 1) await pass() }
+      try {
+        await start(id)
+        await status('suspended')
+        await due()
+        expect([await runs(id), sent, waits.length]).toEqual([[], [], legs + 1])
+        await status('active')
+        await due()
+        expect([(await runs(id)).map(row => row.status), sent, waits.length]).toEqual([['success'], [named.b.destination], 2 * legs + 1])
+      } finally {
+        await stop()
+      }
+    })
+
+    it('has no run of a rule that is tried again after its state could not be read, and its next time runs it after the return', async () => {
+      const id = await store({ org: 'b', trigger: 'schedule.cron', when: { expression: hours(6) }, steps: steps() })
+      const { waits, start, pass, stop } = await clock()
+      const lookup = vi.spyOn(service as any, 'loadScheduledRuleEnabledState').mockRejectedValueOnce(new Error('unavailable'))
+      try {
+        await start(id)
+        await pass()
+        // The regular time was armed first, and then the earlier one that tries again.
+        expect([await runs(id), waits.length]).toEqual([[], 3])
+        await status('suspended')
+        await pass()
+        expect([await runs(id), sent]).toEqual([[], []])
+        await status('active')
+        await pass()
+        expect([(await runs(id)).map(row => row.status), sent]).toEqual([['success'], [named.b.destination]])
+      } finally {
+        lookup.mockRestore()
+        await stop()
+      }
     })
 
     it('keeps the reminders of its records for its return', async () => {
@@ -1107,6 +1297,92 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     expect([answer.status, ...(answer.code ? [answer.code] : [])], answer.text).toEqual(own)
   })
 
+  describe('a row that editors fill from a connection', () => {
+    const asked: unknown[] = []
+    const item = 'item-' + randomUUID(), result = 'result-' + randomUUID(), rule = () => store({
+      org: 'b', owner: fx.users.bAdmin, trigger: 'schedule.cron', when: { expression: '0 6 1 1 *' }, steps: [{ type: 'call_connection', config: {
+        operation: { kind: 'read_source_config', configId: 'keyed', workspaceId: 'space', contentKey: 'content' }, inputs: { key: '{{row.item}}' },
+        rowSource: 'adapter_records', connection: { systemId: 'system' }, output: { columns: ['code'] }, stepKey: 'found',
+        binding: { principalId: fx.users.bAdmin, tenantId: fx.orgs.b }, rowInput: { columns: { item }, writeBack: { [result]: 'code' }, forEditors: true },
+      } }],
+    })
+    const row = async () => (await q('SELECT version, data ->> $2 AS value FROM meta_records WHERE id = $1', [named.b.record, result]))[0]
+
+    beforeAll(async () => {
+      for (const [at, id] of [item, result].entries()) {
+        await q("INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $1, 'string', '{}', $3)", [id, named.b.sheet, 20 + at])
+      }
+      await q("UPDATE meta_records SET data = data || jsonb_build_object($2::text, 'one', $3::text, 'before') WHERE id = $1", [named.b.record, item, result])
+      await q(`INSERT INTO integration_stock_prep_project_target (id, tenant_id, project_no, sheet_id, object_id, status, created_by)
+        VALUES ('filled', $1, 'P-2', $2, 'filled', 'active', 'test')`, [fx.orgs.b, named.b.sheet])
+      const { registerConnectionCallPort } = await import('../../src/core/connection-call-port')
+      registerConnectionCallPort('rules-test', {
+        async describeRead() {
+          asked.push('describe')
+          return { ok: true, systemId: 'system', requiredKind: 'data-source:sql-readonly', workspaceId: 'space', contentKey: 'content', mode: 'list_page',
+            rowSource: 'adapter_records', requiredNamedInputs: ['key'], columns: ['code'] }
+        },
+        async callRead({ inputs }: { inputs: Record<string, unknown> }) {
+          asked.push(inputs.key)
+          return { outcome: 'completed', reason: 'ok', capReached: false, complete: true, durationMs: 1, data: { columns: ['code'], rows: [{ code: 'found' }] } }
+        },
+      } as never)
+    })
+    afterAll(async () => {
+      const { unregisterConnectionCallPortOwnedBy } = await import('../../src/core/connection-call-port')
+      unregisterConnectionCallPortOwnedBy('rules-test')
+      await q("DELETE FROM integration_stock_prep_project_target WHERE id = 'filled'")
+    })
+    const on = () => {
+      for (const name of ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED',
+        'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED', 'MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED']) vi.stubEnv(name, 'true')
+    }
+    const fills = (actor: ActorKey, sheet: string, tail = '', body?: object) =>
+      fx.call(actor, body ? 'POST' : 'GET', `/api/multitable/sheets/${sheet}/row-fills${tail}`, { body })
+
+    it('asks the connection for nobody of another organization, and answers as for a sheet and a rule that do not exist', async () => {
+      on()
+      const id = await rule()
+      const before = await row()
+      const [offered, confirmed] = [{ recordId: named.b.record }, { recordId: named.b.record, recordVersion: before.version, digest: '0'.repeat(64) }]
+      const nobody = { sheet: randomUUID(), rule: randomUUID() }
+      for (const actor of ['aMember', 'aAdmin'] as const) {
+        for (const [tail, body] of [['', undefined], ['/:rule', offered], ['/:rule/confirm', confirmed]] as const) {
+          for (const sheet of tail ? [named.b.sheet, named.a.sheet] : [named.b.sheet]) {
+            const theirs = { sheet, rule: id }
+            const nothing = { sheet: sheet === named.a.sheet ? sheet : nobody.sheet, rule: nobody.rule }
+            const [foreign, missing] = [await fills(actor, theirs.sheet, tail.replace(':rule', theirs.rule), body), await fills(actor, nothing.sheet, tail.replace(':rule', nothing.rule), body)]
+            expect.soft(foreign.status, `${actor} ${tail} ${foreign.text}`).toBe(404)
+            expect.soft(plain(foreign, theirs)).toEqual(plain(missing, nothing))
+          }
+        }
+        expect.soft((await fills(actor, named.a.sheet)).data).toEqual({ ok: true, rules: [] })
+      }
+      expect([asked, await row()]).toEqual([[], before])
+    })
+
+    it('asks it for an editor of the own organization, and writes what was confirmed', async () => {
+      on()
+      const id = await rule()
+      const before = await row()
+      expect((await fills('bMember', named.b.sheet)).data).toEqual({ ok: true, rules: [{ id, name: id }] })
+      expect(asked).toEqual([])
+      const offer = (await fills('bMember', named.b.sheet, `/${id}`, { recordId: named.b.record })).data
+      expect(offer.fill, JSON.stringify(offer)).toMatchObject({ ready: true, changes: [{ fieldId: result, value: 'found', current: 'before' }] })
+      expect(asked).toContain('one')
+      const { recordVersion, digest } = offer.fill
+      const written = await fills('bMember', named.b.sheet, `/${id}/confirm`, { recordId: named.b.record, recordVersion, digest })
+      expect(written.status, written.text).toBe(200)
+      expect(await row()).toEqual({ version: before.version + 1, value: 'found' })
+      asked.length = 0
+      // A rule that is bound to another organization than its sheet is offered to nobody.
+      await q(`UPDATE automation_rules SET actions = jsonb_set(actions, '{0,config,binding,tenantId}', to_jsonb($2::text)),
+        action_config = jsonb_set(action_config, '{binding,tenantId}', to_jsonb($2::text)) WHERE id = $1`, [id, fx.orgs.a])
+      expect((await fills('bMember', named.b.sheet)).data).toEqual({ ok: true, rules: [] })
+      expect([(await fills('bMember', named.b.sheet, `/${id}`, { recordId: named.b.record })).status, asked]).toEqual([404, []])
+    })
+  })
+
   it('answers an administrator of another organization as for a run that does not exist', async () => {
     const id = await store({ org: 'b', steps: [group({ destinationIds: [randomUUID()] })] })
     await created(event('b'))
@@ -1130,6 +1406,34 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       expect.soft((await request('bAdmin', known)).status).toBe(200)
     }
     expect((await runs(id)).length).toBe(2)
+    expect(sent).toEqual([named.b.destination])
+  })
+
+  it('hands a run to nobody who does not say for which organization, and uses no token for them', async () => {
+    const id = await store({ org: 'b', steps: [group({ destinationIds: [randomUUID()] })] })
+    await created(event('b'))
+    const [failed] = await runs(id)
+    const waiting = await store({ org: 'b', steps: [{ type: 'wait_for_callback', config: { reason: 'manual' } }, group({ destinationIds: [named.b.destination] })] })
+    await created(event('b'))
+    const suspended = () => q('SELECT resume_token AS token, status FROM multitable_automation_suspensions WHERE rule_id = $1', [waiting])
+    const [{ token }] = await suspended()
+    await q('UPDATE automation_rules SET enabled = (id = ANY($1))', [[id, waiting]])
+    const B = { authenticatedTenantId: fx.orgs.b }
+    const nothing = { status: 404, code: 'NOT_FOUND' }
+    for (const access of [undefined, {}, { authenticatedTenantId: fx.orgs.a }]) {
+      expect.soft(await service.logs.getById(failed.id, access)).toBeUndefined()
+      expect.soft(await service.retryExecution(failed.id, fx.users.bAdmin, undefined, access)).toMatchObject(nothing)
+      expect.soft(await service.resumeExecution(token, fx.users.bAdmin, undefined, access)).toMatchObject(nothing)
+    }
+    expect([(await runs(id)).length, (await suspended())[0].status, sent]).toEqual([1, 'pending', []])
+    expect((await service.logs.getById(failed.id, B))?.id).toBe(failed.id)
+    // A run that is recorded for another sheet than the one it waits on belongs to neither.
+    await q('UPDATE multitable_automation_executions SET sheet_id = $2 WHERE rule_id = $1', [waiting, named.a.sheet])
+    for (const access of [B, { authenticatedTenantId: fx.orgs.a }]) expect.soft(await service.resumeExecution(token, fx.users.bAdmin, undefined, access)).toMatchObject(nothing)
+    await q('UPDATE multitable_automation_executions SET sheet_id = $2 WHERE rule_id = $1', [waiting, named.b.sheet])
+    expect((await suspended())[0].status).toBe('pending')
+    expect(await service.retryExecution(failed.id, fx.users.bAdmin, undefined, B)).toMatchObject({ execution: { rerunOfExecutionId: failed.id } })
+    expect(await service.resumeExecution(token, fx.users.bAdmin, undefined, B)).toMatchObject({ execution: { status: 'success' } })
     expect(sent).toEqual([named.b.destination])
   })
 

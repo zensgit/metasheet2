@@ -1,5 +1,5 @@
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import type { ObjectOrgQuery } from '../org/object-org'
+import { actingForSheet, type ObjectOrgQuery } from '../org/object-org'
 import { assertPrincipals } from '../org/principal-wall'
 import { assertBaseReferences, assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { JS_TRIM_WHITESPACE } from '../utils/js-trim-whitespace'
@@ -102,6 +102,41 @@ export async function assertConfigReferences(
   }
   await assertSheetReferences(query, { sheetId }, sheets, before.sheets)
   await assertBaseReferences(query, { sheetId }, bases, before.bases)
+}
+
+/** A record, or columns, that a setting names together with the sheet they are of; without a sheet it is that of the setting. */
+export interface TargetReference {
+  sheetId?: string
+  baseId?: string
+  recordId?: string
+  fieldIds: readonly string[]
+}
+
+/**
+ * What is named together has to belong together: the sheet to its base, the record and the columns to the sheet, all of
+ * it to the organization. What `stored` names in the same words may be gone.
+ */
+export async function assertTargetReferences(
+  query: ObjectOrgQuery, sheetId: string, targets: readonly TargetReference[], stored: readonly TargetReference[] = [],
+): Promise<void> {
+  if (!isMultiOrgStrict()) return
+  const said = ({ sheetId: sheet = null, baseId: base = null, recordId: record = null, fieldIds }: TargetReference): string =>
+    JSON.stringify([sheet, base, record, [...fieldIds].sort()])
+  const before = new Set(stored.map(said))
+  const named = targets.filter(target => !before.has(said(target)))
+  if (!named.length) return
+  const { actingOrgId } = await actingForSheet(query, sheetId)
+  const { rows } = await query(
+    `SELECT count(*)::int AS found FROM jsonb_to_recordset($1::jsonb) AS t("sheetId" text, "baseId" text, "recordId" text, "fieldIds" jsonb)
+      JOIN meta_sheets s ON s.id = coalesce(t."sheetId", $2) AND s.deleted_at IS NULL
+      JOIN meta_bases b ON b.id = s.base_id AND b.deleted_at IS NULL AND b.org_id = $3
+     WHERE (t."baseId" IS NULL OR t."baseId" = b.id)
+       AND (t."recordId" IS NULL OR EXISTS (SELECT 1 FROM meta_records r WHERE r.id = t."recordId" AND r.sheet_id = s.id))
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(t."fieldIds") named
+                        WHERE NOT EXISTS (SELECT 1 FROM meta_fields f WHERE f.id = named AND f.sheet_id = s.id))`,
+    [JSON.stringify(named), sheetId, actingOrgId ?? null],
+  )
+  if ((rows[0] as { found: number }).found !== named.length) throw new CrossOrgReferenceError()
 }
 
 /** Old settings are decoded here, not in the database: this many at a time, in the order of their primary key. */

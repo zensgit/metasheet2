@@ -852,7 +852,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/multitable/sheets/:sheetId/automations',
     'DELETE /api/multitable/sheets/:sheetId/automations/:ruleId',
     ['OVERRIDE DELETE /api/multitable/sheets/:sheetId/automations/:ruleId', { aliasOf: 'DELETE /api/multitable/sheets/:sheetId/automations/:ruleId' }],
-    // Like the row that makes a rule: a rule of one's own can name the approval template of another organization.
+    // Like the row that makes a rule: what it names has to belong to the organization of the sheet, or to have been named before.
     'PATCH /api/multitable/sheets/:sheetId/automations/:ruleId',
     ['GET /api/multitable/sheets/:sheetId/automations/:ruleId/dingtalk-group-deliveries', { status: 'sealed', owner: 'MO-H1' }],
     ['GET /api/multitable/sheets/:sheetId/automations/:ruleId/dingtalk-person-deliveries', { status: 'sealed', owner: 'MO-H1' }],

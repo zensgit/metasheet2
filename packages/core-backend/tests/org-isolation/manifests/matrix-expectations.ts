@@ -1089,11 +1089,34 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/automation-org-rules.db.test.ts',
+    test: 'asks the connection for nobody of another organization, and answers as for a sheet and a rule that do not exist',
+    rows: [
+      'GET /api/multitable/sheets/:sheetId/row-fills',
+      'POST /api/multitable/sheets/:sheetId/row-fills/:ruleId',
+      'POST /api/multitable/sheets/:sheetId/row-fills/:ruleId/confirm',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
     test: 'has no timer run, and the next one after its return runs',
     rows: [
       'delay src/multitable/automation-scheduler.ts AutomationScheduler.armRuleTimer setTimeout((function))',
       'timer src/multitable/automation-scheduler.ts AutomationScheduler.register setInterval((function))',
     ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'has no run of %s, whose timer goes on and runs it after its return',
+    rows: [
+      'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armLongInterval this.armRuleTimer(rule.id)',
+      'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armRuleTimer this.armRuleTimer(ruleId)',
+      'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.registerCron this.armRuleTimer(rule.id)',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'has no run of a rule that is tried again after its state could not be read, and its next time runs it after the return',
+    rows: ['timer-call src/multitable/automation-scheduler.ts AutomationScheduler.runWithRetry this.armRuleTimer(rule.id)'],
   },
   {
     file: 'integration/automation-org-rules.db.test.ts',
