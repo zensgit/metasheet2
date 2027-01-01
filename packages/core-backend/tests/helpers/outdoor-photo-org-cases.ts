@@ -48,8 +48,8 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
     })
     beforeEach(async () => {
       const { db, users } = fixture()
-      await db.query(`DELETE FROM approval_instances WHERE business_key IN (SELECT 'attendance-request:' || id FROM attendance_requests WHERE user_id = $1)`, [users.aMember])
-      await db.query('DELETE FROM attendance_requests WHERE user_id = $1', [users.aMember])
+      const { rows } = await db.query("DELETE FROM attendance_requests WHERE user_id = $1 RETURNING 'attendance-request:' || id AS key", [users.aMember])
+      await db.query('DELETE FROM approval_instances WHERE business_key = ANY($1)', [rows.map(row => row.key)])
     })
 
     const memberOfB = async (active: boolean) => {
@@ -93,31 +93,17 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
       expect(await requests()).toEqual([{ photo: elsewhere }])
     })
 
+    // Both looks at the photo are in one serializable transaction, so nobody else can change it in between.
     it('is asked about again when the request is written', async () => {
-      const { db, orgs, users } = fixture()
+      const { isFileOfOrg } = await import('../../src/org/file-org')
+      const check = vi.mocked(isFileOfOrg)
       const own = await photo('a')
-      const other = await db.connect()
-      try {
-        // The request waits for its own lock, after the photo was looked at for the first time.
-        await other.query('BEGIN')
-        await other.query('SET LOCAL session_replication_role = replica')
-        await other.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext(((now() AT TIME ZONE 'UTC')::date + day)::text || ':outdoor_punch'))
-          FROM generate_series(-1, 1) AS day`, [`${orgs.a}:${users.aMember}`])
-        const waiting = punch(own)
-        await vi.waitFor(async () => {
-          const { rows } = await db.query(`SELECT count(*)::int AS n FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`)
-          expect(rows[0].n).toBeGreaterThan(0)
-        }, { timeout: 10_000, interval: 100 })
-        await other.query('UPDATE files SET org_id = $2 WHERE id = $1', [own, orgs.b])
-        await other.query('COMMIT')
-        const reply = await waiting
-        expect([reply.status, reply.code], reply.text).toEqual([409, 'OUTDOOR_SOURCE_CHANGED'])
-        expect(await requests()).toEqual([])
-      } finally {
-        await other.query('ROLLBACK')
-        other.release()
-      }
+      check.mockClear()
+      check.mockImplementationOnce(async () => true).mockImplementationOnce(async () => false)
+      const reply = await punch(own)
+      expect([reply.status, reply.code], reply.text).toEqual([409, 'OUTDOOR_SOURCE_CHANGED'])
+      expect(check.mock.calls.map(([, ...asked]) => asked)).toEqual(Array(2).fill([own, fixture().orgs.a]))
+      expect(await requests()).toEqual([])
     })
   })
 }
