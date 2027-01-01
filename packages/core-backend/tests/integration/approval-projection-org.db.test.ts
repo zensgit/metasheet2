@@ -340,7 +340,7 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
       await fx.db.query(`INSERT INTO meta_automation_batches (id, sheet_id, rule_id, action_key, action_type, status, due_at)
         VALUES ($1, $2, 'rule', '0', 'send_notification', 'sent', now()) ON CONFLICT DO NOTHING`, [batch, sheet])
       await fx.db.query('INSERT INTO meta_automation_batch_rows (batch_id, record_id, live_record_id, root_hash) VALUES ($1, $2, $3, $4)', [batch, id, live, randomUUID()])
-      await fx.db.query(`INSERT INTO meta_automation_batch_deliveries (id, batch_id, recipient_id, view_id, status) VALUES ($1, $2, $1::text, 'view', 'sent')`, [delivery, batch])
+      await fx.db.query(`INSERT INTO meta_automation_batch_deliveries (id, batch_id, recipient_id, view_id, status) VALUES ($1, $2, $3, 'view', 'sent')`, [delivery, batch, `reader-${delivery}`])
       await fx.db.query('INSERT INTO meta_automation_batch_delivery_rows (delivery_id, record_id, live_record_id) VALUES ($1, $2, $3)', [delivery, id, live])
     }
     const cases: Array<[hangs: string, add: (id: string) => Promise<unknown>]> = [
