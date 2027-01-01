@@ -182,6 +182,11 @@ export function settle(ms = 80): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+/** Gives the condition time to come true and never throws: what follows says what it expected and what it got. */
+export async function allow(condition: () => boolean | Promise<boolean>, timeoutMs = 1000): Promise<void> {
+  await until(condition, timeoutMs).catch(() => undefined)
+}
+
 export async function until(condition: () => boolean | Promise<boolean>, timeoutMs = 2000, label = 'condition'): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
