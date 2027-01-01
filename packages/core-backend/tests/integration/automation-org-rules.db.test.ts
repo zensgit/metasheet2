@@ -318,7 +318,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       // Another use of it, in another step or in a branch.
       const before = await q('SELECT * FROM automation_rules WHERE id = $1', [id])
       expect(await answer({ actions: [notify([named.a.person]), gone(), gone()] })).toEqual(PRINCIPAL)
-      expect(await answer({ actions: [gone(), { type: 'parallel_branch', config: { joinMode: 'all', branches: [{ key: 'one', actions: [gone()] }] } }] })).toEqual(PRINCIPAL)
+      expect(await answer({ actions: [gone(), { type: 'condition_branch', config: { branches: [{ key: 'one', conditions: always, actions: [gone()] }] } }] })).toEqual(PRINCIPAL)
       expect(await q('SELECT * FROM automation_rules WHERE id = $1', [id])).toEqual(before)
       // Off is always possible, on again is a new use.
       expect(await answer({ enabled: false })).toEqual([200, undefined])
