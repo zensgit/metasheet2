@@ -174,7 +174,7 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
     await fresh()
     await takeBack()
     await query(`INSERT INTO plugin_kv (plugin, key, value, updated_at)
-      SELECT $1, 'stockPrepManualRows:lastPull:v1:' || $2 || '-' || n, jsonb_build_object('tenantId', $3::text),
+      SELECT $1, 'h10c-bulk:' || $2 || '-' || n, jsonb_build_object('tenantId', $3::text),
              '2026-01-01T00:00:00Z'
         FROM generate_series(1, 50) n`, [PLUGIN, randomUUID(), fx.orgs.a])
     const undo = new Error('keep the schema as it was')
@@ -613,8 +613,10 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       const email = `${randomUUID()}@s2a.test`
       const created = await fx.call('aAdmin', 'POST', '/api/admin/users', { body: { email, name: 'Invited', onboardingMode: 'invite' } })
       expect(created.status, created.text).toBeLessThan(300)
-      const [row] = await query('SELECT id, org_id FROM user_invites WHERE email = $1', [email])
+      const [row] = await query('SELECT id, org_id, invite_token FROM user_invites WHERE email = $1', [email])
       expect(row.org_id).toBe(a)
+      // The new account belongs nowhere yet: its invitation is usable.
+      expect((await preview(row.invite_token)).status).toBe(200)
       // Sending again within the organization is the same row.
       const resent = await fx.call('aAdmin', 'POST', `/api/admin/invites/${row.id}/resend`)
       expect(resent.status, resent.text).toBe(200)

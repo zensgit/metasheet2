@@ -45,14 +45,17 @@ function normalizeTimestamp(value: string | Date | null): string | null {
 }
 
 /**
- * SQL condition: the account belongs to the organization, by its home organization, or by an active membership where it
- * has no home recorded. Both arguments are fixed expressions written at the call site.
+ * SQL condition: the organization does not contradict where the account belongs. That is its home organization, or its
+ * active memberships where it has no home recorded; an account that belongs nowhere yet contradicts none. Both
+ * arguments are fixed expressions written at the call site; an empty organization never passes.
  */
 export function accountOfOrgSql(userId: string, orgId: string): string {
   return `(
-    EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = ${userId} AND h.org_id = ${orgId})
-    OR (NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = ${userId})
-      AND EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = ${userId} AND m.org_id = ${orgId} AND m.is_active))
+    ${orgId} IS NOT NULL AND (
+      EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = ${userId} AND h.org_id = ${orgId})
+      OR (NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = ${userId})
+        AND (EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = ${userId} AND m.org_id = ${orgId} AND m.is_active)
+          OR NOT EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = ${userId} AND m.is_active))))
   )`
 }
 

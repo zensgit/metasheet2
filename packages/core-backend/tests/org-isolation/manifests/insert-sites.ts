@@ -139,9 +139,9 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   'integration_yida_issue_confirm_writeback | plugins/plugin-integration-core/lib/yida-issue-confirm-writeback.cjs | createIssueConfirmTraceStore.record | 1498a01e':
     { from: 'row', owner: 'MO-H10',
       why: 'issueConfirmTraceRow takes tenant_id from the delivery ledger row' },
-  'meta_automation_outbox | packages/core-backend/src/multitable/automation-outbox-enqueue.ts | enqueueOutboxEvent | a3c7a960':
+  'meta_automation_outbox | packages/core-backend/src/multitable/automation-outbox-enqueue.ts | enqueueOutboxEvent | e6d76d58':
     { from: 'input', owner: 'MO-H16',
-      why: 'strict mode names the organization of the sheet, approval or run the event points at, else of the session; compatibility mode leaves it to the fill trigger' },
+      why: 'strict mode names the organization of the sheet, approval, run tenant and pipeline the event names, else of the session' },
   'meta_bases | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureSystemBase | 9f1c8197': baseDefault,
   'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureLegacyBase | 2485e901': baseDefault,
   'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureSystemBase | 2b9591aa': baseDefault,
@@ -173,18 +173,18 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   'plugin_configs | packages/core-backend/src/routes/admin-routes.ts | upsertPluginConfig | cea7ae1a':
     { from: 'none', owner: 'MO-H10',
       why: 'one platform-wide config blob per plugin, no tenant_id is written; the column comes from SQL migration 008 and does not exist where that migration is excluded' },
-  'plugin_kv | packages/core-backend/src/plugins/plugin-durable-storage.ts | createPluginDurableStorage.set | 9c3fba91':
+  'plugin_kv | packages/core-backend/src/plugins/plugin-durable-storage.ts | createPluginDurableStorage.set | 8f8ce27a':
     { from: 'input', owner: 'MO-H10',
-      why: 'strict mode names the organization of the tenant and sheets of the record, else of the session; compatibility mode leaves it to the fill trigger' },
-  'plugin_kv | plugins/plugin-integration-core/lib/stock-preparation-project-delete-runtime.cjs | deleteRuntime | c7081cf4':
+      why: 'strict mode names the organization of the tenant and sheets of the record, else of the session, and writes over a record of that organization only' },
+  'plugin_kv | plugins/plugin-integration-core/lib/stock-preparation-project-delete-runtime.cjs | deleteRuntime | cab3b4f2':
     { from: 'input', owner: 'MO-H10',
       why: 'strict mode writes the tenant of the verified session that deletes the project; compatibility mode leaves it to the fill trigger' },
   'security_events | packages/core-backend/src/security-events/repository.ts | append | 5f07abcf':
     { from: 'input', owner: 'MO-H12',
       why: 'the column list is what validateEvent returns, with org_id resolved from the scope authority the producer hands in; NULL for system-scoped events, as the se_org check requires' },
-  'user_invites | packages/core-backend/src/auth/invite-ledger.ts | recordInvite | 990fcf82':
+  'user_invites | packages/core-backend/src/auth/invite-ledger.ts | recordInvite | 53700ef7':
     { from: 'input', owner: 'MO-A3a',
-      why: 'strict mode writes the organization that sends the invitation: the caller\'s, the session\'s or the account\'s own; compatibility mode leaves it to the fill trigger' },
+      why: 'strict mode names the sending organization where the account does not belong to another one; compatibility mode leaves it to the fill trigger' },
 }
 
 export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
@@ -681,6 +681,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'plugin_automation_rule_registry | packages/core-backend/src/services/PluginAutomationRegistryService.ts | upsertAutomationRules | d46737a3': 'column:tenant_id',
   'plugin_configs | packages/core-backend/src/plugin/PluginConfigManager.ts | PluginConfigManager.persistConfigValue | b52071a3': 'column:tenant_id',
   'plugin_field_policy_registry | packages/core-backend/src/services/PluginRbacProvisioningService.ts | applyRoleMatrix | c281a091': 'column:tenant_id',
+  'plugin_kv | packages/core-backend/src/plugins/plugin-durable-storage.ts | createPluginDurableStorage.set | 87370a66': 'column:org_id',
   'plugin_multitable_object_registry | packages/core-backend/src/multitable/plugin-scope.ts | claimPluginObjectScope | d25a6abf': 'parent:sheet_id',
   'provider_org_transfer_decisions | packages/core-backend/src/directory/org-transfer-service.ts | scanOrgTransfer | 0e6fe76a': 'parent:transfer_id',
   'provider_org_transfers | packages/core-backend/src/directory/org-transfer-service.ts | createOrgTransfer | 04b58d10': 'column:org_id',

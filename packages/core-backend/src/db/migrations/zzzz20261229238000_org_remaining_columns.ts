@@ -106,23 +106,19 @@ const ownObjects = (table: string, rowId: string) =>
       AND d.noted_by = 'migration:remaining' AND d.level = 'direct' AND d.source <> 'single_org'`
 
 // A row assigned from an object is emptied before the objects are read again: what cannot be shown any more is pending,
-// not what it was. A row a writer filled and the ledger never saw is left alone, and so is a decided one.
-const unsettle = (table: string, rowId: string) =>
-  `UPDATE ${table} t SET org_id = NULL
-    WHERE t.org_id IS NOT NULL AND EXISTS (${ownObjects(table, rowId)})
+// not what it was. A row a writer filled and the ledger never saw is left alone, and so is a decided one. Each statement
+// names its table where it writes; these are the conditions they share.
+const assignedFromObjects = (table: string, rowId: string) =>
+  `t.org_id IS NOT NULL AND EXISTS (${ownObjects(table, rowId)})
       AND NOT EXISTS (SELECT 1 FROM org_backfill_evidence d WHERE d.table_name = '${table}' AND d.row_id = ${rowId}
                         AND d.level = 'disposition')`
 
-const assign = (table: string, rowId: string) =>
-  `UPDATE ${table} t SET org_id = v.org_id FROM org_backfill_verdict v
-    WHERE v.table_name = '${table}' AND v.row_id = ${rowId} AND v.verdict = 'assigned'
-      AND t.org_id IS DISTINCT FROM v.org_id`
+const decided = (table: string, rowId: string) =>
+  `v.table_name = '${table}' AND v.row_id = ${rowId} AND v.verdict = 'assigned' AND t.org_id IS DISTINCT FROM v.org_id`
 
 // Two sources that now disagree leave nobody named.
-const emptyDisputed = (table: string, rowId: string) =>
-  `UPDATE ${table} t SET org_id = NULL FROM org_backfill_verdict v
-    WHERE v.table_name = '${table}' AND v.row_id = ${rowId} AND v.verdict IN ('conflict', 'mixed')
-      AND t.org_id IS NOT NULL`
+const disputed = (table: string, rowId: string) =>
+  `v.table_name = '${table}' AND v.row_id = ${rowId} AND v.verdict IN ('conflict', 'mixed') AND t.org_id IS NOT NULL`
 
 // Assigning the organization of a record is not a write of the record. Two row triggers are held while it happens: the one
 // a database installed with the SQL migration 008 has, which would stamp every record as written now and so make old jobs
@@ -149,8 +145,8 @@ END $$`
  * seen about it stays, and a later reading that disagrees leaves it pending.
  */
 export const APPLY_REMAINING_ORG_VERDICTS = [
-  unsettle('meta_automation_outbox', 't.id'),
-  withStorageTriggersHeld([unsettle('plugin_kv', RECORD_ID)]),
+  `UPDATE meta_automation_outbox t SET org_id = NULL WHERE ${assignedFromObjects('meta_automation_outbox', 't.id')}`,
+  withStorageTriggersHeld([`UPDATE plugin_kv t SET org_id = NULL WHERE ${assignedFromObjects('plugin_kv', RECORD_ID)}`]),
   // Only its own: what somebody decided, or noted from elsewhere, stays.
   `DELETE FROM org_backfill_evidence
     WHERE table_name IN ('meta_automation_outbox', 'plugin_kv') AND noted_by = 'migration:remaining'
@@ -164,16 +160,18 @@ export const APPLY_REMAINING_ORG_VERDICTS = [
       AND h.source = 'single_org'
       AND EXISTS (SELECT 1 FROM org_backfill_evidence d WHERE d.table_name = h.table_name AND d.row_id = h.row_id
                     AND d.level = 'direct' AND d.org_id <> h.org_id)`,
-  assign('meta_automation_outbox', 't.id'),
-  emptyDisputed('meta_automation_outbox', 't.id'),
+  `UPDATE meta_automation_outbox t SET org_id = v.org_id FROM org_backfill_verdict v
+    WHERE ${decided('meta_automation_outbox', 't.id')}`,
+  `UPDATE meta_automation_outbox t SET org_id = NULL FROM org_backfill_verdict v
+    WHERE ${disputed('meta_automation_outbox', 't.id')}`,
   withStorageTriggersHeld([
-    assign('plugin_kv', RECORD_ID),
-    emptyDisputed('plugin_kv', RECORD_ID),
+    `UPDATE plugin_kv t SET org_id = v.org_id FROM org_backfill_verdict v WHERE ${decided('plugin_kv', RECORD_ID)}`,
+    `UPDATE plugin_kv t SET org_id = NULL FROM org_backfill_verdict v WHERE ${disputed('plugin_kv', RECORD_ID)}`,
     `UPDATE plugin_kv t SET org_id = ${ONLY_ORG}
       WHERE t.org_id IS NULL AND NOT ${ledgerHolds(RECORD_ID)} AND ${ONLY_ORG} IS NOT NULL`,
   ]),
-  assign('user_invites', 't.id::text'),
-  emptyDisputed('user_invites', 't.id::text'),
+  `UPDATE user_invites t SET org_id = v.org_id FROM org_backfill_verdict v WHERE ${decided('user_invites', 't.id::text')}`,
+  `UPDATE user_invites t SET org_id = NULL FROM org_backfill_verdict v WHERE ${disputed('user_invites', 't.id::text')}`,
 ].join(';\n')
 
 // An older or a compatibility writer names no organization (the rule of every organization table, mo.mo_org_fill):
