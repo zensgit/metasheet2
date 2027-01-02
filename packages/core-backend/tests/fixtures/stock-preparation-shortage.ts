@@ -13,6 +13,7 @@ const { createConfirmationDecisionReconcileLease } = plugin(lib + 'stock-prepara
 const { createDb } = plugin(lib + 'db.cjs')
 const { registerIntegrationRoutes } = plugin(lib + 'http-routes.cjs')
 const { createStockPreparationAuditStore } = plugin(lib + 'stock-preparation-audit-store.cjs')
+const { __internals: directory } = plugin(lib + 'stock-preparation-operator-project-directory.cjs')
 const { createStockPreparationInventoryRefresh } = plugin(lib + 'stock-preparation-inventory-refresh.cjs')
 const { createStockPreparationDefaultWarehouseStore } = plugin(lib + 'stock-preparation-default-warehouse.cjs')
 const { createStockPreparationProjectWriteLock } = plugin(lib + 'stock-preparation-project-write-lock.cjs')
@@ -46,24 +47,28 @@ function plm() {
     parts: [part('wire', 'SYN-WIRE', '合成线缆', { Unit: '米' }), part('new', 'SYN-NEW', '合成新件', { Unit: '件' })],
   })
   // One component uses the BOM usage unit. The other child inherits its part unit.
-  a.DN_PDM_BomDetailsInfo[0].UsageUnit = 'kg'
+  Object.assign(a.DN_PDM_BomDetailsInfo[0], { UsageUnit: 'kg', LineId: '001', Position: 'left' })
+  Object.assign(a.DN_PDM_BomDetailsInfo[1], { LineId: '002', Position: 'right' })
   return createSourceAdapter(Object.fromEntries(Object.keys(a).map(key => [key, [...a[key], ...b[key]]])))
 }
 
 function stock(tenantId: string, asOf: string) {
   const lot = (FItemID: number, MaterialCode: string, InventoryUnit: string, OnHand: string,
-    Reserved: string | null = '0', InTransit: string | null = '0', Warehouse = warehouse) =>
-    ({ FItemID, MaterialCode, InventoryUnit, OnHand, Reserved, InTransit, Warehouse })
+    Reserved = '0', InTransit = '0', Warehouse = warehouse, BatchNo: string | null = null, LocationCode = 'L1') =>
+    ({ FItemID, MaterialCode, InventoryUnit, OnHand, Reserved: Reserved as string | null, InTransit: InTransit as string | null,
+      Warehouse, BatchNo, BatchManaged: BatchNo === null ? 'no' : 'yes', LocationCode, AuxiliaryKey: null })
   const rows = [
     lot(1, 'SYN-ASSY', '件', '2'),
-    lot(2, 'SYN-STEEL', 'kg', '4.5', '0.75', '12'),
-    lot(2, 'SYN-STEEL', 'kg', '1.75', '0.5'),
-    lot(2, 'SYN-STEEL', 'kg', '100', '0', '0', 'SYN-W02'),
+    lot(2, 'SYN-STEEL', 'kg', '4.5', '0.75', '12', warehouse, '001'),
+    lot(2, 'SYN-STEEL', 'kg', '1', '0.25', '0', warehouse, '001', 'L2'),
+    lot(2, 'SYN-STEEL', 'kg', '0.75', '0.25', '0', warehouse, '002'),
+    lot(2, 'SYN-STEEL', 'kg', '100', '0', '0', 'SYN-W02', '001'),
     lot(3, 'SYN-WASHER', '件', '100', '0', '0', 'SYN-W02'),
     lot(4, 'SYN-WIRE', '卷', '10'),
   ]
   return rows.map((row, i) => ({
     ...row, TenantKey: tenantId, LedgerKey: ledger, RecordKey: 'syn-lot-' + i,
+    ReservedScope: 'detail' as string | null, ReservationKey: row.Reserved === '0' ? null : 'syn-reservation-' + i,
     ReservedStatus: 'ok', InTransitStatus: 'ok', DataAsOf: asOf, RowNo: i + 1, TotalRows: rows.length,
   }))
 }
@@ -83,7 +88,7 @@ export async function createShortageDemo(context: PluginContext) {
   const target = { sheetId: 'sheet_env_synthetic', objectId: 'plm_stock_preparation_sandbox_synthetic_env', fieldIdMap: {} }
   const readPlan = {
     ...plan, part: { ...plan.part, designUnitField: 'Unit' },
-    bomDetail: { ...plan.bomDetail, designUnitField: 'UsageUnit' },
+    bomDetail: { ...plan.bomDetail, designUnitField: 'UsageUnit', relationshipIdField: 'LineId', relationshipConfigField: 'Position' },
   }
   const admin = { id: 'synthetic-admin', tenantId, permissions: ['integration:admin'] }
   const actor = { id: 'synthetic-puller', tenantId, permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'] }
@@ -94,7 +99,7 @@ export async function createShortageDemo(context: PluginContext) {
   const system = {
     id: 'stock-' + tenantId, name: 'Synthetic stock',
     kind: 'erp:k3-wise-sqlserver',
-    config: { readTables: [table], objects: { inventory: { ledger, table } } },
+    config: { readTables: [table], objects: { inventory: { ledger, table, detailMode: 'batch_location' } } },
   }
   const inventory = createStockPreparationInventoryRefresh({
     db, lock, audit, now: () => new Date(state.now),
@@ -106,9 +111,10 @@ export async function createShortageDemo(context: PluginContext) {
         decrypt: () => assert.fail('No external credentials in the demo'),
       },
     }),
-    queryExecutor: { async select(request: { filters: object; table: string }) {
+    queryExecutor: { async select(request: { filters: object; table: string; columns: string[] }) {
       assert.deepEqual(request.filters, { TenantKey: tenantId, LedgerKey: ledger })
       assert.equal(request.table, table)
+      assert.deepEqual([...request.columns].sort(), Object.keys(input[0]).sort())
       state.reads++
       if (state.reads === state.failOnRead) throw new Error('Synthetic inventory query failed')
       const records = structuredClone(input)
@@ -208,6 +214,28 @@ export async function createShortageDemo(context: PluginContext) {
       sheetId, recordId: records[0].id, expectedVersion: records[0].version, changes: { [fields.notes || 'notes']: note },
     })
   }
+  async function checkDeliveryHistory(projectNo: string) {
+    const scope = { tenantId, projectNo }
+    const delivered = await directory.lastExportAtFor(audit, scope)
+    assert.ok(delivered)
+    // One audited delivery, then more review downloads than fit in even the widest page.
+    await q(`INSERT INTO integration_stock_prep_audit (id, tenant_id, project_id, action, mode)
+      SELECT $1::text || '-review-' || n, $1, $2, 'prep_line_export',
+        CASE WHEN n = 501 THEN 'export_refused' ELSE 'bom_reconciliation' END
+      FROM generate_series(1, 501) n`, [tenantId, projectNo])
+    const raw = await audit.list({ tenantId, projectId: projectNo, action: 'prep_line_export', limit: 500 })
+    assert.equal(raw.entries.length, 500)
+    assert.ok(raw.entries.every((entry: { mode: string }) => ['bom_reconciliation', 'export_refused'].includes(entry.mode)))
+    assert.equal(await directory.lastExportAtFor(audit, scope), delivered)
+    const window = await directory.lastExportAtByProjectNo(audit, { tenantId })
+    assert.equal(window.byProjectNo.get(projectNo), delivered)
+    assert.equal(window.bounded, false)
+    // A subsequent confirmed deletion still excludes every delivery for the previous project.
+    await q(`INSERT INTO integration_stock_prep_audit (id, tenant_id, project_id, action, mode)
+      VALUES ($1::text || '-deleted', $1, $2, 'project_delete', 'confirmed')`, [tenantId, projectNo])
+    assert.equal(await directory.lastExportAtFor(audit, scope), null)
+    assert.equal((await directory.lastExportAtByProjectNo(audit, { tenantId })).byProjectNo.has(projectNo), false)
+  }
   async function dispose() {
     // Include this random tenant’s overview. The append-only audit trail stays in the test database.
     const baseId = deriveStockPreparationBaseId(tenantId)
@@ -224,5 +252,5 @@ export async function createShortageDemo(context: PluginContext) {
     await q('DELETE FROM meta_sheets WHERE base_id = $1', [baseId])
     await q('DELETE FROM meta_bases WHERE id = $1', [baseId])
   }
-  return { tenantId, state, pull, apply, fillNote, invoke, actor, warehouse, dispose }
+  return { tenantId, state, pull, apply, fillNote, invoke, actor, warehouse, checkDeliveryHistory, dispose }
 }
