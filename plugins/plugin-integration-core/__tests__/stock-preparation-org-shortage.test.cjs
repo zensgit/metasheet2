@@ -252,11 +252,53 @@ test('other warehouses establish identity and unit only, and reliable review dem
   // All matches are outside the default warehouse. Conflicting stock IDs still match by code.
   assert.deepEqual(data.codeMatch, { distinctCodes: 5, matchedCodes: 4, missingCodeRows: 0 })
   const [b, ...review] = data.items
+  assert.deepEqual(b.stockBasis, { onHand: '0', reserved: '0', detailCount: 0, batchCount: 0, batches: [] })
   assert.deepEqual([b.componentCode, b.netAvailable, b.shortage, b.inTransit], ['B', '0', '1.1', '0'])
   assert.deepEqual(review.map(i => [i.componentCode, i.reason, i.demand]), [
     ['C', 'unit_mismatch', '1.1'], ['D', 'conflicting_stock', '1.1'],
     ['E', 'code_not_in_stock', '3.10000000000000001'], ['F', 'unit_mismatch', '1.1'],
   ])
+})
+
+test('a verified warehouse exposes only its reconciled balances and complete batch counts', async h => {
+  h.project('P').add('A', '10.25')
+  const local = stock('A', '5', {
+    onHand: '6.25', reservedAlreadyDeducted: '1.25', detailCount: 3, batchCount: 2,
+    batches: [
+      { batchNo: '001', detailCount: 2, onHand: '5.5', reserved: '1', netAvailable: '4.5', extra: 'hidden' },
+      { batchNo: '002', detailCount: 1, onHand: '0.75', reserved: '0.25', netAvailable: '0.5' },
+    ],
+  })
+  h.snapshot.inventory = [local, stock('A', '100', { warehouse: 'other', batches: [{ batchNo: 'hidden' }] })]
+  const item = async () => { h.state.version++; return ok(await h.get()).items[0] }
+  const result = await item()
+  assert.equal(result.shortage, '5.25')
+  assert.doesNotMatch(JSON.stringify(result), /hidden/)
+  assert.deepEqual(result.stockBasis, {
+    onHand: '6.25', reserved: '1.25', detailCount: 3, batchCount: 2,
+    batches: [
+      { batchNo: '001', detailCount: 2, onHand: '5.5', reserved: '1', netAvailable: '4.5' },
+      { batchNo: '002', detailCount: 1, onHand: '0.75', reserved: '0.25', netAvailable: '0.5' },
+    ],
+  })
+  for (const change of [
+    { detailCount: 4 }, { batchCount: 0 }, { batches: null }, { onHand: '7' },
+    { batches: [local.batches[0], { ...local.batches[1], batchNo: '001' }] },
+    { batches: [local.batches[0], { ...local.batches[1], netAvailable: '0.51' }] },
+    { batches: [local.batches[0], { ...local.batches[1], onHand: '1.75', reserved: '1.25' }] },
+  ]) {
+    h.snapshot.inventory[0] = { ...local, ...change }
+    const pending = await item()
+    assert.equal(pending.reason, 'conflicting_stock')
+    assert.equal(pending.stockBasis, undefined)
+    assert.equal(pending.shortage, null)
+  }
+  h.snapshot.inventory[0] = stock('A', '5', { onHand: '6', reservedAlreadyDeducted: '1' })
+  assert.deepEqual((await item()).stockBasis, { onHand: '6', reserved: '1', detailCount: null, batchCount: null, batches: null })
+  h.snapshot.inventory[0] = { ...local, detailCount: 33, batchCount: 21, batches: null }
+  assert.equal((await item()).stockBasis.batchCount, 21)
+  h.snapshot.inventory[0] = { ...local, batchCount: 0, batches: [] }
+  assert.deepEqual((await item()).stockBasis.batches, [])
 })
 
 test('a material code with multiple IDs in one warehouse never uses just the first balance', async h => {
@@ -636,7 +678,12 @@ test('say when the default warehouse is nowhere in the stock snapshot', async h 
   h.state.version++
   const data = ok(await h.get())
   assert.equal(data.warehouseInStock, false)
-  assert.equal(data.items[0].netAvailable, '0')
+  assert.equal(data.reviewCount, 1)
+  assert.equal(data.items[0].reason, 'warehouse_not_in_stock')
+  assert.equal(data.items[0].demand, '5')
+  assert.equal(data.items[0].shortage, null)
+  assert.equal(data.items[0].netAvailable, undefined)
+  assert.equal(data.items[0].stockBasis, undefined)
 })
 
 test('incomplete list is capped at 200 and project errors at 20, with totals', async h => {
