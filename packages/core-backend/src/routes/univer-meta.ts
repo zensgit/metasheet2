@@ -3,6 +3,8 @@ import { actingForSheet, isSheetInsideFence, sheetsInsideFence, fenceOrgOf, isBa
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { baseAuditOrg } from '../audit/audit-org'
 import { auditScopeCondition } from '../audit/read-scope'
+import { enrichRequestContext } from '../context/request-context'
+import { tenantContext } from '../db/sharding/tenant-context'
 import { businessAssistantSharedViewRouter } from './business-assistant-shared-view'
 import { businessAssistantFollowUpRouter } from './business-assistant-follow-up'
 import { createBusinessAssistantRoutes } from './business-assistant'
@@ -26,7 +28,7 @@ import { syncOrganizationPeople } from '../multitable/people-sheet-sync'
 import { assertLinkValueReferences, preflightPartialCellWrites, refuseMissingLinkTargets, withoutUnknownLinks } from '../multitable/link-value-references'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
-import { requireActingOrg, actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
+import { deriveEntryOrg, requireActingOrg, actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
 import {
   deriveFieldPermissions,
   deriveRecordPermissions,
@@ -436,7 +438,7 @@ import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metad
 import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts, type AttendanceMirrorVerdict } from '../multitable/attendance-mirror-access'
 import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
-import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences } from '../multitable/field-reference-wall'
+import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences, keepLocalFields } from '../multitable/field-reference-wall'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
 import {
   MultitableTemplateConflictError,
@@ -1136,20 +1138,28 @@ async function isPublicFormAccessAllowed(
   return true
 }
 
-// Only after the public token and any protected-form gate have been verified.
+// Discard a foreign identity before checking a protected form or attributing a submission.
 async function resolveFormAuthority(
   query: QueryFn, sheetId: string, request: { access: ResolvedRequestAccess; sheetLiveness: SheetLiveness },
-  usePublicAccess: boolean,
+  usePublicAccess: boolean, req: Request,
 ): Promise<{ effectiveAccess: ResolvedRequestAccess; sheetLiveness: SheetLiveness }> {
   const { access: session, sheetLiveness: requestLiveness } = request
   if (!usePublicAccess) return { effectiveAccess: session, sheetLiveness: requestLiveness }
   const anonymous = { userId: '', permissions: [], isAdminRole: false }
   if (!isMultiOrgStrict()) return { effectiveAccess: anonymous, sheetLiveness: requestLiveness }
-  const effectiveAccess = session.userId
-    ? { ...anonymous, authenticatedTenantId: session.authenticatedTenantId }
-    : { ...anonymous, ...await actingForSheet(query, sheetId) }
-  if (!await isSheetInsideFence(query, sheetId, effectiveAccess)) return { effectiveAccess, sheetLiveness: 'absent' }
-  const sheetLiveness = session.userId ? requestLiveness
+  const entry = await deriveEntryOrg(query, (await actingForSheet(query, sheetId)).actingOrgId)
+  if (!entry) throw new SheetNotLiveError(sheetId, 'absent')
+  const member = session.userId && session.authenticatedTenantId === entry.actingOrgId
+    && await isActiveMember(query, session.userId, entry.actingOrgId)
+  if (!member) {
+    delete req.user
+    delete req.authenticatedTenantId
+    tenantContext.clear()
+  }
+  // MO-H15: an audit row written from here on belongs to the organization of the form, never to a visitor's.
+  enrichRequestContext({ authenticatedTenantId: entry.actingOrgId })
+  const effectiveAccess = { ...anonymous, ...entry }
+  const sheetLiveness = member ? requestLiveness
     : (await resolveSheetCapabilitiesForAccess(query, sheetId, effectiveAccess)).sheetLiveness
   return { effectiveAccess, sheetLiveness }
 }
@@ -1337,10 +1347,21 @@ async function recheckPublicFormGrant(query: QueryFn, req: Request, accessMode: 
 }
 
 
+const FORM_NOT_ALLOWED = {
+  allowed: false,
+  statusCode: 403,
+  code: 'DINGTALK_FORM_NOT_ALLOWED',
+  message: 'Only selected system users or member groups can access this form',
+} as const
+
+/** Byte for byte what sendSheetNotLive answers for an absent sheet. */
+const FORM_ABSENT = { allowed: false, statusCode: 404, code: 'NOT_FOUND', message: SHEET_NOT_FOUND_MESSAGE } as const
+
 async function evaluateProtectedPublicFormAccess(
   query: QueryFn,
   req: Request,
   view: UniverMetaViewConfig | null | undefined,
+  signedInUserId: string,
 ): Promise<
   | { allowed: true; accessMode: PublicFormAccessMode }
   | { allowed: false; statusCode: number; code: string; message: string }
@@ -1352,6 +1373,8 @@ async function evaluateProtectedPublicFormAccess(
 
   const userId = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
   if (!userId) {
+    // Signed in to another organization (MO-H15): the answer of a form that does not exist.
+    if (signedInUserId) return FORM_ABSENT
     return {
       allowed: false,
       statusCode: 401,
@@ -1388,24 +1411,18 @@ async function evaluateProtectedPublicFormAccess(
     const directAllowed = allowedUserIds.includes(userId)
     let memberGroupAllowed = false
     if (!directAllowed && allowedMemberGroupIds.length > 0) {
+      const { groupIds } = await keepPrincipals(query, { sheetId: view!.sheetId }, { groupIds: allowedMemberGroupIds })
       const membershipResult = await query(
         `SELECT 1
          FROM platform_member_group_members
          WHERE user_id = $1
            AND group_id::text = ANY($2::text[])
          LIMIT 1`,
-        [userId, allowedMemberGroupIds],
+        [userId, groupIds],
       )
       memberGroupAllowed = membershipResult.rows.length > 0
     }
-    if (!directAllowed && !memberGroupAllowed) {
-      return {
-        allowed: false,
-        statusCode: 403,
-        code: 'DINGTALK_FORM_NOT_ALLOWED',
-        message: 'Only selected system users or member groups can access this form',
-      }
-    }
+    if (!directAllowed && !memberGroupAllowed) return FORM_NOT_ALLOWED
   }
 
   return { allowed: true, accessMode }
@@ -8380,10 +8397,18 @@ function requestIncludesSheet(req: Request, query: QueryFn, sheetId: unknown) {
 
 async function resolveMetaSheetId(
   pool: { query: QueryFn },
-  args: { sheetId?: string | null; viewId?: string | null; freshView?: boolean; access: OrgBoundAccess },
+  args: { sheetId?: string | null; viewId?: string | null; freshView?: boolean; publicForm?: boolean; access: OrgBoundAccess },
 ): Promise<{ sheetId: string; view: UniverMetaViewConfig | null }> {
   const sheetId = typeof args.sheetId === 'string' && args.sheetId.trim().length > 0 ? args.sheetId.trim() : null
   const viewId = typeof args.viewId === 'string' && args.viewId.trim().length > 0 ? args.viewId.trim() : null
+
+  if (args.publicForm) {
+    const view = viewId ? await tryResolveViewShared(pool, viewId, new Map()) : null
+    if (view && (!sheetId || view.sheetId === sheetId)) return { sheetId: view.sheetId, view }
+    // Without a session organization the route answers a link that opens nothing like a wrong token.
+    if (!args.access.authenticatedTenantId) return { sheetId: sheetId ?? viewId ?? '', view: null }
+    throw new ConflictError(SHEET_NOT_FOUND_MESSAGE)
+  }
 
   if (sheetId) {
     if (!viewId) return { sheetId, view: null }
@@ -21276,6 +21301,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const resolved = await orRefuseSheetViewMismatch(res, resolveMetaSheetId(pool as unknown as { query: QueryFn }, {
         access: { authenticatedTenantId: req.authenticatedTenantId },
+        publicForm: !!publicTokenParam && isMultiOrgStrict(),
         sheetId: sheetIdParam,
         viewId: viewIdParam,
       }))
@@ -21284,12 +21310,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const sheetId = resolved.sheetId
       const requestAuthority = await resolveSheetReadableCapabilities(req, pool.query.bind(pool), sheetId)
       const { access, capabilities, capabilityOrigin, sheetScope } = requestAuthority
-      if (publicTokenParam && isMultiOrgStrict() && access.userId && requestAuthority.sheetLiveness === 'absent') {
+      const publicAccessAllowed = await isPublicFormAccessAllowed(pool.query.bind(pool), resolved.view, publicTokenParam)
+      if (publicTokenParam && !publicAccessAllowed && isMultiOrgStrict() && access.userId && requestAuthority.sheetLiveness === 'absent') {
         return sendSheetNotLive(res, 'absent')
       }
-      const publicAccessAllowed = await isPublicFormAccessAllowed(pool.query.bind(pool), resolved.view, publicTokenParam)
+      const { effectiveAccess, sheetLiveness } = await resolveFormAuthority(
+        pool.query.bind(pool), sheetId, requestAuthority, publicAccessAllowed, req,
+      )
       const protectedPublicAccess = publicAccessAllowed
-        ? await evaluateProtectedPublicFormAccess(pool.query.bind(pool), req, resolved.view)
+        ? await evaluateProtectedPublicFormAccess(pool.query.bind(pool), req, resolved.view, access.userId)
         : null
       // MO-S1: with its session set aside a request gets only what anyone may, a form open to the public.
       const refuseSetAside = setAsideSessionRefusal(req)
@@ -21304,9 +21333,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       }
       const effectivePublicAccessAllowed = publicAccessAllowed && (!protectedPublicAccess || protectedPublicAccess.allowed)
-      const { effectiveAccess, sheetLiveness } = await resolveFormAuthority(
-        pool.query.bind(pool), sheetId, requestAuthority, effectivePublicAccessAllowed,
-      )
       if (!access.userId && !publicAccessAllowed) {
         return res.status(401).json({ error: 'Authentication required' })
       }
@@ -21320,7 +21346,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Sheet not found: ${sheetId}` } })
       }
 
-      const fields = await loadFieldsForSheet(pool.query.bind(pool), sheetId)
+      const allFields = await loadFieldsForSheet(pool.query.bind(pool), sheetId)
+      // MO-H15: older settings can still point outside the form's organization. The whole field is left out, so a
+      // restricted person picker never becomes unrestricted by dropping its last group.
+      const fields = effectivePublicAccessAllowed && isMultiOrgStrict()
+        ? await keepLocalFields(pool.query.bind(pool), sheetId, allFields)
+        : allFields
       const effectiveCapabilities = effectivePublicAccessAllowed ? PUBLIC_FORM_CAPABILITIES : capabilities
       const effectiveCapabilityOrigin = effectivePublicAccessAllowed ? undefined : capabilityOrigin
       const effectiveSheetScope = effectivePublicAccessAllowed ? undefined : sheetScope
@@ -21442,7 +21473,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           // allowedMemberGroupIds) and is freeform, so echoing it leaked those to anonymous callers. No
           // form-context consumer reads view.config (A4 presentational features come via the SAFE top-level
           // formLayout below; the public form reads only view.name/id); admins read publicForm from /views.
-          ...(resolved.view ? { view: redactViewConfigFilterLiterals(projectFormContextView(resolved.view), await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)) } : {}),
+          ...(resolved.view ? { view: redactViewConfigFilterLiterals(projectFormContextView(resolved.view), await loadAllowedFieldIds(pool.query.bind(pool), sheetId, req.user ? access.userId : '', capabilities)) } : {}),
           // A4 SAFE form-logic projection: ONLY the presentational layout sub-objects (pages / prefill
           // allowlist / validated redirect / confirmation text), normalized by sanitizeFormLayout. Built
           // from view.config.formLayout via a whitelist — never carries publicForm or other config keys.
@@ -21475,6 +21506,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
       if (err instanceof PublicFormGrantRefused) return res.status(403).json({ ok: false, error: { code: 'DINGTALK_GRANT_REQUIRED', message: 'A DingTalk-authorized account is required for this form' } })
       if (err instanceof ValidationError) {
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
@@ -21505,9 +21537,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
     try {
       const pool = poolManager.get()
-      const view = await tryResolveView(pool as unknown as { query: QueryFn }, viewId)
-      if (!view || (isMultiOrgStrict() && req.user && !await requestIncludesSheet(req, pool.query.bind(pool), view.sheetId))) {
-        if (isMultiOrgStrict() && (parsed.data.publicToken || req.query.publicToken)) return sendSheetNotLive(res, 'absent')
+      const publicRequest = isMultiOrgStrict() && !!(parsed.data.publicToken || req.query.publicToken)
+      const view = publicRequest
+        ? await tryResolveViewShared(pool.query.bind(pool), viewId, new Map())
+        : await tryResolveView(pool as unknown as { query: QueryFn }, viewId)
+      if (!view || (!publicRequest && isMultiOrgStrict() && req.user && !await requestIncludesSheet(req, pool.query.bind(pool), view.sheetId))) {
+        if (publicRequest && req.authenticatedTenantId) return sendSheetNotLive(res, 'absent')
+        if (publicRequest) {
+          // Without a session organization an unknown form gets the answer of a wrong token.
+          const refuseSetAside = setAsideSessionRefusal(req)
+          return refuseSetAside ? refuseSetAside(res) : res.status(401).json({ error: 'Authentication required' })
+        }
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View not found: ${viewId}` } })
       }
 
@@ -21519,8 +21559,14 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           ? req.query.publicToken.trim()
           : ''
       const publicAccessAllowed = await isPublicFormAccessAllowed(pool.query.bind(pool), view, publicTokenParam)
+      if (publicRequest && !publicAccessAllowed && access.userId && requestAuthority.sheetLiveness === 'absent') {
+        return sendSheetNotLive(res, 'absent')
+      }
+      const { effectiveAccess, sheetLiveness } = await resolveFormAuthority(
+        pool.query.bind(pool), view.sheetId, requestAuthority, publicAccessAllowed, req,
+      )
       const protectedPublicAccess = publicAccessAllowed
-        ? await evaluateProtectedPublicFormAccess(pool.query.bind(pool), req, view)
+        ? await evaluateProtectedPublicFormAccess(pool.query.bind(pool), req, view, access.userId)
         : null
       // MO-S1: with its session set aside a request gets only what anyone may, a form open to the public.
       const refuseSetAside = setAsideSessionRefusal(req)
@@ -21535,9 +21581,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       }
       const effectivePublicAccessAllowed = publicAccessAllowed && (!protectedPublicAccess || protectedPublicAccess.allowed)
-      const { effectiveAccess, sheetLiveness } = await resolveFormAuthority(
-        pool.query.bind(pool), view.sheetId, requestAuthority, effectivePublicAccessAllowed,
-      )
       if (!access.userId && !publicAccessAllowed) {
         return res.status(401).json({ error: 'Authentication required' })
       }
@@ -22052,9 +22095,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         data: normalizeJson(row.data),
       }
       const visibleFormFields = fields.filter((field) => !hiddenFieldIds.has(field.id) && !isFieldPermissionHidden(field))
-      // Strict mode: a submission without a session reads the fields its formulas need in the organization of the form's
-      // sheet. Every other submission goes by its request.
-      const formulaAccess = isMultiOrgStrict() && !access.userId ? effectiveAccess : undefined
+      // Strict mode: a submission without a session, or with its session set aside (MO-H15), reads the fields its formulas
+      // need in the organization of the form's sheet. Every other submission goes by its request.
+      const formulaAccess = isMultiOrgStrict() && !req.user ? effectiveAccess : undefined
       // D1 (#2106): gate the write echo by layer-2 ∧ layer-3 (the #2028 composite), not just layer-1∧2. This
       // covers a denied field the submitter never sent — a server-assigned / recalculated formula value. The
       // submit handler loads no fieldScopeMap today; add one. ANONYMOUS (effectiveAccess.userId='') → empty
@@ -23242,6 +23285,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           const { access, capabilities, sheetScope, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
           if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
           if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+          if (isMultiOrgStrict()) {
+            const query = pool.query.bind(pool)
+            const entry = await deriveEntryOrg(query, (await actingForSheet(query, sheetId)).actingOrgId)
+            if (!entry || entry.actingOrgId !== access.authenticatedTenantId) return sendSheetNotLive(res, 'absent')
+          }
 
           if (fieldId) {
             const fieldRes = await pool.query(

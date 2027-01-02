@@ -100,6 +100,8 @@ describe.skipIf(!url)('record subscriptions and notifications by organization', 
     expect((await insertRecordSubscriptionNotifications(run, { ...input, approvalInstanceId: randomUUID() })).inserted).toBe(0)
     const rows = await query('SELECT sheet_id, record_id, user_id FROM meta_record_subscription_notifications WHERE message = $1', [input.message])
     expect(rows.rows).toEqual([{ sheet_id: '', record_id: '', user_id: fx.users.aMember }])
+    // A notice about a sheet stays with the organization of the sheet, whatever approval it names.
+    expect((await insertRecordSubscriptionNotifications(query, { ...input, sheetId: local.sheetId, userIds: [fx.users.aMember] })).inserted).toBe(0)
   })
 
   it('lists, counts and marks notices about an approval in the organization of the approval', async () => {
@@ -254,6 +256,31 @@ describe.skipIf(!url)('record subscriptions and notifications by organization', 
       expect.soft(await listRecordSubscriptionNotifications(query, input)).toEqual([])
       expect.soft(await countUnreadRecordSubscriptionNotifications(query, input)).toBe(0)
       expect.soft(await markAllRecordSubscriptionNotificationsRead(query, input)).toBe(0)
+    }
+  })
+
+  it('stops and hides the notices of an organization while it is suspended', async () => {
+    const approvalInstanceId = randomUUID()
+    await query("INSERT INTO approval_instances (id, status, org_id) VALUES ($1, 'pending', $2)", [approvalInstanceId, fx.orgs.b])
+    const userId = fx.users.bAdmin
+    const message = `Review\n/approvals/${approvalInstanceId}`
+    const notices = [local, { sheetId: '', approvalInstanceId }]
+      .map(target => ({ ...target, userIds: [userId], eventType: 'notification.sent' as const, message }))
+    const send = async () => {
+      const results = []
+      for (const notice of notices) results.push((await insertRecordSubscriptionNotifications(query, notice)).inserted)
+      return results
+    }
+    const inboxOf = { userId, access: { authenticatedTenantId: fx.orgs.b } }
+    expect(await send()).toEqual([1, 1])
+    expect(await listRecordSubscriptionNotifications(query, inboxOf)).toHaveLength(2)
+    await query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [fx.orgs.b])
+    try {
+      expect.soft(await send()).toEqual([0, 0])
+      expect.soft(await listRecordSubscriptionNotifications(query, inboxOf)).toEqual([])
+    } finally {
+      await query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [fx.orgs.b])
+      await query('DELETE FROM meta_record_subscription_notifications WHERE message = $1', [message])
     }
   })
 

@@ -11,6 +11,9 @@
  */
 import type { HardRuleReport } from './hard-rule-scanner'
 import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
+import { isMultiOrgStrict } from './multi-org-mode'
+import { isEntryOrgId } from './acting-org'
+import { apiTokenCreatorInOrgSql } from './org-membership'
 import { readStrictModeReadiness, type StrictModeReadiness } from './strict-mode-readiness'
 import type { ClosedSurfaceReadiness } from './strict-mode-surface-gate'
 
@@ -290,6 +293,58 @@ export async function readHomeOrganizationReadiness(query: IsolationRulesQuery):
   }
 }
 
+export interface SessionlessEntriesReadiness {
+  /**
+   * One row per registered organization in org_id order, including those with no entries. `configuredPublicForms` counts
+   * the views whose public link is switched on and has a token, expired links included: it is what is configured, not
+   * what can be opened now. `usableTokens` leaves out revoked and expired tokens, and those of an organization whose
+   * id no token may act for.
+   */
+  byOrganization: Array<{ configuredPublicForms: number; usableTokens: number }>
+  tokensWithoutOrganization: number
+}
+
+/**
+ * Count configured public links. A token counts only when its creator and every listed object still belong. Null on a
+ * database whose bases or API tokens have no organization column yet (MO-H1, MO-H3).
+ */
+export async function readSessionlessEntriesReadiness(query: IsolationRulesQuery): Promise<SessionlessEntriesReadiness | null> {
+  const present = (await query(`SELECT count(*) = 2 AS present FROM information_schema.columns WHERE table_schema = 'public'
+    AND column_name = 'org_id' AND table_name IN ('meta_bases', 'multitable_api_tokens')`)).rows[0]
+  if (present?.present !== true) return null
+  const result = await query(`WITH forms AS (
+    SELECT b.org_id, count(*) AS total FROM meta_views v JOIN meta_sheets s ON s.id = v.sheet_id
+       JOIN meta_bases b ON b.id = s.base_id
+      WHERE b.deleted_at IS NULL AND s.deleted_at IS NULL
+        AND v.config @> '{"publicForm":{"enabled":true}}'::jsonb
+        AND jsonb_typeof(v.config #> '{publicForm,publicToken}') = 'string'
+        AND btrim(v.config #>> '{publicForm,publicToken}') <> ''
+      GROUP BY b.org_id
+  ), tokens AS (
+    SELECT t.org_id, count(*) AS total FROM multitable_api_tokens t
+      WHERE NOT t.revoked AND (t.expires_at IS NULL OR t.expires_at >= now())
+        AND ${apiTokenCreatorInOrgSql('t.created_by', 't.org_id')}
+        AND NOT EXISTS (SELECT FROM unnest(t.base_ids) a(id) WHERE NOT EXISTS
+          (SELECT FROM meta_bases b WHERE b.id = a.id AND b.org_id = t.org_id))
+        AND NOT EXISTS (SELECT FROM unnest(t.sheet_ids) a(id) WHERE NOT EXISTS
+          (SELECT FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
+            WHERE s.id = a.id AND b.org_id = t.org_id))
+      GROUP BY t.org_id
+  )
+  SELECT o.org_id, f.total AS forms, t.total AS tokens,
+    (SELECT count(*) FROM multitable_api_tokens WHERE coalesce(org_id, '') = '') AS missing
+    FROM orgs o LEFT JOIN forms f ON f.org_id = o.org_id
+    LEFT JOIN tokens t ON t.org_id = o.org_id AND o.status = 'active' AND o.org_id <> ''
+    ORDER BY o.org_id`)
+  return {
+    byOrganization: result.rows.map(row => ({
+      configuredPublicForms: n(row.forms),
+      usableTokens: isEntryOrgId(String(row.org_id)) ? n(row.tokens) : 0,
+    })),
+    tokensWithoutOrganization: n(result.rows[0]?.missing),
+  }
+}
+
 /** The whole report: the directory-sources section, the registry and isolation sections (null before MO-A2a), the home
  *  organization section (null before MO-A3a), the strict-mode switches and the hard-rule scan of MO-H0. */
 export type ReadinessReport = DirectorySourcesReadiness & {
@@ -297,6 +352,7 @@ export type ReadinessReport = DirectorySourcesReadiness & {
   isolation: IsolationReadiness | null
   home: HomeOrganizationReadiness | null
   strictMode: StrictModeReadiness
+  sessionlessEntries?: SessionlessEntriesReadiness
   /** Null here: the scan reads every referencing row, so it runs on its own connection and only when asked for
    *  (hard-rule-scan-run.ts), and on production it is an owner step (O-1). The route fills it in. */
   hardRules: HardRuleReport | null
@@ -309,7 +365,10 @@ export async function readReadiness(
   const organization = await readOrganizationReadiness(query)
   const home = await readHomeOrganizationReadiness(query)
   const strictMode = await readStrictModeReadiness(query, organization !== null, activePlugins, closedSurfaces)
-  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode, hardRules: null }
+  const report: ReadinessReport = { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode, hardRules: null }
+  const sessionless = isMultiOrgStrict() && organization && home ? await readSessionlessEntriesReadiness(query) : null
+  if (sessionless) report.sessionlessEntries = sessionless
+  return report
 }
 
 /** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */

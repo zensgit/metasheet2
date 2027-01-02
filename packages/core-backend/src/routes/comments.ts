@@ -12,6 +12,7 @@ import {
 import { Logger } from '../core/logger'
 import { rbacGuard } from '../rbac/rbac'
 import { apiTokenAuth, requireScope } from '../middleware/api-token-auth'
+import { allowOapiTarget } from '../middleware/oapi-scope-guard'
 import { apiTokenWriteRateLimit } from '../middleware/rate-limiter'
 import { buildOapiAuditContext, oapiWriteAuditBoundary } from '../multitable/oapi-write-audit'
 import { poolManager } from '../integration/db/connection-pool'
@@ -220,6 +221,9 @@ async function resolveCommentReadContext(
     sendSheetNotLive(res, sheetLiveness)
     return null
   }
+  // MO-H15: in strict mode a token's list of bases and sheets holds here too. Asked after the sheet gate, so a sheet of
+  // another organization has already been answered like one that does not exist.
+  if (isMultiOrgStrict() && req.apiTokenId && !await allowOapiTarget(req, res, spreadsheetId)) return null
 
   const deniedRowIds = new Set<string>()
   if (!access.isAdminRole && await loadRowLevelReadDenyEnabled(query, spreadsheetId)) {

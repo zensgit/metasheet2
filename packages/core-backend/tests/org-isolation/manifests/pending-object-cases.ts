@@ -288,7 +288,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'GET /api/elearning/me/courses',
   'GET /api/elearning/me/practice-sets',
   'GET /api/elearning/me/practice-sets/:practiceSetId/wrong-questions',
-  'GET /api/elearning/media/playback',
   'GET /api/elearning/portal',
   'GET /api/elearning/profile',
   'GET /api/elearning/training-plans/:planId',
@@ -360,20 +359,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/approvals/admin/reassign',
   'listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)',
   'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()',
-  // MX-38
-  'FORM GET /api/multitable/form-context',
-  'FORM POST /api/multitable/views/:viewId/submit',
-  // MX-39
-  'GET /api/elearning-app/installation',
-  'POST /api/elearning-app/installation',
-  'PUT /api/elearning-app/installation',
-  'TOKEN DELETE /api/multitable/records/:recordId',
-  'TOKEN GET /api/comments/summary',
-  'TOKEN PATCH /api/multitable/records/:recordId',
-  'TOKEN POST /api/comments',
-  'TOKEN POST /api/multitable/patch',
-  'TOKEN POST /api/multitable/records',
-  'listener src/multitable/oapi-write-audit.ts oapiWriteAuditBoundary res.on(finish)',
   // MX-40
   'DELETE /api/integration/external-systems/:id',
   'DELETE /api/integration/external-systems/:id/share',

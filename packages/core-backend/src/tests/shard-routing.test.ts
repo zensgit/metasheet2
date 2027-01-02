@@ -103,6 +103,21 @@ describe('TenantContext (Sprint 6 Day 2)', () => {
         expect(tenantContext.requireTenantId()).toBe('tenant-123')
       })
     })
+
+    it('should name no tenant after clear(), also for what continues in the same context', async () => {
+      await tenantContext.runAsync('tenant-123', async () => {
+        tenantContext.clear()
+        await Promise.resolve()
+        expect(tenantContext.getTenantId()).toBeUndefined()
+        expect(tenantContext.getContext()).toBeUndefined()
+        expect(tenantContext.hasTenantContext()).toBe(false)
+        expect(() => tenantContext.requireTenantId()).toThrow('Operation requires tenant context')
+      })
+      tenantContext.run('tenant-456', () => {
+        expect(tenantContext.getTenantId()).toBe('tenant-456')
+      })
+      expect(() => tenantContext.clear()).not.toThrow()
+    })
   })
 
   describe('Context with ShardedPoolManager', () => {
@@ -152,6 +167,16 @@ describe('TenantContext (Sprint 6 Day 2)', () => {
       })
 
       expect(shardId1).toBe(shardId2)
+    })
+
+    it('should route to no shard after clear()', () => {
+      tenantContext.run('tenant-123', () => {
+        expect(tenantContext.getShardId()).toBeDefined()
+        tenantContext.clear()
+        expect(tenantContext.getShardResult()).toBeUndefined()
+        expect(tenantContext.getShardId()).toBeUndefined()
+        expect(() => tenantContext.requireShardResult()).toThrow('Operation requires shard routing')
+      })
     })
   })
 

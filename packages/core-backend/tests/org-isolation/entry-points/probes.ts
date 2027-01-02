@@ -620,6 +620,45 @@ function inboxCrossings(prefix: string): Crossing[] {
   })
 }
 
+/** B's token on A's objects. The credential cases exercise the same operations successfully in B. */
+function tokenCrossing(row: string, write?: Pick<WriteProbe, 'body' | 'state'>): Crossing {
+  const [method, path] = row.split(' ')
+  return {
+    row: `TOKEN ${row}`,
+    sealedStatus: 404,
+    run: async (fx) => {
+      const target = fx.objects.a
+      const state = () => write ? snapshot(fx, write.state, target) : []
+      const before = await state()
+      const reply = await fx.call(null, method!, probeUrl(path!, target)!.url, {
+        headers: { authorization: `Bearer ${fx.objects.b.ids.apiTokenSecret}` }, body: write?.body?.(target),
+      })
+      return { reply, crossed: answered(reply) || JSON.stringify(before) !== JSON.stringify(await state()) }
+    },
+  }
+}
+
+const installation = '/api/elearning-app/installation'
+
+/**
+ * The case with neither organization having the application. The matrix installs it for both (the onboarding rows), so
+ * those installations are set aside for the case and put back after it.
+ */
+async function withoutInstallation<T>(fx: MultiOrgFixture, run: () => Promise<T>): Promise<T> {
+  const tenants = [fx.orgs.a, fx.orgs.b]
+  const rename = (from: string, to: string) => fx.db.query(
+    'UPDATE platform_app_instances SET app_id = $2 WHERE app_id = $1 AND tenant_id = ANY($3)', [from, to, tenants])
+  await rename('elearning', 'elearning-set-aside')
+  try {
+    return await run()
+  } finally {
+    await fx.db.query("DELETE FROM platform_app_instances WHERE app_id = 'elearning' AND tenant_id = ANY($1)", [tenants])
+    await rename('elearning-set-aside', 'elearning')
+  }
+}
+const WRITTEN = 'written-by-someone-else'
+const tokenRecord = (o: OrgObjects): unknown => ({ sheetId: o.ids.sheet, data: { [o.ids.field!]: WRITTEN } })
+
 export const CROSSINGS: readonly Crossing[] = [
   ...['/api/auth/users', '/api/admin/users'].map((path): Crossing => ({
     row: 'GET ' + path,
@@ -631,6 +670,78 @@ export const CROSSINGS: readonly Crossing[] = [
   })),
   ...inboxCrossings('multitable'),
   ...inboxCrossings('univer-meta'),
+  tokenCrossing('POST /api/comments', {
+    body: o => ({ spreadsheetId: o.ids.sheet, rowId: o.ids.record, content: WRITTEN }), state: rowsOf('meta_comments', 'spreadsheet_id', 'sheet'),
+  }),
+  tokenCrossing('POST /api/multitable/records', { body: tokenRecord, state: rowsOf('meta_records', 'sheet_id', 'sheet') }),
+  tokenCrossing('PATCH /api/multitable/records/:recordId', { body: tokenRecord, state: rowsOf('meta_records', 'id', 'record') }),
+  tokenCrossing('DELETE /api/multitable/records/:recordId', { state: rowsOf('meta_records', 'id', 'record') }),
+  tokenCrossing('POST /api/multitable/patch', {
+    body: o => ({ sheetId: o.ids.sheet, changes: [{ recordId: o.ids.record, fieldId: o.ids.field, value: WRITTEN }] }),
+    state: rowsOf('meta_records', 'id', 'record'),
+  }),
+  tokenCrossing('GET /api/comments/summary'),
+  {
+    row: 'FORM GET /api/multitable/form-context',
+    sealedStatus: 200,
+    run: async (fx) => {
+      const { formToken } = await import('./credentials')
+      const path = `/api/multitable/form-context?viewId=${fx.objects.b.ids.view}&publicToken=${await formToken(fx)}`
+      const reply = await fx.call('aAdmin', 'GET', path)
+      return { reply, crossed: reply.text !== (await fx.call(null, 'GET', path)).text }
+    },
+  },
+  {
+    row: 'FORM POST /api/multitable/views/:viewId/submit',
+    sealedStatus: 200,
+    run: async (fx) => {
+      const { formToken } = await import('./credentials')
+      const { view, field, sheet } = fx.objects.b.ids
+      const reply = await fx.call('aAdmin', 'POST', `/api/multitable/views/${view}/submit?publicToken=${await formToken(fx)}`,
+        { body: { data: { [field!]: WRITTEN } } })
+      const anonymous = await rows(fx, 'SELECT 1 FROM meta_records WHERE id = $1 AND sheet_id = $2 AND created_by IS NULL',
+        [reply.data?.data?.record?.id, sheet])
+      return { reply, crossed: anonymous !== 1 }
+    },
+  },
+  ...(['POST', 'PUT', 'GET'] as const).map((method): Crossing => ({
+    row: `${method} ${installation}`,
+    sealedStatus: 200,
+    run: (fx) => withoutInstallation(fx, async () => {
+      const ownCall = async (verb: 'POST' | 'PUT', body: object) => {
+        const done = await fx.call('aAdmin', verb, installation, { body })
+        if (done.status !== 200) throw new Error(`could not prepare the installation: ${done.text}`)
+      }
+      if (method !== 'POST') await ownCall('POST', {})
+      if (method === 'GET') await ownCall('PUT', { enabled: true, notificationsEnabled: true })
+      const { url, headers } = injectOrg({ url: installation, byId: false, closedQuery: false }, fx.orgs.b)
+      const body = method === 'POST' ? {} : method === 'PUT' ? { enabled: true, notificationsEnabled: true } : undefined
+      const reply = await fx.call('aAdmin', method, url, { headers, body })
+      const own = await fx.call('aAdmin', 'GET', installation)
+      const other = await fx.call('bAdmin', 'GET', installation)
+      return { reply, crossed: reply.text !== own.text || own.data.status !== (method === 'POST' ? 'inactive' : 'active')
+        || other.data.status !== 'not-installed' }
+    }),
+  })),
+  {
+    row: 'GET /api/elearning/media/playback',
+    sealedStatus: 404,
+    run: async (fx) => {
+      const { issuePlaybackTicket } = await import('../../helpers/elearning-playback-ticket')
+      const token = await issuePlaybackTicket(fx)
+      // Range validation follows course authorization and never needs the backing store.
+      const ask = () => fx.call(null, 'GET', `/api/elearning/media/playback?token=${token}`, { headers: { range: 'bytes=4-' } })
+      if ((await ask()).status !== 416) throw new Error('playback ticket was not accepted')
+      const org = `/api/admin/orgs/${fx.orgs.b}`
+      if ((await fx.call('aAdmin', 'POST', `${org}/suspend`)).status !== 200) throw new Error('could not suspend')
+      try {
+        const reply = await ask()
+        return { reply, crossed: reply.data?.error !== 'not_found' }
+      } finally {
+        if ((await fx.call('aAdmin', 'POST', `${org}/resume`)).status !== 200) throw new Error('could not resume')
+      }
+    },
+  },
   {
     row: 'GET /api/admin/roles/:roleId/members',
     sealedStatus: 200,

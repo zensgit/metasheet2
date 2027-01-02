@@ -3,6 +3,9 @@
  * Single HTTP byte range only. Storage keys never enter tokens or public results.
  */
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { deriveEntryOrg } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { activeMemberInOrgSql } from '../org/org-membership'
 import {
   assertElearningMediaByteRange,
   assertElearningMediaStorageKey,
@@ -603,6 +606,16 @@ export async function authorizeElearningMediaPlayback(
     fail('invalid_token')
   }
   return db.transaction(async (tx) => {
+    if (isMultiOrgStrict()) {
+      const access = await deriveEntryOrg(tx.query.bind(tx), claims.org)
+      if (!access) fail('not_found')
+      // An unrevoked course assignment can outlive the learner's membership.
+      const member = await tx.query(
+        `SELECT 1 WHERE ${activeMemberInOrgSql('$1::text', '$2::text')}`,
+        [claims.sub, access.actingOrgId],
+      )
+      if (!member.rows.length) fail('assignment_unavailable')
+    }
     const playable = await loadPlayableMedia(tx, claims.org, claims.item)
     if (!timingSafeStringEqual(playable.mediaId, claims.media))
       fail('not_found')
