@@ -12,7 +12,6 @@
 import { isMultiOrgStrict } from './multi-org-mode'
 import type { HardRuleReport } from './hard-rule-scanner'
 import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
-import { isMultiOrgStrict } from './multi-org-mode'
 import { isEntryOrgId } from './acting-org'
 import { apiTokenCreatorInOrgSql } from './org-membership'
 import { readStrictModeReadiness, type StrictModeReadiness } from './strict-mode-readiness'
