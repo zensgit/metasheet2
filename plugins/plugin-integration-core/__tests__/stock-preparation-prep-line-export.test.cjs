@@ -73,6 +73,7 @@ const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
 // read with the sheet's lock generation. Both are required (501 by name without them), so the mount wires them.
 const { createInMemoryProjectWriteLock } = require('./support/stock-preparation-project-write-lock-kit.cjs')
 const { withRefreshGovernance } = require('./support/stock-preparation-refresh-governance-wiring.cjs')
+const { sheetWriteScopeKey } = require(path.join(LIB, 'stock-preparation-project-write-lock.cjs'))
 const { STOCK_PREP_OPERATE, STOCK_PREP_READ } = require(path.join(LIB, 'stock-preparation-workbench-access.cjs'))
 const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
 // The ONE stock-prep table action every route in this family defaults to — the same constant the
@@ -537,7 +538,7 @@ function tableActionConfigFor(target) {
   }
 }
 
-function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false, seedOrder, unitAlias } = {}) {
+function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false, seedOrder, unitAlias, revoke = () => false } = {}) {
   const { records, target } = moduleSubstrate({ boundSheet, seedOrder })
   if (unitAlias) target.fieldIdMap.designUnit = target.fieldIdMap[unitAlias]
   const routes = new Map()
@@ -573,6 +574,13 @@ function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false, seedOrder, 
       multitable: { records: countingRecords, provisioning },
     },
     storage: new Map(),
+    services: { multitableSheetReadAuthority: {
+      async authorize({ userId, sheetId }) {
+        assert.equal(userId, OPERATOR.id)
+        assert.equal(sheetId, boundSheet)
+        return { readableFieldIds: Object.values(target.fieldIdMap), hiddenFieldIds: await revoke(services.stockPreparationProjectWriteLock) ? [target.fieldIdMap.path] : [] }
+      },
+    } },
     config: { stockPreparationTableActions: [tableActionConfigFor(target)] },
   }
   const services = baseServices()
@@ -648,6 +656,127 @@ const INTEGRATION_WRITER = Object.freeze({ id: 'u_writer', tenantId: TENANT_ID, 
 function decodedBody(res) {
   assert.ok(Buffer.isBuffer(res.sentBuffer), 'a workbook buffer was sent')
   return JSON.parse(res.sentBuffer.toString('utf8'))
+}
+
+// Reconciliation is never a print projection. Two identical siblings and their subtrees must survive.
+async function routeReconcilesBomPositions() {
+  const query = { projectNo: PROJECT_A, layout: 'reconciliation' }
+  const { makeIdempotencyKey } = bomExpansionInternals
+  const row = (id, tokens, configs, code, overrides = {}) => mainRow(PROJECT_A, {
+    idempotencyKey: makeIdempotencyKey(PROJECT_A, tokens.at(-1), tokens.at(-2), tokens, configs),
+    componentSourceId: tokens.at(-1), parentSourceId: tokens.at(-2) ?? null, path: JSON.stringify(tokens),
+    componentCode: code, rawQuantity: 1, totalQuantity: 1, designUnit: '件', ...overrides,
+  }, id)
+  const root = row('r', ['R'], undefined, '001')
+  const left = row('l', ['R', 'A'], ['L'], '002')
+  const right = row('r2', ['R', 'A'], ['R'], '002')
+  const leaf = (id, pos, overrides) => row(id, ['R', 'A', 'C'], [pos, 'a/b'], '0007', {
+    rawQuantity: '0.125', totalQuantity: '0.125', designUnit: 'kg', ...overrides,
+  })
+  const seed = [root, left, right, leaf('c1', 'L'), leaf('c2', 'R')]
+  const fetch = async (rows, opts = {}, scope = query, user = OPERATOR) => {
+    const h = mount({ seedOrder: () => rows.map(item => ({ ...item, sheetId: SANDBOX_SHEET })), ...opts })
+    const res = await call(h.routes, 'GET', EXPORT_PATH, { user, query: scope })
+    return { ...h, res }
+  }
+  const read = async (rows, opts) => {
+    const h = await fetch(rows, opts)
+    assert.equal(h.res.statusCode, 200, JSON.stringify(h.res.body))
+    assert.match(h.res.headers['Content-Disposition'], /bom-reconciliation-/)
+    const file = decodedBody(h.res)
+    assert.equal(file.sheetName, 'BOM对账-' + PROJECT_A)
+    assert.deepEqual(file.headers, ['生产编号', '来源', '图号', '单位', '单层用量', '总数量', 'BOM 行标识', '父行标识', 'BOM 路径', '安装位置路径', '核对提示'])
+    return file.rows.map(cells => Object.fromEntries(file.headers.map((header, i) => [header, cells[i]])))
+  }
+  const result = await read([...seed, mainRow(PROJECT_B), mainRow(PROJECT_A, { active: false }, 'inactive')])
+  assert.equal(result.length, 5)
+  assert.deepEqual(result.map(item => item['图号']), ['001', '002', '0007', '002', '0007'])
+  assert.equal(new Set(result.map(item => item['BOM 行标识'])).size, 5)
+  assert.deepEqual(result, await read([...seed].reverse()))
+  const byPosition = (list, configs) => list.find(item => item['安装位置路径'] === JSON.stringify(configs))
+  for (const pos of ['L', 'R']) {
+    const unit = byPosition(result, [pos])
+    const child = byPosition(result, [pos, 'a/b'])
+    assert.equal(child['父行标识'], unit['BOM 行标识'])
+    assert.equal(unit['父行标识'], byPosition(result, [])['BOM 行标识'])
+    assert.equal(child['BOM 路径'], '["R","A","C"]')
+    assert.deepEqual([child['图号'], child['单位'], child['总数量']], ['0007', 'kg', '0.125'])
+    assert.equal(child['核对提示'], '按安装位置核对')
+    assert.match(child['BOM 行标识'], /^bom-v1-[a-f0-9]{64}$/)
+  }
+  const revised = await read([root, left, leaf('replaced', 'L', { designUnit: '克', totalQuantity: 125 })])
+  assert.equal(byPosition(revised, ['L', 'a/b'])['BOM 行标识'], byPosition(result, ['L', 'a/b'])['BOM 行标识'])
+  const pending = await read([
+    root, left, row('copy', ['R', 'B'], ['L'], '003'), leaf('child', 'L'),
+    row('legacy', ['R', 'D'], undefined, '004'),
+    row('orphan', ['R', 'Z', 'E'], ['Z', 'E'], '005'),
+    row('invalid', ['R', 'F'], ['F'], '006', { path: '["R","wrong"]' }),
+    row('hand', ['R', 'M'], ['M'], '008', { idempotencyKey: 'manual:v1:hand', totalQuantity: 0 }),
+  ])
+  assert.equal(pending.length, 8)
+  assert.equal(pending.filter(item => item['BOM 行标识']).length, 1)
+  assert.equal(pending.find(item => item['图号'] === '008')['总数量'], '0')
+  assert.ok(pending.filter(item => item['图号'] !== '001').every(item => item['核对提示'].includes('待核')))
+  assert.equal((await fetch([root], { unitAlias: 'componentCode' })).res.statusCode, 422)
+  const missing = await read([root, row('bad', ['R', 'A'], ['L'], '002', { designUnit: ' kg ' })])
+  assert.equal(byPosition(missing, ['L'])['单位'], '')
+  assert.match(byPosition(missing, ['L'])['核对提示'], /单位/)
+  const disputed = await read([
+    root, right, leaf('c2', 'R'), row('duplicate', ['R', 'A'], ['R'], '002', {
+      idempotencyKey: makeIdempotencyKey(PROJECT_A, 'A', 'R', ['R', 'A'], ['R']) + '::duplicate:position:other',
+    }),
+  ])
+  assert.equal(disputed.filter(item => item['BOM 行标识']).length, 1)
+  for (const config of ['left::duplicate:marker', 'left}::duplicate:marker']) {
+    const key = makeIdempotencyKey(PROJECT_A, 'A', 'R', ['R', 'A'], [config])
+    const branch = [root, row('parent', ['R', 'A'], [config], '002'), leaf('leaf', config)]
+    assert.equal((await read(branch)).filter(item => item['BOM 行标识']).length, 3)
+    const withCopy = await read([...branch, row('kept', ['R', 'A'], [config], '002', {
+      idempotencyKey: key + '::duplicate:sourceDetail:sha16:1234567890abcdef',
+    })])
+    assert.equal(withCopy.filter(item => item['BOM 行标识']).length, 1)
+    assert.match(withCopy.find(item => item['图号'] === '0007')['核对提示'], /上级未定位/)
+  }
+  const cyclic = await read([root, row('cyclic', ['R', 'R'], ['loop'], '001')])
+  assert.equal(cyclic.filter(item => item['BOM 行标识']).length, 1)
+  const alias = leaf('shadow', 'L')
+  alias.data.designUnit = '卷'
+  assert.equal((await fetch([root, left, alias])).res.statusCode, 422)
+  const audit = await fetch(seed, { realAuditStore: true })
+  assert.equal(audit.res.statusCode, 200)
+  assert.equal(audit.auditRows[0].row.mode, 'bom_reconciliation')
+  assert.doesNotMatch(JSON.stringify(audit.auditRows[0].row.detail), /0007|a\/b|bom-v1|kg|0\.125/)
+  for (const layout of ['other', ['reconciliation'], '']) {
+    const invalid = await fetch(seed, {}, { ...query, layout })
+    assert.equal(invalid.res.statusCode, 400)
+    assert.equal(invalid.hostReads.length, 0)
+  }
+  assert.equal((await fetch(seed, {}, query, READ_ONLY)).res.statusCode, 403)
+  // A zero-write pull acquires and releases its lease during the final permission check.
+  // The workbook exists at this point, but the final generation read must still reject it.
+  let checks = 0
+  const moved = await fetch(seed, { revoke: async lock => {
+    if (++checks === 2) {
+      const grant = await lock.acquire(sheetWriteScopeKey(SANDBOX_SHEET), {
+        purpose: 'small_apply', tenantId: TENANT_ID, runId: 'synthetic-late-pull',
+      })
+      await lock.createGuard(grant).release()
+    }
+    return false
+  } })
+  assert.equal(moved.xlsxExport.calls.length, 1)
+  assert.equal(moved.res.statusCode, 409)
+  assert.equal(moved.res.body.error.code, 'STOCK_PREP_EXPORT_STATE_CHANGED')
+  assert.equal(moved.res.sentBuffer, null)
+  assert.deepEqual(moved.auditAppends.map(entry => entry.mode), ['export_refused'])
+  for (const revokeAt of [1, 2]) {
+    let count = 0
+    const denied = await fetch(seed, { revoke: () => ++count === revokeAt })
+    assert.equal(denied.res.statusCode, 403)
+    assert.equal(denied.res.sentBuffer, null)
+    assert.equal(denied.auditAppends[0].mode, 'export_refused')
+    if (revokeAt === 1) assert.equal(denied.hostReads.length, 0)
+  }
 }
 
 async function routeExportsGridDates() {
@@ -2604,6 +2733,7 @@ async function main() {
   await moduleExportOrderIsTotalEvenForRowsWithNoIdempotencyKey()
   await moduleExportWithoutAnyParentBindingDegradesToDrawingOrder()
 
+  await routeReconcilesBomPositions()
   await routeReturnsExactColumnsForSeededProject()
   await routeExportsGridDates()
   await routeScopingProofOtherProjectRowsNeverAppear()

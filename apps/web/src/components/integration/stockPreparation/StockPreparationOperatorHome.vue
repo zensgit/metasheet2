@@ -386,7 +386,21 @@
         <h3 id="sp-export-heading">{{ bi('导出预览', 'Export preview') }}</h3>
         <p>{{ [exportPreview.projectName, exportPreview.projectNo].filter(Boolean).join(' · ') }}</p>
         <p>{{ rowCounts.get(exportPreview.projectNo) || bi('尚未统计有效明细', 'Active count unavailable') }}</p>
-        <p>{{ bi('将导出物料清单。实际行数以导出时核对的项目数据为准。', 'The workbook uses the rows verified at export time.') }}</p>
+        <fieldset class="sp-home__export-options">
+          <legend>{{ bi('选择 Excel 内容', 'Choose workbook contents') }}</legend>
+          <label>
+            <input v-model="exportLayout" type="radio" name="export-layout" value="materials" />
+            <span>{{ bi('物料清单', 'Materials list') }}
+              <small>{{ bi('按原格式导出，供仓库和采购使用。', 'Standard format for warehouse and purchasing.') }}</small>
+            </span>
+          </label>
+          <label>
+            <input v-model="exportLayout" type="radio" name="export-layout" value="reconciliation" data-testid="stock-prep-export-reconciliation" />
+            <span>{{ bi('BOM 对账明细', 'BOM reconciliation') }}
+              <small>{{ bi('逐行列出路径、安装位置、用量和单位。信息不足的行标为待核。', 'Review each path, position, quantity and unit. Incomplete rows are flagged.') }}</small>
+            </span>
+          </label>
+        </fieldset>
         <div><button class="sp-home__link" type="button" @click="exportDialog?.close()">{{ bi('取消', 'Cancel') }}</button>
           <button class="sp-home__quick" type="button" data-testid="stock-prep-export-confirm" @click="confirmPreviewExport">{{ bi('导出 Excel', 'Export Excel') }}</button>
         </div>
@@ -1680,6 +1694,7 @@ const removalNoticeText = computed<readonly [string, string] | null>(() => {
 // Shallow: a deep ref would hold a proxy, and confirming looks for this very card in the plain list.
 const exportPreview = shallowRef<StockPrepHomeCard | null>(null)
 const exportDialog = ref<HTMLDialogElement>()
+const exportLayout = ref<'materials' | 'reconciliation'>('materials')
 function canPreviewExport(card: StockPrepHomeCard) {
   return card.posture.key === 'ready' && !card.postureFromMemory && !needsFill(card)
     && targetRows.value.get(card.projectNo)?.status === 'active' && !pendingWork.value.has(card.projectNo)
@@ -1692,11 +1707,12 @@ function confirmPreviewExport() {
   const card = exportPreview.value
   if (!card || !canPreviewExport(card) || !visibleCards.value.includes(card) || !deferredSession.current()) return
   exportDialog.value?.close()
-  void exportCard(card.projectNo)
+  void exportCard(card.projectNo, exportLayout.value === 'reconciliation' ? 'reconciliation' : undefined)
 }
 function onCardAction(card: StockPrepHomeCard): void {
   if (!hasStatusAction(card)) return
   if (canPreviewExport(card)) {
+    exportLayout.value = 'materials'
     exportPreview.value = card
     exportDialog.value?.showModal()
     return
@@ -1725,14 +1741,14 @@ function triggerExportDownload(blob: Blob, filename: string): void {
   URL.revokeObjectURL(url)
 }
 
-async function exportCard(projectNo: string): Promise<void> {
+async function exportCard(projectNo: string, layout?: 'reconciliation'): Promise<void> {
   const signature = () => JSON.stringify([readAuthSessionSignature(), readStockPrepBrowserScope(), props.scope])
   const requested = signature()
   const sameSession = () => signature() === requested
   exportNotice.value = null
   exportingProjectNo.value = projectNo
   try {
-    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo }, () => {
+    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo, layout }, () => {
       if (!sameSession()) throw new Error('session changed')
     })
     if (!sameSession()) return
@@ -1764,7 +1780,9 @@ async function exportCard(projectNo: string): Promise<void> {
     // 备料分批拉取第一期 step 4 PR-7: the formal-export gate's refusals (and the retarget wall) say which state it is —
     // for `not_settled` / `state` 「稍后再点一次」 is the one instruction that never works. Reason-aware, values-free.
     const failure = error as { code?: unknown; reason?: unknown } | null
-    const gate = stockPrepExportRefreshGatePlain(failure?.code, typeof failure?.reason === 'string' ? failure.reason : null)
+    const gate = layout && (failure?.code === 'PREP_LINE_EXPORT_RECONCILIATION_INVALID' || failure?.code === 'FORBIDDEN')
+      ? stockPrepErrorPlain(failure.code)
+      : stockPrepExportRefreshGatePlain(failure?.code, typeof failure?.reason === 'string' ? failure.reason : null)
     if (gate) {
       exportNotice.value = {
         projectNo,
@@ -2030,7 +2048,8 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home__footer details[open] > :not(summary) { line-height: 1.65; }
 .sp-home__export-dialog {
   margin: auto;
-  width: min(370px, 82vw);
+  box-sizing: border-box;
+  width: min(420px, 92vw);
   border-radius: 16px;
   border: 1px solid var(--line);
   background: var(--paper);
@@ -2038,7 +2057,36 @@ async function exportCard(projectNo: string): Promise<void> {
   padding: 24px;
 }
 .sp-home__export-dialog::backdrop { background: #101f3744; }
-.sp-home__export-dialog p { margin-block: 12px; }
+.sp-home__export-dialog h3 { margin: 0 0 12px; }
+.sp-home__export-dialog p { margin-block: 4px; overflow-wrap: anywhere; }
+.sp-home__export-options { min-width: 0; margin: 20px 0; padding: 0; border: 0; }
+.sp-home__export-options legend { padding: 0; font-size: 13px; color: var(--sub); }
+.sp-home__export-options label {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sp-home__export-options label:has(:checked) {
+  border-color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 5%, var(--paper));
+}
+.sp-home .sp-home__export-options input[type="radio"] {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  min-width: 0;
+  min-height: 0;
+  margin: 2px 0 0;
+  accent-color: var(--blue);
+}
+.sp-home__export-options small { display: block; margin-top: 4px; font-size: 13px; line-height: 1.55; color: var(--sub); font-weight: 400; }
 .sp-home__export-dialog > div { display: flex; gap: 16px; justify-content: flex-end; }
 .sp-home .sp-home__card-note { margin-top: 3px; }
 .sp-home__badge {
