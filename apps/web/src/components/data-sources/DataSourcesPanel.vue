@@ -31,7 +31,7 @@
 
     <form v-if="formOpen" class="data-sources__form" data-testid="ds-create-form" @submit.prevent="submit">
       <div class="data-sources__grid">
-        <label>ID
+        <label v-if="formMode !== 'create' || !hasFeature('multiOrgStrict')">ID
           <input v-model.trim="form.id" required data-testid="ds-field-id" :disabled="formMode !== 'create'" placeholder="my-erp-db" />
         </label>
         <label>名称 Name
@@ -442,6 +442,7 @@
 // mountings.
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useDataSourcesStore } from '../../stores/dataSources'
+import { useFeatureFlags } from '../../stores/featureFlags'
 import {
   DATA_SOURCE_TYPES,
   DATA_SOURCE_TYPE_LABELS,
@@ -464,6 +465,9 @@ const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: fa
 // `show-bindings` is a REQUEST, not a mutation: the reference column asks the host to reveal the
 // bindings that hold a source. Its semantics are independent of `changed`, which is unchanged.
 const emit = defineEmits<{ (e: 'changed'): void; (e: 'show-bindings'): void }>()
+
+// In strict organization mode the server names a new source: nothing asks for an id it would not take.
+const { hasFeature } = useFeatureFlags()
 
 // 数据工厂's 连接管理 section is where the referencing bindings live. Embedded, that section is
 // this very page, so the link is an in-page anchor and the host is asked to expand its

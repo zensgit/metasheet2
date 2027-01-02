@@ -18,29 +18,14 @@ export function membershipAtHomeSql(userColumn: string, orgColumn: string): stri
     + ` AND NOT EXISTS (SELECT 1 FROM user_home_org home WHERE home.user_id = ${userColumn} AND home.org_id = ${orgColumn}))`
 }
 
-// Only these: JavaScript's `trim` also strips a no-break space and other characters that are part of an organization id.
-const PLAIN_PADDING: ReadonlySet<string> = new Set(['\t', '\n', '\v', '\f', '\r', ' '])
-
-// Cut from the two ends one character at a time, so the time is linear whatever is in between. The value can be a
-// request's own (sign-in reads it before the password is checked); an end-anchored pattern retries at every position
-// of a long run of spaces in the middle.
-function withoutPlainPadding(value: string): string {
-  let start = 0
-  let end = value.length
-  while (start < end && PLAIN_PADDING.has(value[start])) start += 1
-  while (end > start && PLAIN_PADDING.has(value[end - 1])) end -= 1
-  return value.slice(start, end)
-}
-
 /**
  * The organization id a value names, or nothing. Compatibility mode reads it with `trim`, as it always has. In
- * multi-organization mode only ordinary spaces and line breaks are dropped and every other character is kept, since
- * ids are compared exactly and `trim` also strips characters (a no-break space) that are part of another id.
+ * multi-organization mode it is read as written: ids are compared exactly, and an id that differs from another one only
+ * in the white space around it would be turned into that one.
  */
 export function namedOrgId(value: unknown, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const id = isMultiOrgEnabled(env) ? withoutPlainPadding(value) : value.trim()
-  return id.trim().length > 0 ? id : undefined
+  if (typeof value !== 'string' || value.trim().length === 0) return undefined
+  return isMultiOrgEnabled(env) ? value : value.trim()
 }
 
 /**
@@ -54,10 +39,15 @@ export function isSessionOrgId(value: unknown, env: NodeJS.ProcessEnv = process.
   return !isMultiOrgEnabled(env) || value.trim() === value
 }
 
+/** The organization id of a stored row, in every mode as it is stored. Empty when there is none. */
+export function storedOrgId(value: unknown): string {
+  return typeof value === 'string' && value.trim().length > 0 ? value : ''
+}
+
 /**
- * An organization id as activation compares it, the source's and the one an administrator names alike: with `trim` in
- * compatibility mode; exactly as written in multi-organization mode, where trimming would write the membership into
- * another organization. Empty when there is none.
+ * The organization id an administrator names for an activation: with `trim` in compatibility mode, as written in
+ * multi-organization mode. It only chooses among the organizations of the sources, whose ids are never trimmed: the
+ * membership would be written into another organization. Empty when there is none.
  */
 export function activationOrgId(value: unknown, env: NodeJS.ProcessEnv = process.env): string {
   if (typeof value !== 'string' || value.trim().length === 0) return ''

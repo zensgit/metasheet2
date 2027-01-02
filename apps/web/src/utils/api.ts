@@ -474,7 +474,7 @@ export async function apiFetch(
 export async function apiGet<T = any>(path: string, options?: ApiFetchOptions): Promise<T> {
   const response = await apiFetch(path, options)
   if (!response.ok) {
-    throw new Error(`API error: ${response.status} ${response.statusText}`)
+    throw Object.assign(new Error(`API error: ${response.status} ${response.statusText}`), { status: response.status })
   }
   return response.json()
 }

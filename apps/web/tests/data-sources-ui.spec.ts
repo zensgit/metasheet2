@@ -35,6 +35,9 @@ vi.mock('../src/data-sources/api', () => ({
   previewDataSourceRows: previewRowsMock,
 }))
 
+const features = vi.hoisted(() => ({ on: new Set<string>() }))
+vi.mock('../src/stores/featureFlags', () => ({ useFeatureFlags: () => ({ hasFeature: (key: string) => features.on.has(key) }) }))
+
 import { useDataSourcesStore } from '../src/stores/dataSources'
 import DataSourcesView from '../src/views/DataSourcesView.vue'
 import { DATA_SOURCE_TYPES, DATA_SOURCE_TYPE_LABELS } from '../src/data-sources/types'
@@ -375,6 +378,157 @@ describe('DataSourcesView (UI-2 connection test reachability)', () => {
     await flush()
     return container
   }
+
+  it('asks for an id where the request names the source, and not where the server does', async () => {
+    listMock.mockResolvedValue([])
+    createMock.mockResolvedValue('the-server-named-it')
+    const fill = (container: HTMLElement, field: string, value: string) => {
+      const input = container.querySelector(`[data-testid="ds-field-${field}"]`) as HTMLInputElement
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+    }
+    const create = async (id?: string) => {
+      const container = await mountView()
+      ;(container.querySelector('[data-testid="ds-new-button"]') as HTMLButtonElement).click()
+      await flush()
+      const asked = container.querySelector('[data-testid="ds-field-id"]') !== null
+      for (const [field, value] of Object.entries({ ...(id ? { id } : {}), name: 'ERP', host: 'db.internal', database: 'erp' })) fill(container, field, value)
+      await flush()
+      ;(container.querySelector('[data-testid="ds-submit"]') as HTMLButtonElement).click()
+      await flush()
+      cleanup?.()
+      cleanup = null
+      return [asked, createMock.mock.calls.at(-1)?.[0]]
+    }
+    const payload = { name: 'ERP', type: 'postgres', connection: { host: 'db.internal', database: 'erp' }, options: { readOnly: true } }
+    expect(await create('my-erp')).toEqual([true, { id: 'my-erp', ...payload }])
+    features.on.add('multiOrgStrict')
+    try {
+      expect(await create()).toEqual([false, payload])
+    } finally {
+      features.on.clear()
+    }
+    expect(createMock).toHaveBeenCalledTimes(2)
+  })
+
+  /** Fills in the form and sends it. In strict organization mode there is no id to fill in. */
+  async function submitNew(container: HTMLElement): Promise<void> {
+    ;(container.querySelector('[data-testid="ds-new-button"]') as HTMLButtonElement).click()
+    await flush()
+    for (const [field, value] of Object.entries({ name: 'Newest', host: 'db.internal', database: 'erp' })) {
+      const input = container.querySelector(`[data-testid="ds-field-${field}"]`) as HTMLInputElement
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+    }
+    await flush()
+    ;(container.querySelector('[data-testid="ds-submit"]') as HTMLButtonElement).click()
+    for (let i = 0; i < 4; i += 1) await flush()
+  }
+  const rowsOf = (container: HTMLElement, id: string) => Array.from(container.querySelectorAll(`[data-testid="ds-row"][data-ds-id="${id}"]`))
+  const errorOf = (container: HTMLElement) => container.querySelector('[data-testid="ds-error"]')?.textContent?.trim() ?? null
+
+  describe('a new source the server names, where its list ends before it', () => {
+    const named = 'ds-the-server-named-it'
+    const firstPage = Array.from({ length: 200 }, (_, n) => ({ id: `ds-${n}`, name: `Source ${n}`, type: 'postgres', connected: false }))
+    const detail = { id: named, name: 'Newest', type: 'postgres', connected: true, referenceCount: 0, connection: { host: 'db.internal' } }
+
+    beforeEach(() => {
+      features.on.add('multiOrgStrict')
+      listMock.mockResolvedValue(firstPage)
+      createMock.mockResolvedValue(named)
+      getMock.mockResolvedValue(detail)
+    })
+    afterEach(() => features.on.clear())
+
+    it('is shown once, and is tested by the id the server gave it', async () => {
+      const container = await mountView()
+      await submitNew(container)
+      expect(container.querySelectorAll('[data-testid="ds-row"]')).toHaveLength(201)
+      expect(rowsOf(container, named)).toHaveLength(1)
+      expect(rowsOf(container, named)[0].textContent).toContain('Newest')
+      expect(getMock.mock.calls).toEqual([[named]])
+      expect(container.querySelector('[data-testid="ds-create-form"]')).toBeNull()
+
+      testConnectionMock.mockResolvedValue({ id: named, success: true, latency: '3ms' })
+      ;(rowsOf(container, named)[0].querySelector('[data-testid="ds-test"]') as HTMLButtonElement).click()
+      for (let i = 0; i < 4; i += 1) await flush()
+      expect(testConnectionMock.mock.calls).toEqual([[named]])
+      // The test read the list again, which still ends before it.
+      expect(rowsOf(container, named)).toHaveLength(1)
+      expect(rowsOf(container, named)[0].querySelector('[data-testid="ds-test-result"]')).not.toBeNull()
+
+      // Once the list reaches it, it is that row and no second one.
+      listMock.mockResolvedValue([...firstPage.slice(1), { ...detail, connection: undefined }])
+      ;(rowsOf(container, named)[0].querySelector('[data-testid="ds-test"]') as HTMLButtonElement).click()
+      for (let i = 0; i < 4; i += 1) await flush()
+      expect(container.querySelectorAll('[data-testid="ds-row"]')).toHaveLength(200)
+      expect(rowsOf(container, named)).toHaveLength(1)
+    })
+
+    it.each([
+      ['the list cannot be read again', () => { listMock.mockResolvedValueOnce(firstPage).mockRejectedValue(new Error('list failed')) }, 'list failed'],
+      ['neither the list nor the source can be read', () => {
+        listMock.mockResolvedValueOnce(firstPage).mockRejectedValue(new Error('list failed'))
+        getMock.mockRejectedValue(Object.assign(new Error('read failed'), { status: 500 }))
+      }, 'list failed'],
+      ['the source cannot be read', () => { getMock.mockRejectedValue(Object.assign(new Error('read failed'), { status: 500 })) }, null],
+    ])('is shown when %s', async (_when, given, error) => {
+      given()
+      const container = await mountView()
+      await submitNew(container)
+      expect(container.querySelectorAll('[data-testid="ds-row"]')).toHaveLength(201)
+      expect(rowsOf(container, named)).toHaveLength(1)
+      expect(rowsOf(container, named)[0].textContent).toContain('Newest')
+      expect(errorOf(container)).toBe(error)
+    })
+
+    it('is gone when the server says so, and is not asked for again', async () => {
+      const container = await mountView()
+      await submitNew(container)
+      const store = useDataSourcesStore()
+      getMock.mockRejectedValue(Object.assign(new Error('API error: 404 Not Found'), { status: 404 }))
+      await store.fetchAll()
+      expect(store.items.map(item => item.id)).not.toContain(named)
+      expect(store.error).toBeNull()
+      getMock.mockClear()
+      await store.fetchAll()
+      expect(getMock).not.toHaveBeenCalled()
+    })
+
+    it('is gone when it was deleted here', async () => {
+      const container = await mountView()
+      await submitNew(container)
+      const store = useDataSourcesStore()
+      getMock.mockClear()
+      deleteMock.mockResolvedValue(undefined)
+      expect(await store.remove(named)).toBe(true)
+      expect(store.items.map(item => item.id)).not.toContain(named)
+      expect(getMock).not.toHaveBeenCalled()
+    })
+
+    it.each([['the new one', named], ['one of the list', 'ds-7']])('%s is gone when it was deleted here and the list cannot be read again', async (_which, id) => {
+      const container = await mountView()
+      await submitNew(container)
+      expect(container.querySelectorAll('[data-testid="ds-row"]')).toHaveLength(201)
+      deleteMock.mockResolvedValue(undefined)
+      listMock.mockRejectedValue(new Error('list failed'))
+      expect(await useDataSourcesStore().remove(id)).toBe(true)
+      for (let i = 0; i < 4; i += 1) await flush()
+      expect(rowsOf(container, id)).toHaveLength(0)
+      expect(container.querySelectorAll('[data-testid="ds-row"]')).toHaveLength(200)
+      expect(errorOf(container)).toBe('list failed')
+    })
+
+    it('is said to be there when the answer does not say under which id', async () => {
+      createMock.mockResolvedValue(undefined)
+      const container = await mountView()
+      await submitNew(container)
+      expect(errorOf(container) ?? 'nothing').toContain('数据源已创建，但服务器没有返回它的编号')
+      // Closed: what it held would make a second one.
+      expect(container.querySelector('[data-testid="ds-create-form"]')).toBeNull()
+      expect(getMock).not.toHaveBeenCalled()
+    })
+  })
 
   it('clicking a row test button calls the test endpoint and renders the row result', async () => {
     listMock.mockResolvedValue([{ id: 'a', name: 'A', type: 'postgres', connected: false }])

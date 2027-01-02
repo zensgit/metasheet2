@@ -1,11 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, createApp, defineComponent, h, nextTick, reactive, ref, type App as VueApp, type Component, type PropType } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, reactive, ref, type App as VueApp, type Component, type PropType, type Ref } from 'vue'
 // P3-2 (2026-09-05): pure-function coverage for the mentionDisplayFieldId unification lives here,
 // beside the WB `mentionDisplayFieldId` computed it replaces — see that describe block below.
 import { resolveMentionDisplayField, resolvePrimaryField } from '../src/multitable/utils/recordDisplay'
+import { gridPageSizeStorageKey, readGridPageSize, writeGridPageSize } from '../src/multitable/utils/grid-page-size'
 import { businessTodayKey } from '../src/multitable/utils/business-timezone'
+import * as calendarApi from '../src/services/attendance/effectiveCalendar'
+import type { CalendarEffectiveResponse } from '../src/services/attendance/effectiveCalendar'
+import { calendarDayMarksKey } from '../src/shared/date/calendarDayMarks'
 import { recordLabel } from '../src/multitable/utils/meta-record-labels'
 import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
 import type { MetaField } from '../src/multitable/types'
@@ -108,7 +112,7 @@ vi.mock('../src/stores/featureFlags', async () => {
 })
 let sheetPresenceStateMock: any
 let commentInboxStateMock: any
-const { authAccessSnapshot, bulkImportRecordsMock } = vi.hoisted(() => ({
+const { authAccessSnapshot, bulkImportRecordsMock, workbenchUserId } = vi.hoisted(() => ({
   authAccessSnapshot: {
     email: 'dev@example.com',
     roles: [] as string[],
@@ -116,6 +120,7 @@ const { authAccessSnapshot, bulkImportRecordsMock } = vi.hoisted(() => ({
     isAdmin: false,
   },
   bulkImportRecordsMock: vi.fn(),
+  workbenchUserId: { current: 'user_1' as string | Promise<string | null>, reads: 0 },
 }))
 
 const FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
@@ -126,8 +131,8 @@ const RECENT_BASES_USER = 'user-wb-001'
 const RECENT_BASES_KEY = `metasheet:multitable:recent-base-opens:v2:user:${RECENT_BASES_USER}`
 const recentBasesKeyFor = (userId: string): string => `metasheet:multitable:recent-base-opens:v2:user:${encodeURIComponent(userId)}`
 const recentBasesJwtPart = (value: unknown): string => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-function signInRecentBases(userId: string = RECENT_BASES_USER): void {
-  localStorage.setItem('auth_token', `${recentBasesJwtPart({ alg: 'HS256' })}.${recentBasesJwtPart({ userId, exp: 4102444800 })}.sig`)
+function signInRecentBases(userId: string = RECENT_BASES_USER, exp = 4102444800): void {
+  localStorage.setItem('auth_token', `${recentBasesJwtPart({ alg: 'HS256' })}.${recentBasesJwtPart({ userId, exp })}.sig`)
 }
 function clearRecentBasesState(): void {
   const keys: string[] = []
@@ -208,7 +213,10 @@ vi.mock('../src/multitable/composables/useMultitableCapabilities', () => ({
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
     getAccessSnapshot: () => authAccessSnapshot,
-    getCurrentUserId: vi.fn().mockResolvedValue('user_1'),
+    getCurrentUserId: () => {
+      workbenchUserId.reads += 1
+      return Promise.resolve(workbenchUserId.current)
+    },
     getToken: () => null,
     // #5813: read only by the real inspector's provenance section (opt-in `realInspector` harness).
     hasPermission: () => false,
@@ -472,7 +480,7 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
     // `select-record` alone is now a plain cursor move (W2 lock §3.1 erratum) and no longer opens
     // the inspector; tests that need the panel OPEN click the new `data-expand-record` button
     // (mirrors the real grid's row-number icon → `expand-record`).
-    emits: ['patch-cell', 'go-to-page', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
+    emits: ['patch-cell', 'go-to-page', 'set-page-size', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
     render() {
       gridStubSeen.fetchRecord = this.$props.fetchRecord as typeof gridStubSeen.fetchRecord
       gridStubSeen.mentionSearch = this.$props.mentionSearch as typeof gridStubSeen.mentionSearch
@@ -485,6 +493,10 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
           'data-test': 'grid-page',
           onClick: () => this.$emit('go-to-page', 2),
         }, 'go-to-page'),
+        h('button', {
+          'data-test': 'grid-page-size',
+          onClick: () => this.$emit('set-page-size', 500),
+        }, 'set-page-size'),
         h(
           'button',
           {
@@ -1801,6 +1813,8 @@ describe('MultitableWorkbench view wiring', () => {
     authAccessSnapshot.roles = []
     authAccessSnapshot.permissions = ['multitable:write']
     authAccessSnapshot.isAdmin = false
+    workbenchUserId.current = 'user_1'
+    workbenchUserId.reads = 0
     workbenchMock = createWorkbenchMock()
     gridMock = createGridMock()
     toolbarMode.real = false
@@ -2424,6 +2438,281 @@ describe('MultitableWorkbench view wiring', () => {
     await flushUi()
     expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
     expect(gridMock.patchCell).toHaveBeenCalledWith('rec_1', 'fld_start', month + '-20', 7, { writeIdentity: nextOwner })
+  })
+
+  describe('grid page size across identity changes', () => {
+    const sheet = 'sheet_orders'
+    const pickSize = () => container!.querySelector<HTMLButtonElement>('[data-test="grid-page-size"]')!.click()
+
+    beforeEach(() => {
+      signInRecentBases('user_1')
+      gridMock.setPageSize = vi.fn()
+      writeGridPageSize('user_1', sheet, 200)
+      writeGridPageSize('user_2', sheet, 100)
+    })
+
+    afterEach(() => {
+      localStorage.removeItem(gridPageSizeStorageKey('user_1', sheet))
+      localStorage.removeItem(gridPageSizeStorageKey('user_2', sheet))
+    })
+
+    it('restores and saves the size when renewal overtakes the initial user lookup', async () => {
+      const initial = createDeferred<string>()
+      workbenchUserId.current = initial.promise
+      mountWorkbench()
+      await flushUi()
+      expect(gridOptions.resolvePageSize(sheet)).toBeNull()
+
+      workbenchUserId.current = 'user_1'
+      signInRecentBases('user_1', 4102444801)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(workbenchUserId.reads).toBe(2)
+      expect(gridMock.setPageSize.mock.calls).toEqual([[200]])
+      expect(gridOptions.resolvePageSize(sheet)).toBe(200)
+      pickSize()
+      expect(readGridPageSize('user_1', sheet)).toBe(500)
+
+      initial.resolve('user_1')
+      await flushUi()
+      signInRecentBases('user_1', 4102444802)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(gridMock.setPageSize.mock.calls).toEqual([[200], [500]])
+    })
+
+    it('stops writing to the previous user while the next account is being resolved', async () => {
+      mountWorkbench()
+      await flushUi()
+      expect(gridOptions.resolvePageSize(sheet)).toBe(200)
+
+      const next = createDeferred<string>()
+      workbenchUserId.current = next.promise
+      signInRecentBases('user_2')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(gridOptions.resolvePageSize(sheet)).toBeNull()
+      pickSize()
+      expect(readGridPageSize('user_1', sheet)).toBe(200)
+      expect(readGridPageSize('user_2', sheet)).toBe(100)
+
+      next.resolve('user_2')
+      await flushUi()
+      expect(gridOptions.resolvePageSize(sheet)).toBe(100)
+      expect(gridMock.setPageSize.mock.calls).toEqual([[200], [500], [100]])
+      pickSize()
+      expect(readGridPageSize('user_1', sheet)).toBe(200)
+      expect(readGridPageSize('user_2', sheet)).toBe(500)
+    })
+  })
+
+  describe('calendar holiday chips and day marks', () => {
+    type HolidayBody = { name: string, working: boolean }
+    const waiting: Array<ReturnType<typeof createDeferred<HolidayBody>>> = []
+    const spyOnCalendar = () => vi.spyOn(calendarApi, 'fetchEffectiveCalendar')
+    let read: ReturnType<typeof spyOnCalendar> | undefined
+
+    function dayMarks(host: ReturnType<typeof mountWorkbench>): ReadonlyMap<string, 'work' | 'rest'> {
+      const workbench = host.workbenchRef as unknown as { $: { provides: Record<symbol, Readonly<Ref<ReadonlyMap<string, 'work' | 'rest'>>>> } }
+      return workbench.$.provides[calendarDayMarksKey].value
+    }
+
+    function holidayResponse(from: string, to: string, day: string, body: HolidayBody): CalendarEffectiveResponse {
+      return {
+        mode: 'userId',
+        from,
+        to,
+        timezone: null,
+        items: [{
+          date: day,
+          base: { source: 'national', isWorkingDay: body.working, name: body.name },
+          effective: { source: 'national', isWorkingDay: body.working, label: body.name },
+          layers: [],
+          overlays: [],
+        }],
+      }
+    }
+
+    afterEach(() => {
+      for (const pending of waiting) {
+        pending.promise.catch(() => undefined)
+        pending.reject(new Error('calendar read closed'))
+      }
+      waiting.length = 0
+      read?.mockRestore()
+      read = undefined
+    })
+
+    async function mountVisibleCalendar(userId: string, settle = true) {
+      const day = businessTodayKey()
+      useLocale().setLocale('en')
+      workbenchUserId.current = userId
+      signInRecentBases(userId)
+      workbenchMock.views.value.push({
+        id: 'view_calendar', sheetId: 'sheet_orders', name: 'Calendar', type: 'calendar',
+        config: { dateFieldId: 'fld_start', titleFieldId: 'fld_title' },
+      })
+      gridMock.fields.value.push({ id: 'fld_start', name: 'Start', type: 'date' })
+      read = spyOnCalendar().mockImplementation((options) => {
+        const pending = createDeferred<HolidayBody>()
+        waiting.push(pending)
+        const result = pending.promise.then((body) => holidayResponse(options.from, options.to, day, body))
+        void result.catch(() => undefined)
+        return result
+      })
+      const host = mountWorkbench({ viewId: 'view_calendar' })
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+      const request = read.mock.calls[0][0]
+      expect(request).toEqual({ from: request.from, to: request.to, userId, suppressUnauthorizedRedirect: true })
+      expect(day >= request.from && day <= request.to).toBe(true)
+      if (settle) {
+        waiting[0].resolve({ name: 'Old rest', working: false })
+        await vi.waitFor(() => expect(container!.querySelector('.meta-calendar__holiday')?.textContent).toContain('Old rest'))
+        expect(dayMarks(host).get(day)).toBe('rest')
+      }
+      return {
+        host,
+        day,
+        root: container!.querySelector('.mt-workbench'),
+        reads: workbenchUserId.reads,
+        calls: read.mock.calls.length,
+        from: request.from,
+        to: request.to,
+      }
+    }
+
+    async function expectRefetch(shown: Awaited<ReturnType<typeof mountVisibleCalendar>>, userId: string, resolveId = true) {
+      expect(container!.querySelector('.mt-workbench')).toBe(shown.root)
+      expect(container!.querySelector('.meta-calendar')).not.toBeNull()
+      expect(container!.querySelector('.meta-calendar__holiday')).toBeNull()
+      expect(dayMarks(shown.host).get(shown.day)).toBeUndefined()
+      expect(read!.mock.calls).toHaveLength(shown.calls + 1)
+      expect(read!.mock.calls.at(-1)?.[0]).toEqual({
+        from: shown.from,
+        to: shown.to,
+        userId,
+        suppressUnauthorizedRedirect: true,
+      })
+      if (resolveId) expect(workbenchUserId.reads).toBeGreaterThan(shown.reads)
+      waiting[shown.calls].resolve({ name: 'New work', working: true })
+      await vi.waitFor(() => expect(container!.querySelector('.meta-calendar__holiday')?.textContent).toContain('New work'))
+      expect(dayMarks(shown.host).get(shown.day)).toBe('work')
+      expect(read!.mock.calls).toHaveLength(shown.calls + 1)
+      expect(container!.querySelector('.mt-workbench')).toBe(shown.root)
+    }
+
+    async function deferIdentitySwitch(shown: Awaited<ReturnType<typeof mountVisibleCalendar>>, userId: string) {
+      const identity = createDeferred<string>()
+      workbenchUserId.current = identity.promise
+      signInRecentBases(userId)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(workbenchUserId.reads).toBe(shown.reads + 1)
+      expect(read!.mock.calls).toHaveLength(shown.calls)
+      return identity
+    }
+
+    it.each([
+      ['refreshed token', 'user-cal-a', true, () => {
+        notifyAuthPrincipalChange()
+        signInRecentBases('user-cal-a', 4102444801)
+      }],
+      ['another account', 'user-cal-b', true, () => {
+        workbenchUserId.current = 'user-cal-b'
+        signInRecentBases('user-cal-b')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      }],
+      ['user_permissions', 'user-cal-a', false, () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
+      }],
+      ['user_roles', 'user-cal-a', false, () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'user_roles' }))
+      }],
+    ] as const)('refetches holiday chips and day marks after %s', async (_label, userId, resolveId, signal) => {
+      const shown = await mountVisibleCalendar('user-cal-a')
+      signal()
+      await flushUi()
+      await expectRefetch(shown, userId, resolveId)
+    })
+
+    it('keeps calendar marks empty after an unavailable identity check until the next renewal', async () => {
+      const shown = await mountVisibleCalendar('user-cal-a')
+      workbenchUserId.current = Promise.resolve(null)
+      signInRecentBases('user-cal-a', 4102444801)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(workbenchUserId.reads).toBeGreaterThan(shown.reads)
+      expect(container!.querySelector('.meta-calendar__holiday')).toBeNull()
+      expect(dayMarks(shown.host).size).toBe(0)
+      container!.querySelectorAll<HTMLButtonElement>('.meta-calendar__nav-btn')[1].click()
+      await flushUi()
+      expect(read!.mock.calls).toHaveLength(shown.calls)
+
+      workbenchUserId.current = 'user-cal-a'
+      signInRecentBases('user-cal-a', 4102444802)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(read!.mock.calls).toHaveLength(shown.calls + 1)
+      expect(read!.mock.calls.at(-1)?.[0].userId).toBe('user-cal-a')
+      expect(read!.mock.calls.at(-1)?.[0].from).not.toBe(shown.from)
+    })
+
+    it('hides holiday chips and day marks when row ownership resets without a session notification', async () => {
+      const shown = await mountVisibleCalendar('user-cal-a')
+      workbenchUserId.current = 'user-cal-b'
+      signInRecentBases('user-cal-b')
+      gridOptions.onRowsOwnerChanged()
+      await flushUi()
+      await expectRefetch(shown, 'user-cal-b')
+    })
+
+    it('loads the newly visible month when a delayed replacement identity resolves', async () => {
+      const shown = await mountVisibleCalendar('user-cal-a')
+      const identity = await deferIdentitySwitch(shown, 'user-cal-b')
+      const resolvingReads = workbenchUserId.reads
+      gridOptions.onRowsOwnerChanged()
+      await flushUi()
+      expect(workbenchUserId.reads).toBe(resolvingReads)
+      container!.querySelectorAll<HTMLButtonElement>('.meta-calendar__nav-btn')[1].click()
+      await flushUi()
+      expect(read!.mock.calls).toHaveLength(shown.calls)
+
+      identity.resolve('user-cal-b')
+      await flushUi()
+      expect(read!.mock.calls).toHaveLength(shown.calls + 1)
+      const nextRead = read!.mock.calls.at(-1)?.[0]
+      expect(nextRead).toMatchObject({ userId: 'user-cal-b', suppressUnauthorizedRedirect: true })
+      expect(nextRead?.from).not.toBe(shown.from)
+      expect(nextRead?.to).not.toBe(shown.to)
+      waiting[shown.calls].resolve({ name: 'New work', working: true })
+      await flushUi()
+    })
+
+    it('ignores a delayed identity superseded by a silent account switch', async () => {
+      const shown = await mountVisibleCalendar('user-cal-a')
+      const identity = await deferIdentitySwitch(shown, 'user-cal-b')
+      workbenchUserId.current = 'user-cal-c'
+      signInRecentBases('user-cal-c')
+      identity.resolve('user-cal-b')
+      await flushUi()
+
+      expect(read!.mock.calls).toHaveLength(shown.calls)
+      expect(container!.querySelector('.meta-calendar__holiday')).toBeNull()
+      expect(dayMarks(shown.host).get(shown.day)).toBeUndefined()
+    })
+
+    it('ignores a late holiday response after the visible account changes', async () => {
+      const shown = await mountVisibleCalendar('user-cal-a', false)
+      workbenchUserId.current = 'user-cal-b'
+      signInRecentBases('user-cal-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      waiting[0].resolve({ name: 'Late rest', working: false })
+      await flushUi()
+      expect(container!.querySelector('.meta-calendar__holiday')).toBeNull()
+      expect(dayMarks(shown.host).get(shown.day)).toBeUndefined()
+      await expectRefetch(shown, 'user-cal-b')
+    })
   })
 
   it.each(C2_NEXT_OWNERS)('discards a kanban drag after an %s switch, then accepts one fresh same-owner drag', async (_, nextOwner) => {
@@ -3223,6 +3512,46 @@ describe('MultitableWorkbench view wiring', () => {
     expect(document.body.querySelector('.batch-push')).toBeNull()
     expect(document.body.querySelector('.bulk-fill')).toBeNull()
   })
+
+  it.each(['renewal', 'unavailable', 'different account', 'stale rows'] as const)(
+    'keeps a bulk fill preview only for the same owner across a session change: %s',
+    async (change) => {
+      signInRecentBases('user_1')
+      mountWorkbench()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-bulk-fill]')!.click()
+      await flushUi()
+      const select = document.body.querySelector<HTMLSelectElement>('.bulk-fill__entry select')!
+      select.value = 'fld_title'
+      select.dispatchEvent(new Event('change'))
+      await flushUi()
+      const input = document.body.querySelector<HTMLInputElement>('.bulk-fill__editor input')!
+      input.value = 'Keep this draft'
+      input.dispatchEvent(new Event('input'))
+      await flushUi()
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('.bulk-fill button'))
+        .find(button => button.textContent?.trim() === 'Preview changes')!.click()
+      await flushUi()
+      const preview = () => document.body.querySelector('.bulk-fill__preview')
+      const original = preview()
+      expect(original?.textContent).toContain('Keep this draft')
+
+      const identity = createDeferred<string | null>()
+      workbenchUserId.current = identity.promise
+      const nextUser = change === 'different account' ? 'user_2' : 'user_1'
+      if (change === 'stale rows') gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+      signInRecentBases(nextUser, 4102444801)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      const pending = preview()
+      identity.resolve(change === 'unavailable' ? null : nextUser)
+      await flushUi()
+      const expected = change === 'renewal' || change === 'unavailable' ? original : null
+      expect(pending).toBe(expected)
+      expect(preview()).toBe(expected)
+      expect(gridMock.patchBulkChanges).not.toHaveBeenCalled()
+    },
+  )
 
   it('closes a bulk fill preview when its source sheet changes', async () => {
     mountWorkbench()

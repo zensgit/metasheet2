@@ -8,7 +8,10 @@ vi.mock('../src/utils/api', () => ({
   apiGet: apiGetMock,
 }))
 
-import { getDataSourceSchema, getDataSourceTableInfo, previewDataSourceRows } from '../src/data-sources/api'
+const features = vi.hoisted(() => ({ on: new Set<string>() }))
+vi.mock('../src/stores/featureFlags', () => ({ useFeatureFlags: () => ({ hasFeature: (key: string) => features.on.has(key) }) }))
+
+import { createDataSource, getDataSourceSchema, getDataSourceTableInfo, previewDataSourceRows } from '../src/data-sources/api'
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -23,6 +26,20 @@ describe('data-sources preview API client', () => {
   beforeEach(() => {
     apiFetchMock.mockReset()
     apiGetMock.mockReset()
+  })
+
+  it.each([
+    ['the id of the answer', false, { id: 'named' }, 'named'], ['the id of the answer', true, { id: 'named' }, 'named'],
+    ['the id asked for', false, {}, 'asked'], ['the id asked for', false, { id: '' }, 'asked'],
+    ['no id', true, {}, undefined], ['no id', true, { id: '' }, undefined], ['no id', true, { id: 7 }, undefined],
+  ])('a created source has %s (strict organization mode: %s, answer: %o)', async (_what, strict, data, id) => {
+    if (strict) features.on.add('multiOrgStrict')
+    try {
+      apiFetchMock.mockResolvedValue(jsonResponse(201, { ok: true, data }))
+      expect(await createDataSource({ id: 'asked', name: 'ERP', type: 'postgres', connection: {} })).toBe(id)
+    } finally {
+      features.on.clear()
+    }
   })
 
   it('loads schema through the schema endpoint', async () => {
