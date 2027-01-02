@@ -29,7 +29,8 @@ import { isAssignmentResultsStorageId } from './assignment-results-identity-prot
 import type { Request } from 'express'
 import { visibleUserPredicate } from '../admin/user-visibility'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { isBaseInsideFence, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { orgGroupCondition, orgPeopleCondition } from '../org/org-directory-search'
+import { actingForSheet, isBaseInsideFence, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
 
 import {
   deriveCapabilities,
@@ -448,6 +449,7 @@ export async function listSheetPermissionCandidates(
   query: QueryFn,
   sheetId: string,
   params: { q?: string; limit: number },
+  access: OrgBoundAccess = {},
 ): Promise<MultitableSheetPermissionCandidate[]> {
   const limit = Math.max(0, Math.floor(params.limit))
   const pageSize = Math.max(limit, CANDIDATE_SCAN_PAGE_SIZE)
@@ -455,7 +457,7 @@ export async function listSheetPermissionCandidates(
   const eligible: MultitableSheetPermissionCandidate[] = []
   let offset = 0
   while (eligible.length < limit && offset < scanCeiling) {
-    const page = await readSheetPermissionCandidatePage(query, sheetId, params.q, pageSize, offset)
+    const page = await readSheetPermissionCandidatePage(query, sheetId, params.q, pageSize, offset, access)
     eligible.push(...page.eligible)
     offset += page.rowCount
     if (page.rowCount < pageSize) break
@@ -469,9 +471,14 @@ async function readSheetPermissionCandidatePage(
   rawQ: string | undefined,
   pageSize: number,
   offset: number,
+  access: OrgBoundAccess,
 ): Promise<{ eligible: MultitableSheetPermissionCandidate[]; rowCount: number }> {
   const q = rawQ?.trim() ?? ''
   const term = q ? `%${q}%` : '%'
+  const params: unknown[] = [sheetId, q, term, pageSize, offset]
+  const users = orgPeopleCondition(access, 'u.id', params)
+  const members = orgPeopleCondition(access, 'gm.user_id', params)
+  const groups = orgGroupCondition(access, 'g.org_id', params)
   const result = await query(
     `WITH user_candidates AS (
         SELECT
@@ -494,7 +501,7 @@ async function readSheetPermissionCandidatePage(
           ON sp.sheet_id = $1
          AND sp.subject_type = 'user'
          AND sp.subject_id = u.id
-        WHERE ${visibleUserPredicate('u')}
+        WHERE ${visibleUserPredicate('u')}${users}
           AND ($2 = '' OR u.id ILIKE $3 OR u.email ILIKE $3 OR COALESCE(u.name, '') ILIKE $3 OR COALESCE(u.username, '') ILIKE $3)
         GROUP BY u.id, u.name, u.email, u.username, u.is_active
       ),
@@ -509,19 +516,19 @@ async function readSheetPermissionCandidatePage(
           NULL::text AS role_name,
           g.name AS group_name,
           g.description AS group_description,
-          COUNT(gm.user_id)::integer AS member_count,
+          COUNT(${members ? 'DISTINCT ' : ''}gm.user_id)::integer AS member_count,
           COALESCE(
             ARRAY_AGG(sp.perm_code ORDER BY sp.perm_code) FILTER (WHERE sp.perm_code IS NOT NULL),
             ARRAY[]::text[]
           ) AS permission_codes
         FROM platform_member_groups g
         LEFT JOIN platform_member_group_members gm
-          ON gm.group_id = g.id
+          ON gm.group_id = g.id${members}
         LEFT JOIN spreadsheet_permissions sp
           ON sp.sheet_id = $1
          AND sp.subject_type = 'member-group'
          AND sp.subject_id = g.id::text
-        WHERE ($2 = '' OR g.id::text ILIKE $3 OR COALESCE(g.name, '') ILIKE $3 OR COALESCE(g.description, '') ILIKE $3)
+        WHERE ($2 = '' OR g.id::text ILIKE $3 OR COALESCE(g.name, '') ILIKE $3 OR COALESCE(g.description, '') ILIKE $3)${groups}
         GROUP BY g.id, g.name, g.description
       ),
       role_candidates AS (
@@ -566,7 +573,7 @@ async function readSheetPermissionCandidatePage(
         COALESCE(NULLIF(user_name, ''), NULLIF(user_email, ''), NULLIF(user_username, ''), NULLIF(group_name, ''), NULLIF(role_name, ''), subject_id) ASC,
         subject_id ASC
       LIMIT $4 OFFSET $5`,
-    [sheetId, q, term, pageSize, offset],
+    params,
   )
 
   const rowCount = result.rows.length
@@ -675,7 +682,7 @@ export async function loadSheetMemberUserIdSet(
   sheetId: string,
 ): Promise<Set<string>> {
   // Bounded but generous; person fields validate against the full eligible-member roster.
-  const candidates = await listSheetPermissionCandidates(query, sheetId, { limit: 10000 })
+  const candidates = await listSheetPermissionCandidates(query, sheetId, { limit: 10000 }, await actingForSheet(query, sheetId))
   const members = new Set<string>()
   for (const candidate of candidates) {
     if (candidate.subjectType !== 'user') continue

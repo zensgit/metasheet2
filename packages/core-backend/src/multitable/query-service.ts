@@ -4,6 +4,7 @@ import { loadFieldsForSheet, loadSheetRow } from './loaders'
 import { getMultitableRequestMetadataCache } from './request-metadata-cache'
 import { MultitableRecordNotFoundError, MultitableRecordValidationError } from './record-errors'
 import type { MultitableField } from './field-codecs'
+import { peopleSheetMemberCondition } from './people-sheet-read-bound'
 import { mapRecordLockState } from './record-lock'
 
 export type MultitableRecordsQueryFn = (
@@ -73,6 +74,7 @@ export type CursorPaginatedResult<T> = {
 }
 
 export type CursorQueryInput = {
+  peopleOrgId?: string | null
   query: MultitableRecordsQueryFn
   sheetId: string
   cursor?: string
@@ -411,7 +413,7 @@ export async function queryRecordsWithCursor(
   const limit = Math.min(Math.max(Number(input.limit) || 100, 1), 5000)
 
   const params: unknown[] = [input.sheetId]
-  const where: string[] = ['sheet_id = $1']
+  const where: string[] = ['sheet_id = $1' + peopleSheetMemberCondition(input.peopleOrgId, fields, params)]
 
   for (const filter of filters) {
     if (filter.value === null) {

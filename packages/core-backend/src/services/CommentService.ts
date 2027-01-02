@@ -18,6 +18,8 @@ import type { CollabService } from './CollabService'
 import { db } from '../db/db'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet, fenceOrgOf } from '../org/object-org'
+import { ACTIVE_ORG_MEMBERS } from '../org/org-membership'
+import { keepPrincipals } from '../org/principal-wall'
 import { nowTimestamp } from '../db/type-helpers'
 import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } from './commentRooms'
 import { insertCommittedAuditKysely, type OapiWriteAuditContext } from '../multitable/oapi-write-audit'
@@ -301,6 +303,10 @@ export type CommentTargetReadChecker = (input: {
 
 /** The last argument of a push; empty in compatibility mode, so that the push is made as before. */
 type CommentEventSource = [] | [{ readonly organizationId: string }]
+async function memberMentions(tx: typeof db, sheetId: string, userIds: string[]): Promise<string[]> {
+  const kept = await keepPrincipals((text, params) => tx.executeQuery(CompiledQuery.raw(text, params)), { sheetId }, { userIds })
+  return kept.userIds
+}
 
 export class CommentService {
   static inject = [ICollabService, ILogger]
@@ -319,30 +325,33 @@ export class CommentService {
   /**
    * Update a comment's content and optionally its mentions.
    *
-   * Mention precedence: if `data.mentions` is provided, those user IDs are
-   * stored directly. Otherwise, mentions are auto-parsed from `data.content`
-   * using the `@[Display Name](user-id)` format.
+   * Explicit mentions take precedence over `@[Display Name](user-id)` tokens in the text.
    */
   async updateComment(commentId: string, userId: string, data: CommentUpdateInput): Promise<Comment> {
-    const existing = await this.getRequiredCommentRow(commentId)
-    const normalizedUserId = this.normalizeUserId(userId)
-    this.assertCommentAuthor(existing, normalizedUserId, 'Only the author can edit this comment')
-    if (existing.resolved) {
-      throw new CommentConflictError('Resolved comments cannot be edited')
+    const write = async (tx: typeof db) => {
+      const existing = await this.getRequiredCommentRow(commentId, tx)
+      const normalizedUserId = this.normalizeUserId(userId)
+      this.assertCommentAuthor(existing, normalizedUserId, 'Only the author can edit this comment')
+      if (existing.resolved) {
+        throw new CommentConflictError('Resolved comments cannot be edited')
+      }
+
+      const previous = new Set(this.parseMentionList(existing.mentions))
+      const requested = this.normalizeMentions(data.mentions ?? this.parseMentions(data.content))
+      const added = await memberMentions(tx, existing.spreadsheet_id, requested.filter(id => !previous.has(id)))
+      const allowed = new Set([...previous, ...added])
+      await tx
+        .updateTable('meta_comments')
+        .set({
+          content: data.content,
+          mentions: JSON.stringify(requested.filter(id => allowed.has(id))),
+          updated_at: nowTimestamp(),
+        })
+        .where('id', '=', commentId)
+        .execute()
+      return { normalizedUserId, added }
     }
-
-    const previousMentions = this.parseMentionList(existing.mentions)
-    const mentions = this.normalizeMentions(data.mentions ?? this.parseMentions(data.content))
-
-    await db
-      .updateTable('meta_comments')
-      .set({
-        content: data.content,
-        mentions: JSON.stringify(mentions),
-        updated_at: nowTimestamp(),
-      })
-      .where('id', '=', commentId)
-      .execute()
+    const { normalizedUserId, added } = await (isMultiOrgStrict() ? db.transaction().execute(write) : write(db))
 
     const comment = await this.getComment(commentId)
     if (!comment) {
@@ -353,8 +362,8 @@ export class CommentService {
     if (source === null) return this.writeResponse(comment, data.includeAuthorNames)
     await this.publishCommentUpdated(comment, normalizedUserId, source)
 
-    for (const mentionUserId of mentions) {
-      if (!mentionUserId || mentionUserId === normalizedUserId || previousMentions.includes(mentionUserId)) continue
+    for (const mentionUserId of added) {
+      if (mentionUserId === normalizedUserId) continue
       if (!(await this.canNotifyUserAboutCommentTarget(comment.spreadsheetId, comment.rowId, mentionUserId))) continue
       this.collabService.sendTo(mentionUserId, 'comment:mention', {
         containerId: comment.containerId,
@@ -399,16 +408,14 @@ export class CommentService {
   /**
    * Create a new comment, optionally as a reply to an existing thread.
    *
-   * Mention precedence: if `data.mentions` is provided, those user IDs are
-   * stored directly. Otherwise, mentions are auto-parsed from `data.content`
-   * using the `@[Display Name](user-id)` format.
+   * Explicit mentions take precedence over `@[Display Name](user-id)` tokens in the text.
    */
   async createComment(data: CommentCreateInput & {
     /** OAPI-2a (§6): present only for a token comment-create → committed audit row inserted atomically with the comment (fail-closed). No-op for session. */
     oapiAudit?: OapiWriteAuditContext
   }): Promise<Comment> {
     const id = `cmt_${randomUUID()}`
-    const mentions = this.normalizeMentions(data.mentions ?? this.parseMentions(data.content))
+    let mentions = this.normalizeMentions(data.mentions ?? this.parseMentions(data.content))
     let effectiveFieldId = data.fieldId?.trim() || undefined
 
     if (data.parentId) {
@@ -465,13 +472,14 @@ export class CommentService {
       resolved: false,
       mentions: JSON.stringify(mentions),
     }
-    if (data.oapiAudit) {
-      // OAPI-2a §6: a token comment-create + its committed audit row are atomic (fail-closed) — a failed
-      // audit insert rolls back the comment. Session creates take the unchanged bare insert below.
+    if (data.oapiAudit || (isMultiOrgStrict() && mentions.length > 0)) {
+      // The membership check, insert and any token audit must share the transaction.
       const auditCtx = data.oapiAudit
       await db.transaction().execute(async (trx) => {
+        mentions = await memberMentions(trx, data.spreadsheetId, mentions)
+        commentValues.mentions = JSON.stringify(mentions)
         await trx.insertInto('meta_comments').values(commentValues).execute()
-        await insertCommittedAuditKysely(trx, auditCtx, { detail: { commentId: id } })
+        if (auditCtx) await insertCommittedAuditKysely(trx, auditCtx, { detail: { commentId: id } })
       })
     } else {
       await db.insertInto('meta_comments').values(commentValues).execute()
@@ -641,7 +649,7 @@ export class CommentService {
    *    by the G-8 sheet-read gate and the row-level read deny;
    *  - only on comments AUTHORED BY `authorId` (the only comments the UI lets that user edit), and
    *    each comment gets labels for its OWN mentions only;
-   *  - only ACTIVE users (`is_active = true`, the same set the mention search returns). A deactivated
+   *  - only ACTIVE users (`is_active = true`), even after they leave the organization. A deactivated
    *    or deleted user gets no entry, deterministically — the client shows a neutral placeholder;
    *  - at most MENTION_LABELS_MAX_IDS distinct ids per page (first appearance in page order), the
    *    mention search's own per-request ceiling. Later ids get no entry.
@@ -691,9 +699,7 @@ export class CommentService {
   /**
    * @-mention candidates: active users matching `q` (name / email / id substring).
    *
-   * #5795 — BOUNDED DISCLOSURE, ELIGIBILITY UNCHANGED. The candidate set is still "every active user
-   * in the deployment" (the predicate below is untouched: `is_active = true` plus the term); what
-   * changed is how much of it one call can see:
+   * In strict mode the membership filter precedes the page limit and its extra probe row.
    *  - no term ⇒ no rows. A term-less call used to return the first active users of the deployment
    *    (50 by default, up to 100 on request; label + email subtitle); it now returns an empty list
    *    WITHOUT issuing any query. The routes answer such a
@@ -724,7 +730,7 @@ export class CommentService {
    */
   async listMentionCandidates(
     spreadsheetId: string,
-    options?: { q?: string; limit?: number; match?: 'exact-email' },
+    options?: { q?: string; limit?: number; match?: 'exact-email'; authenticatedTenantId?: string },
   ): Promise<{ items: CommentMentionCandidate[] }> {
     const normalizedSheetId = spreadsheetId.trim()
     if (!normalizedSheetId) return { items: [] }
@@ -742,9 +748,15 @@ export class CommentService {
     const startsWithQuery = `${escapedQuery}%`
     const exactEmail = options?.match === 'exact-email'
 
-    const rows = await db
+    const orgId = fenceOrgOf(options ?? {})
+    if (orgId === null) return { items: [] }
+    let candidates = db
       .selectFrom('users')
       .where('is_active', '=', true)
+    if (orgId !== undefined) {
+      candidates = candidates.where(sql<boolean>`id IN (SELECT uo.user_id ${sql.raw(ACTIVE_ORG_MEMBERS)} AND uo.org_id = ${orgId})`)
+    }
+    const rows = await candidates
       .where((eb) => eb.or(exactEmail
         ? [sql<boolean>`lower(btrim(coalesce(email, ''), ${JS_TRIM_WHITESPACE})) = ${normalizedQuery}`]
         : [
@@ -1425,12 +1437,10 @@ export class CommentService {
     return normalized
   }
 
-  private async getRequiredCommentRow(commentId: string): Promise<CommentRow> {
-    const row = await db
-      .selectFrom('meta_comments')
-      .selectAll()
-      .where('id', '=', commentId)
-      .executeTakeFirst()
+  private async getRequiredCommentRow(commentId: string, tx: typeof db = db): Promise<CommentRow> {
+    const lookup = tx.selectFrom('meta_comments').selectAll().where('id', '=', commentId)
+    // Compare against the mentions of the row this edit will replace, even if another edit races it.
+    const row = await (tx.isTransaction ? lookup.forUpdate() : lookup).executeTakeFirst()
 
     if (!row) {
       throw new CommentNotFoundError('Comment not found')

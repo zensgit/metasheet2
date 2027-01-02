@@ -226,10 +226,19 @@ const EGRESS_STOP_HELPERS: Record<string, { helpers: string[]; reason: string }>
 
 function optionsFor(file: string): AnalyzeOptions {
   const vetted = vettedGuardsFor(file, scan(file).sourceFile)
+  const preGateCalls = new Set(Object.keys(PRE_GATE_CALLS))
+  if (file === 'routes/multitable-record-tasks.ts' || file === 'routes/tasks.ts') {
+    // Task sources check sheet ownership first. The fence includes deleted sheets, so
+    // requireRecordReadable must still run before the record is read or linked.
+    const fence = namedImports(scan(file).sourceFile).get('isSheetInsideFence')
+    if (fence?.imported === 'isSheetInsideFence' && resolveImport(file, fence.module) === 'org/object-org.ts') {
+      preGateCalls.add('isSheetInsideFence')
+    }
+  }
   return {
     vetted,
     delegated: DELEGATED_GUARDS[file]?.delegated ?? null,
-    preGateCalls: new Set(Object.keys(PRE_GATE_CALLS)),
+    preGateCalls,
     requireOrder: true,
     gateFirst: true,
     parentLivenessTables: new Set(PARENT_LIVENESS_TABLES[file] ?? []),

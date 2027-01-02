@@ -41,6 +41,8 @@ import type { ScanCheck, ScanSpec, ScanTarget } from '../../src/org/hard-rule-ty
 import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../../src/org/hard-rule-vectors'
 import { readReadiness } from '../../src/org/readiness'
 import { Logger } from '../../src/core/logger'
+import { extractFormulaRefs } from '../../src/multitable/formula-references'
+import { parseRelationAggregationCall } from '../../src/multitable/relation-aggregation'
 import { strictRevocationSource } from '../../src/security-events/validation'
 import { approvalDetailPath } from '../../src/services/approval-remind-notification'
 import { batchPostPath } from '../../src/services/approval-batch-inbox'
@@ -855,6 +857,16 @@ suite('MO-H0 hard-rule scan', () => {
         good: async () => { await seeder.insert('formula_dependencies', { sheet_id: 's', depends_on_sheet_id: 's' }) },
         expected: { unresolved: 1 },
       },
+      'v:V-04.expression': {
+        bad: async () => { await formulas(B) },
+        good: async () => { await formulas(A) },
+        expected: { violations: 2 },
+      },
+      'v:V-04.expression-of-conversion': {
+        bad: async () => { await conversions(B) },
+        good: async () => { await conversions(A) },
+        expected: { violations: 2 },
+      },
       'v:V-18.plugin-table-on-shared-base': {
         bad: async () => { await pluginSheet(B) },
         good: async () => { await pluginSheet('default') },
@@ -935,6 +947,26 @@ suite('MO-H0 hard-rule scan', () => {
       },
     }
 
+    /** Two formulas of A that name a field of `org`, in braces and as an argument of a relation call. */
+    async function formulas(org: string, recorded = true): Promise<void> {
+      const sheet = await object('meta_sheets', A)
+      await seeder.row('meta_fields', org, { id: 'fld_h0-named', type: 'string', property: '{}' })
+      for (const [id, expression] of [['fld_h0-sum', '={fld_h0-named}+1+{fld_h0-gone}'], ['fld_h0-rel', '=RELCOUNTIF("fld_h0-gone", "fld_h0-named", "is", 1)']] as const) {
+        await seeder.insert('meta_fields', { id, sheet_id: sheet, type: 'formula', property: JSON.stringify({ expression }) })
+        if (recorded) await seeder.insert('formula_dependencies', { sheet_id: sheet, field_id: id, depends_on_field_id: 'fld_h0-named', depends_on_sheet_id: sheet })
+      }
+    }
+    /** Two conversions of a field of A, from and to a formula that names a field of `org`; text of another type names none. */
+    async function conversions(org: string): Promise<void> {
+      const sheet = await object('meta_sheets', A)
+      await seeder.row('meta_fields', org, { id: 'fld_h0-named', type: 'string', property: '{}' })
+      const formula = ['formula', JSON.stringify({ expression: '={fld_h0-named}+{fld_h0-gone}' })] as const
+      const text = ['string', JSON.stringify({ expression: '={fld_h0-named}' })] as const
+      for (const [source, target] of [[formula, text], [text, formula]]) {
+        await seeder.insert('meta_field_retype_conversions', { convert_revision_id: randomUUID(), sheet_id: sheet, field_id: 'fld_h0-converted', record_count: 0,
+          source_type: source[0], source_property: source[1], target_type: target[0], target_property: target[1] })
+      }
+    }
     /** A chart of `h0-sheet-one` showing a view of `sheet`. */
     async function viewChart(sheet: string): Promise<void> {
       await seeder.insert('meta_views', { id: 'h0-view', sheet_id: sheet })
@@ -989,6 +1021,46 @@ suite('MO-H0 hard-rule scan', () => {
       for (const [name, n] of Object.entries(seeded.expected)) expect(bad[name as keyof HardRuleCounts], `${id}: ${name}`).toBe(n)
       const good = await planted(check, seeded.good)
       expect(good, `${id}: the same plant where nothing is wrong`).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    it('lists a formula whose dependencies were never recorded, and holds nothing up for it', async () => {
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'v:V-04.expression')!
+      expect(await planted(check, () => formulas(A, false))).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 2 })
+      // Text of another function that happens to look like an id names nothing.
+      expect(await planted(check, async () => {
+        const sheet = await object('meta_sheets', A)
+        await seeder.row('meta_fields', B, { id: 'fld_h0-named', type: 'string', property: '{}' })
+        await seeder.insert('meta_fields', { id: 'fld_h0-text', sheet_id: sheet, type: 'formula', property: JSON.stringify({ expression: '=CONCAT("fld_h0-named")' }) })
+      })).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    it('takes only the arguments of a relation call that are fields, as the parser of formulas does', async () => {
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'v:V-04.expression')!
+      const [link, target, match, text] = ['fld_h0-link', 'fld_h0-target', 'fld_h0-match', 'fld_h0-value']
+      // The operator and the value compared with are text: they may be spelled like the id of a field.
+      for (const [expression, fields] of [
+        [`=RELSUMIF("${link}","${target}","${match}","is","${text}")`, [link, target, match]],
+        [`= relavgif ( "${link}" , "${target}" , "${match}" , "${text}" , 1 ) `, [link, target, match]],
+        [`=RELLOOKUP("${link}","${target}","${match}","is",{${text}})`, [link, target, match, text]],
+        [`=RELVALUES("${link}","${target}","${match}","is","a, (${text})")`, [link, target, match]],
+        [`=RELCOUNTIF("${link}","${match}","is","${text}")`, [link, match]],
+        [`=RELCOUNTIF("${link}","${match}","${text}","${target}")`, [link, match]],
+        // No relation call: too many or too few arguments, a call inside, another function.
+        [`=RELCOUNTIF("${link}","${target}","${match}","is",1)`, []],
+        [`=RELSUMIF("${link}","${target}","${match}","is")`, []],
+        [`=RELSUMIF("${link}","${target}","${match}","is",SUM(1))`, []],
+        [`=CONCAT("${link}","${target}","${match}","is","${text}")`, []],
+      ] as const) {
+        const call = parseRelationAggregationCall(expression.slice(1))
+        const parsed = [...extractFormulaRefs(expression), ...(call ? [call.linkFieldId, call.targetFieldId, call.criteria.fieldId] : [])]
+        expect([...new Set(parsed)].sort(), expression).toEqual([...fields].sort())
+        const found = await planted(check, async () => {
+          const sheet = await object('meta_sheets', A)
+          for (const id of [link, target, match, text]) await seeder.row('meta_fields', B, { id, type: 'string', property: '{}' })
+          await seeder.insert('meta_fields', { id: 'fld_h0-formula', sheet_id: sheet, type: 'formula', property: JSON.stringify({ expression }) })
+        })
+        expect.soft(found, expression).toEqual({ violations: fields.length, dangling: 0, unresolved: 0, listed: fields.length })
+      }
     })
 
     it('counts a value that two paths of one row find only once', async () => {

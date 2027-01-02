@@ -220,6 +220,17 @@ async function main() {
   h.state.clock = new Date(+h.state.clock + day)
   assert.equal((await h.status()).body.data.expired, true)
   assert.equal(h.state.consistent, true)
+  // Old views remain compatible. A different grain must never serve a prior snapshot.
+  h.source.config.objects.inventory.detailMode = 'batch_location'
+  assert.equal((await h.status()).body.data.hasSnapshot, false)
+  h.source.config.objects.inventory.detailMode = 'invalid'
+  assert.equal((await h.status()).body.data.reason, 'source_config_invalid')
+  delete h.source.config.objects.inventory.detailMode
+  assert.equal((await h.status()).body.data.hasSnapshot, true)
+  const changedMode = setup(null)
+  changedMode.state.beforeLoad = () => { changedMode.source.config.objects.inventory.detailMode = 'batch_location' }
+  assert.equal((await changedMode.refresh()).body.error.details.reason, 'source_changed')
+  assert.equal(changedMode.state.reads, 0)
   const oldSource = h.source.id
   h.source.id = 'source-b'
   assert.equal((await h.status()).body.data.hasSnapshot, false)

@@ -166,8 +166,8 @@ function createStore(opts: StoreOptions = {}) {
       return { rows: bases.filter(base => ids.includes(String(base.id)) && base.org_id === orgId) }
     }
     if (normalized.startsWith('SELECT') && normalized.includes('FROM meta_bases') && normalized.includes('WHERE id = $1')) {
-      const [id] = params as [string]
-      return { rows: bases.filter((base) => base.id === id) }
+      const [id, orgId] = params as [string, string?]
+      return { rows: bases.filter(base => base.id === id && (!normalized.includes('AND org_id = $2') || base.org_id === orgId)) }
     }
     if (normalized.startsWith('INSERT INTO meta_bases')) {
       const [id, name, icon, color, ownerId, workspaceId] = params as [string, string, string, string, string | null, string | null]
@@ -175,6 +175,16 @@ function createStore(opts: StoreOptions = {}) {
       const base = { id, name, icon, color, owner_id: ownerId, workspace_id: workspaceId, org_id: params[7] }
       bases.push(base)
       return { rows: [base], rowCount: 1 }
+    }
+    if (normalized.startsWith('SELECT s.id FROM meta_sheets s JOIN meta_bases b') && normalized.includes('AND b.org_id = (SELECT own.org_id')) {
+      const [ids, sheetId] = params as [string[], string]
+      const owner = (id: string) => bases.find(base => base.id === sheets.find(sheet => sheet.id === id)?.base_id)?.org_id
+      const orgId = owner(sheetId)
+      return { rows: orgId ? sheets.filter(sheet => ids.includes(String(sheet.id)) && owner(String(sheet.id)) === orgId) : [] }
+    }
+    if (/^SELECT id, sheet_id(, type, property)? FROM meta_fields WHERE id = ANY\(\$1::text\[\]\)$/.test(normalized)) {
+      const [ids] = params as [string[]]
+      return { rows: fields.filter(field => ids.includes(String(field.id))) }
     }
     if (normalized.startsWith('SELECT') && normalized.includes('FROM meta_sheets') && normalized.includes('WHERE base_id = $1')) {
       const [baseId, scopedSheetIds] = params as [string, string[] | null | undefined]
@@ -224,10 +234,12 @@ function createStore(opts: StoreOptions = {}) {
           .sort((a, b) => (a.order as number) - (b.order as number)),
       }
     }
+    // None of these templates has a formula: a strict installation clears the dependencies of each field, and stores none.
+    if (normalized.startsWith('DELETE FROM formula_dependencies')) return { rows: [], rowCount: 0 }
     if (normalized.startsWith('INSERT INTO meta_fields')) {
       const [id, sheetId, name, type, propertyJson, order] = params as [string, string, string, string, string, number]
       fields.push({ id, sheet_id: sheetId, name, type, property: JSON.parse(propertyJson), order })
-      return { rows: [], rowCount: 1 }
+      return { rows: normalized.endsWith('RETURNING id') ? [{ id }] : [], rowCount: 1 }
     }
     if (normalized.includes('FROM meta_views') && normalized.includes('sheet_id = ANY($1::text[])')) {
       const [sheetIds] = params as [string[]]

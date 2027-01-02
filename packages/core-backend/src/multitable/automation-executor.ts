@@ -7,6 +7,8 @@ import { DirectoryConnectionError } from '../directory/connection-disable'
 import { randomUUID } from 'crypto'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { assertAutomationPatchReferences, assertLinkValueReferences } from './link-value-references'
+import { assertPersonCells } from './person-cell-wall'
 import { recordRecordRevision, recordVersionMarker } from './record-history-service'
 import { assertMergeableWriteInTransaction } from './mergeable-write-probe'
 import { mintOperation, sealOperation } from './operation-ledger'
@@ -176,7 +178,8 @@ import {
   isSideDoorDeleteTrashEnabled,
   resolveSheetBaseIdForTrash,
 } from './side-door-delete-trash'
-import { resolveCrossBaseWriteAuthority } from './cross-base-write-authority'
+import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
+import { resolveCrossBaseWriteAuthority, type CrossBaseWriteAuthorityResult } from './cross-base-write-authority'
 import {
   STOCK_PREP_OVERVIEW_AUTOMATION_REFUSAL,
   loadStockPreparationOverviewSheetIds,
@@ -3369,13 +3372,20 @@ export class AutomationExecutor {
     // unchanged `CrossBaseWriteGate` error strings (order preserved: claim before writable). (`declaredBaseClaim`
     // is the trimmed claim computed by resolveCrossBaseWriteTarget, reused here.)
     const claimed = declaredBaseClaim
-    const authority = await resolveCrossBaseWriteAuthority({
-      actorId,
-      targetBaseId,
-      declaredBaseClaim: claimed,
-      queryFn,
-      access: scope,
-    })
+    let authority: CrossBaseWriteAuthorityResult
+    try {
+      authority = await resolveCrossBaseWriteAuthority({
+        actorId,
+        sourceSheetId: triggerSheetId,
+        targetBaseId,
+        declaredBaseClaim: claimed,
+        queryFn,
+        access: scope,
+      })
+    } catch (err) {
+      if (err instanceof CrossOrgReferenceError) return { crossBase: true, ok: false, error: err.message }
+      throw err
+    }
     if ('reason' in authority) {
       if (authority.reason === 'claim_mismatch') {
         return {
@@ -3629,6 +3639,8 @@ export class AutomationExecutor {
           ensureRecordNotLocked(context.actorId ?? null, lockRow, () => new Error('Record is locked'))
         }
 
+        if (effectiveSheetId !== context.sheetId) await assertSheetReferences(query, { sheetId: context.sheetId }, [effectiveSheetId])
+        await assertAutomationPatchReferences(query, effectiveSheetId, effectiveRecordId, patch)
         await assertMergeableWriteInTransaction(query, 'automation update_record')
         // RETURNING version, data: the FULL post-merge row becomes the revision snapshot (NOT the
         // patch — D-1c §4.2's merge trap: a naive `snapshot: patch` truncates every multi-field
@@ -3866,6 +3878,7 @@ export class AutomationExecutor {
         // no error, and — as the review proved — no failing test. Now it fails closed: the step reports
         // `failed` and nothing is destroyed. Independent of the entry wiring; pinned by golden G16.
         if (sideDoorTrash) await assertTransactionalQuery(query, 'automation')
+        if (effectiveSheetId !== context.sheetId) await assertSheetReferences(query, { sheetId: context.sheetId }, [effectiveSheetId])
 
         // §1.3: capture the INBOUND edges BEFORE the links DELETE below destroys both directions. No-op
         // unless BOTH the D-2 flag and the capture flag are on (§1.5 nesting). Over-cap ⇒
@@ -4661,6 +4674,9 @@ export class AutomationExecutor {
         // ADR §3.12, gated (R-22): same validation as update_record, on the same read. `data` is normalised in place,
         // as sanitizeRichLongTextInWritePayload above already does; gate off ⇒ `{}` ⇒ untouched.
         Object.assign(data, validateAutomationOptionValues(currentFields, data))
+        if (targetSheetId !== context.sheetId) await assertSheetReferences(query, { sheetId: context.sheetId }, [targetSheetId])
+        const { fields: writtenFields } = await assertLinkValueReferences(query, targetSheetId, [data])
+        await assertPersonCells(query, targetSheetId, [{ data }], writtenFields)
         // xbase-write-gated: routes through evaluateCrossBaseWrite (gate computed above) — a cross-base
         // create is rejected before this INSERT unless claim==truth + trigger-actor base-write (§1.3 vector).
         // revision-emitted: D-1c slice ③ (A4) — recordRecordRevision(action:'create') below, same txn.
@@ -5201,6 +5217,8 @@ export class AutomationExecutor {
 
       const seam: FwbUpdateSeam = {
         updateRecordWithRevision: async (t, sheetId, recordId, values) => {
+          if (sheetId !== context.sheetId) await assertSheetReferences(t.query, { sheetId: context.sheetId }, [sheetId])
+          await assertAutomationPatchReferences(query, sheetId, recordId, values)
           await assertMergeableWriteInTransaction(t.query, 'automation update of the record bound to a form snapshot')
           // xbase-write-gated: evaluateCrossBaseWriteGate accepted the server-pinned target above.
           // lock-guarded: recordExists holds FOR UPDATE and calls ensureRecordNotLocked in this transaction.
@@ -6929,6 +6947,7 @@ export class AutomationExecutor {
           // W0-1 L6-a: withTransaction already holds the canonical fence. Mint after the Class-A claim so a
           // duplicate remains a true no-op, then tag the marker and seal LAST in this same transaction.
           const op = await mintOperation(query, effectiveSheetId)
+          if (effectiveSheetId !== context.sheetId) await assertSheetReferences(query, { sheetId: context.sheetId }, [effectiveSheetId])
           await assertMergeableWriteInTransaction(query, 'automation lock_record')
           // xbase-write-gated: routes through evaluateCrossBaseWrite (gate above) — cross-base lock rejected unless claim==truth + base-write.
           // lock-mgmt: LOCK action — sets the lock columns themselves (not a data edit of a locked row).
@@ -6958,6 +6977,7 @@ export class AutomationExecutor {
           // W0-1 L6-a: withTransaction already holds the canonical fence. Mint after the Class-A claim so a
           // duplicate remains a true no-op, then tag the marker and seal LAST in this same transaction.
           const op = await mintOperation(query, effectiveSheetId)
+          if (effectiveSheetId !== context.sheetId) await assertSheetReferences(query, { sheetId: context.sheetId }, [effectiveSheetId])
           await assertMergeableWriteInTransaction(query, 'automation unlock_record')
           // xbase-write-gated: routes through evaluateCrossBaseWrite (gate above) — cross-base unlock rejected unless claim==truth + base-write.
           // lock-mgmt: UNLOCK action — clears the lock columns (decision f: automation may unlock).

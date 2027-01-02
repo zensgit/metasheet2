@@ -191,8 +191,8 @@ suite('Multitable bases in strict mode', () => {
     }
     const { createRecord, patchRecord } = await import('../../src/multitable/records')
     const query = fx.db.query.bind(fx.db)
-    await expect.soft(createRecord({ query, sheetId: source, data })).rejects.toThrow(/Linked record/)
-    await expect.soft(patchRecord({ query, sheetId: source, recordId: 'local-record', changes: data })).rejects.toThrow(/Linked record/)
+    await expect.soft(createRecord({ query, sheetId: source, data })).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
+    await expect.soft(patchRecord({ query, sheetId: source, recordId: 'local-record', changes: data })).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
     expect.soft((await query("SELECT id FROM meta_links WHERE field_id = 'local-link'")).rows).toEqual([])
     await query('UPDATE meta_sheets SET base_id = $2 WHERE id = $1', [target, fx.objects.b.ids.base])
     const local = await call('bMember', 'POST', '/records', { sheetId: source, data })
@@ -200,7 +200,7 @@ suite('Multitable bases in strict mode', () => {
     expect((await query("SELECT foreign_record_id FROM meta_links WHERE field_id = 'local-link'")).rows).toEqual([{ foreign_record_id: 'linked-record' }])
   })
 
-  it('ignores another organization’s dangling links when creating a sheet', async () => {
+  it('refuses to make another organization’s dangling link resolve when creating a sheet', async () => {
     await fx.db.query(`INSERT INTO meta_fields (id, name, type, sheet_id, property) VALUES
       ('old-dangling-link', 'Forward', 'link', $1, '{"foreignSheetId":"future-target"}')`, [sheet])
     try {
@@ -224,7 +224,7 @@ suite('Multitable bases in strict mode', () => {
       const body = { sheetId: own.sheet, recordId: own.record, fieldId: 'inside-mirror', action: 'add',
         foreignRecordId: fx.objects.a.ids.record, targetBaseId: base }
       const missing = await call('bAdmin', 'POST', '/crossbase/mirror-link', body)
-      expect(missing.code).toBe('MIRROR_PAIRING_INVALID')
+      expect(missing.code).toBe('CROSS_ORG_REFERENCE')
       const forward = { foreignSheetId: own.sheet, foreignBaseId: own.base, twoWay: true, mirrorFieldId: 'inside-mirror' }
       await fx.db.query(`INSERT INTO meta_fields (id, name, type, sheet_id, property)
         VALUES ('outside-link', 'Forward', 'link', $1, $2)`, [sheet, forward])
@@ -643,7 +643,7 @@ suite('Multitable bases in strict mode', () => {
     }
     const owner = await requestAs('aMember')
     const wrongSubject = await owner('POST', grants, { subjectType: 'user', subjectId: fx.users.bMember })
-    expect.soft(wrongSubject.status).toBe(404)
+    expect.soft(wrongSubject).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
     const issued = await owner('POST', grants, { subjectType: 'user', subjectId: fx.users.aAdmin, reason: 'test grant' })
     expect(issued.status, issued.text).toBe(201)
     const id = issued.data.data.id
@@ -725,7 +725,7 @@ suite('Multitable bases in strict mode', () => {
     for (const save of [create, update]) {
       const absent = await save('missing')
       const foreign = await save(other.view!)
-      expect.soft([foreign.status, foreign.text]).toEqual([404, absent.text])
+      expect.soft([foreign.status, foreign.text]).toEqual([422, absent.text])
     }
     expect((await update(own.view!)).status).toBe(200)
     const panels = [{ id: 'panel', chartId: id }]

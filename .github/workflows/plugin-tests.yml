@@ -2989,6 +2989,7 @@ jobs:
             tests/integration/org-home.db.test.ts \
             tests/integration/org-home-isolation.db.test.ts \
             tests/integration/org-member-groups.db.test.ts \
+            tests/integration/org-people-candidates.db.test.ts \
             tests/integration/org-root-tables.db.test.ts \
             tests/integration/strict-session.db.test.ts \
             tests/integration/org-entry-points-matrix.db.test.ts \
@@ -3003,6 +3004,10 @@ jobs:
             tests/integration/dingtalk-outbound-org.db.test.ts \
             tests/integration/audit-files-org.db.test.ts \
             tests/integration/strict-mode-closed-surfaces.db.test.ts \
+            tests/integration/multitable-cross-org-reference-wall.db.test.ts \
+            tests/integration/multitable-cross-org-values-wall.db.test.ts \
+            tests/integration/org-people-grants.db.test.ts \
+            tests/integration/org-people-cells.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \
@@ -3050,7 +3055,7 @@ jobs:
             tests/integration/approval-template-groups-backfill-down-guard.db.test.ts \
             tests/integration/dingtalk-openid-review.db.test.ts \
             --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json
-          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 202
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 207
           node scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json
 
       - name: Upload approval-db test results

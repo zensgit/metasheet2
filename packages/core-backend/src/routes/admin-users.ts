@@ -1,5 +1,6 @@
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { orgPeopleCondition, orgRosterCondition } from '../org/org-directory-search'
 import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
 import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
@@ -712,11 +713,13 @@ export async function ensurePlatformAdmin(req: Request, res: Response): Promise<
 }
 
 async function fetchUserProfile(userId: string, orgId?: string): Promise<AdminUserProfile | null> {
+  const params: unknown[] = [userId]
+  const roster = orgId ? orgRosterCondition({ authenticatedTenantId: orgId }, 'users.id', params) : ''
   const result = await query<AdminUserProfile>(
     `SELECT ${ADMIN_USER_PROFILE_SELECT}
      FROM users
-     WHERE id = $1 AND ${visibleUserPredicate()}${orgId ? ` AND ${activeMemberInOrgSql('users.id', '$2')}` : ''}`,
-    orgId ? [userId, orgId] : [userId],
+     WHERE id = $1 AND ${visibleUserPredicate()}${roster}`,
+    params,
   )
   return result.rows[0] ?? null
 }
@@ -823,7 +826,8 @@ function refuseExplicitExactDepartment(res: Response, action: string, intent: In
 }
 
 
-async function fetchRoleCatalog() {
+async function fetchRoleCatalog(req: Request) {
+  const params: unknown[] = []
   const result = await query<AdminRoleCatalogRow>(
     `SELECT
         r.id,
@@ -833,9 +837,10 @@ async function fetchRoleCatalog() {
         COUNT(DISTINCT ur.user_id)::int AS member_count
      FROM roles r
      LEFT JOIN role_permissions rp ON rp.role_id = r.id
-     LEFT JOIN user_roles ur ON ur.role_id = r.id
+     LEFT JOIN user_roles ur ON ur.role_id = r.id${orgRosterCondition(req, 'ur.user_id', params)}
      GROUP BY r.id, r.name, r.updated_at
      ORDER BY r.id ASC`,
+    params.length ? params : undefined,
   )
 
   return result.rows.map((row) => {
@@ -935,8 +940,8 @@ async function fetchUserRoleAssignments(userId: string): Promise<RoleAssignmentV
   }))
 }
 
-async function fetchUserAccessSnapshot(userId: string) {
-  const profile = await fetchUserProfile(userId)
+async function fetchUserAccessSnapshot(userId: string, orgId?: string) {
+  const profile = await fetchUserProfile(userId, orgId)
   if (!profile) return null
 
   const [roleAssignments, permissions, isAdmin] = await Promise.all([
@@ -1230,7 +1235,7 @@ async function fetchAdminUserListSignals(userIds: string[]): Promise<Map<string,
   return signalMap
 }
 
-async function fetchAdminUserListMeta(q: string): Promise<{
+async function fetchAdminUserListMeta(req: Request, q: string): Promise<{
   roleOptions: string[]
   summary: {
     total: number
@@ -1249,17 +1254,18 @@ async function fetchAdminUserListMeta(q: string): Promise<{
   const roleWhere = q
     ? `WHERE deleted_at IS NULL AND (COALESCE(email, '') ILIKE $1 OR COALESCE(username, '') ILIKE $1 OR name ILIKE $1 OR COALESCE(mobile, '') ILIKE $1 OR COALESCE(employee_no, '') ILIKE $1 OR COALESCE(department, '') ILIKE $1 OR id ILIKE $1)`
     : 'WHERE deleted_at IS NULL'
-  const params = q ? [term] : undefined
+  const params: unknown[] = q ? [term] : []
+  const roleParams = [...params]
   const [roles, counts] = await Promise.all([
     query<{ role: string }>(
       `SELECT role
        FROM users
-       ${roleWhere}
+       ${roleWhere}${orgRosterCondition(req, 'users.id', roleParams)}
          AND role IS NOT NULL
          AND btrim(role) <> ''
        GROUP BY role
        ORDER BY role ASC`,
-      params,
+      roleParams.length ? roleParams : undefined,
     ),
     query<{
       total: number
@@ -1301,8 +1307,8 @@ async function fetchAdminUserListMeta(q: string): Promise<{
          ORDER BY i.updated_at DESC
          LIMIT 1
        ) ident ON TRUE
-       ${where}`,
-      params,
+       ${where}${orgRosterCondition(req, 'u.id', params)}`,
+      params.length ? params : undefined,
     ),
   ])
   const row = counts.rows[0]
@@ -2108,7 +2114,7 @@ async function fetchScopedDelegationUsers(orgId: string | undefined, adminUserId
     )`
     : ''
   const params: unknown[] = term ? [adminUserId, namespaces, term] : [adminUserId, namespaces]
-  if (orgId) params.push(orgId)
+  const directoryMember = orgPeopleCondition({ authenticatedTenantId: orgId }, 'u.id', params)
   const departmentOrg = orgId ? ` AND ${directoryDepartmentInOrgSql('d.id', `$${params.length}`)}` : ''
   const groupOrg = orgId ? ` AND ${memberGroupInOrgSql('gscope.group_id', `$${params.length}`)}` : ''
   const memberOrg = orgId ? ` AND ${activeMemberInOrgSql('gm.user_id', `$${params.length}`)}` : ''
@@ -2157,7 +2163,7 @@ async function fetchScopedDelegationUsers(orgId: string | undefined, adminUserId
         ON ad.directory_account_id = a.id
       JOIN allowed_departments scoped
         ON scoped.id = ad.directory_department_id
-      WHERE u.deleted_at IS NULL
+      WHERE u.deleted_at IS NULL${directoryMember}
       ${filterSql}
       UNION
       SELECT DISTINCT u.id
@@ -2232,7 +2238,7 @@ async function fetchScopedDelegationUsers(orgId: string | undefined, adminUserId
         ON ad.directory_account_id = a.id
       JOIN allowed_departments scoped
         ON scoped.id = ad.directory_department_id
-      WHERE u.deleted_at IS NULL
+      WHERE u.deleted_at IS NULL${directoryMember}
       ${filterSql}
       UNION
       SELECT DISTINCT
@@ -2261,7 +2267,7 @@ async function fetchScopedDelegationUsers(orgId: string | undefined, adminUserId
     )
     SELECT id, email, username, name, mobile, "employeeNo", department, position, "hireDate", role, is_active, is_admin, last_login_at, created_at, updated_at
     FROM scoped_users
-    ORDER BY created_at DESC
+    ORDER BY created_at DESC, id ASC
     LIMIT $${params.length + 1} OFFSET $${params.length + 2}
   `
 
@@ -2524,7 +2530,7 @@ async function fetchIneligibleDelegationUsers(
         FROM authorized_users auth_user
         WHERE auth_user.id = u.id
       )
-      AND ($4::text IS NULL OR u.name ILIKE $4 OR u.id ILIKE $4)
+      AND ($4::text IS NULL OR u.name ILIKE $4 OR u.id ILIKE $4)${isMultiOrgStrict() ? ` AND ${activeMemberInOrgSql('u.id', '$3')}` : ''}
       ORDER BY u.name ASC, u.id ASC
       LIMIT $5`,
     [actorId, namespaces, orgId, term, suggestionLimit],
@@ -2590,7 +2596,7 @@ async function ensureRoleDelegationAdmin(req: Request, res: Response): Promise<{
   }
 }
 
-async function fetchDirectoryMemberships(userId: string) {
+async function fetchDirectoryMemberships(userId: string, orgId: string | undefined) {
   const result = await query<DirectoryMembershipRow>(
     `SELECT
         i.id AS integration_id,
@@ -2615,13 +2621,13 @@ async function fetchDirectoryMemberships(userId: string) {
      JOIN directory_integrations i ON i.id = a.integration_id
      LEFT JOIN directory_account_departments ad ON ad.directory_account_id = a.id
      LEFT JOIN directory_departments d ON d.id = ad.directory_department_id
-     WHERE l.local_user_id = $1
+     WHERE l.local_user_id = $1${orgId ? ' AND i.org_id = $2' : ''}
      GROUP BY
        i.id, i.name, i.provider, i.corp_id,
        a.id, a.external_user_id, a.name, a.email, a.mobile, a.is_active, a.updated_at,
        l.link_status, l.match_strategy, l.reviewed_by, l.review_note, l.updated_at
      ORDER BY i.name ASC, a.name ASC`,
-    [userId],
+    orgId ? [userId, orgId] : [userId],
   )
 
   return result.rows.map((row) => ({
@@ -2755,9 +2761,9 @@ async function fetchMemberAdmissionOrganizations(userId: string): Promise<Member
 
 async function fetchMemberAdmissionSnapshot(userId: string, orgId: string | undefined) {
   const [profile, roles, directoryMemberships, dingtalkAccess, memberGroups, namespaceAdmissions] = await Promise.all([
-    fetchUserProfile(userId),
+    fetchUserProfile(userId, orgId),
     fetchUserRoleIds(userId),
-    fetchDirectoryMemberships(userId),
+    fetchDirectoryMemberships(userId, orgId),
     fetchDingTalkAccessSnapshot(userId, orgId),
     fetchPlatformMemberGroupMembershipsForUser(orgId, userId),
     listUserNamespaceAdmissionSnapshots(userId),
@@ -3643,7 +3649,7 @@ export function adminUsersRouter(): Router {
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
       const [profile, roleIds, scopeAssignments, groupAssignments] = await Promise.all([
-        fetchUserProfile(userId),
+        fetchUserProfile(userId, orgId),
         fetchUserRoleIds(userId),
         fetchDelegatedScopeAssignments(orgId, userId),
         fetchDelegatedGroupAssignments(orgId, userId),
@@ -4093,20 +4099,22 @@ export function adminUsersRouter(): Router {
           Promise.resolve([]),
           (async () => {
             const term = q ? `%${q}%` : '%'
-            const where = q
+            const filter = q
               ? 'WHERE deleted_at IS NULL AND (COALESCE(email, \'\') ILIKE $1 OR COALESCE(username, \'\') ILIKE $1 OR name ILIKE $1 OR COALESCE(mobile, \'\') ILIKE $1 OR COALESCE(employee_no, \'\') ILIKE $1 OR COALESCE(department, \'\') ILIKE $1 OR id ILIKE $1)'
               : 'WHERE deleted_at IS NULL'
+            const params: unknown[] = q ? [term] : []
+            const where = filter + orgRosterCondition(req, 'users.id', params)
             const countSql = `SELECT COUNT(*)::int AS c FROM users ${where}`
             const listSql = `
               SELECT ${ADMIN_USER_PROFILE_SELECT}
               FROM users
               ${where}
-              ORDER BY created_at DESC
-              LIMIT $${q ? 2 : 1} OFFSET $${q ? 3 : 2}
+              ORDER BY created_at DESC, id ASC
+              LIMIT $${params.length + 1} OFFSET $${params.length + 2}
             `
 
-            const count = await query<{ c: number }>(countSql, q ? [term] : undefined)
-            const list = await query<AdminUserProfile>(listSql, q ? [term, pageSize, offset] : [pageSize, offset])
+            const count = await query<{ c: number }>(countSql, params.length ? params : undefined)
+            const list = await query<AdminUserProfile>(listSql, [...params, pageSize, offset])
             return {
               total: count.rows[0]?.c ?? 0,
               items: list.rows,
@@ -4191,13 +4199,16 @@ export function adminUsersRouter(): Router {
         ? undefined
         : deriveVisibleDelegatedMemberGroupIds(groupAssignments)
       const [snapshot, memberGroups, namespaceAdmissions] = await Promise.all([
-        fetchUserAccessSnapshot(userId),
+        fetchUserAccessSnapshot(userId, orgId),
         fetchPlatformMemberGroupMembershipsForUser(orgId, userId, visibleMemberGroupIds),
         fetchVisibleNamespaceAdmissions(
           userId,
           delegation.isPlatformAdmin ? undefined : delegation.delegableNamespaces,
         ),
       ])
+      if (!snapshot && orgId && !delegation.isPlatformAdmin) {
+        return jsonError(res, 403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE', 'User is outside your delegated department or member-group scope')
+      }
       if (!snapshot) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       const { roleCatalog, revocable, manageableNamespaces } = await loadTargetRoleCatalog(delegation, userId, orgId)
@@ -4592,7 +4603,7 @@ export function adminUsersRouter(): Router {
         params.push(admissionNamespace)
         clauses.push(admissionPredicate(params.length))
       }
-      const where = `WHERE ${clauses.join(' AND ')}`
+      const where = `WHERE ${clauses.join(' AND ')}${orgRosterCondition(req, 'users.id', params)}`
       const countSql = `SELECT COUNT(*)::int AS c FROM users ${where}`
       const limitIndex = params.length + 1
       const offsetIndex = params.length + 2
@@ -4613,11 +4624,12 @@ export function adminUsersRouter(): Router {
       if (pinUserId && !items.some((row) => row.id === pinUserId)) {
         // Deep-link target was not in the paginated window — fetch the single
         // row so the caller can focus it without a second round-trip.
+        const pinnedParams = admissionStatus ? [pinUserId, admissionNamespace] : [pinUserId]
         const pinned = await query<AdminUserProfile & { roleIds?: string[] | null }>(
           `SELECT ${ADMIN_USER_LIST_SELECT}
            FROM users
-           WHERE id = $1 AND deleted_at IS NULL${admissionStatus ? ` AND ${admissionPredicate(2)}` : ''}`,
-          admissionStatus ? [pinUserId, admissionNamespace] : [pinUserId],
+           WHERE id = $1 AND deleted_at IS NULL${admissionStatus ? ` AND ${admissionPredicate(2)}` : ''}${orgRosterCondition(req, 'users.id', pinnedParams)}`,
+          pinnedParams,
         )
         if (pinned.rows[0]) {
           items.unshift(pinned.rows[0])
@@ -4646,7 +4658,7 @@ export function adminUsersRouter(): Router {
           })
         }
       }
-      const listMeta = includeMeta ? await fetchAdminUserListMeta(q) : null
+      const listMeta = includeMeta ? await fetchAdminUserListMeta(req, q) : null
 
       return jsonOk(res, {
         items: items.map((row) => {
@@ -4996,10 +5008,12 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/users/profile-options', authenticate, async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     try {
+      // Suggestions come from the same active members as the picker of people.
+      const params: unknown[] = []
       const { rows } = await query(`SELECT
         array_agg(DISTINCT department ORDER BY department) FILTER (WHERE trim(department) <> '') AS departments,
         array_agg(DISTINCT position ORDER BY position) FILTER (WHERE trim(position) <> '') AS positions
-        FROM users WHERE deleted_at IS NULL`)
+        FROM users WHERE deleted_at IS NULL${orgPeopleCondition(req, 'users.id', params)}`, params)
       return jsonOk(res, { departments: rows[0]?.departments || [], positions: rows[0]?.positions || [] })
     } catch (error) {
       return sendAdminUsersServerFailure(req, res, 'USER_PROFILE_OPTIONS_FAILED', 'Failed to load profile options', error)
@@ -5638,12 +5652,14 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/users/:userId/access', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
-      const snapshot = await fetchUserAccessSnapshot(userId)
+      const snapshot = await fetchUserAccessSnapshot(userId, orgId)
       if (!snapshot) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       return jsonOk(res, { ...snapshot, actorId: adminUserId })
@@ -6315,7 +6331,7 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
-      const roles = await fetchRoleCatalog()
+      const roles = await fetchRoleCatalog(req)
       return jsonOk(res, {
         items: roles,
         total: roles.length,

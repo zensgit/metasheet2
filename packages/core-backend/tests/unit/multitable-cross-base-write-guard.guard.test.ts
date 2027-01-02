@@ -172,6 +172,26 @@ describe('cross-base write-gate guard — durable structural guard (automation e
     expect(updateMergeSite?.disposition, 'executeUpdateRecord data-merge UPDATE must be GATED (cross-base update)').toBe('GATED')
   })
 
+  test('cross-base authority and each retargetable transaction check the organization', () => {
+    const authority = read('multitable/cross-base-write-authority.ts')
+    expect(authority.includes('await assertBaseReferences(')).toBe(true)
+    const callers = listRuntimeTsFiles().filter(file => /await resolveCrossBaseWriteAuthority\(/.test(read(file)))
+    expect(callers).toEqual([EXECUTOR_REL, 'routes/univer-meta.ts'])
+    for (const file of callers) {
+      expect(read(file).match(/await resolveCrossBaseWriteAuthority\(\{[^}]+/g)?.every(call => /sourceSheetId\s*:/.test(call)), file).toBe(true)
+    }
+    const lines = executorSrc.split('\n')
+    for (const site of sites.filter(site => site.disposition === 'GATED')) {
+      const before = lines.slice(0, site.line - 1).join('\n')
+      const transaction = before.slice(before.lastIndexOf('this.withTransaction('))
+      expect(transaction.includes('await assertSheetReferences('), `${EXECUTOR_REL}:${site.line}`).toBe(true)
+    }
+    const approval = read('multitable/automation-service.ts')
+    const start = approval.indexOf('private async applyResultWritebackPatch(')
+    const approvalWrite = approval.slice(start, approval.indexOf('`UPDATE meta_records\n', start))
+    expect(approvalWrite.includes('await assertSheetReferences(')).toBe(true)
+  })
+
   test('confinement: the cross-base write gate is defined in EXACTLY ONE src file = the executor (single-file scan stays complete)', () => {
     // Scan the WHOLE backend `src/` tree for the gate DEFINITION (`private async evaluateCrossBaseWrite(`).
     // It must live in exactly one file, and that file must be the executor this guard scans. If a SECOND

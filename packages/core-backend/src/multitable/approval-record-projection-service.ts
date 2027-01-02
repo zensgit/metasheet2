@@ -66,6 +66,7 @@ import { APPROVAL_PROJECTION_BASE_ID } from './approval-projection-constants'
 export { deriveProjectionFieldId } from './approval-projection-constants'
 import { deriveProjectionFieldId } from './approval-projection-constants'
 import { fenceWriterEntry } from './canonical-sheet-fence'
+import { assertIncomingFieldReferences } from './field-reference-wall'
 /** Reserved owner/actor for the system-managed base + record rows (not a real user). */
 export const APPROVAL_PROJECTION_SYSTEM_OWNER = 'system:approval-projection'
 
@@ -449,6 +450,7 @@ export class ApprovalRecordProjectionService {
     // (owner P1: sentinel backfills launder forged sheets). Column-tolerant: a pre-migration deploy window
     // (column absent) degrades to the legacy 4-column insert; such a sheet stays NULL fail-closed (strict-
     // checked, never excluded) until re-provisioned through this path.
+    await assertIncomingFieldReferences((sql, params) => client.query(sql, params), sheetId, APPROVAL_PROJECTION_BASE_ID)
     try {
       await client.query(
         `INSERT INTO meta_sheets (id, base_id, name, description, system_kind)

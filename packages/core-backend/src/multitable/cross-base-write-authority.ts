@@ -3,14 +3,15 @@
  *
  * Extracted from `AutomationExecutor.evaluateCrossBaseWrite` (C1 of the ratified cross-base Slice 1 design-lock,
  * `docs/development/multitable-crossbase-twoway-editable-mirror-slice1-designlock-20260629.md` §3/§10). It is the
- * single source of truth for the two-part authority decision on a cross-base write into a canonical-owner base:
+ * single source of truth for the authority decision on a cross-base write into a canonical-owner base:
  *
  *   1. claim == truth  — the caller's declared target base must equal the resolved target base (an explicit opt-in).
  *   2. base-write authority — the actor must hold base-write on that target base (`resolveBaseWritable`, fail-closed).
+ *   3. In strict mode, the source sheet and target base must belong to one organization.
  *
  * Both the automation executor (today) and the cross-base mirror write-through (C2, later) consume THIS — neither
  * lifts the automation-flavoured `evaluateCrossBaseWrite` wholesale (§3). To stay context-agnostic this module
- * imports ONLY `resolveBaseWritable` + the `QueryFn` type — NOT the automation executor, `ExecutionContext`, the
+ * imports only the reference wall and permission service — NOT the automation executor, `ExecutionContext`, the
  * quota store, or any automation type.
  *
  * Scope boundaries this primitive deliberately does NOT own (the CALLER composes them, per §10/I-3):
@@ -22,6 +23,7 @@
  *   - Caller-specific error wording (this returns a structured `reason`; the caller maps it to its own message).
  */
 import type { OrgBoundAccess } from '../org/object-org'
+import { assertBaseReferences } from '../org/reference-wall'
 import { resolveBaseWritable, type QueryFn } from './permission-service'
 
 export type CrossBaseWriteAuthorityReason = 'claim_mismatch' | 'not_writable'
@@ -35,6 +37,7 @@ export type CrossBaseWriteAuthorityResult =
  * Order is load-bearing (claim before authority) and matches the extracted source exactly.
  *
  * @param actorId           the acting user id (null/empty → fail-closed via `resolveBaseWritable`)
+ * @param sourceSheetId     the sheet from which the write originates
  * @param targetBaseId      the resolved canonical-owner base being written into. **`string | null` ON PURPOSE:** a
  *                          sheet's `base_id` can be null at runtime (legacy/unresolved) even where the call site's
  *                          type narrows to `string`, so this primitive does NOT assume a non-null target. A null
@@ -46,6 +49,7 @@ export type CrossBaseWriteAuthorityResult =
  */
 export async function resolveCrossBaseWriteAuthority(input: {
   actorId: string | null
+  sourceSheetId: string
   targetBaseId: string | null
   declaredBaseClaim: string | null
   queryFn: QueryFn
@@ -69,5 +73,6 @@ export async function resolveCrossBaseWriteAuthority(input: {
   if (!writable) {
     return { ok: false, reason: 'not_writable' }
   }
+  await assertBaseReferences(input.queryFn, { sheetId: input.sourceSheetId }, [input.targetBaseId])
   return { ok: true }
 }

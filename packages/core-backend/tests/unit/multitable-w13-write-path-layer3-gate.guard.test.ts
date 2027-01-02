@@ -1522,6 +1522,8 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
         'to the owner in the PR; NOT covered by this lock.',
       'multitable/approval-record-projection-service.ts':
         'OUT OF SCOPE — approval projection INSERTs a system-authored row.',
+      'multitable/people-sheet-sync.ts':
+        'OUT OF SCOPE — the People sheet of one organization: a system-owned mirror of its members, no cell comes from a request.',
       'services/elearning-assignment-results-snapshot.ts':
         'OUT OF SCOPE — the export checks the entire assignment roster and projects course results into a fixed system-owned sheet.',
       'services/elearning-stats-multitable-projection.ts':

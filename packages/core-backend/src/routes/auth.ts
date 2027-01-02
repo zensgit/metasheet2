@@ -93,6 +93,7 @@ import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attenda
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
 import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
 import { isRequestStrict } from '../org/multi-org-mode'
+import { orgRosterCondition } from '../org/org-directory-search'
 import { parseUserActivationStatus } from '../auth/user-activation'
 import { isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
 import { auditLog } from '../audit/audit'
@@ -2498,21 +2499,23 @@ authRouter.get('/users', async (req: Request, res: Response) => {
 
     const visible = visibleUserPredicate()
     const term = q ? `%${escapeLikePattern(q)}%` : ''
-    const where = q
+    const filter = q
       ? `WHERE ${visible} AND (COALESCE(email, '') ILIKE $1 ESCAPE E'\\\\' OR COALESCE(name, '') ILIKE $1 ESCAPE E'\\\\' OR id ILIKE $1 ESCAPE E'\\\\')`
       : `WHERE ${visible}`
+    const params: unknown[] = q ? [term] : []
+    const where = filter + orgRosterCondition({ authenticatedTenantId: user.tenantId }, 'users.id', params)
     const countSql = `SELECT COUNT(*)::int AS total FROM users ${where}`
     const listSql = `
       SELECT id, email, name, role, is_active, is_admin, last_login_at, created_at, updated_at
       FROM users
       ${where}
       ORDER BY created_at DESC
-      LIMIT $${q ? 2 : 1} OFFSET $${q ? 3 : 2}
+      LIMIT $${params.length + 1} OFFSET $${params.length + 2}
     `
 
-    const countResult = await query<{ total: number }>(countSql, q ? [term] : undefined)
+    const countResult = await query<{ total: number }>(countSql, params.length ? params : undefined)
     const total = countResult.rows[0]?.total ?? 0
-    const listParams = q ? [term, pageSize, offset] : [pageSize, offset]
+    const listParams = [...params, pageSize, offset]
     const listResult = await query(listSql, listParams)
 
     return res.json({

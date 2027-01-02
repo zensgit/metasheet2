@@ -449,10 +449,6 @@ function filterDeniedRows(rowIds: string[] | undefined, context: CommentReadCont
  *  (c) NO DEPLOYMENT-WIDE COUNT. The service no longer computes one; callers report `total` as the
  *      clamped page size (the #5781 / sibling /permission-candidates convention), never a population.
  *
- * ELIGIBILITY IS UNCHANGED: who can be returned for a matching term is still every active user
- * (CommentService.listMentionCandidates's predicate is untouched). Narrowing that set — e.g. to the
- * sheet's readers — is a separate change and is NOT done here.
- *
  * #5809 — `exactEmail` (GET /api/comments/mention-candidates?match=exact-email) asks the service for
  * EMAIL EQUALITY instead of the substring search. (a)–(c) apply unchanged — a term is still required
  * and the ceiling still clamps — and the rows can only be fewer (see CommentService).
@@ -460,6 +456,7 @@ function filterDeniedRows(rowIds: string[] | undefined, context: CommentReadCont
 async function loadBoundedMentionCandidates(
   commentService: ICommentService,
   spreadsheetId: string,
+  authenticatedTenantId: string | undefined,
   rawQuery: string | undefined,
   requestedLimit: number,
   exactEmail = false,
@@ -476,10 +473,12 @@ async function loadBoundedMentionCandidates(
   if (query.length < MENTION_CANDIDATES_MIN_QUERY_LENGTH) {
     return { items: [], limit, query: '', hasMore: false, requiresQuery: true, minQueryLength: MENTION_CANDIDATES_MIN_QUERY_LENGTH }
   }
-  const result = await commentService.listMentionCandidates(
-    spreadsheetId,
-    exactEmail ? { q: query, limit: limit + 1, match: 'exact-email' } : { q: query, limit: limit + 1 },
-  )
+  const result = await commentService.listMentionCandidates(spreadsheetId, {
+    q: query,
+    limit: limit + 1,
+    ...(exactEmail ? { match: 'exact-email' } : {}),
+    ...(isMultiOrgStrict() ? { authenticatedTenantId } : {}),
+  })
   const hasMore = result.items.length > limit
   const items = hasMore ? result.items.slice(0, limit) : result.items
   return { items, limit, query, hasMore, requiresQuery: false, minQueryLength: MENTION_CANDIDATES_MIN_QUERY_LENGTH }
@@ -590,6 +589,7 @@ export function commentsRouter(injector?: Injector): Router {
       const bounded = await loadBoundedMentionCandidates(
         commentService,
         parsed.data.spreadsheetId,
+        req.authenticatedTenantId,
         parsed.data.q,
         clampLimit(parsed.data.limit),
         exactEmail,
@@ -1009,6 +1009,7 @@ export function commentsRouter(injector?: Injector): Router {
       const bounded = await loadBoundedMentionCandidates(
         commentService,
         spreadsheetId,
+        req.authenticatedTenantId,
         parsed.data.q,
         clampLimit(parsed.data.limit ?? 10),
       )

@@ -1,12 +1,14 @@
 import { randomUUID } from 'crypto'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { assertPersonCells } from './person-cell-wall'
+import { assertLinkValueReferences, refuseMissingLinkTargets, withoutUnknownLinks } from './link-value-references'
 
 import type { EventBus } from '../integration/events/event-bus'
 import { withAutomationEventId } from './automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from './automation-producer-emit'
 import type { TransactionalQueryable } from './pg-transaction-guard'
 import type { MultitableCapabilities, ResolvedRequestAccess } from './access'
-import { fenceOrgOf, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
-import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { fenceOrgOf, isSheetInsideFence, type ObjectOrgQuery, type OrgBoundAccess } from '../org/object-org'
 import {
   bindOwnDraftAttachments,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
@@ -22,8 +24,9 @@ import {
   normalizeMultiSelectValue,
   classifySelectCellValue,
   normalizeJson,
-  normalizeJsonArray,
+  normalizeLinkIds,
   validateLongTextValue,
+  normalizePersonValue,
   validatePersonValue,
   serializeFieldRow,
   type MultitableField,
@@ -294,6 +297,8 @@ export type RecordCopyWriteContext = {
   startedAt: Date
   /** 源行的 `created_by`，原样保留（CS-13）。 */
   createdBy: string | null
+  /** The copy transaction validates the collected rows together before commit. */
+  personCells?: Array<{ data: Record<string, unknown> }>
 }
 
 /** 修订 `source` 字面量：新表的 Time Machine 从一批这样的 create 修订开始（ADR §7.7）。 */
@@ -482,37 +487,6 @@ function parseLinkFieldConfig(property: unknown): LinkFieldConfig | null {
     foreignSheetId: foreign.trim(),
     limitSingleRecord: obj.limitSingleRecord === true,
   }
-}
-
-function normalizeLinkIds(value: unknown): string[] {
-  if (value === null || value === undefined) return []
-
-  const raw: string[] = []
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      if (typeof entry === 'string') raw.push(entry)
-      else if (typeof entry === 'number' && Number.isFinite(entry)) raw.push(String(entry))
-    }
-  } else if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (trimmed.length === 0) return []
-    const jsonParsed = normalizeJsonArray(trimmed)
-    if (jsonParsed.length > 0) raw.push(...jsonParsed)
-    else if (trimmed.includes(',')) raw.push(...trimmed.split(','))
-    else raw.push(trimmed)
-  } else if (typeof value === 'number' && Number.isFinite(value)) {
-    raw.push(String(value))
-  }
-
-  const seen = new Set<string>()
-  return raw
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0)
-    .filter((entry) => {
-      if (seen.has(entry)) return false
-      seen.add(entry)
-      return true
-    })
 }
 
 function buildCreateFieldGuardMap(rows: unknown[]): Map<string, CreateFieldGuard> {
@@ -834,8 +808,9 @@ export class RecordService {
             continue
           }
           try {
-            const allowed = await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? [])
-            patch[fieldId] = validatePersonValue(value, fieldId, allowed, isPersonSingleRecord(field.property))
+            patch[fieldId] = isMultiOrgStrict()
+              ? normalizePersonValue(value, fieldId, isPersonSingleRecord(field.property))
+              : validatePersonValue(value, fieldId, await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? []), isPersonSingleRecord(field.property))
           } catch (error) {
             throw new RecordValidationError(error instanceof Error ? error.message : String(error), 'VALIDATION_ERROR', fieldId)
           }
@@ -886,6 +861,7 @@ export class RecordService {
                   .filter((id) => id.length > 0),
               )
               const missing = ids.filter((id) => !found.has(id))
+              refuseMissingLinkTargets(missing)
               if (missing.length > 0) {
                 throw new RecordValidationError(
                   `Linked record(s) not found in sheet ${field.link.foreignSheetId}: ${missing.join(', ')}`,
@@ -991,6 +967,9 @@ export class RecordService {
         type: field.type,
         property: field.property,
       }))))
+      const { fields: writtenFields } = await assertLinkValueReferences(query, sheetId, [patch], linkUpdates.keys())
+      if (copy?.personCells) copy.personCells.push({ data: patch })
+      else await assertPersonCells(query, sheetId, [{ data: patch }], writtenFields, copy ? undefined : resolvePersonAllowed)
       // Copy-sheet (CS-13 / §7.3): `created_at` is the copy transaction's start + the row ordinal in
       // MICROSECONDS, so the new sheet's default list order (created_at ASC, id ASC) reproduces the source
       // order exactly — `DEFAULT now()` is the transaction start for EVERY row of a single transaction, so
@@ -1471,7 +1450,6 @@ export class RecordService {
       throw new RecordPermissionError('Insufficient permissions to restore records')
     }
     const trashPk = String(trashRow.id)
-    const snapshot = normalizeJson(trashRow.data)
     const createdBy = typeof trashRow.created_by === 'string' ? trashRow.created_by : null
     // Row policy: under write-own, deleteRecord only allowed deleting own rows, so restore must match —
     // a write-own user must not resurrect another user's trash row (canDeleteRecord alone is true for them).
@@ -1500,9 +1478,14 @@ export class RecordService {
 
     let inboundOut: (InboundReplayResult & { recoverable: boolean }) | undefined
     const inboundEnabled = isRecordUndeleteInboundEnabled()
-    const collectOutboundTargets = (data: Record<string, unknown>) => linkFieldIds
-      .map((fieldId) => ({ fieldId, recordIds: normalizeLinkIds(data[fieldId]) }))
-      .filter(({ recordIds }) => recordIds.length > 0)
+    const readStored = async (query: ObjectOrgQuery, data: unknown) => {
+      const { values: [cells], live } = await withoutUnknownLinks(query, sheetId, [normalizeJson(data)], recordId)
+      const outboundTargets = linkFieldIds
+        .map((fieldId) => ({ fieldId, recordIds: normalizeLinkIds(cells[fieldId]).filter((id) => !live || live.has(id)) }))
+        .filter(({ recordIds }) => recordIds.length > 0)
+      return { cells, outboundTargets }
+    }
+    const { cells: snapshot, outboundTargets } = await readStored(this.pool.query.bind(this.pool), trashRow.data)
     const restoreLinkFencePlan = await prepareRecordLinkRestoreFencePlan(
       this.pool.query.bind(this.pool),
       {
@@ -1511,7 +1494,7 @@ export class RecordService {
           ? trashRow.delete_revision_id
           : null,
         candidateFieldIds: Object.keys(snapshot),
-        outboundTargets: collectOutboundTargets(snapshot),
+        outboundTargets,
       },
     ).catch((error: unknown) => {
       if (error instanceof RecordLinkFencePlanChangedError) {
@@ -1549,7 +1532,7 @@ export class RecordService {
         try {
           assertRecordLinkRestoreTrashStateCurrent(restoreLinkFencePlan, {
             deleteRevisionId: inboundEnabled ? deleteRevisionId : null,
-            outboundTargets: collectOutboundTargets(normalizeJson(lockedRow.data)),
+            outboundTargets: (await readStored(query, lockedRow.data)).outboundTargets,
           })
         } catch (error) {
           if (error instanceof RecordLinkFencePlanChangedError) {
@@ -1584,6 +1567,8 @@ export class RecordService {
       if (!Number.isInteger(deletedAtVersion) || deletedAtVersion < 1) {
         throw new RecordRestoreConflictError(`Record cannot be restored, the version it was deleted at is not recorded: ${recordId}`)
       }
+      const { fields: snapshotFields, live: liveTargets } = await assertLinkValueReferences(query, sheetId, [snapshot], linkFieldIds, recordId, [snapshot])
+      await assertPersonCells(query, sheetId, [{ data: snapshot }], snapshotFields)
       const restoreAtVersion = deletedAtVersion + 1
       let inserted: { rows: Array<{ version?: number }> }
       try {
@@ -1623,6 +1608,8 @@ export class RecordService {
       // Rebuild outbound meta_links from the restored snapshot (same insert shape as create/patch).
       for (const fieldId of linkFieldIds) {
         for (const foreignId of normalizeLinkIds(snapshot[fieldId])) {
+          // Keep the historical cell, but never create an edge that could wake up on another sheet's restore.
+          if (liveTargets && !liveTargets.has(foreignId)) continue
           try {
             await query(
               `INSERT INTO meta_links (id, field_id, record_id, foreign_record_id)
@@ -1763,8 +1750,9 @@ export class RecordService {
       }
       if (field.type === 'person') {
         try {
-          const allowed = await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? [])
-          patch[fieldId] = validatePersonValue(value, fieldId, allowed, isPersonSingleRecord(field.property))
+          patch[fieldId] = isMultiOrgStrict()
+            ? normalizePersonValue(value, fieldId, isPersonSingleRecord(field.property))
+            : validatePersonValue(value, fieldId, await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? []), isPersonSingleRecord(field.property))
         } catch (error) {
           fieldErrors[fieldId] = error instanceof Error ? error.message : String(error)
         }
@@ -1812,6 +1800,7 @@ export class RecordService {
               .filter((id) => id.length > 0),
           )
           const missing = ids.filter((id) => !found.has(id))
+          refuseMissingLinkTargets(missing)
           if (missing.length > 0) {
             fieldErrors[fieldId] = `Linked record not found: ${missing.join(', ')}`
             continue
@@ -1919,6 +1908,7 @@ export class RecordService {
               .map((row) => (typeof row.id === 'string' ? row.id : ''))
               .filter((id) => id.length > 0),
           )
+          refuseMissingLinkTargets(ids.filter((id) => !found.has(id)))
           if (ids.some((id) => !found.has(id))) {
             throw new RecordPatchFieldValidationError({ [fieldId]: 'Linked record not found' })
           }
@@ -1983,6 +1973,8 @@ export class RecordService {
       }
 
       if (Object.keys(patch).length > 0) {
+        const { fields: writtenFields } = await assertLinkValueReferences(query, sheetId, [patch], linkUpdates.keys())
+        await assertPersonCells(query, sheetId, [{ data: patch, previous: previousData }], writtenFields, createPersonMemberResolver(query, sheetId))
         // lock-guarded: single PATCH — ensureRecordNotLocked enforced above in this txn.
         // revision-emitted: REST patchRecord — recordRecordRevision(action:'update') below, same txn.
         const updateRes = await query(

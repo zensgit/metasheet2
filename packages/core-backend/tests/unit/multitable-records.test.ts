@@ -17,6 +17,12 @@ import {
   runWithMultitableRequestMetadataCache,
 } from '../../src/multitable/request-metadata-cache'
 
+const mode = vi.hoisted(() => ({ strict: false }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => mode.strict,
+}))
+
 type FakeSheet = {
   id: string
   base_id: string
@@ -910,6 +916,24 @@ describe('multitable records helper', () => {
     ])
   })
 
+  it.each([true, false])('reads the delete snapshot without an extra record lock (strict=%s)', async strict => {
+    const mode = await import('../../src/org/multi-org-mode')
+    const mock = vi.spyOn(mode, 'isMultiOrgStrict').mockReturnValue(strict)
+    const { query, records } = createQuery()
+    records.push({ id: 'rec_existing', sheet_id: 'sheet_service_ticket', data: {}, version: 1 })
+    const traced = vi.fn(query)
+    try {
+      await deleteRecord({ query: traced, sheetId: 'sheet_service_ticket', recordId: 'rec_existing' })
+      const sql = traced.mock.calls.map(([statement]) => statement)
+      const snapshot = sql.findIndex(statement => statement.startsWith('SELECT data, version FROM meta_records'))
+      expect(snapshot).toBeGreaterThanOrEqual(0)
+      expect(sql[snapshot]).not.toContain('FOR UPDATE')
+      expect(sql.findIndex(statement => statement.startsWith('DELETE FROM meta_links'))).toBeGreaterThan(snapshot)
+    } finally {
+      mock.mockRestore()
+    }
+  })
+
   it('deletes an existing record', async () => {
     const { query, records, links, revisions } = createQuery()
     records.push({
@@ -1258,12 +1282,15 @@ describe('null characters in plugin-SDK record values', () => {
   const LITERAL = `a${String.fromCharCode(92)}u0000b`
   const sheetId = 'sheet_service_ticket'
 
-  function setup() {
+  function setup(answer: (sql: string) => unknown[] | undefined = () => undefined) {
     const { query: inner, records } = createQuery()
     records.push({ id: 'rec_1', sheet_id: sheetId, data: { title: 'before' }, version: 1 })
     const calls: { sql: string; params: unknown[] }[] = []
     const query: MultitableRecordsQueryFn = async (sql, params = []) => {
-      calls.push({ sql: sql.replace(/\s+/g, ' ').trim(), params })
+      const statement = sql.replace(/\s+/g, ' ').trim()
+      calls.push({ sql: statement, params })
+      const rows = answer(statement)
+      if (rows) return { rows }
       return inner(sql, params)
     }
     const run = {
@@ -1293,6 +1320,36 @@ describe('null characters in plugin-SDK record values', () => {
     // The link target lookup must not run either.
     expect(calls.filter(({ sql }) => sql.includes('id = ANY($2::text[])'))).toEqual([])
     expect(records).toEqual([{ id: 'rec_1', sheet_id: sheetId, data: { title: 'before' }, version: 1 }])
+  })
+
+  it.each([
+    ['create', 'link array', ['rec_ok', `rec_${NUL}`]],
+    ['patch', 'link array', ['rec_ok', `rec_${NUL}`]],
+    ['create', 'JSON-encoded single link id', JSON.stringify(`rec_${NUL}`)],
+    ['patch', 'JSON-encoded link list', JSON.stringify([`rec_${NUL}`])],
+  ] as const)('%s rejects a NUL in a %s the same way in strict mode with the writer fence on', async (entry, _label, value) => {
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+    mode.strict = true
+    try {
+      // The two reads before the locks: the kind of the field, and the organization of the sheet.
+      const { calls, records, run } = setup((sql) => {
+        if (/^SELECT id, type, property FROM meta_fields\b/.test(sql)) {
+          return [{ id: 'customerId', type: 'link', property: { foreignSheetId: 'sheet_customer' } }]
+        }
+        return /^SELECT b\.org_id FROM meta_sheets\b/.test(sql) ? [{ org_id: 'org_a' }] : undefined
+      })
+
+      const error = await run[entry]({ customerId: value }).catch((err: unknown) => err)
+
+      expect(error).toBeInstanceOf(MultitableRecordValidationError)
+      expect((error as Error).message).toBe('Value contains a null character: customerId')
+      expect(calls.some(({ sql }) => /^SELECT id, type, property FROM meta_fields\b/.test(sql))).toBe(true)
+      expect(calls.filter(({ params }) => JSON.stringify(params).includes('u0000'))).toEqual([])
+      expect(records).toEqual([{ id: 'rec_1', sheet_id: sheetId, data: { title: 'before' }, version: 1 }])
+    } finally {
+      mode.strict = false
+      vi.unstubAllEnvs()
+    }
   })
 
   it('stores the literal text of the escape sequence unchanged', async () => {

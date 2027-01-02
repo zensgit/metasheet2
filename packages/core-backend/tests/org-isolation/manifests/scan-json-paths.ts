@@ -48,11 +48,18 @@ const approvalGraphSkips: Readonly<Record<string, string>> = {
 const fieldProperty: ReadonlyArray<readonly [string, JsonKind]> = [
   ['$.foreignSheetId', 'sheet'], ['$.foreignDatasheetId', 'sheet'], ['$.datasheetId', 'sheet'], ['$.foreignBaseId', 'base'],
   ['$.linkFieldId', 'field'], ['$.relatedLinkFieldId', 'field'], ['$.linkedFieldId', 'field'], ['$.sourceFieldId', 'field'],
-  ['$.targetFieldId', 'field'], ['$.lookupFieldId', 'field'], ['$.mirrorFieldId', 'field'], ['$.filters[*].fieldId', 'field'],
+  // Every spelling the readers of a field take (relationReferences, src/multitable/relation-field-references.ts).
+  ['$.targetFieldId', 'field'], ['$.lookUpTargetFieldId', 'field'], ['$.lookupTargetFieldId', 'field'], ['$.lookupFieldId', 'field'],
+  ['$.mirrorFieldId', 'field'], ['$.mirrorOf', 'field'], ['$.filters[*].fieldId', 'field'],
   ['$.conditions[*].fieldId', 'field'], ['$.filterConditions[*].fieldId', 'field'], ['$.visibilityRule.fieldId', 'field'],
   ['$.requiredWhen.fieldId', 'field'], ['$.aiShortcut.sourceFieldIds[*]', 'field'],
   ['$.restrictToMemberGroupIds[*]', 'group'], ['$.actionConfig.userIds[*]', 'user'], ['$.assistantAuthoringViewId', 'view'],
+  // What a new record starts with: people in a person field, a literal in any other.
+  ['$.defaultValue[*]', 'any'], ['$.defaultUserIds[*]', 'user'],
 ]
+
+/** A formula is text: `v:V-04.expression` and, for the settings a conversion keeps, `v:V-04.expression-of-conversion` read the ids out of it. */
+const formulaText: Readonly<Record<string, string>> = { '$.expression': 'field ids in the text of a formula, compared by v:V-04.expression and v:V-04.expression-of-conversion' }
 
 const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKind]> => [
   [`${root}.targetSheetId`, 'sheet'], [`${root}.targetBaseId`, 'base'], [`${root}.targetRecordId`, 'record'],
@@ -300,10 +307,10 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'meta_comments.mentions': { paths: [['$[*]', 'user']] },
   'meta_config_revisions.after': { open: 'anyHistory' },
   'meta_config_revisions.before': { open: 'anyHistory' },
-  'meta_field_retype_conversions.source_property': { paths: fieldProperty },
-  'meta_field_retype_conversions.target_property': { paths: fieldProperty },
+  'meta_field_retype_conversions.source_property': { paths: fieldProperty, skip: formulaText },
+  'meta_field_retype_conversions.target_property': { paths: fieldProperty, skip: formulaText },
   'meta_field_value_tombstones.value': { paths: [['$.**', 'anyHistory']] },
-  'meta_fields.property': { paths: fieldProperty },
+  'meta_fields.property': { paths: fieldProperty, skip: formulaText },
   'meta_history_baselines.data': { paths: [['$.**', 'anyHistory']] },
   'meta_multitable_custom_templates.definition': { paths: installedBatchWorkflow('$.sheets[*]') },
   'meta_multitable_template_installs.response': { paths: [

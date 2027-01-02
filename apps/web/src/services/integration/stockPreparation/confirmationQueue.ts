@@ -313,13 +313,14 @@ function parseExportRowCount(header: string | null): number | null {
  * GET /api/integration/stock-preparation/prep-lines/export
  */
 export async function exportStockPreparationPrepLines(
-  scope: IntegrationScope & { projectNo: string },
+  scope: IntegrationScope & { projectNo: string; layout?: 'reconciliation' },
   assertSession?: () => void,
 ): Promise<StockPreparationExportResult> {
   const query = buildQuerySuffix({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
     projectNo: scope.projectNo,
+    layout: scope.layout,
   })
   const path = `/api/integration/stock-preparation/prep-lines/export${query}`
   const response = await (assertSession ? apiFetch(path, { assertSession }) : apiFetch(path))
@@ -359,7 +360,9 @@ export async function exportStockPreparationPrepLines(
   const blob = await response.blob()
   return {
     blob,
-    filename: parseExportFilename(response.headers.get('Content-Disposition')),
+    filename: scope.layout && !response.headers.get('Content-Disposition')
+      ? 'bom-reconciliation.xlsx'
+      : parseExportFilename(response.headers.get('Content-Disposition')),
     activeRowCount: parseExportRowCount(response.headers.get('X-Stock-Prep-Export-Row-Count')),
   }
 }
