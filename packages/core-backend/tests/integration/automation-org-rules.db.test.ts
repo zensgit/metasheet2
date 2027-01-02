@@ -316,6 +316,38 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       }
     })
 
+    it('takes a linked record only from the sheet the link points to, and keeps the one it has when the link points elsewhere', async () => {
+      const [sheet, record] = [randomUUID(), randomUUID()]
+      await q('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [sheet, named.a.base])
+      await q("INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, '{}')", [record, sheet])
+      const uses: Record<string, (id: string) => object> = {
+        'a written value': id => body(fill({ [COLUMNS.link]: [id] })),
+        'a value of a new record': id => body({ type: 'create_record', config: { sheetId: named.a.sheet, data: { [COLUMNS.link]: [id] } } }),
+        'a condition': id => ({ ...body(fill({ [named.a.field]: 'x' })), conditions: only(COLUMNS.link, 'in', [id]) }),
+        'a trigger': id => body(fill({ [named.a.field]: 'x' }), { triggerType: 'field.value_changed', triggerConfig: { fieldId: COLUMNS.link, condition: 'equals', value: id } }),
+      }
+      for (const [use, make] of Object.entries(uses)) {
+        const own = await create(make(named.a.record))
+        expect(own.status, use).toBe(200)
+        const before = await table()
+        const ids = [record, randomUUID()]
+        const replies = [...await Promise.all(ids.map(id => create(make(id)))), ...await Promise.all(ids.map(id => edit(own.data.data.rule.id, make(id))))]
+        expect.soft(replies.map(reply => [reply.status, reply.code]), use).toEqual(Array(4).fill([422, 'CROSS_ORG_REFERENCE']))
+        expect.soft(new Set(replies.map(reply => reply.text)).size, use).toBe(1)
+        expect.soft(await table(), use).toEqual(before)
+      }
+      const kept = (await create(uses['a written value']!(named.a.record))).data.data.rule.id
+      await q('UPDATE meta_fields SET property = $2 WHERE id = $1', [COLUMNS.link, { foreignSheetId: sheet }])
+      try {
+        expect.soft((await edit(kept, { name: 'renamed' })).status).toBe(200)
+        expect.soft((await edit(kept, { ...uses['a written value']!(named.a.record), name: 'again' })).status).toBe(200)
+        expect.soft((await edit(kept, uses['a written value']!(record))).status).toBe(200)
+        expect.soft((await create(uses['a written value']!(named.a.record))).code).toBe('CROSS_ORG_REFERENCE')
+      } finally {
+        await q('UPDATE meta_fields SET property = $2 WHERE id = $1', [COLUMNS.link, { foreignSheetId: named.a.sheet }])
+      }
+    })
+
     it('takes the value of any other column as it is written', async () => {
       const text = [named.b.record, named.b.person, randomUUID()]
       for (const value of text) {
