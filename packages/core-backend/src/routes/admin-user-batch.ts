@@ -32,7 +32,7 @@ import {
 } from '../directory/access-graph-mutex'
 import { authenticate } from '../middleware/auth'
 import { requireActingOrg } from '../org/acting-org'
-import { assertOwnAccounts, GrantTargetOutsideOrgError, keepOwnAccounts } from '../org/grant-target'
+import { assertOwnAccounts, GrantTargetOutsideOrgError, keepOwnAccounts, ownAccountSql } from '../org/grant-target'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_WRITE_DEADLINE_MS } from '../auth/user-access-lock'
 import { hasLegacyAdminClaim } from '../rbac/platform-admin'
@@ -171,11 +171,14 @@ export async function handleAdminUserBatchCreate(req: Request, res: Response, ad
       .map((roleId) => roleId.trim())
       .filter(Boolean)
 
+    // An address is taken wherever the account is. That it waits in the recycle bin is said of the own people only: nobody
+    // else can be restored here, and it would tell whom another organization has just deleted.
+    const ownInBin = orgId === undefined ? '' : ` AND ${ownAccountSql('users', '$2::text')}`
     const [existing, knownRoleIds] = await Promise.all([
       emails.length
         ? query<{ email: string; in_recycle: boolean }>(
-          `SELECT lower(email) AS email, (deleted_at IS NOT NULL AND purged_at IS NULL) AS in_recycle FROM users WHERE lower(email) = ANY($1::text[])`,
-          [emails],
+          `SELECT lower(email) AS email, (deleted_at IS NOT NULL AND purged_at IS NULL${ownInBin}) AS in_recycle FROM users WHERE lower(email) = ANY($1::text[])`,
+          orgId === undefined ? [emails] : [emails, orgId],
         )
         : Promise.resolve({ rows: [] as Array<{ email: string; in_recycle: boolean }> }),
       loadRoleIds(roleIds),

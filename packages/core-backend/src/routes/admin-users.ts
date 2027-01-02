@@ -6738,7 +6738,7 @@ export function adminUsersRouter(): Router {
       const where: string[] = []
       let actorOfOrg = ''
 
-      // Strict mode: of the people of the organization, and by whom only when that is one of them as well.
+      // Strict mode: of the people of the organization, and by whom, the id included, only when that is one of them as well.
       if (orgId !== undefined) {
         values.push(orgId)
         where.push(ownAccountSql('target', `$${values.length}::text`))
@@ -6783,7 +6783,7 @@ export function adminUsersRouter(): Router {
             usr.user_id,
             usr.revoked_after,
             usr.updated_at,
-            usr.updated_by,
+            ${actorOfOrg ? 'actor.id AS updated_by' : 'usr.updated_by'},
             usr.reason,
             target.email AS user_email,
             target.name AS user_name,

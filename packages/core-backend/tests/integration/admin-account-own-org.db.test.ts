@@ -381,9 +381,10 @@ suite('the account of a person is administered from their own organization (real
       expect(answer.status, answer.text).toBe(200)
       const { items, total } = answer.body.data
       expect(total).toBe(3)
-      expect(Object.fromEntries(items.map((row: Record<string, unknown>) => [row.user_id, [row.user_email, row.updated_by_email]]))).toEqual({
-        [ours.id]: [ours.email, colleague.email], [gone.id]: [gone.email, null], [waiting.id]: [waiting.email, colleague.email],
+      expect(Object.fromEntries(items.map((row: Record<string, unknown>) => [row.user_id, [row.user_email, row.updated_by, row.updated_by_email]]))).toEqual({
+        [ours.id]: [ours.email, colleague.id, colleague.email], [gone.id]: [gone.email, null, null], [waiting.id]: [waiting.email, colleague.id, colleague.email],
       })
+      expect(answer.text).not.toContain(stranger.id)
       const second = (await list(tag, '&page=2&pageSize=2')).body.data
       expect([second.items.length, second.total]).toEqual([1, 3])
       // Looking for them finds no more than looking for an address nobody has.
@@ -399,7 +400,7 @@ suite('the account of a person is administered from their own organization (real
       try {
         const all = (await list(tag).unset('x-org')).body.data
         expect([all.total, all.items.length]).toEqual([5, 5])
-        expect(all.items.find((row: Record<string, unknown>) => row.user_id === gone.id).updated_by_email).toBe(stranger.email)
+        expect(all.items.find((row: Record<string, unknown>) => row.user_id === gone.id)).toMatchObject({ updated_by: stranger.id, updated_by_email: stranger.email })
       } finally {
         mode.strict = true
       }
@@ -635,6 +636,41 @@ suite('the account of a person is administered from their own organization (real
         .toEqual([[false, 'ROLE_NOT_FOUND'], [true, null], [false, 'ROLE_NOT_FOUND'], [true, null]])
       const accounts = await Promise.all(emails.map(bornOf))
       expect(accounts.map((account) => account && [account.home, account.roles])).toEqual([undefined, [org, [role.ours]], undefined, [org, null]])
+    })
+
+    it('an address that is taken is said to be in the recycle bin of the own people only', async () => {
+      const binned = async (who: Person) => { await bin(who); return who }
+      const taken: Record<string, [who: Person, code: string]> = {
+        'ours, in use': [await person([org]), 'EMAIL_ALREADY_EXISTS'],
+        'ours, in the bin': [await binned(await person([org])), 'USER_IN_RECYCLE_BIN'],
+        'one who waits here, in the bin': [await binned(await waitsIn(source)), 'USER_IN_RECYCLE_BIN'],
+        'theirs, in use': [await person([other]), 'EMAIL_ALREADY_EXISTS'],
+        'theirs, in the bin': [await binned(await person([other])), 'EMAIL_ALREADY_EXISTS'],
+        'theirs and a member here, in the bin': [await binned(await person([other, org])), 'EMAIL_ALREADY_EXISTS'],
+        'of nobody, in the bin': [await binned(await person([])), 'EMAIL_ALREADY_EXISTS'],
+      }
+      const asked = Object.entries(taken)
+      /** What is said of each, without the address and the place in the batch. */
+      const create = async (change: (test: Test) => Test = (test) => test) => {
+        const answer = await change(send('post', '/batch/create', { items: asked.map(([, [who]]) => ({ email: who.email.toUpperCase(), name: 'Born' })) }))
+        const results = answer.body.data.results as Array<Record<string, unknown>>
+        return Object.fromEntries(asked.map(([which], i) => [which, { ...results[i], email: undefined, index: undefined }]))
+      }
+      const before = await written()
+      const told = await create()
+      expect(Object.fromEntries(Object.entries(told).map(([which, row]) => [which, (row as { code?: unknown }).code])))
+        .toEqual(Object.fromEntries(asked.map(([which, [, code]]) => [which, code])))
+      expect(told['theirs, in the bin']).toEqual(told['theirs, in use'])
+      expect(await written()).toBe(before)
+
+      mode.strict = false
+      try {
+        const all = await create((test) => test.unset('x-org'))
+        expect(Object.entries(all).filter(([, row]) => (row as { code?: unknown }).code === 'USER_IN_RECYCLE_BIN').map(([which]) => which))
+          .toEqual(asked.map(([which]) => which).filter((which) => which.endsWith('in the bin')))
+      } finally {
+        mode.strict = true
+      }
     })
 
     it('a header, a query or a field of another name that says another organization moves nobody there', async () => {
