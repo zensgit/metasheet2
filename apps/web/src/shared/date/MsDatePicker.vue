@@ -240,8 +240,13 @@ function revealIfLeft(): void {
   if (errorKind.value) showError.value = true
 }
 
-function onFocusOut(event: FocusEvent): void {
-  const next = event.relatedTarget
+async function onFocusOut(event: FocusEvent): Promise<void> {
+  let next = event.relatedTarget
+  if (!next && event.target instanceof HTMLButtonElement && event.target.dataset.date) {
+    // Crossing a month can remove the focused day before the grid focuses its successor.
+    await nextTick()
+    next = document.activeElement
+  }
   if (next instanceof Node && root.value?.contains(next)) return
   revealIfLeft()
 }
