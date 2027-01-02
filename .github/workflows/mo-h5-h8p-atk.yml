@@ -74,8 +74,20 @@ jobs:
           set -o pipefail
           pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/org-h5-attack.db.test.ts --reporter=verbose --testTimeout=180000 --hookTimeout=600000
 
-      - name: Require MO-H5
+      - name: Run MO-H8P attack suite
+        id: h8p
+        if: always()
+        continue-on-error: true
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+          ATTENDANCE_SCHEDULER_ENABLED: 'false'
+        run: |
+          set -o pipefail
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/org-h8p-attack.db.test.ts --reporter=verbose --testTimeout=180000 --hookTimeout=600000
+
+      - name: Require every slice
         if: always()
         run: |
-          echo "h5=${{ steps.h5.outcome }}"
-          test "${{ steps.h5.outcome }}" = "success"
+          echo "h5=${{ steps.h5.outcome }} h8p=${{ steps.h8p.outcome }}"
+          test "${{ steps.h5.outcome }}" = "success" && test "${{ steps.h8p.outcome }}" = "success"
