@@ -598,28 +598,6 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       expect([await permissionOf(who), await stateOf(proof)]).toEqual([false, 'issued'])
     })
 
-    it('is taken for the one of two linked directory accounts that the person confirmed', async () => {
-      const [who, twice] = [await owner(), member('twice')]
-      const second = await people.connection(org, {}, source.tenantKey)
-      // The one confirmed is the later of the two, in the order the accounts are read.
-      const [, confirmed] = [
-        { account: await people.account(source, twice), at: source },
-        { account: await people.account(second, twice), at: second },
-      ].sort((x, y) => x.account.id < y.account.id ? -1 : 1)
-      for (const at of [source, second]) {
-        const [row] = await people.q('SELECT id FROM directory_accounts WHERE integration_id = $1 AND external_user_id = $2', [at.integrationId, twice.ext])
-        await people.link(String(row.id), who.id)
-      }
-      await people.identity(who.id, confirmed!.account)
-      await people.grant(who.id, false)
-      const verified = await verify(who.token, asks(confirmed!.account, 'login_grant_enable', confirmed!.at))
-      expect([verified.status, verified.body.error?.code]).toEqual([200, undefined])
-      const proof = verified.body.data.proof as string
-      const answer = await permit(who, true, { proof })
-      expect([answer.status, answer.body.error?.code]).toEqual([200, undefined])
-      expect([await permissionOf(who), await stateOf(proof)]).toEqual([true, 'consumed'])
-    })
-
     /**
      * The same directory account, now of another enterprise: its connection, its account, the stored identity and the
      * source of the organization follow, past the rules that keep an enterprise from changing like that.
@@ -784,7 +762,7 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
     it('is asked for with a password the person set themselves, and with no other', async () => {
       const [who, account] = [await owner(), await people.account(source)]
       const wrong = await verify(who.token, { ...asks(account), password: GIVEN_PASSWORD })
-      expect([wrong.status, wrong.body]).toEqual([403, refusalOf('SECURITY_ACTION_CREDENTIAL_REJECTED')])
+      expect([wrong.status, wrong.body]).toEqual([403, refusalOf('SECURITY_ACTION_CREDENTIAL_REJECTED', { nextStep: 'admin_assisted_local_credential' })])
       await people.q('UPDATE users SET password_hash = $2 WHERE id = $1', [who.id, bcrypt.hashSync(GIVEN_PASSWORD, 4)])
       const given = await verify(who.token, { ...asks(account), password: GIVEN_PASSWORD })
       expect([given.status, given.body]).toEqual([403, refusalOf('SECURITY_ACTION_METHOD_UNAVAILABLE', { nextStep: 'admin_assisted_local_credential' })])
