@@ -1462,14 +1462,22 @@ describe.runIf(baseUrl)('multitable stored references', () => {
           })
           expect(rules, rules.text).toMatchObject(refusal)
         }
+        for (const foreignBaseId of [target.base!, randomUUID()]) {
+          const patch = await fx.call('aAdmin', 'PATCH', `${views}/${viewId}`, { body: { config: { source: { foreignBaseId } } } })
+          expect(patch, patch.text).toMatchObject(refusal)
+        }
         for (const group of [fx.targets.group, randomUUID()]) {
           const share = await fx.call('aAdmin', 'PATCH', `/api/multitable/sheets/${sheetId}/views/${viewId}/form-share`, {
             body: { accessMode: 'dingtalk', allowedMemberGroupIds: [group] },
           })
           expect(share, share.text).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
         }
-        const stored = await fx.db.query("SELECT hidden_field_ids, config->'publicForm' AS form FROM meta_views WHERE id = $1", [viewId])
-        expect(stored.rows).toEqual([{ hidden_field_ids: [], form: null }])
+        const stored = async () => (await fx.db.query(
+          "SELECT hidden_field_ids, config->'publicForm' AS form, config->'source' AS source FROM meta_views WHERE id = $1", [viewId])).rows
+        expect(await stored()).toEqual([{ hidden_field_ids: [], form: null, source: null }])
+        const local = { foreignBaseId: owner.base }
+        expect((await fx.call('aAdmin', 'PATCH', `${views}/${viewId}`, { body: { config: { source: local } } })).status).toBe(200)
+        expect(await stored()).toEqual([{ hidden_field_ids: [], form: null, source: local }])
         expect((await fx.db.query('SELECT 1 FROM meta_view_personal_configs WHERE view_id = $1', [viewId])).rowCount).toBe(0)
         expect((await fx.db.query("SELECT COALESCE(conditional_read_rules, '[]') AS rules FROM meta_sheets WHERE id = $1", [sheetId])).rows).toEqual([{ rules: [] }])
         return

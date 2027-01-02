@@ -45,7 +45,29 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
 
   const admin = (method: string, route: string, body?: unknown) => fx.call('aAdmin', method, route, { body })
 
-  async function restoreConfig(sheet: string, revisionId: string, confirm: 'revert-permission' | 'undelete') {
+  /** The answer to a request that finds the row locked and goes on once the other write is there. */
+  async function overtaken(statement: string, params: readonly unknown[], ask: () => Promise<Reply>): Promise<Reply> {
+    const holder = await fx.db.connect()
+    try {
+      await holder.query('BEGIN')
+      const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+      await holder.query(statement, [...params])
+      const reply = ask()
+      await vi.waitFor(async () => {
+        const { rows } = await fx.db.query(
+          'SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))', [pid],
+        )
+        expect(rows.length).toBeGreaterThan(0)
+      }, { timeout: 5000 })
+      await holder.query('COMMIT')
+      return await reply
+    } finally {
+      await holder.query('ROLLBACK')
+      holder.release()
+    }
+  }
+
+  async function restoreConfig(sheet: string, revisionId: string, confirm?: 'revert-permission' | 'undelete') {
     const path = `/api/multitable/sheets/${sheet}/config-restore`
     const preview = await admin('POST', `${path}-preview`, { revisionId })
     expectOk(preview)
@@ -455,29 +477,46 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
     expectOk(await admin('POST', '/api/multitable/views', { id, sheetId, name: 'Form', type: 'form', config }))
     expectOk(await admin('POST', path))
     mode.strict = true
-    const holder = await fx.db.connect()
-    try {
-      await holder.query('BEGIN')
-      const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
-      await holder.query("UPDATE meta_views SET config = '{}'::jsonb WHERE id = $1", [id])
-      const regenerate = admin('POST', path)
-      await vi.waitFor(async () => {
-        const { rows } = await fx.db.query(
-          'SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))', [pid],
-        )
-        expect(rows.length).toBeGreaterThan(0)
-      }, { timeout: 5000 })
-      await holder.query('COMMIT')
-      expectRefused(await regenerate)
-      expect((await fx.db.query('SELECT config FROM meta_views WHERE id = $1', [id])).rows).toEqual([{ config: {} }])
-      expectOk(await admin('PATCH', `/api/multitable/views/${id}`, {
-        config: { publicForm: { accessMode: 'dingtalk', allowedUserIds: [fx.users.aMember] } },
-      }))
-      expectOk(await admin('POST', path))
-    } finally {
-      await holder.query('ROLLBACK')
-      holder.release()
-    }
+    expectRefused(await overtaken("UPDATE meta_views SET config = '{}'::jsonb WHERE id = $1", [id], () => admin('POST', path)))
+    expect((await fx.db.query('SELECT config FROM meta_views WHERE id = $1', [id])).rows).toEqual([{ config: {} }])
+    expectOk(await admin('PATCH', `/api/multitable/views/${id}`, {
+      config: { publicForm: { accessMode: 'dingtalk', allowedUserIds: [fx.users.aMember] } },
+    }))
+    expectOk(await admin('POST', path))
+  })
+
+  it.each(['a saved list', 'a new token'])('refuses %s of a form whose view went to another sheet meanwhile', async what => {
+    const sheetId = fx.objects.a.ids.sheet!
+    const id = randomUUID()
+    const path = `/api/multitable/sheets/${sheetId}/views/${id}/form-share`
+    const config = { publicForm: { accessMode: 'dingtalk', allowedUserIds: [fx.users.aMember] } }
+    expectOk(await admin('POST', '/api/multitable/views', { id, sheetId, name: 'Form', type: 'form', config }))
+    const save = () => what === 'a new token' ? admin('POST', path + '/regenerate')
+      : admin('PATCH', path, { allowedMemberGroupIds: [groupA] })
+    expectOk(await save())
+    const stored = async () => (await fx.db.query('SELECT sheet_id, config FROM meta_views WHERE id = $1', [id])).rows[0]
+    const before = await stored()
+    const move = ['UPDATE meta_views SET sheet_id = $2 WHERE id = $1', [id, fx.objects.b.ids.sheet]] as const
+    expect(await overtaken(...move, save)).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
+    expect(await stored()).toEqual({ ...before, sheet_id: fx.objects.b.ids.sheet })
+  })
+
+  it('refuses restored view settings when the view id is now on another sheet', async () => {
+    const { sheet, field } = fx.objects.a.ids
+    const view = randomUUID()
+    expectOk(await admin('POST', '/api/multitable/views', { id: view, sheetId: sheet, name: 'Grid', type: 'grid', config: { columnWidths: { [field!]: 80 } } }))
+    expectOk(await admin('PATCH', `/api/multitable/views/${view}`, { config: { columnWidths: { [field!]: 120 } } }))
+    const { rows } = await fx.db.query(
+      `SELECT id FROM meta_config_revisions WHERE sheet_id = $1 AND entity_type = 'view' AND entity_id = $2 AND action = 'update'`, [sheet, view])
+    const restore = () => restoreConfig(sheet!, String(rows[0].id))
+    const width = async () => (await fx.db.query('SELECT config FROM meta_views WHERE id = $1', [view])).rows[0].config.columnWidths[field!]
+    const move = (to: string | undefined) => fx.db.query('UPDATE meta_views SET sheet_id = $2 WHERE id = $1', [view, to])
+    await move(fx.objects.b.ids.sheet)
+    expect(await restore()).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
+    expect(await width()).toBe(120)
+    await move(sheet)
+    expectOk(await restore())
+    expect(await width()).toBe(80)
   })
 
   it.each([
