@@ -1,0 +1,2102 @@
+name: MO-H1 scratch whole stack to H5 on 95483124cf
+on: [push]
+concurrency: { group: "mo-h1-scratch-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  db:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: matrix, files: org-entry-points-matrix.db }
+          - { name: scanner, files: org-hard-rule-scanner.db org-reference-manifests.db }
+          - { name: own, files: approval-template-org.db approval-principals-org.db approval-projection-org.db approval-breach-org.db approval-read-org.db approval-action-org.db approval-cancel-round-lock-order-census.db }
+          - { name: below, files: multitable-cross-org-reference-wall.db multitable-cross-org-values-wall.db org-people-cells.db org-people-candidates.db org-people-grants.db audit-files-org.db multitable-org-fence.db multitable-org-fence-bases.db multitable-api-token-org.db realtime-acting-org.db strict-mode-closed-surfaces.db }
+          - { name: near, files: dingtalk-outbound-org.db elearning-onboarding-followup.db org-role-owners.db multitable-org-fence-background.db record-subscription-org.db org-grant-writers.db org-people-candidates.db multi-org-latch-fallback.db multitable-batch-push.db multitable-batch-workflow-links.db multitable-batch-config-reuse.db multitable-batch-config-locks.db multitable-batch-config-proposals.db approval-export-csv.db }
+          - { name: rules, files: automation-org-rules.db multitable-automation-batch.db identity-first-admission-org.db identity-link-existing-org.db lost-rights-org.db directory-acting-org.db }
+          - { name: authz, files: authorization-operation-fence.db }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - if: matrix.files != ''
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+          TASKS_ENABLED: ${{ matrix.tasks }}
+          JWT_SECRET: ${{ matrix.tasks && 'tasks-rbac-trust-jwt-secret-min-32b!' || '' }}
+        run: |
+          list=(); for f in ${{ matrix.files }}; do list+=("tests/integration/$f.test.ts"); done
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run "${list[@]}" --reporter=verbose --reporter=json --outputFile.json=db.json
+  web:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: pnpm --filter @metasheet/web exec vitest run tests/DirectoryDeprovisionEvidencePanel.spec.ts tests/adminAccessRefusal.spec.ts tests/adminAuditView.spec.ts tests/approval-comments-panel.spec.ts tests/directoryManagementView.spec.ts tests/multitable-grid.spec.ts tests/approval-delegation-pages.spec.ts tests/approvalDelegationView.spec.ts tests/myDelegationView.spec.ts tests/approvalRecentTemplates.spec.ts tests/approvalTemplateCenterCategory.spec.ts --reporter=default
+      - run: pnpm --filter @metasheet/web exec vue-tsc --noEmit
+  plugins:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: pnpm --filter plugin-integration-core test
+      - if: always()
+        run: pnpm --filter plugin-elearning test
+  units:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { shard: [1, 2, 3, 4] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: pnpm --filter @metasheet/core-backend run test --shard=${{ matrix.shard }}/4 --reporter=default
+  check:
+    name: types and digests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - working-directory: packages/core-backend
+        env: { NODE_OPTIONS: '--max-old-space-size=6144' }
+        run: |
+          e=0
+          npx tsc --noEmit -p tsconfig.json || e=1
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check || e=1
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --check || e=1
+          exit $e
+# --- lanes as they stand in plugin-tests.yml ---
+  multitable-db:
+    # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
+    # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
+    # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20.x]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Do not materialize the legacy tracked runtime env in this disposable test checkout.
+          # The owner proof still refuses every other non-example env file; no local file is removed.
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Show pnpm version
+        run: pnpm -v
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (with log)
+        run: |
+          set -o pipefail
+          pnpm install --frozen-lockfile 2>&1 | tee install.log
+      - name: Upload install log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-log-${{ matrix.node-version }}-multitable-db
+          path: install.log
+
+      # C5: these two API files use mock pools and do not require DATABASE_URL.
+      - name: Run multitable mocked API integration (attachments + record/form)
+        if: matrix.node-version == '20.x'
+        run: |
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/multitable-attachments.api.test.ts \
+            tests/integration/multitable-record-form.api.test.ts \
+            --reporter=default
+
+      - name: Start Postgres
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 14
+          user: postgres
+      - name: Create test database
+        run: |
+          # A self-hosted runner keeps its PostgreSQL service and databases between jobs (a GitHub-hosted
+          # runner is a fresh VM). Recreate the test database so every run migrates from empty.
+          dropdb -U postgres --if-exists metasheet_test
+          createdb -U postgres metasheet_test || true
+
+      # #6032: mandatory real handlers -> token -> SERIALIZABLE core host proof.
+      # Reuses this job's PostgreSQL; the suite creates/drops only its own scratch DB
+      # and applies production attendance migrations. Missing DB is a hard failure.
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          # T8 (migration-exclusion docs+guard hardening) note: this MIGRATION_EXCLUDE is the
+          # CI per-PR gate's list, a DIFFERENT mechanism from migration-replay.yml's own subset
+          # (narrower job: run db:migrate twice, assert idempotency) and from
+          # SUPERSEDED_LEGACY_SQL_MIGRATIONS in packages/core-backend/src/db/migration-provider.ts
+          # (no-ops a migration's body but keeps its name; this drops name+body entirely). See
+          # packages/core-backend/MIGRATION_EXCLUDE_TRACKING.md and
+          # docs/development/superseded-legacy-migrations-gap-audit-20260710.md for the full
+          # cross-list picture. #4162 follow-up (2026-07-13): the views/view_states migration
+          # and the three snapshot-cluster migrations are re-enabled below (in all five
+          # workflow lists at once), so their up() bodies now DO get per-PR green CI runs.
+          # Remaining asymmetry: production/on-prem db:migrate runs with no exclude at all,
+          # so the STILL-excluded items (008/048/049, 042a, gantt, 20250925) keep that gap.
+          # Exclude problematic migrations (see migration-replay.yml for the per-item detail
+          # this workflow shares):
+          # 008_plugin_infrastructure.sql - has idempotency issue with scope column
+          # 048/049 (event bus / BPMN) - Phase 2 migrations with complex SQL syntax issues
+          # 042a_core_model_views.sql - References non-existent last_accessed column
+          # Re-enabled per #4162 (2026-07-13): 20250924120000_create_views_view_states.ts and the three
+          # snapshot-cluster migrations (20251117000001_add_snapshot_labels, 20251117000002_create_protection_rules,
+          # 20251201000001_create_change_management_tables) now RUN here. Their old per-item exclusion reasons were
+          # re-tested and are stale (same class as the 20250925 one #3627 fixed): fresh-DB migrate, second-pass
+          # replay, and the snapshot-protection E2E (21/21) all pass with them applied.
+          # 20250924140000_create_gantt_tables.ts - FK points at pre-fix text view ids
+          # 20250925_create_view_tables.sql - legacy owner_id FK assumes pre-text user ids during replay.
+          #   NOTE: this exact bug was fixed by #3627, and migration-replay.yml already dropped
+          #   this exclusion in #3632 (verified passing there); this workflow was never
+          #   re-verified/updated to match, so this exclusion may now be stale rather than still
+          #   required — needs re-verification before removal, not a piecemeal drop (see #4162).
+          # NOTE: zzzz20260114110000_create_user_orgs_table.ts is intentionally NOT in this
+          #   list (unlike observability-*.yml/safety-guard-e2e.yml/migration-replay.yml, which
+          #   all exclude it because it hits a legacy user_orgs is_active replay incompatibility
+          #   there): this job's attendance integration step needs the user_orgs table applied,
+          #   so it was deliberately removed from here in b1fc1e19d1
+          #   ("ci(attendance): run integration gate against postgres") — "Include the user_orgs
+          #   migration in plugin-test database setup because attendance auto-absence now
+          #   depends on that table."
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: |
+          pnpm --filter @metasheet/core-backend db:migrate
+
+      # E-learning V0.1 L0-F3A content/assessment + watch-progress schema gates
+      # plus watch, direct-assignment, course-publish, exam, learner-courses,
+      # normalized scope/access, and media-playback service gates.
+      # Migrations above must already have applied the zzzz20260824*,
+      # zzzz20260825120000, and zzzz20260826150000 files; these suites do not
+      # mutate kysely_migration.
+      # elearning-role-templates.db.test.ts also carries the S5a stock-prep role-template
+      # migration (zzzz20261010124500) and legacy floor-role move-script cases (R-39), and the
+      # owner-2026-10-12 cases: the frontline display-name migration (zzzz20261012090000) and the
+      # move script's option-1 split step (effective permissions through rbac/service.ts, routed
+      # to the test transaction by a db/pg mock local to that file); every one of them runs inside
+      # a transaction it rolls back.
+      # DATABASE_URL is required (bash :? and each suite throws).
+      - name: Run multitable real-DB integration (permission golden + view-aggregate + formula dry-run + read-path field mask + foreign-field taint mask + dashboard authz + realtime invalidation + automation retry provenance + cross-base governed automation writes + webhook outbound chain + AI shortcut run + AI ledger retention sweep + record-level version restore + rollup countall non-gating characterization + rollup filter condition fail-closed + rollup string/boolean reducers + dashboard non-numeric rollup rejection + dashboard-level filtering (narrow/AND/row-deny/no-side-channel) + record recycle-bin delete/restore + field type-retype revert schema-only scalar-gated + cross-base relation-agg authorized-reader read gate + dangling-link repair-on-read + sheet-delete cascade + oapi-4a per-base/sheet scope guard + oapi-4a REST token-create scope + mirror-read-only enumeration hardening + cross-base editable-mirror write-through op + cross-base mirror write-through Decision-F concurrency + personal-views slice-1 actor-scoped isolation + W1-2 permission-matrix B1 side-door goldens (Yjs bridge flush actor-tier/lock/row-deny/rule-deny, OAPI token write re-gate parity, base-write/sheet-write non-intersection) + W1-2 permission-matrix B2 oracle/no-leak goldens (G-5 row-level-read-deny zero-presence on export + history, G-4 OAPI token-vs-interactive read-mask parity across the 5 records:read routes) + W1-2 permission-matrix B3 management-surface 403 matrix (field/view CRUD, sheet-permission grant, sheet_config flag + conditional-rules, across A3/A4/A5/A6 actor tiers) + W1-2 permission-matrix B4 G-7 export⊆read differential (field-mask/row-deny/taint modifier combinations, same actor) + W1-1 formula freshness goldens (Yjs-bridge formula recompute GF1-GF4/GF9 + expression-change bulk recompute GF5-GF8/GF12) + W1-3 per-subject field-write gate goldens (Yjs bridge flush GW1-GW3 headline/positive-control/atomic-mixed, single-record PATCH GW4-GW6 mst_-token/session-JWT dual-caller + regression spot-check) + W3-5 batchId===null default (record-service.ts single-record self-referential batch_id vs record-write-service.ts bulk fresh-id control) + W1-2 permission-matrix B4 G-8 comments sheet-visibility gate (comments:read/write actor 403'd on a no-read sheet across list/summary/presence read + create write + no identifier/content leak) + LOCK-12 partial-success bulk PATCH shared-batch grouping + 4c-2 forward tombstone-capture flag-off/on/cap goldens (field-delete value+link+auto-number capture, record-delete inbound-only capture, R1 undelete rehydration + masking parity, retention keep-days sweep) + notification-center retention sweep (env-gated, batched, sheet-scoped survivors) + D-6 config-restore-execute metaFieldCache invalidation golden + F2 attachment-download read-gate row-deny/field-mask security regression guard + AI-fields S1 write-provenance/batch-grouping goldens + A6-3-3a automation branch-local-wait suspend/resume goldens + Phase C2 cross-base automation governed DELETE/LOCK goldens + C1 automation real-time fan-out goldens + duplicate/clone record route security goldens + T3-6 approval-record multitable projection goldens — six previously skip-green DB-gated specs now actually executing + D-1c §0.6 HISTORY_INCOMPLETE fail-closed precheck goldens G-HI-1..4 + D-1c W0 slice ① form-submit CREATE/EDIT public-form revision goldens, incl. zero-row concurrent-delete fail-closed + D-1c W0 slice ② plugin-SDK createRecord/patchRecord revision goldens, incl. genuine-lock-race concurrent-delete fail-closed + D-1c W0 slice ③ automation create_record/update_record revision goldens, incl. genuine-lock-race concurrent-delete fail-closed + D-1c W0 slice ④ approval resultWriteback revision goldens, incl. genuine-lock-race concurrent-delete fail-closed + D-1c W0 slice ⑤ (FINAL) attachment-delete cell-strip revision goldens, incl. zero-row concurrent-delete fail-closed + W0 tail field-undelete rehydration revision goldens (version-bump + emit-at-new-version, W0-1 contiguity/content-projection positive control, zero-row concurrent-delete fail-closed — un-pends the last OD-6 KNOWN_REVISION_GAPS entry) + W0-1 L4 all-writer canonical fence goldens (module fence-before-check/durable-block claim-reclaim-refuse/CHECK closed-set, per-fenced-family production-wiring refusal for REST create/patch/delete + bulk + plugin patch + plugin recoverable delete, partial-fence gap exposure for plugin create + auto-number backfill, flag-off parity, constructed TOCTOU race via pg_blocking_pids, exact-bigint synthetic-seq ordering) + W0-1 v3.7 L5 trust-checkpoint schema goldens (building→active state machine, partial-unique one-active guard + concurrent double-activation race, seq-based + display-T totally-ordered selection across the 2^53 boundary, floor-clamped retention prune, non-forgeable server-owned system_kind, P3-2 fail-closed strict-enablement precondition) + W0-1 L6-a sealed operation-endpoint ledger goldens (endpoint-last exact count/max validation, DEFERRABLE-FK write-events-but-never-seal fails at COMMIT, append-after-seal refusal, endpoint-before-events refusal, legacy-NULL exemption, exact-bigint 2^53 neighbours, G-BATCH-ENDPOINT bulk multi-row anchor + REST create/patch mint-under-fence wiring, G-MULTIOP one-commit-N-transactions batch↔operation decouple, §F2 UPDATE-immutability, §H1 DELETE-immutability + retention-only deletion, §H2 whole-operation atomic retention prune, §H3 fail-closed schema probe, flag-off parity))
+        id: multitable-real-db-integration
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          METASHEET_REAL_DB_TEST_STEP: '1' # marks the real-DB allowlist step so a fail-not-skip sentinel can scope its throw here only
+          EXPECT_DB: '1' # a DB-expected run: EXPECT_DB-gated sentinels fail instead of skipping
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for multitable real-DB integration}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/multitable-permission-golden-d3d1.test.ts \
+            tests/integration/multitable-permission-golden-d3d2.test.ts \
+            tests/integration/multitable-context.api.test.ts \
+            tests/integration/multitable-view-aggregate.test.ts \
+            tests/integration/multitable-typed-query-numeric-view.test.ts \
+            tests/integration/multitable-formula-over-lookup-view.test.ts \
+            tests/integration/multitable-formula-over-lookup-create-view.test.ts \
+            tests/integration/multitable-formula-over-lookup-afull-view.test.ts \
+            tests/integration/multitable-fol1-related-invalidation.test.ts \
+            tests/integration/multitable-bidirectional-mirror-links.test.ts \
+            tests/integration/multitable-formula-dryrun.test.ts \
+            tests/integration/multitable-records-read-field-mask.test.ts \
+            tests/integration/multitable-readpath-search-filter-field-mask.test.ts \
+            tests/integration/multitable-viewconfig-filter-literal-redaction.test.ts \
+            tests/integration/multitable-viewconfig-resave-guard.test.ts \
+            tests/integration/multitable-records-list-authz.test.ts \
+            tests/integration/multitable-rowlevel-readdeny-enforce.test.ts \
+            tests/integration/multitable-conditional-rule-enforce-realdb.test.ts \
+            tests/integration/multitable-conditional-rule-trash-realdb.test.ts \
+            tests/integration/multitable-oapi1-token-read-realdb.test.ts \
+            tests/integration/multitable-oapi1-comments-read-realdb.test.ts \
+            tests/integration/multitable-oapi2a-token-write-realdb.test.ts \
+            tests/integration/multitable-oapi2a-comments-write-realdb.test.ts \
+            tests/integration/multitable-oapi2a-ratelimit-realdb.test.ts \
+            tests/integration/multitable-oapi-scope-guard-realdb.test.ts \
+            tests/integration/multitable-oapi-token-create-scope.api.test.ts \
+            tests/integration/multitable-permmatrix-b1-oapi-token-write-realdb.test.ts \
+            tests/integration/multitable-permmatrix-b2-g4-oapi-mask-parity-realdb.test.ts \
+            tests/integration/multitable-mirror-readonly-enumeration-realdb.test.ts \
+            tests/integration/multitable-crossbase-mirror-writethrough-realdb.test.ts \
+            tests/integration/multitable-crossbase-mirror-writethrough-concurrency-realdb.test.ts \
+            tests/integration/multitable-fieldperm-write-gate-patch-realdb.test.ts \
+            tests/integration/multitable-patch-batchid-echo-realdb.test.ts \
+            tests/integration/multitable-range-fill-realdb.test.ts \
+            tests/integration/stock-prep-substrate-p1a-realdb.test.ts \
+            tests/integration/stock-prep-w2-additive-fields-realdb.test.ts \
+            tests/integration/stock-prep-w2-scoped-repair-realdb.test.ts \
+            tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts \
+            tests/integration/stock-preparation-row-handoffs.db.test.ts \
+            tests/integration/stock-preparation-handoff-flow.db.test.ts \
+            tests/integration/stock-preparation-row-handoff-migration.db.test.ts \
+            tests/integration/stock-preparation-request-record-approval.db.test.ts \
+            tests/integration/multitable-batch-push.db.test.ts \
+            tests/integration/multitable-batch-migration.db.test.ts \
+            tests/integration/multitable-batch-config-proposals.db.test.ts \
+            tests/integration/multitable-batch-config-reuse.db.test.ts \
+            tests/integration/multitable-batch-config-locks.db.test.ts \
+            tests/integration/multitable-batch-workflow-links.db.test.ts \
+            tests/integration/multitable-automation-batch.db.test.ts \
+            tests/integration/stock-preparation-prep-line-export-tenant-wall-realdb.test.ts \
+            tests/integration/multitable-lock12-partialsuccess-shared-batch-realdb.test.ts \
+            tests/integration/multitable-permmatrix-b3-mgmt-403-matrix-realdb.test.ts \
+            tests/integration/multitable-view-config-enforcement-realdb.test.ts \
+            tests/integration/multitable-w13-fieldperm-writegate-bridge-realdb.test.ts \
+            tests/integration/multitable-w13-fieldperm-writegate-singlerecord-realdb.test.ts \
+            tests/integration/multitable-conditional-rules-api.test.ts \
+            tests/integration/multitable-rowlevel-readdeny-xrec.test.ts \
+            tests/integration/multitable-rowlevel-readdeny-flag-endpoint.test.ts \
+            tests/integration/multitable-permmatrix-b2-g5-collection-noleak-realdb.test.ts \
+            tests/integration/multitable-permmatrix-b4-g7-export-subset-read-realdb.test.ts \
+            tests/integration/multitable-permmatrix-b4-g8-comments-visibility-realdb.test.ts \
+            tests/integration/multitable-record-history-field-mask.test.ts \
+            tests/integration/multitable-record-restore.test.ts \
+            tests/integration/multitable-restore-backreference-realdb.test.ts \
+            tests/integration/multitable-record-recycle-bin.test.ts \
+            tests/integration/multitable-history-events-realdb.test.ts \
+            tests/integration/multitable-history-before-hydration-realdb.test.ts \
+            tests/integration/multitable-history-alltables-fieldnames-realdb.test.ts \
+            tests/integration/multitable-layer2-hidden-person-button-realdb.test.ts \
+            tests/integration/multitable-history-person-names-realdb.test.ts \
+            tests/integration/multitable-history-events-hasmore-realdb.test.ts \
+            tests/integration/multitable-history-audit-grant-realdb.test.ts \
+            tests/integration/multitable-history-audit-reveal-realdb.test.ts \
+            tests/integration/multitable-history-audit-log-realdb.test.ts \
+            tests/integration/multitable-history-audit-reveal-taint-realdb.test.ts \
+            tests/integration/multitable-record-reconstructor-realdb.test.ts \
+            tests/integration/multitable-d1-delete-revision-parity-realdb.test.ts \
+            tests/integration/multitable-d1-delete-revisions-realdb.test.ts \
+            tests/integration/multitable-d2-sidedoor-delete-recoverability-realdb.test.ts \
+            tests/integration/multitable-undelete-inbound-replay-realdb.test.ts \
+            tests/integration/multitable-undelete-pit-inbound-replay-realdb.test.ts \
+            tests/integration/multitable-undelete-inbound-resurrect-realdb.test.ts \
+            tests/integration/multitable-pit-view-realdb.test.ts \
+            tests/integration/multitable-restore-preview-realdb.test.ts \
+            tests/integration/multitable-restore-execute-realdb.test.ts \
+            tests/integration/multitable-restore-per-field-realdb.test.ts \
+            tests/integration/multitable-restore-batch-preview-realdb.test.ts \
+            tests/integration/multitable-restore-batch-execute-realdb.test.ts \
+            tests/integration/multitable-restore-batch-allornothing-realdb.test.ts \
+            tests/integration/multitable-config-revisions-realdb.test.ts \
+            tests/integration/multitable-config-restore-realdb.test.ts \
+            tests/integration/multitable-sheet-config-revert-realdb.test.ts \
+            tests/integration/multitable-field-retype-revert-realdb.test.ts \
+            tests/integration/multitable-lossy-retype-revert-realdb.test.ts \
+            tests/integration/multitable-config-restore-field-cache-invalidate-realdb.test.ts \
+            tests/integration/multitable-uncreate-config-realdb.test.ts \
+            tests/integration/multitable-undelete-config-realdb.test.ts \
+            tests/integration/multitable-permission-revert-realdb.test.ts \
+            tests/integration/multitable-legacy-permission-route-lock-realdb.test.ts \
+            tests/integration/multitable-revert-pit-realdb.test.ts \
+            tests/integration/multitable-sheet-revert-two-gate-realdb.test.ts \
+            tests/integration/multitable-undelete-pit-realdb.test.ts \
+            tests/integration/multitable-reset-pit-realdb.test.ts \
+            tests/integration/multitable-history-incomplete-precheck-realdb.test.ts \
+            tests/integration/multitable-history-contiguity-realdb.test.ts \
+            tests/integration/multitable-history-contiguity-strict-seq-realdb.test.ts \
+            tests/integration/multitable-history-trust-checkpoint-realdb.test.ts \
+            tests/integration/multitable-l5wire-checkpoint-activation-realdb.test.ts \
+            tests/integration/multitable-exact-anchor-recovery-realdb.test.ts \
+            tests/integration/multitable-exact-anchor-recovery-plan-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-catalog-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-stale-pin-cleanup-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-section-causality-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-operation-binding-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-coverage-binding-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-key-registry-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-claim-anchor-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-source-pin-authority-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-object-receipt-authority-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-crypto-registry-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-writer-block-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-legal-hold-authority-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-restore-jobs-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-reconstruction-realdb.test.ts \
+            tests/integration/multitable-exact-anchor-apply-realdb.test.ts \
+            tests/integration/multitable-exact-anchor-route-wiring-realdb.test.ts \
+            tests/integration/multitable-recovery-authority-stability-realdb.test.ts \
+            tests/integration/multitable-recovery-lease-backoff-realdb.test.ts \
+            tests/integration/multitable-recovery-authority-unavailable-failclosed-realdb.test.ts \
+            tests/integration/multitable-recovery-foreign-fence-availability-realdb.test.ts \
+            tests/integration/recovery-conflict-classifier-realdb.test.ts \
+            tests/integration/multitable-automation-marker-anchor-realdb.test.ts \
+            tests/integration/multitable-dh1-link-writer-fence-realdb.test.ts \
+            tests/integration/multitable-d1c-form-submit-revision-realdb.test.ts \
+            tests/integration/multitable-d1c-plugin-revision-realdb.test.ts \
+            tests/integration/multitable-d1c-automation-revision-realdb.test.ts \
+            tests/integration/multitable-4196-classa-claim-realdb.test.ts \
+            tests/integration/multitable-d1c-approval-revision-realdb.test.ts \
+            tests/integration/multitable-d1c-attachment-revision-realdb.test.ts \
+            tests/integration/multitable-reset-pit-inbound-capture-realdb.test.ts \
+            tests/integration/multitable-config-revision-retention-realdb.test.ts \
+            tests/integration/multitable-config-history-api-realdb.test.ts \
+            tests/integration/multitable-config-history-view-redaction-realdb.test.ts \
+            tests/integration/multitable-config-history-sheetconfig-redaction-realdb.test.ts \
+            tests/integration/yjs-scalar-seed-realdb.test.ts \
+            tests/integration/yjs-scalar-flush-realdb.test.ts \
+            tests/integration/yjs-scalar-strdate-migration-realdb.test.ts \
+            tests/integration/multitable-permmatrix-b1-yjs-bridge-flush-realdb.test.ts \
+            tests/integration/multitable-w11-bridge-formula-freshness-realdb.test.ts \
+            tests/integration/multitable-w11-expression-bulk-recompute-realdb.test.ts \
+            tests/integration/multitable-records-summary-field-mask.test.ts \
+            tests/integration/multitable-summary-display-field-mask.test.ts \
+            tests/integration/multitable-link-summary-display-field-mask.test.ts \
+            tests/integration/multitable-view-summary-recordperm-leak.test.ts \
+            tests/integration/multitable-person-summary-field-mask.test.ts \
+            tests/integration/multitable-person-member-group-restrict.test.ts \
+            tests/integration/multitable-person-restrict-route-parity.test.ts \
+            tests/integration/multitable-button-send-notification.test.ts \
+            tests/integration/multitable-button-update-record.test.ts \
+            tests/integration/multitable-form-context-submit-field-mask.test.ts \
+            tests/integration/multitable-dashboard-chart-authz.test.ts \
+            tests/integration/multitable-dashboard-preview-data.test.ts \
+            tests/integration/multitable-dashboard-chart-rowdeny-realdb.test.ts \
+            tests/integration/multitable-dashboard-level-filter-realdb.test.ts \
+            tests/integration/multitable-write-echo-field-mask.test.ts \
+            tests/integration/multitable-create-echo-field-mask.test.ts \
+            tests/integration/multitable-record-lock.test.ts \
+            tests/integration/multitable-record-lock-bypass.test.ts \
+            tests/integration/multitable-cross-sheet-related-echo-mask.test.ts \
+            tests/integration/multitable-lookup-foreign-field-mask-view.test.ts \
+            tests/integration/multitable-lookup-foreign-field-mask-export.test.ts \
+            tests/integration/multitable-export-permission-canary.test.ts \
+            tests/integration/multitable-export-allrows-maskroute-realdb.test.ts \
+            tests/integration/multitable-person-directory-route.test.ts \
+            tests/integration/multitable-lookup-foreign-field-mask-write.test.ts \
+            tests/integration/multitable-lookup-foreign-field-mask-create.test.ts \
+            tests/integration/multitable-lookup-foreign-field-mask-aggregate.test.ts \
+            tests/integration/multitable-rollup-countall-nongating.test.ts \
+            tests/integration/multitable-rollup-filter-condition.test.ts \
+            tests/integration/multitable-relation-aggregation.test.ts \
+            tests/integration/multitable-crossbase-relation-aggregation.test.ts \
+            tests/integration/multitable-filter-by-link-view.test.ts \
+            tests/integration/multitable-rollup-string-bool-reducers.test.ts \
+            tests/integration/multitable-lookup-foreign-field-mask-sibling-reads.test.ts \
+            tests/integration/multitable-dashboard-filterinfo-oracle.test.ts \
+            tests/integration/multitable-lookup-foreign-field-mask-convergence.test.ts \
+            tests/integration/multitable-cross-base-link-wall.test.ts \
+            tests/integration/multitable-cross-base-sheet-create-toctou.test.ts \
+            tests/integration/multitable-cross-base-seed-view-toctou.test.ts \
+            tests/integration/multitable-dangling-link-sweep.test.ts \
+            tests/integration/multitable-base-readable-resolver.test.ts \
+            tests/integration/multitable-base-writable-resolver.test.ts \
+            tests/integration/multitable-permmatrix-b1-basewrite-no-sheet-write-realdb.test.ts \
+            tests/integration/multitable-cross-base-link-optin.test.ts \
+            tests/integration/multitable-dangling-link-repair-realdb.test.ts \
+            tests/integration/multitable-cross-base-automation-write.test.ts \
+            tests/integration/multitable-cross-base-automation-write-rule.test.ts \
+            tests/integration/multitable-cross-base-write-quota.test.ts \
+            tests/integration/multitable-sheet-realtime.api.test.ts \
+            tests/integration/rooms.basic.test.ts \
+            tests/integration/multitable-automation-retry.test.ts \
+            tests/integration/multitable-automation-jobs.test.ts \
+            tests/integration/multitable-automation-suspend-resume.test.ts \
+            tests/integration/multitable-automation-start-approval.test.ts \
+            tests/integration/multitable-automation-start-approval-http.test.ts \
+            tests/integration/multitable-form-submit-trigger.test.ts \
+            tests/integration/multitable-event-dedup-trigger.test.ts \
+            tests/integration/multitable-inbound-webhook-trigger.test.ts \
+            tests/integration/multitable-form-submit-start-approval-smoke.test.ts \
+            tests/integration/automation-approval-completed-trigger.test.ts \
+            tests/integration/automation-approval-task-created-trigger.test.ts \
+            tests/integration/automation-dingtalk-approval-card-action.test.ts \
+            tests/integration/dingtalk-person-message-integration-scoping.db.test.ts \
+            tests/integration/approval-card-delivery-wrapper.db.test.ts \
+            tests/integration/dingtalk-approval-card-callback.db.test.ts \
+            tests/integration/approval-projection-visibility.db.test.ts \
+            tests/integration/approval-projection-participant-read.db.test.ts \
+            tests/integration/approval-route-preview-substrate.db.test.ts \
+            tests/integration/approval-route-preview-api.db.test.ts \
+            tests/integration/approval-template-route-preview-api.db.test.ts \
+            tests/integration/multitable-date-reminder-trigger.test.ts \
+            tests/integration/multitable-webhook-event-bridge.test.ts \
+            tests/integration/multitable-webhook-retry-tick.test.ts \
+            tests/integration/multitable-webhook-durable-dedup.test.ts \
+            tests/integration/multitable-webhook-floor-realdb.test.ts \
+            tests/integration/multitable-webhook-switch-on-realdb.test.ts \
+            tests/integration/multitable-webhook-scoping-realdb.test.ts \
+            tests/integration/plugin-sheet-read-authority-realdb.test.ts \
+            tests/integration/multitable-ai-shortcut-run.test.ts \
+            tests/integration/multitable-ai-bulk-preview.test.ts \
+            tests/integration/multitable-ai-bulk-commit.test.ts \
+            tests/integration/multitable-ai-bulk-job.test.ts \
+            tests/integration/multitable-ai-ledger-retention.test.ts \
+            tests/integration/multitable-ai-ledger-concurrency.test.ts \
+            tests/integration/dingtalk-group-delivery-retention.db.test.ts \
+            tests/integration/dingtalk-card-person-delivery-retention.db.test.ts \
+            tests/integration/dingtalk-card-delivery-retention-actionability.db.test.ts \
+            tests/integration/multitable-ai-suggest-formula.test.ts \
+            tests/integration/data-source-c3-keyset-realdb.test.ts \
+            tests/integration/data-source-test-ephemeral-realdb.test.ts \
+            tests/integration/data-source-reseal-load-failed-realdb.test.ts \
+            tests/integration/data-source-shared-target-realdb.test.ts \
+            tests/integration/multitable-personal-views-slice1-realdb.test.ts \
+            tests/integration/multitable-personal-views-slice2-fieldorder-realdb.test.ts \
+            tests/integration/multitable-personal-views-slice3-context-overlay-realdb.test.ts \
+            tests/integration/multitable-w35-batchid-null-default-realdb.test.ts \
+            tests/integration/multitable-tombstone-field-capture-realdb.test.ts \
+            tests/integration/multitable-tombstone-field-rehydrate-realdb.test.ts \
+            tests/integration/multitable-tombstone-field-rehydrate-revision-realdb.test.ts \
+            tests/integration/multitable-tombstone-record-capture-realdb.test.ts \
+            tests/integration/multitable-tombstone-retention-realdb.test.ts \
+            tests/integration/multitable-notification-retention-realdb.test.ts \
+            tests/integration/multitable-automation-outbox-schema-realdb.test.ts \
+            tests/integration/multitable-action-applied-ledger-realdb.test.ts \
+            tests/integration/multitable-automation-execution-ledger-realdb.test.ts \
+            tests/integration/multitable-automation-outbound-intent-realdb.test.ts \
+            tests/integration/multitable-automation-job-lease-realdb.test.ts \
+            tests/integration/multitable-automation-run-integration-job-realdb.test.ts \
+            tests/integration/multitable-automation-call-connection-realdb.test.ts \
+            tests/integration/multitable-automation-ipaas-chain-realdb.test.ts \
+            tests/integration/notification-delivery-result.db.test.ts \
+            tests/integration/multitable-fwb-write-action-realdb.test.ts \
+            tests/integration/multitable-fwb-activation-realdb.test.ts \
+            tests/integration/multitable-fwb-update-activation-realdb.test.ts \
+            tests/integration/approval-attachment-gc-realdb.test.ts \
+            tests/integration/approval-attachment-bind-reconcile-realdb.test.ts \
+            tests/integration/approval-attachment-scan-purge-upgrade-migration.db.test.ts \
+            tests/integration/multitable-automation-dispatcher-claim-realdb.test.ts \
+            tests/integration/multitable-automation-dispatch-loop-realdb.test.ts \
+            tests/integration/multitable-automation-outbox-enqueue-realdb.test.ts \
+            tests/integration/multitable-automation-durable-activation-realdb.test.ts \
+            tests/integration/multitable-attachment-readgate.security.test.ts \
+            tests/integration/multitable-ai-write-provenance-batch-grouping-realdb.test.ts \
+            tests/integration/multitable-automation-branch-local-wait.test.ts \
+            tests/integration/multitable-cross-base-automation-delete-lock.test.ts \
+            tests/integration/multitable-crossbase-realtime-fanout.test.ts \
+            tests/integration/multitable-record-duplicate.test.ts \
+            tests/integration/approval-record-projection.test.ts \
+            tests/integration/stock-preparation-t3a-erp-autopersist-realdb.test.ts \
+            tests/integration/stock-preparation-t3b-replay-hardening-realdb.test.ts \
+            tests/integration/stock-preparation-p4-repair-once-realdb.test.ts \
+            tests/integration/stock-preparation-t3b-plm-autopersist-realdb.test.ts \
+            tests/integration/multitable-l4-canonical-fence-realdb.test.ts \
+            tests/integration/multitable-l4cov-univer-meta-writers-realdb.test.ts \
+            tests/integration/multitable-l4cov-services-fence-realdb.test.ts \
+            tests/integration/multitable-l6a-sealed-operation-endpoint-realdb.test.ts \
+            tests/integration/b2a-operation-claim-078-realdb.test.ts \
+            --reporter=dot
+
+      - name: Upload multitable-db test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-multitable-db-${{ matrix.node-version }}
+          path: |
+            packages/core-backend/coverage/
+            packages/core-backend/test-results/
+
+  runtime-db:
+    # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
+    # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
+    # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20.x]
+    services:
+      permission-browser-postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: permission_boundaries_synthetic
+          POSTGRES_INITDB_ARGS: '--locale=C --encoding=UTF8'
+        ports:
+          - '127.0.0.1:5433:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres -d permission_boundaries_synthetic"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Do not materialize the legacy tracked runtime env in this disposable test checkout.
+          # The owner proof still refuses every other non-example env file; no local file is removed.
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Show pnpm version
+        run: pnpm -v
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (with log)
+        run: |
+          set -o pipefail
+          pnpm install --frozen-lockfile 2>&1 | tee install.log
+      - name: Upload install log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-log-${{ matrix.node-version }}-runtime-db
+          path: install.log
+
+      - name: Start Postgres
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 14
+          user: postgres
+      - name: Create test database
+        run: |
+          # A self-hosted runner keeps its PostgreSQL service and databases between jobs (a GitHub-hosted
+          # runner is a fresh VM). Recreate the test database so every run migrates from empty.
+          dropdb -U postgres --if-exists metasheet_test
+          createdb -U postgres metasheet_test || true
+
+      # #6032: mandatory real handlers -> token -> SERIALIZABLE core host proof.
+      # Reuses this job's PostgreSQL; the suite creates/drops only its own scratch DB
+      # and applies production attendance migrations. Missing DB is a hard failure.
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          # T8 (migration-exclusion docs+guard hardening) note: this MIGRATION_EXCLUDE is the
+          # CI per-PR gate's list, a DIFFERENT mechanism from migration-replay.yml's own subset
+          # (narrower job: run db:migrate twice, assert idempotency) and from
+          # SUPERSEDED_LEGACY_SQL_MIGRATIONS in packages/core-backend/src/db/migration-provider.ts
+          # (no-ops a migration's body but keeps its name; this drops name+body entirely). See
+          # packages/core-backend/MIGRATION_EXCLUDE_TRACKING.md and
+          # docs/development/superseded-legacy-migrations-gap-audit-20260710.md for the full
+          # cross-list picture. #4162 follow-up (2026-07-13): the views/view_states migration
+          # and the three snapshot-cluster migrations are re-enabled below (in all five
+          # workflow lists at once), so their up() bodies now DO get per-PR green CI runs.
+          # Remaining asymmetry: production/on-prem db:migrate runs with no exclude at all,
+          # so the STILL-excluded items (008/048/049, 042a, gantt, 20250925) keep that gap.
+          # Exclude problematic migrations (see migration-replay.yml for the per-item detail
+          # this workflow shares):
+          # 008_plugin_infrastructure.sql - has idempotency issue with scope column
+          # 048/049 (event bus / BPMN) - Phase 2 migrations with complex SQL syntax issues
+          # 042a_core_model_views.sql - References non-existent last_accessed column
+          # Re-enabled per #4162 (2026-07-13): 20250924120000_create_views_view_states.ts and the three
+          # snapshot-cluster migrations (20251117000001_add_snapshot_labels, 20251117000002_create_protection_rules,
+          # 20251201000001_create_change_management_tables) now RUN here. Their old per-item exclusion reasons were
+          # re-tested and are stale (same class as the 20250925 one #3627 fixed): fresh-DB migrate, second-pass
+          # replay, and the snapshot-protection E2E (21/21) all pass with them applied.
+          # 20250924140000_create_gantt_tables.ts - FK points at pre-fix text view ids
+          # 20250925_create_view_tables.sql - legacy owner_id FK assumes pre-text user ids during replay.
+          #   NOTE: this exact bug was fixed by #3627, and migration-replay.yml already dropped
+          #   this exclusion in #3632 (verified passing there); this workflow was never
+          #   re-verified/updated to match, so this exclusion may now be stale rather than still
+          #   required — needs re-verification before removal, not a piecemeal drop (see #4162).
+          # NOTE: zzzz20260114110000_create_user_orgs_table.ts is intentionally NOT in this
+          #   list (unlike observability-*.yml/safety-guard-e2e.yml/migration-replay.yml, which
+          #   all exclude it because it hits a legacy user_orgs is_active replay incompatibility
+          #   there): this job's attendance integration step needs the user_orgs table applied,
+          #   so it was deliberately removed from here in b1fc1e19d1
+          #   ("ci(attendance): run integration gate against postgres") — "Include the user_orgs
+          #   migration in plugin-test database setup because attendance auto-absence now
+          #   depends on that table."
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: |
+          pnpm --filter @metasheet/core-backend db:migrate
+
+      # E-learning V0.1 L0-F3A content/assessment + watch-progress schema gates
+      # plus watch, direct-assignment, course-publish, exam, learner-courses,
+      # normalized scope/access, and media-playback service gates.
+      # Migrations above must already have applied the zzzz20260824*,
+      # zzzz20260825120000, and zzzz20260826150000 files; these suites do not
+      # mutate kysely_migration.
+      # elearning-role-templates.db.test.ts also carries the S5a stock-prep role-template
+      # migration (zzzz20261010124500) and legacy floor-role move-script cases (R-39), and the
+      # owner-2026-10-12 cases: the frontline display-name migration (zzzz20261012090000) and the
+      # move script's option-1 split step (effective permissions through rbac/service.ts, routed
+      # to the test transaction by a db/pg mock local to that file); every one of them runs inside
+      # a transaction it rolls back.
+      # DATABASE_URL is required (bash :? and each suite throws).
+      - name: Run elearning V0.1 content/assessment schema gate
+        id: elearning-v01-content-assessment-schema-gate
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for elearning V0.1 content/assessment schema gate}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/elearning-v01-content-assessment-schema.db.test.ts \
+            tests/integration/elearning-exam-attempt-item-migration.db.test.ts \
+            tests/integration/elearning-v01-watch-progress-schema.db.test.ts \
+            tests/integration/elearning-watch-progress-service.db.test.ts \
+            tests/integration/elearning-watch-challenge.db.test.ts \
+            tests/integration/elearning-direct-assignment.db.test.ts \
+            tests/integration/elearning-course-publish.db.test.ts \
+            tests/integration/elearning-content-runtime.db.test.ts \
+            tests/integration/elearning-course-enrollment.db.test.ts \
+            tests/integration/elearning-online-training-loop.db.test.ts \
+            tests/integration/elearning-credit-ledger-authority.db.test.ts \
+            tests/integration/elearning-credit-rules-wallet.db.test.ts \
+            tests/integration/elearning-credit-adjustment.db.test.ts \
+            tests/integration/elearning-title-runtime.db.test.ts \
+            tests/integration/elearning-certificate-runtime.db.test.ts \
+            tests/integration/elearning-learning-profile.db.test.ts \
+            tests/integration/elearning-portal-settings.db.test.ts \
+            tests/integration/elearning-stats-daily-projection.db.test.ts \
+            tests/integration/elearning-analytics-export.db.test.ts \
+            tests/integration/elearning-app-installation.db.test.ts \
+            tests/integration/elearning-admin-scope-acl-migration-authority.db.test.ts \
+            tests/integration/elearning-exam-service.db.test.ts \
+            tests/integration/elearning-learner-courses.db.test.ts \
+            tests/integration/elearning-scope-access.db.test.ts \
+            tests/integration/elearning-assignment-target-snapshot-migration.db.test.ts \
+            tests/integration/elearning-batch-assignment.db.test.ts \
+            tests/integration/elearning-assignment-lifecycle.db.test.ts \
+            tests/integration/elearning-media-playback.db.test.ts \
+            tests/integration/elearning-role-templates.db.test.ts \
+            tests/integration/elearning-jobs.db.test.ts \
+            tests/integration/elearning-training-plan.db.test.ts \
+            tests/integration/elearning-training-plan-assignment.db.test.ts \
+            tests/integration/elearning-admin-access.db.test.ts \
+            tests/integration/elearning-notification-delivery.db.test.ts \
+            tests/integration/elearning-notification-worker.db.test.ts \
+            tests/integration/elearning-assessment-catalog.db.test.ts \
+            tests/integration/elearning-paper-exam.db.test.ts \
+            tests/integration/elearning-question-practice.db.test.ts \
+            tests/integration/elearning-manual-grading-schema.db.test.ts \
+            tests/integration/elearning-manual-grading-service.db.test.ts \
+            tests/integration/elearning-manual-grading-read.db.test.ts \
+            --reporter=verbose
+
+      - name: Run learning assignment results export real-DB gate
+        id: elearning-assignment-results-export-realdb
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for the assignment results gate}"
+          mkdir -p artifacts/elearning-assignment-results
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/elearning-assignment-results-source.db.test.ts \
+            tests/integration/elearning-assignment-results-snapshot.db.test.ts \
+            tests/integration/elearning-assignment-results-http.db.test.ts \
+            tests/integration/elearning-onboarding-followup.db.test.ts \
+            --reporter=dot --reporter=json \
+            --outputFile.json="$PWD/artifacts/elearning-assignment-results/vitest.json"
+          node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 4
+
+      # E-learning V0.1 M1 media quota reservation against real Postgres.
+      # DATABASE_URL is required (bash :? and the suite throws).
+      - name: Run elearning V0.1 media quota real-DB gate
+        id: elearning-v01-media-quota-real-db
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for elearning V0.1 media quota real-DB gate}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/elearning-media-quota.db.test.ts \
+            tests/integration/elearning-media-reconciler.db.test.ts \
+            --reporter=verbose
+
+      # E-learning V0.1 ratified gate 1: real JWT + user_orgs + DB RBAC on the
+      # production pilot runtime. Dedicated config/setup sets RBAC_BYPASS=false
+      # and RBAC_TOKEN_TRUST=false BEFORE importing auth/RBAC/runtime. Do not
+      # fold this into vitest.integration.config.ts (that setup caches trust).
+      # Whole-file + DATABASE_URL :? so a missing DB cannot skip-green.
+      - name: Run elearning V0.1 auth/tenant/RBAC gate
+        id: elearning-v01-auth-tenant-rbac-gate
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          RBAC_BYPASS: 'false'
+          RBAC_TOKEN_TRUST: 'false'
+          PRODUCT_MODE: plm-workbench
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for elearning V0.1 auth/tenant/RBAC gate}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.elearning-pilot-auth.config.ts run \
+            tests/elearning-pilot-auth/elearning-pilot-auth-gate.ts \
+            --reporter=verbose
+
+      # Tasks auth gate: trust-off harness, whole file, after migrate.
+      # Do not fold this into vitest.integration.config.ts (that setup caches trust).
+      - name: Run tasks auth gate
+        id: tasks-auth-gate
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          RBAC_BYPASS: 'false'
+          RBAC_TOKEN_TRUST: 'false'
+          PRODUCT_MODE: plm-workbench
+          RBAC_OPTIONAL: ''
+          TASKS_ENABLED: 'true'
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for tasks auth gate}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.tasks-auth.config.ts run \
+            tests/tasks-auth/tasks-auth-gate.ts \
+            --reporter=verbose
+
+      # Permission lifecycle on the migrated database. Dedicated config keeps
+      # RBAC_BYPASS and RBAC_TOKEN_TRUST false. Whole file; a missing database fails.
+      - name: Run permission lifecycle real-DB gate
+        id: permission-lifecycle-realdb
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+          RBAC_BYPASS: 'false'
+          RBAC_TOKEN_TRUST: 'false'
+          PRODUCT_MODE: plm-workbench
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for permission lifecycle real-DB gate}"
+          mkdir -p artifacts/grok-permission-lifecycle-ci
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.permission-lifecycle.config.ts run \
+            tests/integration/permission-lifecycle-realdb.test.ts \
+            tests/integration/permission-role-delete-realdb.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/grok-permission-lifecycle-ci/permission-lifecycle-vitest.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/grok-permission-lifecycle-ci/permission-lifecycle-vitest.json 2
+
+      - name: Run sealed-export S3 private-ingestion real-DB proof
+        id: sealed-export-s3-real-db
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for sealed-export S3 real-DB proof}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/sealed-export-s3-private-ingestion-realdb.test.ts \
+            --reporter=verbose
+
+      - name: Run sealed-export S4 generation-kernel real-DB proof
+        id: sealed-export-s4-real-db
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for sealed-export S4 real-DB proof}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/sealed-export-s4-generation-kernel-realdb.test.ts \
+            --reporter=verbose
+
+      - name: Install Chromium for owner YiDa real-DB acceptance
+        id: stock-preparation-yida-owner-browser-install
+        if: matrix.node-version == '20.x'
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run permission browser real-DB gate
+        id: permission-browser-realdb
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres:synthetic_ci_only@127.0.0.1:5433/permission_boundaries_synthetic
+          EXPECT_DB: '1'
+          RBAC_BYPASS: 'false'
+          RBAC_TOKEN_TRUST: 'false'
+          DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED: 'false'
+          PRODUCT_MODE: plm-workbench
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for permission browser real-DB gate}"
+          env -u MIGRATION_EXCLUDE -u MIGRATION_INCLUDE_SUPERSEDED_LEGACY_SQL pnpm --filter @metasheet/core-backend db:migrate
+          mkdir -p artifacts/permission-browser-ci
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.permission-browser.config.ts run \
+            tests/integration/permission-browser-realdb.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/permission-browser-ci/vitest.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/permission-browser-ci/vitest.json 1
+          node -e 'if (require("./artifacts/permission-browser-ci/vitest.json").numPassedTests !== 2) throw new Error("Expected two permission browser cases")'
+
+      - name: Install hash-pinned Chromium candidate for owner YiDa acceptance
+        id: stock-preparation-pinned-browser-install
+        if: matrix.node-version == '20.x'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep Playwright's default install above for other consumers. Only the
+          # explicit YiDa acceptance command below select this candidate.
+          candidate_parent="$(realpath "$GITHUB_WORKSPACE/..")/browser-fix-probe"
+          candidate_target="$candidate_parent/upstream-1719529"
+          test ! -e "$candidate_target"
+          test ! -L "$candidate_parent"
+          mkdir -p "$candidate_parent"
+          candidate_stage="$(mktemp -d "$candidate_parent/.chromium-1719529-XXXXXX")"
+          curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
+            --connect-timeout 20 --max-time 300 \
+            https://storage.googleapis.com/chromium-browser-snapshots/Linux_x64/1719529/chrome-linux.zip \
+            --output "$candidate_stage/chrome-linux.zip"
+          printf '%s  %s\n' '691d6469ab37218a362aaffff974fd378985d1428c2a690c6dbeb73501bbe51d' \
+            "$candidate_stage/chrome-linux.zip" | sha256sum --check --status
+          unzip -q "$candidate_stage/chrome-linux.zip" -d "$candidate_stage/extracted"
+          printf '%s  %s\n' '43624de70dc3b379406282ec4a1365d9ba574c9741e4ab099d915b7e92811925' \
+            "$candidate_stage/extracted/chrome-linux/chrome" | sha256sum --check --status
+          # Exclusive publication directory: a pre-existing target is never reused.
+          mkdir "$candidate_target"
+          mv -T "$candidate_stage/extracted/chrome-linux" "$candidate_target/chrome-linux"
+          node -e "const p=require('./scripts/ops/lib/stock-preparation-yida-browser-candidate.cjs'); p.pinnedBrowserForRoot(process.cwd(),p.ID)"
+
+      # #6076 lock protocol (#5923 residual): delete-side FOR UPDATE + serial dependent counts,
+      # writer-side FOR KEY SHARE, READ COMMITTED pinned as the first statement of every
+      # participating transaction. Two-session races against a real PostgreSQL; the suite's own
+      # sentinel makes a missing DATABASE_URL fail (EXPECT_DB=1), never skip-green. Excluded from
+      # the no-DB default run in vitest.config.ts and wired here as a WHOLE FILE.
+      # #6315 host boundaries (yida-host-*-realdb) boot the actual MetaSheetServer against this
+      # migrated database; each file stops its own server, so each needs its own fork (the default).
+      # R-71 gate 10: the JSON report must show all 16 files and every case passed, with zero
+      # skip/todo/pending (scripts/ops/vitest-zero-skip.mjs); vitest's exit code alone is not that proof.
+      - name: Run external-system delete x pointer-write lock protocol real-DB proof
+        id: external-system-delete-bind-lock-protocol-real-db
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for the lock-protocol real-DB proof}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/external-system-delete-bind-lock-protocol.db.test.ts \
+            tests/integration/stock-preparation-yida-write-ledger-realdb.test.ts \
+            tests/integration/stock-preparation-yida-create-fence-realdb.test.ts \
+            tests/integration/stock-preparation-yida-credential-materials-realdb.test.ts \
+            tests/integration/stock-preparation-yida-draft-plans-realdb.test.ts \
+            tests/integration/stock-preparation-yida-approved-target-realdb.test.ts \
+            tests/integration/stock-preparation-yida-send-approvals-realdb.test.ts \
+            tests/integration/stock-preparation-yida-owner-send-port-realdb.test.ts \
+            tests/integration/stock-preparation-yida-delivery-runner-realdb.test.ts \
+            tests/integration/stock-preparation-yida-issue-confirm-writeback-realdb.test.ts \
+            tests/integration/automation-live-authority-realdb.test.ts \
+            tests/integration/yida-host-boundaries-realdb.test.ts \
+            tests/integration/yida-host-initialization-barrier-realdb.test.ts \
+            tests/integration/yida-host-connection-test-realdb.test.ts \
+            tests/integration/yida-connection-test-http-realdb.test.ts \
+            tests/integration/yida-credential-rotation-realdb.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/yida-realdb/lock-protocol-vitest.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 16
+
+      # C1/S2 synthetic integration preview (default OFF): two-connection admission/revocation proofs on an
+      # owned schema, and the actual-MetaSheetServer acceptance on this migrated database. Whole files with
+      # their own EXPECT_DB sentinel, excluded from the no-DB runner; an own step so the YiDa lane above
+      # stays byte-identical.
+      - name: Run synthetic integration preview real-DB proofs
+        id: automation-synthetic-preview-real-db
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for the synthetic integration preview real-DB proofs}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/automation-synthetic-preview-realdb.test.ts \
+            tests/integration/automation-synthetic-preview-host-realdb.test.ts \
+            --reporter=verbose
+
+      # These files each import the real native AuthService/JWT and scoped pool.
+      # Isolated fresh forks, no broad setup RBAC bypass, no suite skip-green.
+      # Chromium comes from the required owner-browser install step above; only YiDa responses
+      # are synthetic, never a customer request or an API response stub.
+      - name: Run owner YiDa JWT HTTP and browser real-DB proof
+        id: stock-preparation-yida-owner-real-db
+        if: matrix.node-version == '20.x'
+        run: |
+          # Clean before the FIRST Node exec, not only before its children.
+          # The launcher owns a fresh local PG and a loopback-only USER/NET/PID tree;
+          # All five whole files still exercise actual JWT/HTTP/Chromium.
+          if ! yida_node_command="$(command -v node 2>/dev/null)" || test -z "$yida_node_command"; then
+            echo 'YIDA_CALLER_PREFLIGHT: node-resolution' >&2
+            exit 1
+          fi
+          if ! yida_node="$(/usr/bin/readlink -f "$yida_node_command" 2>/dev/null)" || test -z "$yida_node"; then
+            echo 'YIDA_CALLER_PREFLIGHT: node-canonical' >&2
+            exit 1
+          fi
+          # Match the PostgreSQL 14 installation above, independent of system pg_config.
+          if ! yida_pg_bin="$(/usr/bin/readlink -f /usr/lib/postgresql/14/bin 2>/dev/null)" || test -z "$yida_pg_bin"; then
+            echo 'YIDA_CALLER_PREFLIGHT: pg-bin-canonical' >&2
+            exit 1
+          fi
+          for yida_role_tool in "node:$yida_node" "initdb:$yida_pg_bin/initdb" "pg_ctl:$yida_pg_bin/pg_ctl" \
+            "postgres:$yida_pg_bin/postgres" unshare:/usr/bin/unshare setpriv:/usr/bin/setpriv python3:/usr/bin/python3 ip:/usr/sbin/ip; do
+            yida_role="${yida_role_tool%%:*}"
+            yida_tool="${yida_role_tool#*:}"
+            if ! test -x "$yida_tool"; then
+              echo "YIDA_CALLER_PREFLIGHT: $yida_role" >&2
+              exit 1
+            fi
+          done
+          # Exact subtest count: node --test reports a contract file that exits 0 before declaring its
+          # tests as ONE passing test, so the exit code alone could go green with the contracts unrun.
+          # `tests N` also counts skipped and todo subtests, so both must be 0. Every comparison is the
+          # positive form: a `[` error fails closed. Change the count in the same commit that adds or
+          # removes a test in either contract file.
+          EXPECTED_YIDA_CONTRACT_TESTS=80
+          if ! yida_contract_out="$(/usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC \
+            "$yida_node" --test scripts/ops/stock-preparation-yida-browser-ci.test.mjs \
+            scripts/ops/stock-preparation-yida-browser-ci-workflow.test.mjs 2>&1)"; then
+            printf '%s\n' "$yida_contract_out"
+            echo 'YIDA_CALLER_CONTRACT: node --test exited non-zero (output above)' >&2
+            exit 1
+          fi
+          printf '%s\n' "$yida_contract_out"
+          if ! yida_contract_tests="$(printf '%s\n' "$yida_contract_out" | grep -Eo 'tests [0-9]+$' | tail -n 1 | grep -Eo '[0-9]+$')"; then
+            echo "YIDA_CALLER_CONTRACT_COUNT: no 'tests <N>' summary line found" >&2
+            exit 1
+          fi
+          [ "$yida_contract_tests" -eq "$EXPECTED_YIDA_CONTRACT_TESTS" ] || {
+            echo "YIDA_CALLER_CONTRACT_COUNT: $yida_contract_tests subtests ran, expected exactly $EXPECTED_YIDA_CONTRACT_TESTS" >&2
+            exit 1
+          }
+          for yida_contract_key in skipped todo; do
+            if ! yida_contract_value="$(printf '%s\n' "$yida_contract_out" | grep -Eo "$yida_contract_key [0-9]+\$" | tail -n 1 | grep -Eo '[0-9]+$')"; then
+              echo "YIDA_CALLER_CONTRACT_COUNT: no '$yida_contract_key <N>' summary line found" >&2
+              exit 1
+            fi
+            [ "$yida_contract_value" -eq 0 ] || {
+              echo "YIDA_CALLER_CONTRACT_COUNT: $yida_contract_value subtests $yida_contract_key, expected 0" >&2
+              exit 1
+            }
+          done
+          /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC \
+            "$yida_node" scripts/ops/run-stock-preparation-yida-browser-ci.mjs --pg-bin "$yida_pg_bin" --browser-candidate upstream-1719529
+
+      - name: Run required after-sales install integration
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for after-sales integration}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run tests/integration/after-sales-plugin.install.test.ts --reporter=dot
+
+      # #4783 owner review P1-1/P1-2: real-Postgres proof that (a) the timer poller's
+      # write gate leaves ZERO bpmn_timer_jobs rows when disabled (not just "the mock
+      # wasn't called") and a positive control that it still writes when enabled, and
+      # (b) the WAITING -> LOCKED claim is race-safe across two independent
+      # `BPMNWorkflowEngine` instances (the real `routes/workflow.ts` +
+      # `routes/workflow-designer.ts` topology) via a CONSTRUCTED concurrent claim, not
+      # sequential reasoning. Excluded from the no-DB default job (vitest.config.ts) so
+      # describeIfDatabase cannot skip-green it, and wired here as a WHOLE FILE.
+      - name: Run BPMN timer job write-and-claim safety
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for BPMN timer job write-and-claim safety}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/bpmn-timer-job-write-and-claim-safety.db.test.ts \
+            --reporter=verbose
+
+      # #4783 owner review batch 2: batch 1's write gate (createTimerJob throwing before its
+      # own INSERT) was too late — startProcess() had already persisted the
+      # bpmn_process_instances (ACTIVE) + activity rows by the time that throw fired, leaving
+      # permanent ACTIVE residue with an OPEN incident (owner-reproduced at 243db11f1). This
+      # proves startProcess()'s entry gate leaves FOUR real zeros (process/activity/incident/
+      # timer rows) via the REAL HTTP surface (POST /api/workflow/deploy + POST
+      # /api/workflow/start/:key) against a real booted MetaSheetServer, plus a positive
+      # control that a timer-free process still starts normally with the poller off.
+      # Excluded from the no-DB default job (vitest.config.ts) so describeIfDatabase cannot
+      # skip-green it, and wired here as a WHOLE FILE.
+      - name: Run BPMN startProcess poller-disabled zero-residue
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for BPMN startProcess poller-disabled zero-residue}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/bpmn-poller-disabled-startprocess-zero-residue.db.test.ts \
+            --reporter=verbose
+
+      # Real-APP-ASSEMBLY guard. Route-level unit tests mount ONE router in isolation, so every path they
+      # exercise belongs to that router — mount order and the SCOPE of middleware added inside a router are
+      # structurally invisible to them. This boots the real MetaSheetServer and asserts that no router
+      # mounted under /api intercepts traffic it does not own. Excluded from the no-DB default job
+      # (vitest.config.ts) so it cannot skip-green, and wired here as a WHOLE FILE — this repo's two-point
+      # wiring. --reporter=verbose prints every collected file and test name, so an empty collection shows
+      # up in the log instead of reading as green.
+      - name: Run real-app assembly guard (router isolation)
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for the real-app assembly guard}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/router-isolation.smoke.test.ts \
+            --reporter=verbose
+
+      # Snapshot Protection System E2E (GHSA-h8mf). Boots the real MetaSheetServer and asserts the
+      # platform-admin gate + restore-scope invariant on every snapshot mutation surface (create /
+      # delete / label / restore). Excluded from the no-DB default job (vitest.config.ts) because it
+      # needs a real DB + server — so before this it ran in NO CI job at all (excluded but never
+      # wired into a real-DB step): a silent false-green. Wired here as a WHOLE FILE (this repo's
+      # two-point wiring). Its beforeAll HARD-FAILS (throws) on any setup failure rather than
+      # `return`ing empty, and --reporter=verbose prints the collected file+tests so an empty run
+      # shows in the log instead of reading as green. This suite has caught an app-level middleware
+      # leak; keeping it out of CI is not an acceptable long-term state.
+      - name: Run snapshot-protection E2E (GHSA-h8mf authz)
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for the snapshot-protection E2E}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/snapshot-protection.test.ts \
+            --reporter=verbose
+
+      - name: Run comment-reaction keystone (real wire, real PG)
+        # B6 emoji-reaction keystone (#2673 follow-up). Wired as a WHOLE FILE (not a
+        # `-t` name filter) so the gate is robust: a name filter that matches zero
+        # tests exits 0/green and would silently reintroduce the invisible debt this
+        # exists to kill, whereas a whole-file run fails if the file is empty/broken.
+        # comment-reactions.api.test.ts covers add / aggregate / idempotent re-add /
+        # self-scoped DELETE / reader-deny 403 / cascade against real Postgres, with a
+        # fail-loud beforeAll (missing PG/port → RED, not skipped-green). The sibling
+        # comments.api.test.ts is intentionally NOT wired: 8 of its tests have a
+        # pre-existing real-wire failure (CommentService.mapRowToComment drops
+        # containerId/targetId/targetFieldId), tracked separately under its own opt-in.
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for comment-reaction keystone}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/comment-reactions.api.test.ts --reporter=dot
+
+      - name: Start core backend (background)
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          HOST: 127.0.0.1
+          PORT: 8900
+        run: |
+          nohup pnpm -F @metasheet/core-backend dev:core > server.log 2>&1 & echo $! > server.pid
+          server_pid="$(cat server.pid)"
+          ready=0
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8900/health >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "${server_pid}" 2>/dev/null; then
+              echo "Core backend exited before readiness"
+              cat server.log
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ "${ready}" -ne 1 ]; then
+            echo "Core backend readiness timed out"
+            cat server.log
+            exit 1
+          fi
+          echo "Server PID: ${server_pid}"
+
+      - name: Run plugin smoke test
+        env:
+          API_ORIGIN: http://127.0.0.1:8900
+        run: |
+          pnpm --filter @metasheet/core-backend smoke:plugins
+
+      - name: Config snapshot (non-blocking)
+        if: always()
+        run: |
+          curl -sf http://127.0.0.1:8900/metrics/config || true
+
+      - name: Admin KV list (non-blocking)
+        if: always()
+        env:
+          API_ORIGIN: http://127.0.0.1:8900
+        run: |
+          set +e
+          curl -sf "${API_ORIGIN}/api/admin/plugin-kv?plugin=@metasheet/plugin-test-a" || true
+
+      - name: Dump server log on failure
+        if: failure()
+        run: |
+          cat server.log || true
+
+      - name: Stop core backend
+        if: always()
+        run: |
+          kill $(cat server.pid) || true
+
+      - name: Upload runtime-db test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-runtime-db-${{ matrix.node-version }}
+          path: |
+            packages/core-backend/coverage/
+            packages/core-backend/test-results/
+
+  approval-db:
+    # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
+    # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
+    # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20.x]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Do not materialize the legacy tracked runtime env in this disposable test checkout.
+          # The owner proof still refuses every other non-example env file; no local file is removed.
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Show pnpm version
+        run: pnpm -v
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (with log)
+        run: |
+          set -o pipefail
+          pnpm install --frozen-lockfile 2>&1 | tee install.log
+      - name: Upload install log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-log-${{ matrix.node-version }}-approval-db
+          path: install.log
+
+      - name: Start Postgres
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 14
+          user: postgres
+      - name: Create test database
+        run: |
+          # A self-hosted runner keeps its PostgreSQL service and databases between jobs (a GitHub-hosted
+          # runner is a fresh VM). Recreate the test database so every run migrates from empty.
+          dropdb -U postgres --if-exists metasheet_test
+          createdb -U postgres metasheet_test || true
+
+      # #6032: mandatory real handlers -> token -> SERIALIZABLE core host proof.
+      # Reuses this job's PostgreSQL; the suite creates/drops only its own scratch DB
+      # and applies production attendance migrations. Missing DB is a hard failure.
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          # T8 (migration-exclusion docs+guard hardening) note: this MIGRATION_EXCLUDE is the
+          # CI per-PR gate's list, a DIFFERENT mechanism from migration-replay.yml's own subset
+          # (narrower job: run db:migrate twice, assert idempotency) and from
+          # SUPERSEDED_LEGACY_SQL_MIGRATIONS in packages/core-backend/src/db/migration-provider.ts
+          # (no-ops a migration's body but keeps its name; this drops name+body entirely). See
+          # packages/core-backend/MIGRATION_EXCLUDE_TRACKING.md and
+          # docs/development/superseded-legacy-migrations-gap-audit-20260710.md for the full
+          # cross-list picture. #4162 follow-up (2026-07-13): the views/view_states migration
+          # and the three snapshot-cluster migrations are re-enabled below (in all five
+          # workflow lists at once), so their up() bodies now DO get per-PR green CI runs.
+          # Remaining asymmetry: production/on-prem db:migrate runs with no exclude at all,
+          # so the STILL-excluded items (008/048/049, 042a, gantt, 20250925) keep that gap.
+          # Exclude problematic migrations (see migration-replay.yml for the per-item detail
+          # this workflow shares):
+          # 008_plugin_infrastructure.sql - has idempotency issue with scope column
+          # 048/049 (event bus / BPMN) - Phase 2 migrations with complex SQL syntax issues
+          # 042a_core_model_views.sql - References non-existent last_accessed column
+          # Re-enabled per #4162 (2026-07-13): 20250924120000_create_views_view_states.ts and the three
+          # snapshot-cluster migrations (20251117000001_add_snapshot_labels, 20251117000002_create_protection_rules,
+          # 20251201000001_create_change_management_tables) now RUN here. Their old per-item exclusion reasons were
+          # re-tested and are stale (same class as the 20250925 one #3627 fixed): fresh-DB migrate, second-pass
+          # replay, and the snapshot-protection E2E (21/21) all pass with them applied.
+          # 20250924140000_create_gantt_tables.ts - FK points at pre-fix text view ids
+          # 20250925_create_view_tables.sql - legacy owner_id FK assumes pre-text user ids during replay.
+          #   NOTE: this exact bug was fixed by #3627, and migration-replay.yml already dropped
+          #   this exclusion in #3632 (verified passing there); this workflow was never
+          #   re-verified/updated to match, so this exclusion may now be stale rather than still
+          #   required — needs re-verification before removal, not a piecemeal drop (see #4162).
+          # NOTE: zzzz20260114110000_create_user_orgs_table.ts is intentionally NOT in this
+          #   list (unlike observability-*.yml/safety-guard-e2e.yml/migration-replay.yml, which
+          #   all exclude it because it hits a legacy user_orgs is_active replay incompatibility
+          #   there): this job's attendance integration step needs the user_orgs table applied,
+          #   so it was deliberately removed from here in b1fc1e19d1
+          #   ("ci(attendance): run integration gate against postgres") — "Include the user_orgs
+          #   migration in plugin-test database setup because attendance auto-absence now
+          #   depends on that table."
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: |
+          pnpm --filter @metasheet/core-backend db:migrate
+
+      # E-learning V0.1 L0-F3A content/assessment + watch-progress schema gates
+      # plus watch, direct-assignment, course-publish, exam, learner-courses,
+      # normalized scope/access, and media-playback service gates.
+      # Migrations above must already have applied the zzzz20260824*,
+      # zzzz20260825120000, and zzzz20260826150000 files; these suites do not
+      # mutate kysely_migration.
+      # elearning-role-templates.db.test.ts also carries the S5a stock-prep role-template
+      # migration (zzzz20261010124500) and legacy floor-role move-script cases (R-39), and the
+      # owner-2026-10-12 cases: the frontline display-name migration (zzzz20261012090000) and the
+      # move script's option-1 split step (effective permissions through rbac/service.ts, routed
+      # to the test transaction by a db/pg mock local to that file); every one of them runs inside
+      # a transaction it rolls back.
+      # DATABASE_URL is required (bash :? and each suite throws).
+      - name: Verify directory connection disable barriers (synthetic real DB)
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts --reporter=verbose --reporter=json --outputFile.json=../../artifacts/approval-db/disable.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/disable.json 1
+
+      - name: Run approval real-DB integration (directory endpoints + P1-C field redaction + P1-B add_sign/reduce_sign + direct_manager create/start + A/E/B/D/G cross-lane acceptance + dept_head sync-plumbing carry-forward + continuous_managers chain walk + common template presets + DT-OPS-01 deprovision selection goldens + cancel-round Q-A census/creation/redemption/seat-guards/FK-migration/outlet-guards/node-timeout/seed-template-visibility/attendance-entry)
+        id: approval-real-db-integration
+        # Lane A (directory endpoints) + Lane B (P1-C hidden field redaction) + Lane D (add_sign/reduce_sign). Wired as WHOLE FILE runs so the
+        # gate is robust (a name filter that matches zero tests would exit green and hide
+        # regressions). The file is describeIfDatabase-guarded + excluded from the no-DB
+        # default test job, so this is its real CI lane.
+        #
+        # The seven `approval-cancel-round-*.db.test.ts` files at the tail of this run-list were
+        # promoted here from a standalone (non-required) `approval-realdb-cancel-round.yml` lane,
+        # which is DELETED in the same commit — per the #5095 precedent
+        # (`docs/development/approval-lock11-writer-org-derivation-20260822.md` §4.1). At the time
+        # this file was the s6a `pluginTestsWorkflow` provenance pin, so that commit recomputed it
+        # via `computePackageProvenancePinSet(repoRoot)`. Since
+        # docs/development/s6a-pins-scope-narrowing-design-20260930.md this file is no longer a
+        # provenance input (the pinned executor is .github/workflows/stock-prep-powershell51.yml),
+        # so run-list edits here need no pin recompute. Keeping both lanes would have run the same
+        # seven files twice per PR for no additional coverage.
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          # Arms this step's embedded anti-skip-green sentinels (module-top-level
+          # `itIfExpectDb = process.env.EXPECT_DB === '1' ? it : it.skip`, e.g.
+          # approval-comments.db.test.ts:56, approval-instance-readability-s1.db.test.ts:50,
+          # approval-lock9-process-attachments-realdb.db.test.ts:35): second in-worker door —
+          # a DATABASE_URL that is set in this step's shell but falsy by the time it reaches
+          # the vitest worker goes RED instead of a silent skipped-green. A truthy-but-wrong
+          # DATABASE_URL reds either way, armed or not, from the suites' own connection
+          # failures — this arming does not specifically catch that case. The other files
+          # this step runs do not reference EXPECT_DB, so this is a no-op for them.
+          EXPECT_DB: '1'
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for approval real-DB integration}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/platform-role-unassign-transaction.db.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/approval-db/unassign.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/unassign.json 1
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/approval-directory-endpoints.api.test.ts \
+            tests/integration/approval-participant-directory.api.test.ts \
+            tests/integration/approval-p1c-field-permissions.api.test.ts \
+            tests/integration/approval-wp-add-reduce-sign.api.test.ts \
+            tests/integration/approval-direct-manager.api.test.ts \
+            tests/integration/approval-routing-policy-failclose.api.test.ts \
+            tests/integration/approval-routing-policy-equivalence.db.test.ts \
+            tests/integration/directory-binding-sync-hook.db.test.ts \
+            tests/integration/approval-postgate-acceptance.api.test.ts \
+            tests/integration/approval-template-authoring-uat.api.test.ts \
+            tests/integration/dept-head-sync-plumbing.test.ts \
+            tests/integration/approval-manager-chain.db.test.ts \
+            tests/integration/directory-sync-admission-orphan-guard.db.test.ts \
+            tests/integration/directory-dingtalk-openid-grant-path.db.test.ts \
+            tests/integration/approval-requester-department.db.test.ts \
+            tests/integration/approval-requester-title.db.test.ts \
+            tests/integration/approval-requester-role.db.test.ts \
+            tests/integration/approval-delegation-seam.db.test.ts \
+            tests/integration/approval-delegation-api.db.test.ts \
+            tests/integration/approval-detail-subform.db.test.ts \
+            tests/integration/approval-record-link.db.test.ts \
+            tests/integration/approval-common-template-presets.api.test.ts \
+            tests/integration/approval-amount-total-check.api.test.ts \
+            tests/integration/approval-wp1-parallel-gateway.api.test.ts \
+            tests/integration/approval-bridge-redaction-regression.test.ts \
+            tests/integration/approval-attachment-pipeline-realdb.test.ts \
+            tests/integration/approval-metrics-people-teams.test.ts \
+            tests/integration/approval-node-sla-remind.test.ts \
+            tests/integration/approval-node-timeout-effects.test.ts \
+            tests/integration/approval-nofm-threshold.test.ts \
+            tests/integration/approval-bulk-reassign.api.test.ts \
+            tests/integration/approval-node-signature-policy.api.test.ts \
+            tests/integration/dingtalk-approval-card-deliveries.db.test.ts \
+            tests/integration/dingtalk-container-login.db.test.ts \
+            tests/integration/dingtalk-identity-boundaries.db.test.ts \
+            tests/integration/directory-admission-case-insensitive-uniqueness.db.test.ts \
+            tests/integration/directory-primary-department-write.db.test.ts \
+            tests/integration/directory-primary-department-backfill.db.test.ts \
+            tests/integration/directory-sync-preview-apply-parity.db.test.ts \
+            tests/integration/directory-sync-alert-coverage.db.test.ts \
+            tests/integration/directory-deprovision-selection.db.test.ts \
+            tests/integration/directory-deprovision-grant-table.db.test.ts \
+            tests/integration/directory-deprovision-compensation.db.test.ts \
+            tests/integration/directory-activation-source-lock.db.test.ts \
+            tests/integration/login-alias-writers.db.test.ts \
+            tests/integration/auth-register-atomicity.db.test.ts \
+            tests/integration/attendance-self-service-revocation-atomicity.db.test.ts \
+            tests/integration/directory-deprovision-ledger-schema.db.test.ts \
+            tests/integration/directory-deprovision-writer-ledger.db.test.ts \
+            tests/integration/directory-deprovision-race-supersede.db.test.ts \
+            tests/integration/directory-access-graph-mutex.db.test.ts \
+            tests/integration/directory-sync-run-lease.db.test.ts \
+            tests/integration/directory-tenant-change-immutable.db.test.ts \
+            tests/integration/directory-sync-orchestration.db.test.ts \
+            tests/integration/directory-org-transfer-source-freeze.db.test.ts \
+            tests/integration/directory-controlled-handover.db.test.ts \
+            tests/integration/directory-single-member-intake.db.test.ts \
+            tests/integration/directory-member-comparison.db.test.ts \
+            tests/integration/dingtalk-login-repair.db.test.ts \
+            tests/integration/security-action-privilege.db.test.ts \
+            tests/integration/directory-unbind-intent-persistence.db.test.ts \
+            tests/integration/directory-sync-membership-local-account-gate.db.test.ts \
+            tests/integration/security-action-proof.db.test.ts \
+            tests/integration/directory-adapter-golden-parity.db.test.ts \
+            tests/integration/directory-integration-capability-resolve.db.test.ts \
+            tests/integration/directory-integration-capabilities.db.test.ts \
+            tests/integration/directory-deprovision-effect-provider-schema.db.test.ts \
+            tests/integration/directory-deprovision-provider-evidence.db.test.ts \
+            tests/integration/attendance-notification-defer.db.test.ts \
+            tests/integration/directory-departure-vouching.db.test.ts \
+            tests/integration/feishu-mock-harness-smoke.db.test.ts \
+            tests/integration/directory-integration-capabilities-patch.db.test.ts \
+            tests/integration/directory-integration-lifecycle-history-readable.db.test.ts \
+            tests/integration/notification-endpoints-preferences.db.test.ts \
+            tests/integration/session-token-invite-lifecycle.db.test.ts \
+            tests/integration/approval-routing-policy-required.db.test.ts \
+            tests/integration/approval-routing-policy-required.api.test.ts \
+            tests/integration/authorization-input-serialization.db.test.ts \
+            tests/integration/authorization-input-census.db.test.ts \
+            tests/integration/directory-pull-source-gate.db.test.ts \
+            tests/integration/attendance-role-template-runtime.db.test.ts \
+            tests/integration/notification-verification-test-send.db.test.ts \
+            tests/integration/notification-verification-production.db.test.ts \
+            tests/integration/notification-capability-production.db.test.ts \
+            tests/integration/approval-personal-notices.db.test.ts \
+            tests/integration/direct-permission-writers.db.test.ts \
+            tests/integration/platform-role-assign-transaction.db.test.ts \
+            tests/integration/attendance-role-writers-transaction.db.test.ts \
+            tests/integration/delegated-scope-writers-transaction.db.test.ts \
+            tests/integration/platform-namespace-admission-transaction.db.test.ts \
+            tests/integration/platform-namespace-admission-bulk-transaction.db.test.ts \
+            tests/integration/legacy-permission-revoke-transaction.db.test.ts \
+            tests/integration/role-delegation-namespace-admission-transaction.db.test.ts \
+            tests/integration/admin-user-batch-birth-transaction.db.test.ts \
+            tests/integration/admin-user-single-birth-transaction.db.test.ts \
+            tests/integration/admin-grant-receiving-reader.db.test.ts \
+            tests/integration/admin-grant-receiving-invalidation.db.test.ts \
+            tests/integration/security-action-attempt-admission.db.test.ts \
+            tests/integration/security-action-session-flight-migration.db.test.ts \
+            tests/integration/admin-grant-receiving-first-birth.db.test.ts \
+            tests/integration/admin-grant-target-ceremony.db.test.ts \
+            tests/integration/admin-grant-actor-inputs.db.test.ts \
+            tests/integration/admin-grant-proof.db.test.ts \
+            tests/integration/strict-login-grant-scope.db.test.ts \
+            tests/integration/admin-login-grant-command.db.test.ts \
+            tests/integration/auth-b2-issuer-provenance.db.test.ts \
+            tests/integration/ordinary-session-renewal.db.test.ts \
+            tests/integration/dingtalk-corp-backfill-scope.db.test.ts \
+            tests/integration/strict-credential-chain.db.test.ts \
+            tests/integration/strict-dingtalk-entry.db.test.ts \
+            tests/integration/authz-version-protocol.db.test.ts \
+            tests/integration/realtime-authority-read.db.test.ts \
+            tests/integration/realtime-revalidation.db.test.ts \
+            tests/integration/realtime-yjs-startup-wiring.db.test.ts \
+            tests/integration/realtime-acting-org.db.test.ts \
+            tests/integration/server-stop-open-connections.db.test.ts \
+            tests/integration/api-token-issuance-fence.db.test.ts \
+            tests/integration/security-events-schema.db.test.ts \
+            tests/integration/security-events-directory.db.test.ts \
+            tests/integration/yjs-control-migration.db.test.ts \
+            tests/integration/yjs-heartbeat-migration.db.test.ts \
+            tests/integration/yjs-document-store.db.test.ts \
+            tests/integration/yjs-two-processes.db.test.ts \
+            tests/integration/user-access-protocol.db.test.ts \
+            tests/integration/org-directory-sources.db.test.ts \
+            tests/integration/org-directory-sources-attacks.db.test.ts \
+            tests/integration/org-directory-sources-regression.db.test.ts \
+            tests/integration/org-directory-sources-attacks-round5.db.test.ts \
+            tests/integration/org-directory-sources-enforcing.db.test.ts \
+            tests/integration/org-reference-manifests.db.test.ts \
+            tests/integration/org-reference-manifests-attacks.db.test.ts \
+            tests/integration/org-reference-manifests-regression.db.test.ts \
+            tests/integration/org-reference-manifests-attacks-round5.db.test.ts \
+            tests/integration/org-reference-manifests-regression-round5.db.test.ts \
+            tests/integration/org-registry.db.test.ts \
+            tests/integration/org-lifecycle.db.test.ts \
+            tests/integration/directory-acting-org.db.test.ts \
+            tests/integration/directory-compat-responses.db.test.ts \
+            tests/integration/multi-org-latch-fallback.db.test.ts \
+            tests/integration/org-home.db.test.ts \
+            tests/integration/org-home-isolation.db.test.ts \
+            tests/integration/org-member-groups.db.test.ts \
+            tests/integration/org-people-candidates.db.test.ts \
+            tests/integration/org-root-tables.db.test.ts \
+            tests/integration/identity-first-admission-org.db.test.ts \
+            tests/integration/identity-link-existing-org.db.test.ts \
+            tests/integration/strict-session.db.test.ts \
+            tests/integration/org-entry-points-matrix.db.test.ts \
+            tests/integration/strict-session-bypasses.db.test.ts \
+            tests/integration/multitable-org-fence-resolvers.db.test.ts \
+            tests/integration/multitable-org-fence-background.db.test.ts \
+            tests/integration/deprovision-other-org-membership.db.test.ts \
+            tests/integration/departed-member-abilities.db.test.ts \
+            tests/integration/lost-rights-org.db.test.ts \
+            tests/integration/multitable-api-token-org.db.test.ts \
+            tests/integration/multitable-webhook-org.db.test.ts \
+            tests/integration/record-subscription-org.db.test.ts \
+            tests/integration/approval-template-org.db.test.ts \
+            tests/integration/approval-principals-org.db.test.ts \
+            tests/integration/org-hard-rule-scanner.db.test.ts \
+            tests/integration/org-multitable-bases.db.test.ts \
+            tests/integration/multitable-org-fence-bases.db.test.ts \
+            tests/integration/multitable-org-fence.db.test.ts \
+            tests/integration/dingtalk-outbound-org.db.test.ts \
+            tests/integration/audit-files-org.db.test.ts \
+            tests/integration/strict-mode-closed-surfaces.db.test.ts \
+            tests/integration/multitable-cross-org-reference-wall.db.test.ts \
+            tests/integration/multitable-cross-org-values-wall.db.test.ts \
+            tests/integration/approval-projection-org.db.test.ts \
+            tests/integration/approval-breach-org.db.test.ts \
+            tests/integration/automation-org-rules.db.test.ts \
+            tests/integration/org-people-grants.db.test.ts \
+            tests/integration/org-people-cells.db.test.ts \
+            tests/integration/org-grant-writers.db.test.ts \
+            tests/integration/org-role-owners.db.test.ts \
+            tests/integration/approval-read-org.db.test.ts \
+            tests/integration/approval-action-org.db.test.ts \
+            tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
+            tests/integration/invite-accept-concurrency-rollback.db.test.ts \
+            tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \
+            tests/integration/directory-sync-schedule-timezone.db.test.ts \
+            tests/integration/directory-local-provider-bootstrap.db.test.ts \
+            tests/integration/directory-local-provider-scheduler-exclusion.db.test.ts \
+            tests/integration/local-directory-org-crud.db.test.ts \
+            tests/integration/local-directory-org-crud-route.db.test.ts \
+            tests/integration/local-directory-org-archive-readonly.db.test.ts \
+            tests/integration/local-directory-org-cycle-detection.db.test.ts \
+            tests/integration/directory-local-integration-reactivation.db.test.ts \
+            tests/integration/local-directory-anchor-in-transaction.db.test.ts \
+            tests/integration/directory-department-bindings.db.test.ts \
+            tests/integration/org-directory-routing-policy-schema.db.test.ts \
+            tests/integration/org-directory-routing-policy-resolver.db.test.ts \
+            tests/integration/org-directory-routing-policy-routes.db.test.ts \
+            tests/integration/directory-binding-reconciliation.db.test.ts \
+            tests/integration/directory-binding-admin-routes.db.test.ts \
+            tests/integration/provider-org-transfer-t1.api.test.ts \
+            tests/integration/directory-normalized-manager.db.test.ts \
+            tests/integration/attendance-csv-export-bom.test.ts \
+            tests/integration/attendance-notification-redelivery.db.test.ts \
+            tests/integration/attendance-notification-redelivery-route.db.test.ts \
+            tests/integration/approval-instance-readability-s1.db.test.ts \
+            tests/integration/approval-comments.db.test.ts \
+            tests/integration/approval-lock9-process-attachments-realdb.db.test.ts \
+            tests/integration/approval-cancel-round-lock-order-census.db.test.ts \
+            tests/integration/approval-cancel-round-creation.db.test.ts \
+            tests/integration/approval-cancel-round-redemption.db.test.ts \
+            tests/integration/approval-cancel-round-seat-guards.db.test.ts \
+            tests/integration/approval-cancel-round-attendance-fk-migration.db.test.ts \
+            tests/integration/approval-cancel-round-outlet-guards.db.test.ts \
+            tests/integration/approval-cancel-round-node-timeout-effect.db.test.ts \
+            tests/integration/approval-cancel-round-seed-template-visibility.db.test.ts \
+            tests/integration/approval-cancel-round-attendance-entry.db.test.ts \
+            tests/integration/approval-template-groups-lifecycle.db.test.ts \
+            tests/integration/approval-template-groups-serialization.db.test.ts \
+            tests/integration/approval-template-groups-sections.db.test.ts \
+            tests/integration/approval-template-groups-reorder.db.test.ts \
+            tests/integration/approval-template-groups-backfill-schema.db.test.ts \
+            tests/integration/approval-template-groups-backfill-preview.db.test.ts \
+            tests/integration/approval-template-groups-backfill-execute.db.test.ts \
+            tests/integration/approval-template-groups-backfill-rollback.db.test.ts \
+            tests/integration/approval-template-groups-backfill-batches-list.db.test.ts \
+            tests/integration/approval-template-groups-backfill-down-guard.db.test.ts \
+            tests/integration/dingtalk-openid-review.db.test.ts \
+            --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 223
+          node scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json
+
+      - name: Upload approval-db test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-approval-db-${{ matrix.node-version }}
+          path: |
+            packages/core-backend/coverage/
+            packages/core-backend/test-results/
+
+  attendance-db:
+    # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
+    # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
+    # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20.x]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Do not materialize the legacy tracked runtime env in this disposable test checkout.
+          # The owner proof still refuses every other non-example env file; no local file is removed.
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Show pnpm version
+        run: pnpm -v
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (with log)
+        run: |
+          set -o pipefail
+          pnpm install --frozen-lockfile 2>&1 | tee install.log
+      - name: Upload install log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-log-${{ matrix.node-version }}-attendance-db
+          path: install.log
+
+      - name: Start Postgres
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 14
+          user: postgres
+      - name: Create test database
+        run: |
+          # A self-hosted runner keeps its PostgreSQL service and databases between jobs (a GitHub-hosted
+          # runner is a fresh VM). Recreate the test database so every run migrates from empty.
+          dropdb -U postgres --if-exists metasheet_test
+          createdb -U postgres metasheet_test || true
+
+      # #6032: mandatory real handlers -> token -> SERIALIZABLE core host proof.
+      # Reuses this job's PostgreSQL; the suite creates/drops only its own scratch DB
+      # and applies production attendance migrations. Missing DB is a hard failure.
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          # T8 (migration-exclusion docs+guard hardening) note: this MIGRATION_EXCLUDE is the
+          # CI per-PR gate's list, a DIFFERENT mechanism from migration-replay.yml's own subset
+          # (narrower job: run db:migrate twice, assert idempotency) and from
+          # SUPERSEDED_LEGACY_SQL_MIGRATIONS in packages/core-backend/src/db/migration-provider.ts
+          # (no-ops a migration's body but keeps its name; this drops name+body entirely). See
+          # packages/core-backend/MIGRATION_EXCLUDE_TRACKING.md and
+          # docs/development/superseded-legacy-migrations-gap-audit-20260710.md for the full
+          # cross-list picture. #4162 follow-up (2026-07-13): the views/view_states migration
+          # and the three snapshot-cluster migrations are re-enabled below (in all five
+          # workflow lists at once), so their up() bodies now DO get per-PR green CI runs.
+          # Remaining asymmetry: production/on-prem db:migrate runs with no exclude at all,
+          # so the STILL-excluded items (008/048/049, 042a, gantt, 20250925) keep that gap.
+          # Exclude problematic migrations (see migration-replay.yml for the per-item detail
+          # this workflow shares):
+          # 008_plugin_infrastructure.sql - has idempotency issue with scope column
+          # 048/049 (event bus / BPMN) - Phase 2 migrations with complex SQL syntax issues
+          # 042a_core_model_views.sql - References non-existent last_accessed column
+          # Re-enabled per #4162 (2026-07-13): 20250924120000_create_views_view_states.ts and the three
+          # snapshot-cluster migrations (20251117000001_add_snapshot_labels, 20251117000002_create_protection_rules,
+          # 20251201000001_create_change_management_tables) now RUN here. Their old per-item exclusion reasons were
+          # re-tested and are stale (same class as the 20250925 one #3627 fixed): fresh-DB migrate, second-pass
+          # replay, and the snapshot-protection E2E (21/21) all pass with them applied.
+          # 20250924140000_create_gantt_tables.ts - FK points at pre-fix text view ids
+          # 20250925_create_view_tables.sql - legacy owner_id FK assumes pre-text user ids during replay.
+          #   NOTE: this exact bug was fixed by #3627, and migration-replay.yml already dropped
+          #   this exclusion in #3632 (verified passing there); this workflow was never
+          #   re-verified/updated to match, so this exclusion may now be stale rather than still
+          #   required — needs re-verification before removal, not a piecemeal drop (see #4162).
+          # NOTE: zzzz20260114110000_create_user_orgs_table.ts is intentionally NOT in this
+          #   list (unlike observability-*.yml/safety-guard-e2e.yml/migration-replay.yml, which
+          #   all exclude it because it hits a legacy user_orgs is_active replay incompatibility
+          #   there): this job's attendance integration step needs the user_orgs table applied,
+          #   so it was deliberately removed from here in b1fc1e19d1
+          #   ("ci(attendance): run integration gate against postgres") — "Include the user_orgs
+          #   migration in plugin-test database setup because attendance auto-absence now
+          #   depends on that table."
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: |
+          pnpm --filter @metasheet/core-backend db:migrate
+
+      # E-learning V0.1 L0-F3A content/assessment + watch-progress schema gates
+      # plus watch, direct-assignment, course-publish, exam, learner-courses,
+      # normalized scope/access, and media-playback service gates.
+      # Migrations above must already have applied the zzzz20260824*,
+      # zzzz20260825120000, and zzzz20260826150000 files; these suites do not
+      # mutate kysely_migration.
+      # elearning-role-templates.db.test.ts also carries the S5a stock-prep role-template
+      # migration (zzzz20261010124500) and legacy floor-role move-script cases (R-39), and the
+      # owner-2026-10-12 cases: the frontline display-name migration (zzzz20261012090000) and the
+      # move script's option-1 split step (effective permissions through rbac/service.ts, routed
+      # to the test transaction by a db/pg mock local to that file); every one of them runs inside
+      # a transaction it rolls back.
+      # DATABASE_URL is required (bash :? and each suite throws).
+      # Everything that shares one database after attendance-plugin.test.ts. That suite (it always ran first, on
+      # the fresh database) and the timezone batch (its own database) run in `attendance-plugin-db`.
+      - name: Run attendance integration tests
+        # id added #4612 gate4 round 4 (P3-4): a stable id lets the new
+        # attendance-w4c2-ci-wiring.test.mjs guard locate this step without
+        # title-prefix anchoring. Deliberately NO `if:` pin added here — this
+        # step already runs UNCONDITIONALLY on every matrix leg (only 20.x since 2026-10-07);
+        # copying the `if: matrix.node-version == '20.x'` pin from the
+        # approval/multitable siblings would NARROW coverage to one leg, a
+        # real behaviour change this round does not make. The wiring guard's
+        # own pin is loosened to match (see that file's comment).
+        id: attendance-real-db-integration
+        env:
+          METASHEET_ENV_DIR: ${{ runner.temp }}/attendance-browser-empty-env
+          ATTENDANCE_BROWSER_OUTPUT_DIR: ${{ runner.temp }}/attendance-browser-evidence
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          ATTENDANCE_TEST_DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for attendance integration}"
+          : "${ATTENDANCE_TEST_DATABASE_URL:?ATTENDANCE_TEST_DATABASE_URL is required for attendance integration}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/attendance-report-cleaning-proposal.db.test.ts \
+            tests/integration/attendance-import-user-identity.db.test.ts \
+            tests/integration/attendance-live-punch-order.db.test.ts \
+            tests/integration/attendance-approval-center-access.db.test.ts \
+            tests/integration/attendance-online-punch-server-time.db.test.ts \
+            tests/integration/attendance-online-punch-replay.db.test.ts \
+            tests/integration/attendance-approval-todo.db.test.ts \
+            tests/integration/attendance-approval-action-authorization.db.test.ts \
+            tests/integration/attendance-approval-flow-dynamic-kind-s7-1.db.test.ts \
+            tests/integration/attendance-approval-direct-manager-s7-2.db.test.ts \
+            tests/integration/attendance-approval-dept-head-s7-3.db.test.ts \
+            tests/integration/attendance-approval-manager-at-level-s7-4.db.test.ts \
+            tests/integration/attendance-w4pre1-user-orgs-admission.db.test.ts \
+            tests/integration/attendance-w4pre1-user-orgs-directory-sync.db.test.ts \
+            tests/integration/attendance-w4pre1-user-orgs-policy.db.test.ts \
+            tests/integration/attendance-w4pre1b-user-orgs-lifecycle.db.test.ts \
+            tests/integration/attendance-w4pre1b-user-orgs-sync-automatch.db.test.ts \
+            tests/integration/attendance-w4pre1b-user-orgs-backfill-migration.db.test.ts \
+            tests/integration/attendance-w4pre1b-directory-readiness-gate.db.test.ts \
+            tests/integration/attendance-w4pre1b-admin-users-explicit-org.db.test.ts \
+            tests/integration/attendance-w4pre1b-api-tokens-org-member-access.db.test.ts \
+            tests/integration/attendance-w4pre1c-departure-sweep-deprovision.db.test.ts \
+            tests/integration/attendance-w4pre1c-departure-org-scoped.db.test.ts \
+            tests/integration/attendance-w4pre1c-manual-review-pending.db.test.ts \
+            tests/integration/attendance-w4pre1c-departure-permission-negative.db.test.ts \
+            tests/integration/attendance-w4pre1d-departure-candidate-split.db.test.ts \
+            tests/integration/attendance-setup-readiness-w4-0.db.test.ts \
+            tests/integration/attendance-decision-trace-w5-0.db.test.ts \
+            tests/integration/attendance-calculation-group-membership-w1.db.test.ts \
+            tests/integration/attendance-legacy-membership-overlap-audit.db.test.ts \
+            tests/integration/attendance-work-date-resolver-w2.db.test.ts \
+            tests/integration/attendance-w4c0-durable-storage-smoke.db.test.ts \
+            tests/integration/attendance-w4c0-identity-golden-parity.db.test.ts \
+            tests/integration/attendance-w4c0-operation-registry.db.test.ts \
+            tests/integration/attendance-w4c0-db-gates-e1.db.test.ts \
+            tests/integration/attendance-w4c0-identity-gates-e2.db.test.ts \
+            tests/integration/attendance-w4c0-concurrency-gates-e3.db.test.ts \
+            tests/integration/attendance-w4c2-timezone-write-guard.db.test.ts \
+            tests/integration/attendance-w4c2-outbox-dispatcher.db.test.ts \
+            tests/integration/attendance-w4c2-live-scheduled-boundary.db.test.ts \
+            tests/integration/attendance-w4c2-posture-matrix.db.test.ts \
+            tests/integration/attendance-w4c2-gate-matrix-e5.db.test.ts \
+            tests/integration/attendance-w4c2-authoritative-calculation-core.db.test.ts \
+            tests/integration/attendance-w4c2-d2-live-punch-authoritative.db.test.ts \
+            tests/integration/attendance-w4c2-d3-scheduled-authoritative.db.test.ts \
+            tests/integration/attendance-w4c2-p2-remediation.db.test.ts \
+            tests/integration/attendance-w4c2-p2-1-canonical-freeze-anchor.db.test.ts \
+            tests/integration/attendance-w4c2-p12-migration-schema-gates.db.test.ts \
+            tests/integration/attendance-w4c2-p12-run-transactions.db.test.ts \
+            tests/integration/attendance-w4c2-p12-durable-lock-gates.db.test.ts \
+            tests/integration/attendance-w4c2-sweep-fairness.db.test.ts \
+            tests/integration/attendance-w4c2-sweep-call-through.db.test.ts \
+            tests/integration/attendance-coordination-key-credential.db.test.ts \
+            tests/integration/attendance-coordination-s1s2-snapshot.db.test.ts \
+            tests/integration/attendance-coordination-cleanup.db.test.ts \
+            tests/integration/attendance-coordination-acquire.db.test.ts \
+            tests/integration/attendance-coordination-approval-handover.db.test.ts \
+            tests/integration/attendance-coordination-port.db.test.ts \
+            tests/integration/attendance-w4-release-destroy.db.test.ts \
+            tests/integration/attendance-p11-hotpath-compare.db.test.ts \
+            tests/integration/attendance-p11-inertness-baseline.db.test.ts \
+            tests/integration/attendance-p11-inertness-head.db.test.ts \
+            tests/integration/attendance-w4c3a-durable-legacy-plan-migration.db.test.ts \
+            tests/integration/attendance-w4c3a-canonical-import-kernel.db.test.ts \
+            tests/integration/attendance-w4c3a-durable-plan-enqueue.db.test.ts \
+            tests/integration/attendance-w4c3a-record-preconditions.db.test.ts \
+            tests/integration/attendance-w4c3a-record-effects.db.test.ts \
+            tests/integration/attendance-w4c3a-item-effects.db.test.ts \
+            tests/integration/attendance-w4c3a-p08-child-process.db.test.ts \
+            tests/integration/attendance-w4c3a-group-preconditions.db.test.ts \
+            tests/integration/attendance-w4c3a-group-effects.db.test.ts \
+            tests/integration/attendance-w4c3a-auth-recovery.db.test.ts \
+            tests/integration/attendance-w4c3a-p06-sync-import.db.test.ts \
+            tests/integration/attendance-w4c3a-commit-token-ordering.db.test.ts \
+            tests/integration/attendance-w4c3a-p09-p10-p24-routes.db.test.ts \
+            tests/integration/attendance-w4c3a-import-rollback.db.test.ts \
+            tests/integration/attendance-w4c3a-rollout-control.db.test.ts \
+            tests/integration/attendance-w4c5-rollout-transition-tool.db.test.ts \
+            tests/integration/attendance-gate-e-txn-ownership-batch1.db.test.ts \
+            tests/integration/attendance-w4c3b-request-operation-routes.db.test.ts \
+            tests/integration/attendance-w4c3b-approved-leave-cancellation.db.test.ts \
+            tests/integration/attendance-w4c3b-request-snapshots.db.test.ts \
+            tests/integration/attendance-w4c3b-central-approval.db.test.ts \
+            tests/integration/attendance-w4c3c-manual-recompute-retirement.db.test.ts \
+            tests/integration/attendance-w4c3c-record-operation-routes.db.test.ts \
+            tests/integration/attendance-w4c4-calculation-detail.db.test.ts \
+            tests/integration/attendance-group-fixed-schedule-config-migration.db.test.ts \
+            tests/integration/attendance-group-fixed-schedule-effectiveness.db.test.ts \
+            tests/integration/attendance-group-fixed-schedule-config-consume.db.test.ts \
+            tests/integration/attendance-group-fixed-schedule-self-effectiveness.db.test.ts \
+            tests/integration/attendance-w6-group-effective-policy-fixture-matrix.db.test.ts \
+            tests/integration/attendance-w6-group-effective-policy.db.test.ts \
+            tests/integration/attendance-w6-group-effective-policy-membership-overlap.db.test.ts \
+            tests/integration/attendance-w7-1a-resolver.db.test.ts \
+            tests/integration/attendance-w7-3-context-source-transition.db.test.ts \
+            tests/integration/attendance-shift-flex-policy-migration.db.test.ts \
+            tests/integration/attendance-settlement-table-v1-5a.db.test.ts \
+            tests/integration/attendance-expiry-service.test.ts \
+            tests/integration/attendance-unscheduled-reminder.test.ts \
+            tests/integration/attendance-outdoor-punch.test.ts \
+            tests/integration/attendance-files-acl.test.ts \
+            tests/integration/files-storage-key-migration.db.test.ts \
+            tests/integration/files-orphan-blob-retention.db.test.ts \
+            tests/integration/multitable-automation-event-fires-lease-migration.db.test.ts \
+            tests/integration/multitable-automation-event-fires-lease-realdb.db.test.ts \
+            tests/integration/multitable-automation-approval-bridge-lease-migration.db.test.ts \
+            tests/integration/multitable-automation-approval-bridge-lease-realdb.test.ts \
+            tests/integration/multitable-automation-producer-emit-realdb.test.ts \
+            tests/integration/multitable-automation-producer-family2-realdb.test.ts \
+            tests/integration/multitable-durable-startup-failclosed.db.test.ts \
+            tests/integration/multitable-p2-fwb-eight-scenario-matrix.test.ts \
+            tests/integration/multitable-automation-producer-family5-realdb.test.ts \
+            tests/integration/multitable-automation-producer-family4-realdb.test.ts \
+            tests/integration/multitable-automation-producer-family1-realdb.test.ts \
+            tests/integration/multitable-attachment-blob-purge.db.test.ts \
+            tests/integration/multitable-attachment-root-escape.db.test.ts \
+            tests/integration/stock-prep-audit-immutable-trigger.db.test.ts \
+            tests/integration/attendance-import-template-prefs.test.ts \
+            tests/integration/attendance-notification-deliveries.test.ts \
+            tests/integration/attendance-comp-time-expiry-reminder.test.ts \
+            tests/integration/attendance-shift-swap.test.ts \
+            tests/integration/attendance-schedule-dispatch.test.ts \
+            tests/integration/attendance-makeup-punch-policy.test.ts \
+            tests/integration/attendance-result-edit.test.ts \
+            tests/integration/attendance-shift-segments-migration.db.test.ts \
+            tests/integration/attendance-shift-segments-writer-matrix.db.test.ts \
+            tests/integration/attendance-w7-1am-provenance-widening.db.test.ts \
+            tests/integration/attendance-w7-1b-legacy-arm-golden.db.test.ts \
+            tests/integration/attendance-w7-1b-issuance-seam.db.test.ts \
+            tests/integration/attendance-w7-1b-cutover-e2e.db.test.ts \
+            tests/integration/attendance-w7-1b-od-w7-10-recompute.db.test.ts \
+            tests/integration/attendance-w7-1b-lock-census.db.test.ts \
+            tests/integration/attendance-w7-2-compare-window-status.db.test.ts \
+            tests/integration/attendance-w7-2-group-shadow-dualrun.db.test.ts \
+            tests/integration/attendance-w7-4-read-side-labeling.db.test.ts \
+            tests/integration/attendance-soak-diff-families.db.test.ts \
+            tests/integration/attendance-punch-org-resolution.db.test.ts \
+            tests/integration/attendance-org-resolution-shadow.db.test.ts \
+            tests/integration/attendance-session-org-shadow.db.test.ts \
+            tests/integration/attendance-self-service-session-org.db.test.ts \
+            tests/integration/attendance-report-session-org.db.test.ts \
+            tests/integration/attendance-admin-config-session-org.db.test.ts \
+            tests/integration/attendance-cancel-round-decision-session-org.db.test.ts \
+            tests/integration/attendance-mirror-fence-session-org.db.test.ts \
+            tests/integration/scratch-database-drain.db.test.ts \
+            --reporter=dot
+
+      - name: Upload attendance-db test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-attendance-db-${{ matrix.node-version }}
+          path: |
+            packages/core-backend/coverage/
+            packages/core-backend/test-results/
+
+  # Second half of the attendance real-DB suites, on its own PostgreSQL: the suite that has always run first
+  # on a freshly migrated database, then the timezone batch, which has always had a database of its own.
+  attendance-plugin-db:
+    # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
+    # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
+    # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20.x]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Do not materialize the legacy tracked runtime env in this disposable test checkout.
+          # The owner proof still refuses every other non-example env file; no local file is removed.
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Show pnpm version
+        run: pnpm -v
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (with log)
+        run: |
+          set -o pipefail
+          pnpm install --frozen-lockfile 2>&1 | tee install.log
+      - name: Upload install log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-log-${{ matrix.node-version }}-attendance-plugin-db
+          path: install.log
+
+      - name: Start Postgres
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 14
+          user: postgres
+      - name: Create test database
+        run: |
+          # A self-hosted runner keeps its PostgreSQL service and databases between jobs (a GitHub-hosted
+          # runner is a fresh VM). Recreate the test database so every run migrates from empty.
+          dropdb -U postgres --if-exists metasheet_test
+          createdb -U postgres metasheet_test || true
+
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          # Same list as attendance-db above; see the notes there.
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: |
+          pnpm --filter @metasheet/core-backend db:migrate
+
+      - name: Build web app
+        run: |
+          pnpm --filter @metasheet/web build
+
+      - name: Rehearse attendance QA self-service fixtures in a disposable database
+        env:
+          NODE_ENV: test
+        run: |
+          attendance_qa_database="attendance_qa_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          createdb --host=localhost --username=postgres "$attendance_qa_database"
+          trap 'dropdb --host=localhost --username=postgres --if-exists "$attendance_qa_database"' EXIT
+          export DATABASE_URL="postgresql://postgres@localhost:5432/$attendance_qa_database"
+          export ATTENDANCE_TEST_DATABASE_URL="$DATABASE_URL"
+          pnpm --filter @metasheet/core-backend migrate
+          pnpm --filter @metasheet/core-backend exec tsx ../../scripts/ops/attendance-selfservice-fixture-verify.mts
+
+      - name: Prepare real attendance browser qualification
+        run: |
+          mkdir -p "$RUNNER_TEMP/attendance-browser-empty-env"
+          pnpm exec playwright install --with-deps chromium
+
+      - name: Create isolated attendance timezone database
+        run: createdb --host=localhost --username=postgres attendance_timezone_ci
+
+      - name: Run attendance plugin and timezone integration tests
+        id: attendance-plugin-timezone-real-db-integration
+        env:
+          METASHEET_ENV_DIR: ${{ runner.temp }}/attendance-browser-empty-env
+          ATTENDANCE_BROWSER_OUTPUT_DIR: ${{ runner.temp }}/attendance-browser-evidence
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          ATTENDANCE_TEST_DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for attendance integration}"
+          : "${ATTENDANCE_TEST_DATABASE_URL:?ATTENDANCE_TEST_DATABASE_URL is required for attendance integration}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/attendance-plugin.test.ts \
+            --reporter=dot
+          # Global calendar policy validates every organization's live sources. Its
+          # real-DB suite owns a fresh database; lower-level legacy fixtures above
+          # intentionally retain partial synthetic schedules and immutable history.
+          DATABASE_URL=postgresql://postgres@localhost:5432/attendance_timezone_ci ATTENDANCE_TEST_DATABASE_URL=postgresql://postgres@localhost:5432/attendance_timezone_ci pnpm --filter @metasheet/core-backend migrate
+          DATABASE_URL=postgresql://postgres@localhost:5432/attendance_timezone_ci ATTENDANCE_TEST_DATABASE_URL=postgresql://postgres@localhost:5432/attendance_timezone_ci pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/attendance-timezone-policy-routes.db.test.ts \
+            tests/integration/attendance-business-trip.db.test.ts \
+            tests/integration/attendance-multitimezone-browser.db.test.ts \
+            tests/integration/attendance-timezone-display-browser.db.test.ts \
+            tests/integration/attendance-timezone-policy-write-routes.db.test.ts \
+            tests/integration/attendance-timezone-target-routes.db.test.ts \
+            tests/integration/attendance-timezone-read-context.db.test.ts \
+            tests/integration/attendance-timezone-default-recovery.db.test.ts \
+            tests/integration/attendance-timezone-legacy-repair.db.test.ts \
+            tests/integration/attendance-timezone-policy-preview.db.test.ts \
+            tests/integration/attendance-timezone-runtime-locks.db.test.ts \
+            tests/integration/attendance-timezone-runtime.db.test.ts \
+            tests/integration/attendance-timezone-scheduled.db.test.ts \
+            tests/integration/attendance-trip-context-transition-dates.db.test.ts \
+            tests/integration/attendance-timezone-policy-store.db.test.ts \
+            tests/integration/attendance-daily-calendar.db.test.ts \
+            --reporter=dot
+
+      - name: Remove isolated attendance timezone database
+        if: always()
+        run: dropdb --host=localhost --username=postgres --if-exists attendance_timezone_ci
+
+      - name: Upload attendance-plugin-db test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-attendance-plugin-db-${{ matrix.node-version }}
+          path: |
+            packages/core-backend/coverage/
+            packages/core-backend/test-results/
+
