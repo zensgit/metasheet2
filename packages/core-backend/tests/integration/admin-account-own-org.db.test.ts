@@ -690,30 +690,41 @@ suite('the account of a person is administered from their own organization (real
         .toEqual([{ org_id: org, group_id: groups.ours }])
       const theirs = await steered('alone', { roleId: ROLE, attendanceGroupId: groups.theirs })
       expect([theirs.status, theirs.code, theirs.account]).toEqual([404, 'ATTENDANCE_GROUP_NOT_FOUND', undefined])
-      const both = await born('alone', { roleId: ROLE, attendanceOrgId: other, attendanceGroupId: groups.theirs })
+      // Even an organization that may be named, because nobody administers it, does not bring its groups.
+      const [{ at }, group] = [await unadministered(), randomUUID()]
+      await people.q('INSERT INTO attendance_groups (id, org_id, name) VALUES ($1, $2, $3)', [group, at, `Group ${group}`])
+      const both = await born('alone', { roleId: ROLE, attendanceOrgId: at, attendanceGroupId: group })
       expect([both.status, both.code, both.account]).toEqual([400, 'ATTENDANCE_ORG_CONFLICT', undefined])
     })
 
+    /** An organization nobody administers yet, with a role its stock preparation made. */
+    async function unadministered(): Promise<{ at: string; its: string }> {
+      const [at, its] = [await people.org(), made()]
+      await people.q('INSERT INTO roles (id, name) VALUES ($1, $1)', [its])
+      await people.q('INSERT INTO role_home_org (role_id, org_id) VALUES ($1, $2)', [its, at])
+      return { at, its }
+    }
     /** What the audit says about the making of an account, that of the platform first. */
     const auditOf = (id: string) => people.q(
       `SELECT org_id, org_attribution, action_details FROM audit_logs WHERE resource_type = 'user' AND resource_id = $1 AND action = 'create'
         ORDER BY org_id NULLS FIRST`, [id])
 
     it('another organization named: made and at home there, with a role of theirs only, and in the audit of the platform and in theirs', async () => {
-      const first = await born('alone', { attendanceOrgId: other, roleId: role.theirs })
-      expect(first.account, first.text).toMatchObject({ home: other, orgs: [other], roles: [role.theirs] })
+      const { at, its } = await unadministered()
+      const first = await born('alone', { attendanceOrgId: at, roleId: its })
+      expect(first.account, first.text).toMatchObject({ home: at, orgs: [at], roles: [its] })
       const id = first.account!.id
-      const details = expect.objectContaining({ orgId: other, actingOrgId: org, adminUserId: DIRECTORY_ADMIN, roleId: role.theirs })
+      const details = expect.objectContaining({ orgId: at, actingOrgId: org, adminUserId: DIRECTORY_ADMIN, roleId: its })
       expect(await auditOf(id)).toEqual([
-        { org_id: null, org_attribution: 'platform', action_details: details }, { org_id: other, org_attribution: 'org', action_details: details },
+        { org_id: null, org_attribution: 'platform', action_details: details }, { org_id: at, org_attribution: 'org', action_details: details },
       ])
       // From then on it is theirs, like every other account there.
       for (const how of ['given a role', 'switched off', 'rights read']) expect((await ASKS[how](id)).status, how).toBe(404)
-      expect((await ASKS['given a role'](id).set('x-org', other)).status).toBe(200)
+      expect((await ASKS['given a role'](id).set('x-org', at)).status).toBe(200)
 
-      const withOurs = await born('alone', { attendanceOrgId: other, roleId: role.ours })
+      const withOurs = await born('alone', { attendanceOrgId: at, roleId: role.ours })
       expect([withOurs.status, withOurs.code, withOurs.account]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG', undefined])
-      const nowhere = await born('alone', { attendanceOrgId: other, roleId: role.theirs }, (test) => test.unset('x-org'))
+      const nowhere = await born('alone', { attendanceOrgId: at, roleId: its }, (test) => test.unset('x-org'))
       expect([nowhere.status, nowhere.code, nowhere.account]).toEqual([403, 'SESSION_ORG_REQUIRED', undefined])
       const own = await born('alone', { attendanceOrgId: org, roleId: role.ours })
       expect(own.account, own.text).toMatchObject({ home: org, orgs: [org] })
@@ -931,7 +942,8 @@ suite('the account of a person is administered from their own organization (real
           const { text, account } = await born(way, { roleId: role.ours })
           expect(account, text).toMatchObject({ home: org, orgs: [org], roles: [role.ours] })
         }
-        expect((await born('alone', { attendanceOrgId: other, roleId: role.theirs })).account).toMatchObject({ home: other, orgs: [other] })
+        const { at, its } = await unadministered()
+        expect((await born('alone', { attendanceOrgId: at, roleId: its })).account).toMatchObject({ home: at, orgs: [at], roles: [its] })
       } finally {
         await oneHome('shadow')
       }

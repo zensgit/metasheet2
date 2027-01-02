@@ -386,9 +386,9 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   })
 
   it('is no role for a new account of another organization', async () => {
-    const born = async (role: string, extra: Record<string, unknown> = {}) => {
+    const born = async (role: string, extra: Record<string, unknown> = {}, actor: 'aAdmin' | 'bAdmin' = 'aAdmin') => {
       const email = `${randomUUID()}@s2a.test`
-      const reply = await admin('POST', '/api/admin/users', { name: 'Born', email, password: PASSWORD, roleId: role, ...extra })
+      const reply = await fx.call(actor, 'POST', '/api/admin/users', { body: { name: 'Born', email, password: PASSWORD, roleId: role, ...extra } })
       return { ...said(reply), accounts: (await q('SELECT id FROM users WHERE email = $1', [email])).length, text: reply.text }
     }
     const unknown = await born(roles.unknown, { attendanceOrgId: fx.orgs.a })
@@ -397,7 +397,9 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     // Without an organization named it is the one of the session.
     expect(await born(roles.theirs)).toEqual(unknown)
     expect(await born(roles.ours)).toMatchObject({ status: 200, accounts: 1 })
-    expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.b })).toMatchObject({ status: 200, accounts: 1 })
+    // The other organization has an administrator in use: its accounts are made there, and named from here nobody has it.
+    expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.b })).toMatchObject({ status: 404, code: 'ATTENDANCE_ORG_NOT_FOUND', accounts: 0 })
+    expect(await born(roles.theirs, {}, 'bAdmin')).toMatchObject({ status: 200, accounts: 1 })
     expect(await compatibility(() => born(roles.theirs))).toMatchObject({ status: 200, accounts: 1 })
 
     const several = async (role: string) => {
