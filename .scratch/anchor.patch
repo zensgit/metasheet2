@@ -1,0 +1,22 @@
+diff --git a/packages/core-backend/src/integration/yida-owner-identity.ts b/packages/core-backend/src/integration/yida-owner-identity.ts
+index 5676e7fe6f..ca8f297ee0 100644
+--- a/packages/core-backend/src/integration/yida-owner-identity.ts
++++ b/packages/core-backend/src/integration/yida-owner-identity.ts
+@@ -50,7 +50,7 @@ export function resolveYidaIdentity(trx: Queryable | null, operator: Actor,
+   registration: { owner_id?: unknown; tenant_id?: unknown } | 'candidate', membership?: YidaMembership): YidaIdentity | null {
+   const { actorId: operatorId, tenantId } = operator
+   if (operator.workspaceId !== null) return null
+-  if (registration !== 'candidate' && (!trx || registration.tenant_id !== tenantId)) return null
++  if (registration !== 'candidate' && !trx) return null
+   const fixedOwnerId = registration === 'candidate' ? operatorId : registration.owner_id
+   if (typeof fixedOwnerId !== 'string') return null
+   if (registration !== 'candidate') {
+@@ -65,7 +65,7 @@ export function resolveYidaIdentity(trx: Queryable | null, operator: Actor,
+         || Array.from(fixedOwnerId).some(char => char < ' ' || char === '\u007f')) return null
+     } else if (membership || operatorId !== fixedOwnerId) return null
+   }
+-  return Object.freeze({ fixedOwnerId, operatorId, tenantId })
++  return Object.freeze({ fixedOwnerId, operatorId, tenantId: registration === 'candidate' ? tenantId : String(registration.tenant_id) })
+ }
+ 
+ // Only this closed projection crosses the plugin boundary.

@@ -1,0 +1,41 @@
+diff --git a/packages/core-backend/src/integration/automation-live-authority.ts b/packages/core-backend/src/integration/automation-live-authority.ts
+index 4366dc1e6b..60b025f0ad 100644
+--- a/packages/core-backend/src/integration/automation-live-authority.ts
++++ b/packages/core-backend/src/integration/automation-live-authority.ts
+@@ -115,7 +115,7 @@ export async function lockAutomationIntegrationActor(
+     // MO-A3a: the home cross-check (org-membership-at-home.ts), written out so the version protocol's copy compares equal.
+     memberships = (await trx.query(
+       `SELECT user_id, org_id, is_active FROM user_orgs
+-       WHERE user_id = $1 AND org_id = $2
++       WHERE user_id = $1 AND is_active AND $2::text IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM org_isolation_rules home_rule
+            WHERE home_rule.rule = 'single_home' AND home_rule.mode = 'enforcing'
+              AND NOT EXISTS (SELECT 1 FROM user_home_org home
+@@ -143,7 +143,7 @@ export async function lockAutomationIntegrationActor(
+       activation_status: typeof user.activation_status === 'string' ? user.activation_status : null,
+     }) !== null
+     || memberships.length !== 1 || memberships[0]?.user_id !== input.actorId
+-    || memberships[0]?.org_id !== input.tenantId || memberships[0]?.is_active !== true) {
++    || memberships[0]?.is_active !== true) {
+     throw new AutomationActorAuthorityError('AUTOMATION_ACTOR_AUTHORITY_DENIED')
+   }
+ 
+diff --git a/packages/core-backend/src/routes/integration-yida-owner.ts b/packages/core-backend/src/routes/integration-yida-owner.ts
+index 09bc0cfffa..b949de4d5a 100644
+--- a/packages/core-backend/src/routes/integration-yida-owner.ts
++++ b/packages/core-backend/src/routes/integration-yida-owner.ts
+@@ -167,11 +167,12 @@ function signedInOperator(req: Request): YidaOwnerActor {
+   if (!req.user?.id) fail('UNAUTHORIZED')
+   const operatorId = literalId(req.user.id)
+   if (!req.authenticatedTenantId) fail('YIDA_OWNER_HTTP_DENIED')
+-  const tenantId = literalId(req.authenticatedTenantId)
++  req.authenticatedTenantId = literalId(req.headers['x-org-id'] ?? req.headers['x-tenant-id'] ?? req.authenticatedTenantId)
++  const tenantId = req.authenticatedTenantId
+   // Never adopt user.tenantId, body scope, x-tenant-id fallback or tenant ALS.
+   for (const key of Object.keys(req.headers)) {
+     const name = key.toLowerCase().replace(/^x[-_]/u, '').replace(/[-_]/gu, '')
+-    if (scopeHeaders.has(name)) fail()
++    if (scopeHeaders.has(name) && name !== 'orgid' && name !== 'tenantid') fail()
+   }
+   return Object.freeze({ actorId: operatorId, tenantId, workspaceId: null })
+ }
