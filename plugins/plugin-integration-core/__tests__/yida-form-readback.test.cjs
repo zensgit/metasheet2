@@ -126,6 +126,14 @@ test('batch read binds one result to the requested instance and configured form'
   assert.equal(Object.isFrozen(formData), true)
 })
 
+test('serialized batch fields keep the single-instance item limit', async () => {
+  const run = length => reader(async (_, options) => response(options.method === 'GET' ? {} : {
+    result: [{ formInstanceId: input().instanceId, instanceValue: JSON.stringify({ values: Array(length).fill('x') }) }],
+  }), { formUuid: 'synthetic-form' }).read(input(), { signal: signal() })
+  assert.equal((await run(256)).formData.values.length, 256)
+  await assert.rejects(run(257), code('TOO_LARGE'))
+})
+
 test('an empty GET cannot start a second request after read enablement is withdrawn', async () => {
   let calls = 0
   const readback = reader(async () => { calls++; return response({}) },
@@ -663,6 +671,32 @@ test('RC6: a serialized record can exceed one field budget but each component st
   ] }))).search(searchInput(), { signal: signal() })
   assert.deepEqual((await run(values)).records[0].formData, values)
   await assert.rejects(run({ text: 'a'.repeat(8193) }), code('TOO_LARGE'))
+})
+
+test('RC6: serialized and direct search fields share the 1024-item limit and 256-field cap', async () => {
+  for (const encode of [formData => ({ formData }), data => ({ instanceValue: JSON.stringify(data) })]) {
+    const run = data => searcher(async () => response(page({ totalCount: 1, data: [
+      { formInstanceId: 'FINST-1', formUuid: 'synthetic-form', ...encode(data) },
+    ] }))).search(searchInput(), { signal: signal() })
+    for (const length of [257, 1024]) {
+      const formData = { values: Array(length).fill('x') }
+      assert.deepEqual((await run(formData)).records[0].formData, formData)
+    }
+    await assert.rejects(run({ values: Array(1025).fill('x') }), code('TOO_LARGE'))
+    await assert.rejects(run(Object.fromEntries(Array.from({ length: 257 }, (_, i) => ['field_' + i, 0]))), code('RESPONSE'))
+  }
+})
+
+test('RC6: decoded instance values share one search page node budget', async () => {
+  const run = fields => {
+    const data = Object.fromEntries(Array.from({ length: fields }, (_, i) => ['field_' + i, Array(1024).fill(0)]))
+    const instanceValue = JSON.stringify(data)
+    return searcher(async () => response(page({ data: [
+      { ...record('FINST-1'), instanceValue }, { ...record('FINST-2'), instanceValue },
+    ] }))).search(searchInput(), { signal: signal() })
+  }
+  assert.equal((await run(31)).records.length, 2)
+  await assert.rejects(run(32), code('TOO_LARGE'))
 })
 
 test('RC6: accepts the official instanceValue string and parses project number fields', async () => {

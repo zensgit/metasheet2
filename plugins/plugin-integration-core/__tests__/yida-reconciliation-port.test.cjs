@@ -61,7 +61,7 @@ async function harness(options = {}) {
     throw new Error('SYNTHETIC_UNEXPECTED_URL')
   }
   const target = { target_ref: 'synthetic-target-ref', credential_ref: 'synthetic-credential', credential_generation: 1,
-    key_definition_digest: sha('layout'), plan_digest: sha('plan') }
+    key_definition_digest: compiled.keyDefinitionDigest, locator_digest: compiled.locatorDigest, plan_digest: sha('plan') }
   const internals = {
     async readTarget(...args) {
       // Same call shape as createInternalYidaApprovedTargetTransactionReader: (trx, targetRef), targetRef optional.
@@ -175,12 +175,71 @@ test('the registered project control selects the filter even for a custom target
   }
 })
 
+function seedProjectSetting(h, config, overrides = {}) {
+  h.memory.seed('integration_stock_prep_project_target', {
+    tenant_id: CONTEXT.tenantId, project_no: 'DEMO-P1', status: 'active', sheet_id: 'sheet-one',
+  })
+  h.memory.seed('integration_yida_target_settings', {
+    tenant_id: CONTEXT.tenantId, owner_id: CONTEXT.ownerId, sheet_id: 'sheet-one', target_ref: h.target.target_ref,
+    enabled: true, closed_reason: null, definition: { config }, ...overrides,
+  })
+}
+
+test('a verified project mapping can replace the original text filter with a select or radio filter', async () => {
+  for (const [control, componentName, enabled] of [['select', 'SelectField', 'true'], ['radio', 'RadioField', 'false']]) {
+    let filter
+    const h = await harness({ allocationMode: 'original', readProjectSheetsEnablement: () => enabled, searchResponse(body) {
+      filter = JSON.parse(body.searchCondition)
+      return Response.json({ pageNumber: 1, totalCount: 0, data: [] })
+    } })
+    const current = await registration('project', 'original', control)
+    assert.equal(current.keyDefinitionDigest, h.target.key_definition_digest)
+    // Pausing outbound delivery does not invalidate verified read-only metadata.
+    seedProjectSetting(h, current.source.config, { enabled: control === 'select' })
+    assert.equal((await h.port.step(h.input())).canSend, false)
+    assert.deepEqual(filter, [{ key: 'project', value: 'DEMO-P1', type: 'ARRAY', operator: 'eq', componentName }])
+  }
+})
+
+test('another tenant, owner, sheet or target cannot override the registered project control', async () => {
+  const current = await registration('project', 'original')
+  for (const column of ['tenant_id', 'owner_id', 'sheet_id', 'target_ref']) {
+    let filter
+    const h = await harness({ allocationMode: 'original', searchResponse(body) {
+      filter = JSON.parse(body.searchCondition)
+      return Response.json({ pageNumber: 1, totalCount: 0, data: [] })
+    } })
+    seedProjectSetting(h, current.source.config, { [column]: 'other' })
+    await h.port.step(h.input())
+    assert.equal(filter[0].componentName, 'TextField')
+  }
+})
+
+test('unverified or conflicting project mappings stop the search before any remote request', async () => {
+  const current = await registration('project', 'original')
+  const fixed = structuredClone(current.source.config)
+  Object.assign(fixed.fieldCatalog.find(item => item.id === 'project'), {
+    options: ['fixed'], selection: { mode: 'fixed', values: ['fixed'] },
+  })
+  for (const patch of [{ definition: { config: fixed } }, { enabled: false, closed_reason: 'FORM_READ_REQUIRED' }, { definition: {} },
+    { definition: { config: { ...current.source.config, target: { ...LOCATOR, formUuid: 'other' } } } },
+    { definition: { config: { ...current.source.config, businessKey: ['projectNo'] } } },
+    { split: true }, { otherKey: true }]) {
+    const { split, otherKey, ...setting } = patch
+    const h = await harness({ allocationMode: split ? 'split' : 'original' })
+    seedProjectSetting(h, current.source.config, setting)
+    await assert.rejects(h.port.step(h.input(otherKey ? { projectKeyTarget: 'materialGrade' } : {})), { code: 'YIDA_RECONCILE_CONFLICT' })
+    assert.equal(h.calls.length, 0)
+    assert.equal(h.memory.rows('integration_yida_reconciliation_runs').length, 0)
+  }
+})
+
 test('RC8: decision R4 — with project sheets ON the project must be registered and active', async () => {
   const absent = await harness({ readProjectSheetsEnablement: () => 'true' })
   await assert.rejects(absent.port.step(absent.input()), { code: 'YIDA_RECONCILE_CONFLICT' })
   assert.equal(absent.calls.length, 0)
   const active = await harness({ readProjectSheetsEnablement: () => 'true' })
-  active.memory.seed('integration_stock_prep_project_target', { tenant_id: CONTEXT.tenantId, project_no: 'DEMO-P1', status: 'active' })
+  active.memory.seed('integration_stock_prep_project_target', { tenant_id: CONTEXT.tenantId, project_no: 'DEMO-P1', status: 'active', sheet_id: 'sheet-one' })
   assert.equal((await active.port.step(active.input())).status, 'completed')
   const archived = await harness({ readProjectSheetsEnablement: () => 'true' })
   archived.memory.seed('integration_stock_prep_project_target', { tenant_id: CONTEXT.tenantId, project_no: 'DEMO-P1', status: 'archived' })

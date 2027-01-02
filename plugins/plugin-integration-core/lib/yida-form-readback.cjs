@@ -14,8 +14,8 @@ const MAX_DEPTH = 12
 const MAX_NODES = 4096
 const MAX_ITEMS = 256
 const MAX_STRING = 8192
-// The single-instance GET budgets. The ⑦.5 paginated search passes its own (larger) budgets to the
-// same parser; omitted, every parser call keeps exactly these values.
+// The single-instance GET and its batch fallback share these limits. Paginated search uses
+// its own larger limits for both direct fields and serialized records.
 const DEFAULT_LIMITS = Object.freeze({ depth: MAX_DEPTH, nodes: MAX_NODES, items: MAX_ITEMS, string: MAX_STRING })
 // eslint-disable-next-line no-control-regex -- Explicitly reject control characters in bounded public identifiers and the access header.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
@@ -186,9 +186,8 @@ function decimalIdentity(token) {
 // Bounded recursive-descent parsing: duplicate keys and numeric lexemes are
 // checked BEFORE accepting values. JSON.parse is used only for one validated,
 // bounded string literal, never to round a document's numbers first.
-function parseLosslessJson(text, limits = DEFAULT_LIMITS, collectionKey) {
+function parseLosslessJson(text, limits, { collectionKey, budget = { nodes: 0 } } = {}) {
   let offset = 0
-  let nodes = 0
   function skipWhitespace() { while (whitespace(text[offset])) offset += 1 }
   function quoted(maxLength = limits.string) {
     if (text[offset] !== '"') fail('RESPONSE')
@@ -237,7 +236,7 @@ function parseLosslessJson(text, limits = DEFAULT_LIMITS, collectionKey) {
     return value
   }
   function value(depth, context) {
-    if (depth > limits.depth || ++nodes > limits.nodes) fail('TOO_LARGE')
+    if (depth > limits.depth || ++budget.nodes > limits.nodes) fail('TOO_LARGE')
     skipWhitespace()
     const character = text[offset]
     // Only a top-level result/data item's encoded record can exceed one field's budget.
@@ -335,7 +334,7 @@ async function readJsonResponse(response, signal, collectionKey) {
       }
     }
     complete = true
-    return Object.freeze({ statusCode: inspected.statusCode, parsed: parseLosslessJson(decode(chunks, byteLength), DEFAULT_LIMITS, collectionKey) })
+    return Object.freeze({ statusCode: inspected.statusCode, parsed: parseLosslessJson(decode(chunks, byteLength), DEFAULT_LIMITS, { collectionKey }) })
   } finally {
     EventTarget.prototype.removeEventListener.call(signal, 'abort', abort)
     if (!complete) abort()
@@ -343,11 +342,11 @@ async function readJsonResponse(response, signal, collectionKey) {
   }
 }
 
-function readInstanceData(item, maxBytes) {
+function readInstanceData(item, maxBytes, limits, budget) {
   if (Object.hasOwn(item, 'instanceValue')) {
     // When both formats are present only instanceValue is current.
     if (typeof item.instanceValue !== 'string' || item.instanceValue.length > maxBytes) fail('RESPONSE')
-    return normalizeInstanceValue(parseLosslessJson(item.instanceValue))
+    return normalizeInstanceValue(parseLosslessJson(item.instanceValue, limits, { budget }))
   }
   if (!Object.hasOwn(item, 'formData') || !item.formData || typeof item.formData !== 'object'
     || Array.isArray(item.formData)) fail('RESPONSE')
@@ -364,7 +363,7 @@ function parseBatchInstance(parsed, request, formUuid) {
     || (Object.hasOwn(item, 'formInstanceId') && item.formInstanceId !== request.instanceId)
     || (Object.hasOwn(item, 'formInstId') && item.formInstId !== request.instanceId)
     || (Object.hasOwn(item, 'formUuid') && item.formUuid !== formUuid)) fail('RESPONSE')
-  return readInstanceData(item, MAX_BYTES)
+  return readInstanceData(item, MAX_BYTES, DEFAULT_LIMITS)
 }
 
 // YiDa's advanced-query API has returned both a component map and the legacy
@@ -547,7 +546,7 @@ function throttled(parsed) {
   return ['code', 'errorCode'].some(key => Object.hasOwn(parsed, key) && THROTTLE_CODES.has(parsed[key]))
 }
 
-function searchRecords(parsed, request) {
+function searchRecords(parsed, request, budget) {
   // The official advances/query response uses a zero-based cursor for its first
   // page. Older tenants have returned 1 for the same request, so accept either
   // value while keeping every later-page mismatch closed.
@@ -566,7 +565,7 @@ function searchRecords(parsed, request) {
     if (!item || typeof item !== 'object' || Array.isArray(item)
       || typeof item.formInstanceId !== 'string' || !INSTANCE_ID.test(item.formInstanceId)
       || item.formUuid !== request.formUuid) fail('RESPONSE')
-    const formData = readInstanceData(item, SEARCH_MAX_BYTES)
+    const formData = readInstanceData(item, SEARCH_MAX_BYTES, SEARCH_LIMITS, budget)
     if (Object.keys(formData).length > SEARCH_MAX_FORM_FIELDS) fail('RESPONSE')
     return Object.freeze({ formInstanceId: item.formInstanceId, formData })
   })
@@ -652,11 +651,13 @@ function createYidaFormSearchReadback(options) {
       const bytes = new Uint8Array(byteLength)
       let offset = 0
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
-      const parsed = parseLosslessJson(decode(chunks, byteLength), SEARCH_LIMITS, 'data')
+      // Count the envelope and every decoded instanceValue against one page, not one allowance per record.
+      const budget = { nodes: 0 }
+      const parsed = parseLosslessJson(decode(chunks, byteLength), SEARCH_LIMITS, { collectionKey: 'data', budget })
       // A throttle answer may come with 2xx or 4xx; either way the page is not read and may be retried.
       if (throttled(parsed)) fail('THROTTLED')
       if (inspected.statusCode < 200 || inspected.statusCode > 299) fail('RESPONSE')
-      const page = searchRecords(parsed, request)
+      const page = searchRecords(parsed, request, budget)
       checkAbort(signal)
       complete = true
       // Values-free evidence of exactly the bytes that were classified (the page cursor proof).
