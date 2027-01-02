@@ -5917,16 +5917,10 @@ export function adminUsersRouter(): Router {
         },
       })
 
-      // Platform operators may switch a permission for a confirmed owner in another
-      // organization, and switch one off for an account awaiting activation. Only a local roster member
-      // can be read back here. Elsewhere acknowledge just the requested change.
-      const visible = orgId === undefined || (await fetchUserProfile(userId, orgId)) !== null
       return jsonOk(res, {
         userId,
         actorId: adminUserId,
-        ...(visible ? await fetchDingTalkAccessSnapshot(userId, orgId) : {
-          provider: DINGTALK_PROVIDER, grant: { exists: true, enabled },
-        }),
+        ...(await fetchDingTalkAccessSnapshot(userId, isMultiOrgStrict() ? actingOrgOf(req) ?? undefined : undefined)),
       })
     } catch (error) {
       if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {

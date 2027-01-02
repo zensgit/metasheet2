@@ -466,25 +466,23 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
   })
 
   describe('the platform administrator switches a permission', () => {
-    it.each(['single', 'bulk'])('%s: requires a session organization, and uses the proof of the owner across organizations', async (kind) => {
+    // MO-H8: the permission is switched from the account's own organization; from another one the account is not there.
+    it.each(['single', 'bulk'])('%s: works from the session organization of the account only, and uses the proof of the owner', async (kind) => {
       const { who, account } = await switchedOff()
       const proof = await confirms(who, account, 'login_grant_enable')
       const enable = () => kind === 'single'
         ? permit(who, true, { proof })
         : permitMany([who], true, { proofs: { [who.id]: proof } })
       const disable = () => kind === 'single' ? permit(who, false) : permitMany([who], false)
+      const absent = kind === 'single' ? 'NOT_FOUND' : 'USERS_NOT_FOUND'
       await refused(() => enable().unset('x-org'), 403, 'SESSION_ORG_REQUIRED')
-      const enabled = await enable().set('x-org', other)
+      await refused(() => enable().set('x-org', other), 404, absent)
+      const enabled = await enable()
       expect([enabled.status, await permissionOf(who), await stateOf(proof)]).toEqual([200, true, 'consumed'])
-      if (kind === 'single') {
-        expect(enabled.body.data).toMatchObject({ userId: who.id, grant: { enabled: true } })
-        expect(enabled.body.data).not.toHaveProperty('identity')
-        expect(enabled.body.data).not.toHaveProperty('directory')
-      }
       await refused(() => disable().unset('x-org'), 403, 'SESSION_ORG_REQUIRED')
-      const disabled = await disable().set('x-org', other)
+      await refused(() => disable().set('x-org', other), 404, absent)
+      const disabled = await disable()
       expect([disabled.status, await permissionOf(who)]).toEqual([200, false])
-      if (kind === 'single') expect(disabled.body.data).not.toHaveProperty('identity')
     })
 
     it('checks every proof sent for a batch even when nobody in it needs one', async () => {
@@ -510,7 +508,9 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
     it('is given to all of them or to nobody', async () => {
       const [one, two, on, waiting] = [await switchedOff(), await switchedOff(), await switchedOff(), await people.person([], { pending: true })]
       await people.q('UPDATE user_external_auth_grants SET enabled = true WHERE local_user_id = $1', [on.who.id])
-      await people.identity(waiting.id, await people.account(source))
+      const waitingAccount = await people.account(source)
+      await people.identity(waiting.id, waitingAccount)
+      await people.link(waitingAccount.id, waiting.id)
       const everybody = [one.who, two.who, on.who]
       const [first, second] = [await confirms(one.who, one.account, 'login_grant_enable'), await confirms(two.who, two.account, 'login_grant_enable')]
       // One who waits for activation cannot confirm, and is not let through with the others.
@@ -697,6 +697,7 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       const waiting = await people.person([], { pending: true })
       const account = await people.account(source)
       await people.identity(waiting.id, account)
+      await people.link(account.id, waiting.id)
       await refused(() => permit(waiting, true))
       expect((await permit(waiting, false)).status).toBe(200)
       // Activated, and without a session ever since.
