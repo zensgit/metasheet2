@@ -1,0 +1,141 @@
+name: R95 Windows rehearsal
+on:
+  push:
+    branches: ['ci/r95-windows-rehearsal-70a11ec8ea']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: r95-rehearsal-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  assemble:
+    name: Verify the main build and assemble one offline kit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      digest: ${{ steps.kit.outputs.digest }}
+      kit-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - name: Acquire the exact build and pre-existing offline cache
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          info=$(gh api "repos/$GH_REPO/actions/runs/53358185873")
+          jq -e '.conclusion=="success" and .head_sha=="70a11ec8ea6b2913cb5a53f9c9a136b8638a7867" and .head_branch=="main" and .event=="workflow_dispatch" and .path==".github/workflows/multitable-onprem-package-build.yml" and .run_attempt==1' <<< "$info" >/dev/null
+          gh run download 53358185873 --repo "$GH_REPO" --name multitable-onprem-package-53358185873-1 -D "$RUNNER_TEMP/input"
+          gh release download onprem-r94-20261229-6319565d14 --repo "$GH_REPO" --pattern "MetaSheet-R94-Windows-Offline-6319565d14.zip" -D "$RUNNER_TEMP/input"
+      - name: Verify provenance, migrations, companion and outer ZIP
+        id: kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ops/build-r95-kit.py --repo . --sha 70a11ec8ea6b2913cb5a53f9c9a136b8638a7867 --run 53358185873 --attempt 1 --artifact "$RUNNER_TEMP/input" --r94 "$RUNNER_TEMP/input/MetaSheet-R94-Windows-Offline-6319565d14.zip" --out "$RUNNER_TEMP/kit"
+          cd "$RUNNER_TEMP/kit"
+          sha256sum --check MetaSheet-R95-Windows-Offline-70a11ec8ea.zip.sha256
+          echo "digest=$(cut -d' ' -f1 MetaSheet-R95-Windows-Offline-70a11ec8ea.zip.sha256)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: r95-windows-candidate-70a11ec8ea
+          path: ${{ runner.temp }}/kit/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+  rehearse:
+    needs: assemble
+    name: R95 Windows (${{ matrix.route }})
+    runs-on: windows-2022
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [fresh, r94, r94-off]
+    env:
+      CANDIDATE_COMMIT: '70a11ec8ea6b2913cb5a53f9c9a136b8638a7867'
+      CANDIDATE_SHA256: ${{ needs.assemble.outputs.digest }}
+      GH_REPO: ${{ github.repository }}
+      ROUTE: ${{ matrix.route }}
+    steps:
+      - name: Preserve checked-in bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - name: Parse the rehearsal in both PowerShell versions
+        shell: pwsh
+        run: |
+          foreach ($exe in 'powershell.exe','pwsh.exe') {
+            & $exe -NoProfile -NonInteractive -Command "[void][ScriptBlock]::Create([IO.File]::ReadAllText((Resolve-Path 'scripts/ops/r95-rehearsal.ps1')))"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Install pinned runner dependencies
+        shell: pwsh
+        run: |
+          npm install -g pm2@7.1.2 --no-fund --no-audit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/ops/authorization-windows-pg17.mjs download
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fetch the official R94 baseline and the exact R95 candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir /c/r95assets
+          cd /c/r95assets
+          old=MetaSheet-R94-Windows-Offline-6319565d14.zip
+          gh release download onprem-r94-20261229-6319565d14 --repo "$GH_REPO" --pattern "$old"
+          printf '%s  %s\n' '3f8ee2e1bcb7958e85f7a53e774f6d43dd91c7f4ec69145c17eb4051a3c20053' "$old" | sha256sum --check -
+      - name: Retrieve the same candidate for every Windows path
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.kit-id }}
+          merge-multiple: true
+          path: C:\r95assets
+      - name: Verify the two ZIPs before invoking any installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /c/r95assets
+          old=MetaSheet-R94-Windows-Offline-6319565d14.zip
+          new=MetaSheet-R95-Windows-Offline-70a11ec8ea.zip
+          sha256sum --check "$new.sha256"
+          printf '%s  %s\n' "$CANDIDATE_SHA256" "$new" | sha256sum --check -
+          mkdir /c/R95 /c/old /c/inspect
+          TAR=/c/Windows/System32/tar.exe
+          "$TAR" -xf "$old" -C 'C:\old'
+          "$TAR" -xf "$new" -C 'C:\R95'
+          for kit in /c/old /c/R95; do
+            (cd "$kit" && sha256sum --quiet --check SHA256SUMS && sha256sum --quiet --check -- ./*.sha256)
+          done
+          cd /c/R95
+          shopt -s nullglob
+          app=(metasheet-multitable-onprem-*-r95-*-70a11ec8ea.zip)
+          [[ ${#app[@]} -eq 1 ]]
+          "$TAR" -xf "${app[0]}" -C 'C:\inspect'
+      - name: Rehearse the exact packaged release in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          & .\scripts\ops\r95-rehearsal.ps1 -Route $env:ROUTE -Commit $env:CANDIDATE_COMMIT
+      - name: Keep only the values-free evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: r95-rehearsal-70a11ec8ea-${{ matrix.route }}
+          path: C:\r95assets\evidence.json
+          if-no-files-found: error
+          retention-days: 14
