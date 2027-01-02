@@ -202,6 +202,8 @@ export function planUpdateBatch(input: {
   usersById: ReadonlyMap<string, KnownBatchUser>
   usersByEmail: ReadonlyMap<string, KnownBatchUser>
   knownRoleIds: ReadonlySet<string>
+  /** Accounts the request may not switch off or on: an item that asks for that finds nobody by them. */
+  statusRefused?: ReadonlySet<string>
 }): PlanOk<PlannedUpdate> | PlanErr {
   const read = readItems(input.body)
   if (!('items' in read)) return read
@@ -227,8 +229,9 @@ export function planUpdateBatch(input: {
       return
     }
 
-    const byId = userId ? input.usersById.get(userId) : undefined
-    const byEmail = email ? input.usersByEmail.get(email) : undefined
+    const named = (user: KnownBatchUser | undefined) => (user && hasActive && input.statusRefused?.has(user.id) ? undefined : user)
+    const byId = userId ? named(input.usersById.get(userId)) : undefined
+    const byEmail = email ? named(input.usersByEmail.get(email)) : undefined
     if (userId && email) {
       if (!(byId && byEmail && byId.id === byEmail.id)) {
         if (!byId && !byEmail) {

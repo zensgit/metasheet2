@@ -129,6 +129,24 @@ describe('admin user batch plan', () => {
     ])
   })
 
+  it('an item that asks for the status of an account it may not change finds nobody, in the words about an id nobody has', () => {
+    const plan = (item: object, known: KnownBatchUser[]) => planUpdateBatch({
+      body: { items: [item] },
+      usersById: new Map(known.map((user) => [user.id, user])),
+      usersByEmail: new Map(known.map((user) => [String(user.email), user])),
+      knownRoleIds: new Set(['user']),
+      statusRefused: new Set([lin.id]),
+    })
+    for (const named of [{ userId: lin.id }, { email: lin.email }, { userId: lin.id, email: lin.email }]) {
+      for (const isActive of [false, true]) {
+        const item = { ...named, isActive, name: '改名', roleId: 'user' }
+        expect(plan(item, [lin])).toEqual(plan(item, []))
+        expect(plan(item, [lin])).toMatchObject({ rows: [], failures: [{ ok: false, code: 'USER_NOT_FOUND' }] })
+      }
+      expect(plan({ ...named, name: '改名' }, [lin])).toMatchObject({ rows: [{ userId: lin.id, name: '改名' }], failures: [] })
+    }
+  })
+
   it('refuses disabling the actor and unknown users', () => {
     const plan = planStatusBatch({
       userIds: ['admin-1', 'missing'],

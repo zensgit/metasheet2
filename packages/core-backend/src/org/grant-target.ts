@@ -4,8 +4,9 @@
  * All rights of a person count in their home organization (home-org.ts), so an organization gives and takes them only
  * for the people whose home it is. Every writer of rights that acts for an organization asks here, in the transaction
  * that writes and once the rows of the person are locked: a move of the home organization takes the same locks and waits.
- * A platform administrator on the platform's own surfaces does not come here, but for how somebody signs in: an account is
- * activated, and its permission to sign in with DingTalk read and switched, only from its own organization ({@link keepOwnAccounts}).
+ * A platform administrator on the platform's own surfaces does not come here, but for an account and how somebody signs in
+ * to it: an account is activated, switched off and on, given a new password, its sessions read and ended, and its permission
+ * to sign in with DingTalk read and switched, only from its own organization ({@link keepOwnAccounts}).
  *
  * Somebody of another organization, somebody without a home organization and somebody who does not exist are refused in
  * the same words: as not found where the path names them, as a wrong reference where the body does. In compatibility mode

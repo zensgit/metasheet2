@@ -15,6 +15,8 @@ import {
 } from '../admin/user-recycle'
 import type { BatchItemResult } from '../admin/user-batch-plan'
 import { authenticate } from '../middleware/auth'
+import { requireActingOrg } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { hasLegacyAdminClaim } from '../rbac/platform-admin'
 import { isAdmin as isRbacAdmin } from '../rbac/service'
 import { jsonError, jsonOk, parsePagination } from '../util/response'
@@ -72,10 +74,12 @@ export function registerAdminUserRecycleRoutes(router: Router): void {
   router.post('/api/admin/users/recycle/restore', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensureRecycleAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
     const plan = planRecycleIdList(req.body?.userIds)
     if (plan.ok === false) return jsonError(res, plan.status, plan.code, plan.message)
     try {
-      const results = await restoreRecycleUsers({ actorId: adminUserId, rows: plan.ids })
+      const results = await restoreRecycleUsers({ actorId: adminUserId, rows: plan.ids, actingOrgId: orgId })
       const summary = summarize(results)
       await auditLog({
         actorId: adminUserId,

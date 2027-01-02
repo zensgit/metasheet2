@@ -449,6 +449,7 @@ const SOURCE_CROSSINGS: readonly Crossing[] = [
 function accountCrossing(
   row: string, sealedStatus: number, waits: boolean,
   ask: (user: string) => { method: string; path: string; body?: unknown }, done: (reply: Reply) => boolean = answered,
+  binned = false,
 ): Crossing {
   return {
     row,
@@ -468,7 +469,11 @@ function accountCrossing(
         await fx.db.query(`INSERT INTO user_external_auth_grants (provider, local_user_id, enabled, granted_by)
           VALUES ('dingtalk', $1, true, 's2a')`, [user])
       }
+      await fx.db.query(`INSERT INTO user_sessions (id, user_id, expires_at) VALUES ($1, $2, now() + interval '1 day')`, [`s2a-${user}`, user])
+      if (binned) await fx.db.query('UPDATE users SET active_before_delete = true, is_active = false, deleted_at = now() WHERE id = $1', [user])
       const state = async (): Promise<string> => JSON.stringify((await fx.db.query(`SELECT u.is_active, u.activation_status,
+          u.password_hash, u.deleted_at, (SELECT jsonb_agg(s.revoked_at) FROM user_sessions s WHERE s.user_id = u.id) AS sessions,
+          (SELECT r.revoked_after FROM user_session_revocations r WHERE r.user_id = u.id) AS ended,
           (SELECT jsonb_agg(uo.org_id) FROM user_orgs uo WHERE uo.user_id = u.id) AS orgs,
           (SELECT jsonb_agg(g.enabled) FROM user_external_auth_grants g WHERE g.local_user_id = u.id) AS permitted
         FROM users u WHERE u.id = $1`, [user])).rows[0])
@@ -489,18 +494,35 @@ function accountCrossing(
 }
 
 const ACTIVATE = { mode: 'admin_no_password' }
+const oneDone = (reply: Reply): boolean => reply.data?.data?.successCount === 1
 const ACCOUNT_CROSSINGS: readonly Crossing[] = [
   accountCrossing('POST /api/admin/users/:id/activate', 404, true,
     user => ({ method: 'POST', path: `/api/admin/users/${user}/activate`, body: ACTIVATE })),
   accountCrossing('POST /api/admin/users/activate/bulk', 200, true,
     user => ({ method: 'POST', path: '/api/admin/users/activate/bulk', body: { items: [{ userId: user, ...ACTIVATE }] } }),
-    reply => reply.data?.data?.successCount === 1),
+    oneDone),
   accountCrossing('GET /api/admin/users/:userId/dingtalk-access', 404, false,
     user => ({ method: 'GET', path: `/api/admin/users/${user}/dingtalk-access` })),
   accountCrossing('PATCH /api/admin/users/:userId/dingtalk-grant', 404, false,
     user => ({ method: 'PATCH', path: `/api/admin/users/${user}/dingtalk-grant`, body: { enabled: false } })),
   accountCrossing('POST /api/admin/users/dingtalk-grants/bulk', 404, false,
     user => ({ method: 'POST', path: '/api/admin/users/dingtalk-grants/bulk', body: { enabled: false, userIds: [user] } })),
+  accountCrossing('PATCH /api/admin/users/:userId/status', 404, false,
+    user => ({ method: 'PATCH', path: `/api/admin/users/${user}/status`, body: { isActive: false } })),
+  accountCrossing('POST /api/admin/users/:userId/reset-password', 404, false,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/reset-password`, body: {} })),
+  accountCrossing('GET /api/admin/users/:userId/sessions', 404, false,
+    user => ({ method: 'GET', path: `/api/admin/users/${user}/sessions` }), reply => reply.data?.data?.items?.length === 1),
+  accountCrossing('POST /api/admin/users/:userId/revoke-sessions', 404, false,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/revoke-sessions`, body: {} })),
+  accountCrossing('POST /api/admin/users/:userId/sessions/:sessionId/revoke', 404, false,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/sessions/s2a-${user}/revoke`, body: {} })),
+  accountCrossing('POST /api/admin/users/batch/disable', 200, false,
+    user => ({ method: 'POST', path: '/api/admin/users/batch/disable', body: { isActive: false, userIds: [user] } }), oneDone),
+  accountCrossing('POST /api/admin/users/batch/delete', 200, false,
+    user => ({ method: 'POST', path: '/api/admin/users/batch/delete', body: { mode: 'hard', confirmText: 'Move to recycle bin', userIds: [user] } }), oneDone),
+  accountCrossing('POST /api/admin/users/recycle/restore', 200, false,
+    user => ({ method: 'POST', path: '/api/admin/users/recycle/restore', body: { userIds: [user] } }), oneDone, true),
 ]
 
 /** The organization of an audit row that is written behind the answer. Never the one that the request names. */

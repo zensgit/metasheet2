@@ -22,6 +22,7 @@ import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE } from '../auth/user-
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite, supersedeDeprovisionEvidenceForAccessGraphWrite } from '../directory/access-graph-mutex'
+import { assertOwnAccounts, GrantTargetOutsideOrgError } from '../org/grant-target'
 import type { OrgBoundAccess } from '../org/object-org'
 import { orgRosterCondition } from '../org/org-directory-search'
 import { lockNamespaceAdmissionWrites, disableNamespaceAdmissionsWithoutRoles, listRoleNamespaces } from '../rbac/namespace-admission'
@@ -301,9 +302,18 @@ async function yidaOwnerRefusal(client: RecycleClient, input: { userId: string; 
   return item(input.index, input.userId, null, false, YIDA_OWNER_PROTECTED, '此账号为宜搭固定登记账号，请保留，不要删除。已在回收站的请先恢复。')
 }
 
+/**
+ * Strict mode, for a request: an account is moved here and back only by the organization that looks after it, asked once
+ * the account is locked. The refusal is thrown, so that the locks leave nothing behind, and answered like an account that
+ * does not exist. Before the wait the plan of a move has left the others out; a restore has no plan and asks itself.
+ */
+async function refuseOutsideOrg(client: RecycleClient, input: { userId: string; actingOrgId?: string }): Promise<void> {
+  if (input.actingOrgId !== undefined) await assertOwnAccounts(client.query, input.actingOrgId, [input.userId])
+}
+
 export async function applyRecycleMove(
   client: RecycleClient,
-  input: { userId: string; actorId: string; retentionDays: number; index: number; now?: Date },
+  input: { userId: string; actorId: string; retentionDays: number; index: number; now?: Date; actingOrgId?: string },
 ): Promise<BatchItemResult> {
   const now = input.now ?? new Date()
   // The account is declared before any other lock of the transaction.
@@ -311,6 +321,7 @@ export async function applyRecycleMove(
   await lockPlatformAdminInvariant(client)
   await lockNamespaceAdmissionWrites(client, input.userId)
   await lockUsersForAccessGraphWrite(client, [input.userId])
+  await refuseOutsideOrg(client, input)
   const locked = await client.query(
     `SELECT id, email, deleted_at, purged_at
      FROM users
@@ -362,13 +373,15 @@ export async function applyRecycleMove(
 
 export async function applyRecycleRestore(
   client: RecycleClient,
-  input: { userId: string; actorId: string; index: number; now?: Date },
+  input: { userId: string; actorId: string; index: number; now?: Date; actingOrgId?: string },
 ): Promise<BatchItemResult> {
   const now = input.now ?? new Date()
+  await refuseOutsideOrg(client, input)
   // The account is declared before any other lock of the transaction.
   await declareUsersForAccessGraphWrite(client, [input.userId])
   await lockNamespaceAdmissionWrites(client, input.userId)
   await lockUsersForAccessGraphWrite(client, [input.userId])
+  await refuseOutsideOrg(client, input)
   const locked = await client.query(
     `SELECT id, email, deleted_at, purged_at
      FROM users
@@ -1083,6 +1096,7 @@ export async function moveUsersToRecycleBin(input: {
   rows: Array<{ index: number; userId: string }>
   retentionDays?: number
   now?: Date
+  actingOrgId?: string
 }): Promise<BatchItemResult[]> {
   const retentionDays = input.retentionDays ?? resolveUserRecycleRetentionDays()
   const results: BatchItemResult[] = []
@@ -1095,8 +1109,14 @@ export async function moveUsersToRecycleBin(input: {
         retentionDays,
         index: row.index,
         now: input.now,
+        actingOrgId: input.actingOrgId,
       }))
     } catch (error) {
+      if (error instanceof GrantTargetOutsideOrgError) {
+        // Not audited either: the plan of a move lists an unknown account without one.
+        results.push(item(row.index, row.userId, null, false, 'USER_NOT_FOUND', '找不到该用户'))
+        continue
+      }
       if (!isUserAccessBusyError(error)) throw error
       results.push(recycleBusyItem(row))
       continue
@@ -1123,6 +1143,7 @@ export async function restoreRecycleUsers(input: {
   actorId: string
   rows: Array<{ index: number; userId: string }>
   now?: Date
+  actingOrgId?: string
 }): Promise<BatchItemResult[]> {
   const results: BatchItemResult[] = []
   for (const row of input.rows) {
@@ -1133,11 +1154,15 @@ export async function restoreRecycleUsers(input: {
         actorId: input.actorId,
         index: row.index,
         now: input.now,
+        actingOrgId: input.actingOrgId,
       }))
     } catch (error) {
-      if (!isUserAccessBusyError(error)) throw error
-      results.push(recycleBusyItem(row))
-      continue
+      if (error instanceof GrantTargetOutsideOrgError) {
+        outcome = item(row.index, row.userId, null, false, 'USER_NOT_FOUND', '找不到该用户')
+      } else if (isUserAccessBusyError(error)) {
+        results.push(recycleBusyItem(row))
+        continue
+      } else throw error
     }
     await auditRecycle(input.actorId, 'user', 'restore', row.userId, {
       outcome: outcome.ok ? 'restored' : outcome.code,

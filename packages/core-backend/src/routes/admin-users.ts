@@ -6143,6 +6143,8 @@ export function adminUsersRouter(): Router {
   r.patch('/api/admin/users/:userId/status', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       // One budget for the request: it covers the status transaction and the session watermark.
@@ -6156,6 +6158,8 @@ export function adminUsersRouter(): Router {
       }
 
       const updateResult = await transaction(async (client) => {
+        // Asked before the wait as well: an account of another organization is neither waited for nor held.
+        await assertOwnAccounts(client.query, orgId, [userId])
         // The subject and the actor are declared before any other lock. The subject is written;
         // the actor is only read as the basis of the decision, so the actor is taken shared.
         await declareUsersForAccessGraphWrite(client, [userId], { shared: [adminUserId], deadlineAt })
@@ -6164,6 +6168,7 @@ export function adminUsersRouter(): Router {
         // claim that passed ensurePlatformAdmin is not re-read here.
         if (isActive === false) await lockPlatformAdminInvariant(client)
         const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
+        await assertOwnAccounts(client.query, orgId, [userId])
         await assertPlatformActorAuthority(client, subjects.get(adminUserId))
         const lockedUser = subjects.get(userId)
         if (!lockedUser) return null
@@ -6269,6 +6274,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/:userId/reset-password', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       // One budget for the request: it covers the password hash, the password write and the session watermark.
@@ -6278,7 +6285,7 @@ export function adminUsersRouter(): Router {
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
       const profile = await fetchUserProfile(userId)
-      if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!profile || (await keepOwnAccounts(query, orgId, [userId])).length === 0) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       const temporaryPassword = requestedPassword || generateTemporaryPassword()
       if (temporaryPassword.length < 8) {
@@ -6288,6 +6295,8 @@ export function adminUsersRouter(): Router {
       const passwordHash = await bcrypt.hash(temporaryPassword, getBcryptSaltRounds())
       await transaction(async (client) => {
         await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
+        // The home organization moves under the same key only: what is read here stands until the commit.
+        await assertOwnAccounts(client.query, orgId, [userId])
         await client.query(
           `UPDATE users
            SET password_hash = $1,
@@ -6335,13 +6344,15 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/:userId/revoke-sessions', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
       const profile = await fetchUserProfile(userId)
-      if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!profile || (await keepOwnAccounts(query, orgId, [userId])).length === 0) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       const reason = typeof req.body?.reason === 'string' && req.body.reason.trim()
         ? req.body.reason.trim().slice(0, 255)
@@ -6351,6 +6362,7 @@ export function adminUsersRouter(): Router {
         updatedBy: adminUserId,
         reason,
         deadlineAt: requestWriteDeadlineAt(),
+        actingOrgId: orgId,
       }))
       const revocation = watermark.written ? watermark.revocation : null
 
@@ -6598,13 +6610,15 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/users/:userId/sessions', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
       const profile = await fetchUserProfile(userId)
-      if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!profile || (await keepOwnAccounts(query, orgId, [userId])).length === 0) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       const sessions = await listUserSessions(userId)
       return jsonOk(res, {
@@ -6619,6 +6633,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/:userId/sessions/:sessionId/revoke', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -6627,7 +6643,7 @@ export function adminUsersRouter(): Router {
       if (!sessionId) return jsonError(res, 400, 'SESSION_ID_REQUIRED', 'sessionId is required')
 
       const profile = await fetchUserProfile(userId)
-      if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!profile || (await keepOwnAccounts(query, orgId, [userId])).length === 0) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       const session = await getUserSession(sessionId)
       if (!session || session.userId !== userId) {
@@ -6638,10 +6654,14 @@ export function adminUsersRouter(): Router {
         ? req.body.reason.trim().slice(0, 255)
         : 'admin-force-single-session-logout'
 
-      const revoked = await revokeUserSession(sessionId, {
-        revokedBy: adminUserId,
-        reason,
-      })
+      const revocation = { revokedBy: adminUserId, reason }
+      const revoked = orgId === undefined
+        ? await revokeUserSession(sessionId, revocation)
+        : await transaction(async (client) => {
+          await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt: requestWriteDeadlineAt() })
+          await assertOwnAccounts(client.query, orgId, [userId])
+          return revokeUserSession(sessionId, revocation, client)
+        })
 
       if (!revoked) {
         return jsonError(res, 404, 'NOT_FOUND', 'Session not found')
