@@ -15,6 +15,8 @@ import { CrossOrgReferenceError } from '../org/reference-wall'
 import { assertFormSharePrincipals } from './form-share-principals'
 import { lockViewOnSheet } from './permission-principals'
 import { assertConfigReferences, assertFieldReferences } from './field-reference-wall'
+import { assertNamedValues } from './link-value-references'
+import { parseConditionalRules } from './permission-rule-evaluator'
 
 import { carryHumanWriteLock, humanWriteLockKindOfProperty } from './human-write-lock'
 import { carryManualRowPolicy, manualRowsPolicyValueOf } from './stock-preparation-manual-rows'
@@ -444,6 +446,8 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   if (isMultiOrgStrict() && (rev.entity_type === 'view' || rev.entity_type === 'sheet_config')) {
     const changes = Object.fromEntries(rev.changed_keys.map(key => [key, before[key]]))
     await assertConfigReferences((sql, args = []) => query(sql, args), rev.sheet_id, changes, changes)
+    const { rules } = parseConditionalRules(changes.conditionalReadRules ?? [])
+    await assertNamedValues((sql, args = []) => query(sql, args), rev.sheet_id, rules, rules)
   }
   params.push(rev.entity_id)
   const update = `UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${params.length}`

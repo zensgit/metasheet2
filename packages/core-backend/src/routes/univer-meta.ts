@@ -23,7 +23,7 @@ import { assertPermissionSubjects, lockViewOnSheet, missingPermissionSubject } f
 import { assertFormSharePrincipals } from '../multitable/form-share-principals'
 import { assertPersonCells, PersonFieldRestrictionError } from '../multitable/person-cell-wall'
 import { syncOrganizationPeople } from '../multitable/people-sheet-sync'
-import { assertLinkValueReferences, preflightPartialCellWrites, refuseMissingLinkTargets, withoutUnknownLinks } from '../multitable/link-value-references'
+import { assertLinkValueReferences, assertNamedValues, preflightPartialCellWrites, refuseMissingLinkTargets, withoutUnknownLinks } from '../multitable/link-value-references'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import { requireActingOrg, actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
@@ -12654,6 +12654,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
         const after = { conditionalReadRules: rules }
         await assertConfigReferences(query, sheetId, after, before)
+        await assertNamedValues(query, sheetId, rules, before.conditionalReadRules)
         await query('UPDATE meta_sheets SET conditional_read_rules = $1::jsonb WHERE id = $2', [JSON.stringify(rules), sheetId])
         const diff = configUpdateDiff(before, after, ['conditionalReadRules'])
         if (diff) {
@@ -12672,7 +12673,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       })
       return res.json({ ok: true, data: { rules } })
     } catch (err) {
-      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }

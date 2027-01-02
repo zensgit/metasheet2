@@ -52,6 +52,7 @@ import { extractFormulaRefs, insertResolvedFormulaDependencies } from './formula
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { assertPersonCells } from './person-cell-wall'
 import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
+import { assertNamedValues } from './link-value-references'
 import { assertPermissionSubjects } from './permission-principals'
 import { parseConditionalRules, type ConditionalRule } from './permission-rule-evaluator'
 import {
@@ -849,6 +850,7 @@ async function copyInsideTransaction(
 
   // ⑥ 新表（provenance 三列 + 行级开关 + remap 后的规则）。
   await assertIncomingFieldReferences(query, plan.newSheetId, plan.source.baseId)
+  await assertNamedValues(query, plan.source.id, plan.rules, plan.rules)
   const insertSheet = await query(
     `INSERT INTO meta_sheets
        (id, base_id, name, description, row_level_read_permissions_enabled, conditional_read_rules,

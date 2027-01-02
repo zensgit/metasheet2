@@ -1482,6 +1482,54 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       expect(await stored(viewId)).toEqual([{ ...before[0], [column]: naming(second) }])
     })
 
+    it('hides rows by people of the organization only, in a saved rule, a restored one and a copied one', async () => {
+      vi.stubEnv('MULTITABLE_ENABLE_SHEET_CONFIG_REVERT', 'true')
+      const [sheetId, people, gone] = [randomUUID(), randomUUID(), randomUUID()]
+      const sheet = `/api/multitable/sheets/${sheetId}`
+      const person = fx.users[other ? 'bMember' : 'aMember']
+      await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheetId, owner.base])
+      await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type) VALUES ($1, $2, $1, 'person')", [people, sheetId])
+      const rulesFor = (value: unknown) => [{ id: 'hide', fieldId: people, operator: 'hasAny', value, effect: 'deny_read' }]
+      const stored = async () => (await fx.db.query('SELECT conditional_read_rules AS rules FROM meta_sheets WHERE id = $1', [sheetId])).rows[0].rules
+      const store = (value: unknown) => fx.db.query('UPDATE meta_sheets SET conditional_read_rules = $2::jsonb WHERE id = $1', [sheetId, JSON.stringify(rulesFor(value))])
+      const save = (value: unknown) => fx.call('aAdmin', 'PUT', `${sheet}/conditional-rules`, { body: { rules: rulesFor(value) } })
+      const restore = async (value: unknown) => {
+        const { rows: [{ id: revisionId }] } = await fx.db.query(`INSERT INTO meta_config_revisions
+          (sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id)
+          VALUES ($1, 'sheet_config', $1, 'update', $2, '{"conditionalReadRules":[]}', ARRAY['conditionalReadRules'], gen_random_uuid(), $3) RETURNING id`,
+        [sheetId, { conditionalReadRules: rulesFor(value) }, fx.users.aAdmin])
+        const preview = await fx.call('aAdmin', 'POST', `${sheet}/config-restore-preview`, { body: { revisionId } })
+        expect(preview.status, preview.text).toBe(200)
+        return fx.call('aAdmin', 'POST', `${sheet}/config-restore-execute`, { body: { revisionId, previewToken: preview.data.data.previewToken } })
+      }
+      const copy = (name: string) => fx.call('aAdmin', 'POST', `${sheet}/copy`, { body: { name, withData: false, permissionMode: 'inherit' } })
+      const answer = ({ status, code }: { status: number; code?: string }) => [status < 300 ? 200 : status, code]
+      const refusal = [422, 'PRINCIPAL_NOT_IN_ORG']
+      const known = refused ? refusal : [200, undefined]
+      await store([])
+      const saved = await save([person, fx.users.aAdmin])
+      expect.soft(answer(saved), saved.text).toEqual(known)
+      expect.soft(await stored()).toEqual(rulesFor(refused ? [] : [person, fx.users.aAdmin]))
+      const unknown = await save([gone])
+      expect.soft(answer(unknown), unknown.text).toEqual(strict ? refusal : [200, undefined])
+      if (refused) expect.soft(saved.text).toBe(unknown.text)
+      // What a rule names already may stay when it is gone, and never when it is there and another organization's.
+      for (const [value, expected] of [[[person], known], [[gone], [200, undefined]], [gone, [200, undefined]]] as const) {
+        await store(value)
+        const again = await save(value)
+        expect.soft(answer(again), `saved again: ${again.text}`).toEqual(expected)
+        await store([])
+        const back = await restore(value)
+        expect.soft(answer(back), `restored: ${back.text}`).toEqual(expected)
+        expect.soft(await stored()).toEqual(rulesFor(expected[0] === 200 ? value : []))
+        await store(value)
+        const name = randomUUID()
+        const copied = await copy(name)
+        expect.soft(answer(copied), `copied: ${copied.text}`).toEqual(expected)
+        expect.soft((await fx.db.query('SELECT 1 FROM meta_sheets WHERE name = $1', [name])).rowCount).toBe(expected[0] === 200 ? 1 : 0)
+      }
+    })
+
     it('resolves shared and personal view settings only against fields of the selected sheet', async () => {
       vi.stubEnv('MULTITABLE_ENABLE_PERSONAL_VIEWS', 'true')
       const sheetId = randomUUID()

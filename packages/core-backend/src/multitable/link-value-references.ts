@@ -172,7 +172,7 @@ export async function assertAutomationPatchReferences(
 }
 
 /** A value that a setting writes into a field, or compares the field with. */
-export interface NamedValue { readonly fieldId: string; readonly value: unknown }
+export interface NamedValue { readonly fieldId: string; readonly value?: unknown }
 
 /** The fields whose value is somebody: a person field, and who made or changed the record. */
 const PERSON_TYPES = new Set(['person', 'user', 'createdBy', 'modifiedBy'])
