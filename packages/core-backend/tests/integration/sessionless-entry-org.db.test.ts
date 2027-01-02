@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { Client } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -158,6 +159,129 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       await client.query('ROLLBACK')
       client.release()
     }
+  })
+
+  it('counts a token as usable only for an organization that the token may act for', async () => {
+    const { readReadiness } = await import('../../src/org/readiness')
+    const { apiToken, apiTokenSecret } = fx.objects.a.ids
+    const creator = (await fx.db.query('SELECT created_by FROM multitable_api_tokens WHERE id = $1', [apiToken])).rows[0].created_by
+    const plain = `entry-${randomUUID()}`
+    const padded = ` entry-${randomUUID()} `
+    const sheets: Record<string, string> = {}
+    for (const orgId of [plain, padded]) {
+      await fx.db.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'backfill', 'test')`, [orgId])
+      const [base, sheet] = [randomUUID(), randomUUID()]
+      await fx.db.query('INSERT INTO meta_bases (id, name, org_id) VALUES ($1, $2, $3)', [base, base, orgId])
+      await fx.db.query('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $2, $3)', [sheet, sheet, base])
+      sheets[orgId] = sheet
+    }
+    // The creator, their home and the token, as data carried over from before organization ids were checked.
+    const move = async (orgId: string) => {
+      await fx.db.query('UPDATE user_orgs SET org_id = $2 WHERE user_id = $1', [creator, orgId])
+      await fx.db.query('UPDATE user_home_org SET org_id = $2 WHERE user_id = $1', [creator, orgId])
+      await fx.db.query('UPDATE multitable_api_tokens SET org_id = $2 WHERE id = $1', [apiToken, orgId])
+    }
+    const usable = async (orgId: string) => {
+      const index = (await fx.db.query('SELECT org_id FROM orgs ORDER BY org_id')).rows.findIndex(row => row.org_id === orgId)
+      const report = await readReadiness((sql, params) => fx.db.query(sql, params))
+      return report.sessionlessEntries!.byOrganization[index]!.usableTokens
+    }
+    const read = (orgId: string) => fx.call(null, 'GET', `/api/multitable/fields?sheetId=${sheets[orgId]}`,
+      { headers: { authorization: `Bearer ${apiTokenSecret}` } })
+    try {
+      await move(plain)
+      expect(await usable(plain)).toBe(1)
+      expect((await read(plain)).status).toBe(200)
+      await move(padded)
+      expect.soft(await read(padded)).toMatchObject({ status: 401, code: 'INVALID_API_TOKEN' })
+      expect(await usable(padded)).toBe(0)
+    } finally {
+      await move(fx.orgs.a)
+      await fx.db.query('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [Object.values(sheets)])
+      await fx.db.query('DELETE FROM meta_bases WHERE org_id = ANY($1::text[])', [[plain, padded]])
+      await fx.db.query(`UPDATE orgs SET status = 'suspended' WHERE org_id = ANY($1::text[])`, [[plain, padded]])
+    }
+  })
+
+  it('answers the same requests in compatibility mode as before, status, headers and body', async () => {
+    const root = '/api/multitable'
+    const [base, sheet, field, open, shared, publicToken, sharedToken] = Array.from({ length: 7 }, () => randomUUID())
+    await fx.db.query('INSERT INTO meta_bases (id, name, org_id) VALUES ($1, $2, $3)', [base, 'Fixed', fx.orgs.a])
+    await fx.db.query('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $2, $3)', [sheet, 'Fixed', base])
+    await fx.db.query('INSERT INTO meta_fields (id, sheet_id, name, type, "order") VALUES ($1, $2, $3, $4, 1)', [field, sheet, 'Title', 'string'])
+    const people = [fx.users.aMember, fx.users.bAdmin]
+    for (const [view, token, settings] of [[open, publicToken, {}],
+      [shared, sharedToken, { accessMode: 'dingtalk', allowedUserIds: [fx.users.aMember] }]] as const) {
+      await fx.db.query(`INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, 'Fixed', 'form', $3)`,
+        [view, sheet, { publicForm: { enabled: true, publicToken: token, ...settings } }])
+    }
+    for (const user of people) {
+      await fx.db.query(`INSERT INTO user_external_identities (provider, external_key, local_user_id, corp_id, provider_open_id)
+        VALUES ('dingtalk', $1, $2, $3, $4) ON CONFLICT DO NOTHING`, [randomUUID(), user, randomUUID(), randomUUID()])
+    }
+    const { apiToken, apiTokenSecret } = fx.objects.a.ids
+    const owner = (await fx.db.query('SELECT created_by FROM multitable_api_tokens WHERE id = $1', [apiToken])).rows[0].created_by
+    const limiters = await import('../../src/middleware/rate-limiter')
+    /** Ids that differ between two databases, each by the part it plays. */
+    const known: Array<[string, string]> = [
+      ...Object.entries(fx.users).map(([name, id]): [string, string] => [id, `<user ${name}>`]),
+      [fx.orgs.b, '<org b>'], [base!, '<base>'], [sheet!, '<sheet>'], [field!, '<field>'], [open!, '<form>'], [shared!, '<protected form>'],
+      [publicToken!, '<link>'], [sharedToken!, '<protected link>'], [apiToken!, '<token>'],
+    ]
+    const normalize = (text: string) => known.reduce((done, [id, name]) => done.split(id).join(name), text)
+      .replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/g, '<uuid>')
+      .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})/g, '<time>')
+    const OWN_EVERY_TIME = /^(date|etag|connection|keep-alive|x-request-id|x-correlation-id|x-response-time|traceparent)$/
+    const answers: Record<string, unknown> = {}
+    const ask = async (name: string, actor: ActorKey | null, method: string, route: string, body?: unknown, bearer?: string) => {
+      for (const limiter of Object.values(limiters) as Array<{ _memoryStore?: { _map: Map<string, unknown> } }>) {
+        limiter?._memoryStore?._map.clear()
+      }
+      const wire = vi.spyOn(globalThis, 'fetch')
+      try {
+        const reply = await fx.call(actor, method, route, { body, ...(bearer ? { headers: { authorization: `Bearer ${bearer}` } } : {}) })
+        const response = await (wire.mock.results.at(-1)!.value as Promise<Response>)
+        const headers = Object.fromEntries([...response.headers]
+          .filter(([key]) => !OWN_EVERY_TIME.test(key))
+          .map(([key, value]) => [key, /reset|retry-after/.test(key) ? '<n>' : normalize(value)]))
+        answers[name] = { status: reply.status, headers, body: normalize(reply.text) }
+        return reply
+      } finally {
+        wire.mockRestore()
+      }
+    }
+    const submit = (name: string, actor: ActorKey | null, view: string, link: string, data: Record<string, unknown>) =>
+      ask(name, actor, 'POST', `${root}/views/${view}/submit`, { publicToken: link, data })
+
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    try {
+      const sent = await submit('form submitted without a session', null, open!, publicToken!, { [field!]: 'one' })
+      await submit('form submitted by an account of another organization', 'bAdmin', open!, publicToken!, { [field!]: 'two' })
+      await submit('form submitted with an unknown field', null, open!, publicToken!, { nothing: 'three' })
+      await ask('protected form opened without a session', null, 'GET', `${root}/form-context?viewId=${shared}&publicToken=${sharedToken}`)
+      await submit('protected form without a session', null, shared!, sharedToken!, { [field!]: 'four' })
+      await submit('protected form by a listed account', 'aMember', shared!, sharedToken!, { [field!]: 'five' })
+      await submit('protected form by an unlisted account', 'bAdmin', shared!, sharedToken!, { [field!]: 'six' })
+      await submit('protected form by an account without a binding', 'bMember', shared!, sharedToken!, { [field!]: 'seven' })
+      const record = sent.data?.data?.record?.id as string
+      const comment = { spreadsheetId: sheet, rowId: record, content: 'left-by-token' }
+      await ask('comment by a token', null, 'POST', '/api/comments', comment, apiTokenSecret)
+      await ask('comments read by a token', null, 'GET', `/api/comments?spreadsheetId=${sheet}`, undefined, apiTokenSecret)
+      await ask('comment by a token on a record nobody has', null, 'POST', '/api/comments',
+        { ...comment, rowId: 'no-such-record' }, apiTokenSecret)
+      await fx.db.query('UPDATE multitable_api_tokens SET sheet_ids = $2 WHERE id = $1', [apiToken, ['another-sheet']])
+      await ask('comment by a token outside the sheets it lists', null, 'POST', '/api/comments', comment, apiTokenSecret)
+      await fx.db.query('UPDATE multitable_api_tokens SET sheet_ids = NULL, created_by = $2 WHERE id = $1', [apiToken, 'no-such-user'])
+      await ask('token whose creator is not there', null, 'GET', `/api/comments?spreadsheetId=${sheet}`, undefined, apiTokenSecret)
+    } finally {
+      vi.unstubAllEnvs()
+      await fx.db.query('UPDATE multitable_api_tokens SET sheet_ids = NULL, created_by = $2 WHERE id = $1', [apiToken, owner])
+      await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [sheet])
+      await fx.db.query('DELETE FROM meta_bases WHERE id = $1', [base])
+    }
+    const expected = JSON.parse(readFileSync(new URL('../fixtures/sessionless-entry-compatibility-answers.json', import.meta.url), 'utf8'))
+    expect(Object.keys(answers)).toEqual(Object.keys(expected))
+    for (const [name, answer] of Object.entries(answers)) expect.soft(answer, name).toEqual(expected[name])
   })
 
   describe('public forms', () => {
@@ -777,5 +901,67 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
         await setMember(true)
       }
     })
+  })
+})
+
+// Closing is final, so these have an organization and a database of their own.
+describe.skipIf(!url)('credentials issued before their organization is closed', () => {
+  let fx: MultiOrgFixture
+  const getRange = vi.fn(async () => Buffer.from('clip'))
+
+  beforeAll(async () => {
+    fx = await createMultiOrgFixture(url!)
+  }, 600_000)
+
+  afterAll(async () => {
+    vi.restoreAllMocks()
+    await fx?.close()
+  }, 120_000)
+
+  it('takes none of a form link, an API token and a media ticket afterwards', async () => {
+    const root = '/api/multitable'
+    const { sheet, field, apiToken, apiTokenSecret } = fx.objects.b.ids
+    const [view, publicToken] = [randomUUID(), randomUUID()]
+    await fx.db.query(`INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, 'Shared', 'form', $3)`,
+      [view, sheet, { publicForm: { enabled: true, publicToken } }])
+    const { issuePlaybackTicket } = await import('../helpers/elearning-playback-ticket')
+    const { getBootedElearningMediaRangeStore } = await import('../../src/services/elearning-media-runtime')
+    const playback = '/api/elearning/media/playback?token=' + encodeURIComponent(await issuePlaybackTicket(fx))
+    vi.spyOn(getBootedElearningMediaRangeStore()!, 'getRange').mockImplementation(getRange)
+
+    const open = () => fx.call(null, 'GET', `${root}/form-context?viewId=${view}&publicToken=${publicToken}`)
+    const submit = () => fx.call(null, 'POST', `${root}/views/${view}/submit`, { body: { publicToken, data: { [field!]: 'sent' } } })
+    const read = () => fx.call(null, 'GET', `${root}/fields?sheetId=${sheet}`, { headers: { authorization: `Bearer ${apiTokenSecret}` } })
+    const play = () => fx.call(null, 'GET', playback)
+    const records = async () => (await fx.db.query('SELECT count(*)::int AS n FROM meta_records WHERE sheet_id = $1', [sheet])).rows[0].n as number
+    const lastUsed = async () => (await fx.db.query('SELECT last_used_at FROM multitable_api_tokens WHERE id = $1', [apiToken])).rows[0].last_used_at
+
+    const before = await records()
+    expect((await open()).status).toBe(200)
+    expect((await submit()).status).toBe(200)
+    expect(await records()).toBe(before + 1)
+    expect((await read()).status).toBe(200)
+    const used = await lastUsed()
+    expect(used).not.toBeNull()
+    expect(await play()).toMatchObject({ status: 200, text: 'clip' })
+    expect(getRange).toHaveBeenCalledTimes(1)
+
+    // A directory source has to be detached first; this is the row the unbind command writes.
+    await fx.db.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1 AND provider <> 'local'`, [fx.orgs.b])
+    const closed = await fx.call('aAdmin', 'POST', `/api/admin/orgs/${fx.orgs.b}/close`)
+    expect(closed.status, closed.text).toBe(200)
+    expect((await fx.db.query('SELECT status FROM orgs WHERE org_id = $1', [fx.orgs.b])).rows).toEqual([{ status: 'closed' }])
+    await expect(fx.db.query(`UPDATE orgs SET status = 'active', closed_at = NULL WHERE org_id = $1`, [fx.orgs.b]))
+      .rejects.toMatchObject({ constraint: 'orgs_closed_final' })
+
+    getRange.mockClear()
+    const stored = await records()
+    expect.soft(await open()).toMatchObject({ status: 404, code: 'NOT_FOUND' })
+    expect.soft(await submit()).toMatchObject({ status: 404, code: 'NOT_FOUND' })
+    expect.soft(await records()).toBe(stored)
+    expect.soft(await read()).toMatchObject({ status: 401, code: 'INVALID_API_TOKEN' })
+    expect.soft(await lastUsed()).toEqual(used)
+    expect.soft(await play()).toMatchObject({ status: 404, data: { error: 'not_found' } })
+    expect(getRange).not.toHaveBeenCalled()
   })
 })

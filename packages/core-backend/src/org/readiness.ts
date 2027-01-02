@@ -12,6 +12,7 @@
 import type { HardRuleReport } from './hard-rule-scanner'
 import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
 import { isMultiOrgStrict } from './multi-org-mode'
+import { isEntryOrgId } from './acting-org'
 import { apiTokenCreatorInOrgSql } from './org-membership'
 import { readStrictModeReadiness, type StrictModeReadiness } from './strict-mode-readiness'
 import type { ClosedSurfaceReadiness } from './strict-mode-surface-gate'
@@ -296,7 +297,8 @@ export interface SessionlessEntriesReadiness {
   /**
    * One row per registered organization in org_id order, including those with no entries. `configuredPublicForms` counts
    * the views whose public link is switched on and has a token, expired links included: it is what is configured, not
-   * what can be opened now. `usableTokens` leaves out revoked and expired tokens.
+   * what can be opened now. `usableTokens` leaves out revoked and expired tokens, and those of an organization whose
+   * id no token may act for.
    */
   byOrganization: Array<{ configuredPublicForms: number; usableTokens: number }>
   tokensWithoutOrganization: number
@@ -329,13 +331,16 @@ export async function readSessionlessEntriesReadiness(query: IsolationRulesQuery
             WHERE s.id = a.id AND b.org_id = t.org_id))
       GROUP BY t.org_id
   )
-  SELECT f.total AS forms, t.total AS tokens,
+  SELECT o.org_id, f.total AS forms, t.total AS tokens,
     (SELECT count(*) FROM multitable_api_tokens WHERE coalesce(org_id, '') = '') AS missing
     FROM orgs o LEFT JOIN forms f ON f.org_id = o.org_id
     LEFT JOIN tokens t ON t.org_id = o.org_id AND o.status = 'active' AND o.org_id <> ''
     ORDER BY o.org_id`)
   return {
-    byOrganization: result.rows.map(row => ({ configuredPublicForms: n(row.forms), usableTokens: n(row.tokens) })),
+    byOrganization: result.rows.map(row => ({
+      configuredPublicForms: n(row.forms),
+      usableTokens: isEntryOrgId(String(row.org_id)) ? n(row.tokens) : 0,
+    })),
     tokensWithoutOrganization: n(result.rows[0]?.missing),
   }
 }

@@ -5,8 +5,7 @@
  *
  * `taken` is as far as the suite can carry the genuine request. Forms, invites, sessions and both DingTalk sign-ins
  * (against a stand-in DingTalk) finish it. A playback ticket and an embed ticket are accepted and then stop for want of
- * course content or a PLM server, which is said next to each. An API token is known and then reaches nothing: it names no
- * organization until MO-H15.
+ * course content or a PLM server, which is said next to each. An API token reads and writes in its own organization.
  */
 import crypto from 'node:crypto'
 import type { MultiOrgFixture, Reply } from '../../helpers/multi-org-fixture'
