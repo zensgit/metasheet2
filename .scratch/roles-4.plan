@@ -1,0 +1,18 @@
+list-all|org-role-owners||
+list-as-member|org-role-owners||
+post-before|org-role-owners||
+post-locked|org-role-owners||
+put-before|org-role-owners||
+put-locked|org-role-owners||
+delete-before|org-role-owners||
+delete-locked|org-role-owners||
+made-id-free|org-role-owners||
+made-id-never|org-role-owners||
+others-in-compat|org-role-owners||
+admin-list|org-role-owners||
+members-list|org-role-owners||
+birth-org-late|org-role-owners||
+birth-org-unasked|org-role-owners admin-account-own-org||
+own-unlocked|admin-account-own-org||
+own-alone|admin-account-own-org||
+elsewhere-shared|admin-account-own-org||
