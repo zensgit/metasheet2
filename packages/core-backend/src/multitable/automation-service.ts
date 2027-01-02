@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { assertAutomationPatchReferences } from './link-value-references'
+import { assertAutomationPatchReferences, assertNamedValues, type NamedValue } from './link-value-references'
 import { AutomationBatchWorker } from './automation-batch-worker'
 import { sql, type Kysely } from 'kysely'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
@@ -1032,7 +1032,7 @@ function isCrossBaseWriteback(writeback: Record<string, unknown>): boolean {
   return RESULT_WRITEBACK_TARGET_KEYS.some((key) => resultWritebackTargetId(writeback, key) !== null)
 }
 
-type RuleSettings = Pick<AutomationRule, 'trigger_config' | 'action_type' | 'action_config' | 'actions'>
+type RuleSettings = Pick<AutomationRule, 'trigger_config' | 'action_type' | 'action_config' | 'actions' | 'conditions'>
 
 const TARGET_ACTIONS = new Set(['update_record', 'delete_record', 'lock_record'])
 
@@ -1075,8 +1075,17 @@ function ruleReceivers({ action_type: type, action_config: config, actions }: Ru
   return actions?.length ? { run: receiversOf(actions), pair } : { run: pair, pair: { userIds: [], groupIds: [] } }
 }
 
+/** The leaves of a condition, however deep: a field and what it is compared with. */
+function comparedValues(node: unknown): NamedValue[] {
+  if (Array.isArray(node)) return node.flatMap(comparedValues)
+  if (!isRecord(node)) return []
+  if (node.conditions !== undefined) return comparedValues(node.conditions)
+  return typeof node.fieldId === 'string' ? [{ fieldId: node.fieldId.trim(), value: node.value }] : []
+}
+
 /** What a rule names: the field and the approval template of its trigger, the fields it writes, the target sheets and bases,
- *  the records and columns there, the templates it starts, the DingTalk groups it writes to, and the people of its messages. */
+ *  the records and columns there, the templates it starts, the DingTalk groups it writes to, the people of its messages, and
+ *  the values it writes, waits for or compares with. */
 function ruleReferences(rule: RuleSettings, actions: AutomationAction[]) {
   const trigger = isRecord(rule.trigger_config) ? rule.trigger_config : {}
   const fieldIds: unknown[] = [trigger.fieldId]
@@ -1084,11 +1093,16 @@ function ruleReferences(rule: RuleSettings, actions: AutomationAction[]) {
   const targets: Record<string, unknown>[] = []
   const named: TargetReference[] = []
   const destinationIds: unknown[] = []
+  const values: NamedValue[] = comparedValues([{ fieldId: trigger.fieldId, value: trigger.value }, rule.conditions])
   const pair = { type: rule.action_type, config: rule.action_config } as AutomationAction
   for (const { type, config } of [pair, ...actions].map(normalizeLegacyAction)) {
     if (!isRecord(config)) continue
-    const values = type === 'update_record' ? config.fields : type === 'create_record' ? config.data : undefined
-    if (isRecord(values)) fieldIds.push(...Object.keys(values))
+    const cells = type === 'update_record' ? config.fields : type === 'create_record' ? config.data : undefined
+    if (isRecord(cells)) {
+      fieldIds.push(...Object.keys(cells))
+      values.push(...Object.entries(cells).map(([fieldId, value]) => ({ fieldId, value })))
+    }
+    if (Array.isArray(config.branches)) values.push(...config.branches.flatMap(branch => (isRecord(branch) ? comparedValues(branch.conditions) : [])))
     named.push(...targetReferences(type, config))
     targets.push({ foreignSheetId: config.sheetId })
     for (const target of [config, config.resultWriteback]) {
@@ -1100,6 +1114,7 @@ function ruleReferences(rule: RuleSettings, actions: AutomationAction[]) {
   return {
     settings: { fieldIds, targets },
     targets: named,
+    values,
     templateIds: referenceIds(templateIds),
     receivers: ruleReceivers(rule),
     destinationIds: referenceIds(destinationIds),
@@ -1126,12 +1141,13 @@ async function assertRuleReferences(
   { before, switchedOn = false }: { before?: AutomationRule; switchedOn?: boolean } = {},
 ): Promise<void> {
   if (!isMultiOrgStrict()) return
-  const { settings, targets, templateIds, receivers, destinationIds } = ruleReferences(rule, actions)
+  const { settings, targets, values, templateIds, receivers, destinationIds } = ruleReferences(rule, actions)
   const stored = before && ruleReferences(before, collectNestedAutomationActions(
     before.action_type, before.action_config ?? {}, before.actions ?? null, before.execution_mode ?? null,
   ))
   await assertConfigReferences(query, sheetId, settings, stored?.settings)
   await assertTargetReferences(query, sheetId, targets, stored?.targets)
+  await assertNamedValues(query, sheetId, values, stored?.values)
   const kept = switchedOn ? undefined : stored?.receivers
   await assertPrincipals(query, { sheetId }, { userIds: newReceivers(receivers, kept, 'userIds'), groupIds: newReceivers(receivers, kept, 'groupIds') })
   await assertGroupDestinationReferences(query, { sheetId }, destinationIds, stored?.destinationIds)
@@ -2241,7 +2257,7 @@ export class AutomationService {
       this.assertMayRunUnattended(input.enabled ?? true, { actionType: input.actionType, actionConfig, actions })
     }
     await assertRuleReferences(this.queryFn, sheetId, {
-      trigger_config: input.triggerConfig, action_type: input.actionType, action_config: actionConfig, actions,
+      trigger_config: input.triggerConfig, action_type: input.actionType, action_config: actionConfig, actions, conditions: input.conditions,
     }, actionsForValidation)
     // S3 fix round 2 (F2): a result write-back may not target the read-only stock-preparation overview.
     const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
@@ -2659,6 +2675,7 @@ export class AutomationService {
         action_type: nextActionType,
         action_config: persistedNextActionConfig,
         actions: persistedNextActions,
+        conditions: input.conditions !== undefined ? input.conditions : existing.conditions,
       }, actionsForValidation, { before: existing, switchedOn: !existing.enabled && input.enabled === true })
       // S3 fix round 2 (F2): the same overview refusal as createRule, on every action-shaped edit.
       const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
@@ -2844,7 +2861,7 @@ export class AutomationService {
       // An operator must still be able to turn off a rule whose saved target is no longer available.
       if (!shouldValidateActions && !isSwitchOffOnlyUpdate(input)) {
         await assertRuleReferences(this.queryFn, sheetId, {
-          trigger_config: nextTriggerConfig, action_type: nextActionType, action_config: nextActionConfig, actions: nextActions,
+          trigger_config: nextTriggerConfig, action_type: nextActionType, action_config: nextActionConfig, actions: nextActions, conditions: nextConditions,
         }, approvalActions, { before: existingForApproval, switchedOn: !existingForApproval.enabled && input.enabled === true })
       }
       const previousActionConfig = (existingForApproval.action_config ?? {}) as Record<string, unknown>

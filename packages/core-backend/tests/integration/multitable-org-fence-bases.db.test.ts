@@ -787,6 +787,35 @@ suite('Multitable bases in strict mode', () => {
     expect(await check('aAdmin', fx.users.bAdmin)).toBe('unknown')
   })
 
+  it('knows of somebody of another organization no more than of nobody when it is asked what they may do', async () => {
+    const policies = [
+      { policyId: 'approval-templates.list', mode: 'single', permissions: ['approvals:read'] },
+      { policyId: 'attendance.decision-trace', mode: 'single', permissions: ['attendance:read'] },
+      { policyId: 'approval-templates.directory.roles', mode: 'any', permissions: ['approval-templates:manage', 'approvals:admin-templates'] },
+      { policyId: 'multitable.context.sheet', resource: { kind: 'sheet', baseId: fx.objects.b.ids.base, sheetId: fx.objects.b.ids.sheet } },
+      { policyId: 'multitable.context.sheet', resource: { kind: 'sheet', baseId: fx.objects.a.ids.base, sheetId: fx.objects.a.ids.sheet } },
+      // Refused before anybody is looked up.
+      { policyId: 'approval-templates.list', mode: 'single', permissions: ['approvals:write'] },
+    ]
+    const ask = async (userId: string, policy: object, actor: ActorKey = 'bAdmin') => {
+      const reply = await fx.call(actor, 'POST', '/api/permissions/v2/business-check', { body: { subject: { kind: 'target', userId }, ...policy } })
+      return [reply.status, { ...reply.data, evaluatedAt: undefined }]
+    }
+    for (const policy of policies) {
+      const nobody = await ask(randomUUID(), policy)
+      for (const userId of [fx.users.aMember, fx.users.aAdmin]) expect.soft(await ask(userId, policy), JSON.stringify(policy)).toEqual(nobody)
+    }
+    // Of the own people it says what they may do, and of oneself without asking whose one is.
+    expect(await ask(fx.users.bMember, policies[0]!)).toMatchObject([200, { result: 'allow' }])
+    expect(await ask(fx.users.bAdmin, policies[0]!)).toMatchObject([200, { result: 'allow' }])
+    mode.strict = false
+    try {
+      expect(await ask(fx.users.aMember, policies[0]!)).toMatchObject([200, { result: 'allow' }])
+    } finally {
+      mode.strict = true
+    }
+  })
+
   it('checks the destination before previewing a draft and preserves it through confirmation', async () => {
     const path = '/business-assistant/drafts'
     const draft = { kind: 'emptyTable', baseId: base, name: 'Draft', fields: [{ type: 'string', name: 'Notes' }] }

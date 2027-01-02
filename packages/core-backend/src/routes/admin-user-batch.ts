@@ -34,6 +34,7 @@ import { authenticate } from '../middleware/auth'
 import { requireActingOrg } from '../org/acting-org'
 import { assertOwnAccounts, GrantTargetOutsideOrgError, keepOwnAccounts, ownAccountSql } from '../org/grant-target'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { orgRoleCondition } from '../org/role-home-org'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_WRITE_DEADLINE_MS } from '../auth/user-access-lock'
 import { hasLegacyAdminClaim } from '../rbac/platform-admin'
 import {
@@ -129,11 +130,14 @@ async function loadOwnUsers(orgId: string | undefined, ids: string[], emails: st
   return known.filter((user) => own.has(user.id))
 }
 
-async function loadRoleIds(roleIds: string[]): Promise<Set<string>> {
+/** In strict mode a role that another organization made is as unknown as one that does not exist. */
+async function loadRoleIds(orgId: string | undefined, roleIds: string[]): Promise<Set<string>> {
   if (roleIds.length === 0) return new Set()
+  const params: unknown[] = [roleIds]
+  const ofOrg = orgRoleCondition({ actingOrgId: orgId, isAdminRole: true }, 'id', params)
   const result = await query<{ id: string }>(
-    'SELECT id FROM roles WHERE id = ANY($1::text[])',
-    [roleIds],
+    `SELECT id FROM roles WHERE id = ANY($1::text[])${ofOrg}`,
+    params,
   )
   return new Set(result.rows.map((row) => row.id))
 }
@@ -181,7 +185,7 @@ export async function handleAdminUserBatchCreate(req: Request, res: Response, ad
           orgId === undefined ? [emails] : [emails, orgId],
         )
         : Promise.resolve({ rows: [] as Array<{ email: string; in_recycle: boolean }> }),
-      loadRoleIds(roleIds),
+      loadRoleIds(orgId, roleIds),
     ])
     const plan = planCreateBatch({
       body: req.body,
@@ -234,7 +238,7 @@ export async function handleAdminUserBatchUpdate(req: Request, res: Response, ad
       body: req.body,
       usersById,
       usersByEmail,
-      knownRoleIds: await loadRoleIds(roleIds),
+      knownRoleIds: await loadRoleIds(orgId, roleIds),
     })
     if (plan.ok === false) return jsonError(res, plan.status, plan.code, plan.message)
 
