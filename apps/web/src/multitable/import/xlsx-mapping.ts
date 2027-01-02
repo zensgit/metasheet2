@@ -1,4 +1,5 @@
 import type { MetaField } from '../types'
+import { numberFromCellText } from './cell-values'
 
 export const XLSX_MAX_ROWS = 50_000
 export const XLSX_MAX_BYTES = 100 * 1024 * 1024
@@ -125,6 +126,24 @@ export function normalizeXlsxDateCells(
 }
 
 /**
+ * A number cell is read as the text Excel shows, so `000123` and `1.50` arrive as written. Where that text is not the number
+ * (6.90123E+12 for a 13-digit code, 1.23 for 1.23456, `30 pcs`) it becomes the number in full, at Excel's 15 digits.
+ * Percentages stay as shown. Run after `normalizeXlsxDateCells`.
+ */
+function showNumbersInFull(ws: unknown): void {
+  if (!ws || typeof ws !== 'object') return
+  for (const [address, raw] of Object.entries(ws as Record<string, unknown>)) {
+    if (address.startsWith('!') || !raw || typeof raw !== 'object') continue
+    const cell = raw as XlsxCellLike
+    if (cell.t !== 'n' || typeof cell.v !== 'number' || !Number.isFinite(cell.v)) continue
+    const shown = typeof cell.w === 'string' ? cell.w : ''
+    if (shown.trim().endsWith('%')) continue
+    if (!/e[+-]/i.test(shown) && numberFromCellText(shown) === cell.v) continue
+    cell.w = cell.v.toLocaleString('en-US', { useGrouping: false, maximumSignificantDigits: 15 })
+  }
+}
+
+/**
  * Parse an `.xlsx` ArrayBuffer using the provided XLSX module. Reads the
  * first sheet only (or the explicitly named sheet when `sheetName` given)
  * and folds the data into the same `headers + rows` shape consumed by the
@@ -156,6 +175,7 @@ export function parseXlsxBuffer(
   // Excel-native date cells → the importer's own `YYYY-MM-DD[ HH:mm]` text BEFORE the formatted read below,
   // in the workbook's own date system (1900 default, 1904 for Mac-legacy workbooks).
   normalizeXlsxDateCells(xlsx, ws, { date1904: workbook.Workbook?.WBProps?.date1904 === true })
+  showNumbersInFull(ws)
   const aoa = xlsx.utils.sheet_to_json(ws, {
     header: 1,
     raw: false,

@@ -23,6 +23,39 @@ describe('multitable import parsing', () => {
     ])
   })
 
+  it('a quote inside a cell is text, and one that is never closed takes no other cell with it', () => {
+    expect(parseDelimitedText('Name\tSize\tQty\nBall valve\t1/2"\t5\nElbow\tDN20\t8\nFlange\t3/4"\t2').rows).toEqual([
+      ['Name', 'Size', 'Qty'], ['Ball valve', '1/2"', '5'], ['Elbow', 'DN20', '8'], ['Flange', '3/4"', '2'],
+    ])
+    expect(parseDelimitedText('Size 1/2",Qty\n"open,1\nx,2')).toEqual({ delimiter: ',', rows: [['Size 1/2"', 'Qty'], ['"open', '1'], ['x', '2']] })
+    expect(parseDelimitedText('A,B\n"two\nlines, ""quoted""",2').rows).toEqual([['A', 'B'], ['two\nlines, "quoted"', '2']])
+  })
+
+  it('an empty first heading does not move the columns', () => {
+    expect(parseDelimitedText('\n\tName\n1\tAlice\n\n').rows).toEqual([['', 'Name'], ['1', 'Alice']])
+    expect(parseDelimitedText(' \n\t\n').rows).toEqual([])
+  })
+
+  it.each([
+    ['1,234.50', 1234.5], ['¥300', 300], ['￥ 1,200', 1200], ['-$5.5', -5.5], ['(1,234.50)', -1234.5], ['.5', 0.5], [' 7 ', 7], ['1e3', 1000],
+  ])('a number cell reading "%s" is imported as %d', async (text, value) => {
+    const fields = [{ id: 'n', name: 'Price', type: 'number' }] as any
+    expect((await buildImportedRecords({ parsedRows: [[text]], fieldMapping: { 0: 'n' }, fields })).records).toEqual([{ n: value }])
+  })
+
+  it('a number or tick box nobody can read fails its row by name; a blank one does not', async () => {
+    const fields = [{ id: 't', name: 'Title', type: 'string' }, { id: 'n', name: 'Price', type: 'number' }, { id: 'b', name: 'Done', type: 'boolean' }] as any
+    const built = await buildImportedRecords({
+      parsedRows: [['a', 'abc', '是'], ['b', '12.5%', '√'], ['c', '1,23', 'Yes'], ['d', '2', '待定'], ['e', ' ', '否'], ['f', '3', '✓'], ['g', '', '']],
+      fieldMapping: { 0: 't', 1: 'n', 2: 'b' }, fields, isZh: true,
+    })
+    expect(built.records).toEqual([{ t: 'e', n: null, b: false }, { t: 'f', n: 3, b: true }, { t: 'g', n: null, b: false }])
+    expect(built.failures.map((failure) => [failure.rowIndex, failure.fieldName, failure.message])).toEqual([
+      [0, 'Price', '「Price」的内容不是数字'], [1, 'Price', '「Price」的内容不是数字'], [2, 'Price', '「Price」的内容不是数字'],
+      [3, 'Done', '「Done」只能填"是"或"否"'],
+    ])
+  })
+
   it('coerces imported values using field types', async () => {
     const records = await buildImportedRecords({
       parsedRows: [['Alice', '30', 'true', '2026-03-19']],

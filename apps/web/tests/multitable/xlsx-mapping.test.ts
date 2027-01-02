@@ -37,6 +37,28 @@ describe('xlsx-mapping helpers', () => {
       expect(result.truncated).toBe(false)
     })
 
+    it('reads a number in full where Excel shows it shortened, and as shown otherwise', () => {
+      const cells: Array<[number, string | undefined, string]> = [
+        [6901234567892, undefined, '6901234567892'],
+        [1.23456, '0.00', '1.23456'],
+        [0.1 + 0.2, '0.0', '0.3'],
+        [0.0000001, undefined, '0.0000001'],
+        [1e15, '0.00E+00', '1000000000000000'],
+        [0, '_("$"* #,##0.00_);_("$"* (#,##0.00);_("$"* "-"??_)', '0'],
+        [30, '0" pcs"', '30'],
+        [123, '000000', '000123'],
+        [1.5, '0.00', '1.50'],
+        [1234.5, '#,##0.00', '1,234.50'],
+        [0.125, '0.0%', '12.5%'],
+      ]
+      const ws = XLSX.utils.aoa_to_sheet([cells.map((_, i) => `c${i}`), cells.map(([value]) => value)])
+      cells.forEach(([, format], i) => { if (format) ws[XLSX.utils.encode_cell({ r: 1, c: i })].z = format })
+      const wb = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(wb, ws, 'Sheet1')
+      const buffer = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer)
+      expect(parseXlsxBuffer(xlsxModule, buffer).rows).toEqual([cells.map(([, , text]) => text)])
+    })
+
     it('honours an explicit sheet name when provided', () => {
       const ws1 = XLSX.utils.aoa_to_sheet([['x'], ['1']])
       const ws2 = XLSX.utils.aoa_to_sheet([['Title', 'Score'], ['Foo', 7]])

@@ -287,6 +287,15 @@ export function importValueResolveFailed(
     : `Unable to resolve linked value for ${fieldName}: ${rawValue}`
 }
 
+/** Values-free, like importDateTimeInvalid below: names the field, not what was in the cell. */
+export function importNumberInvalid(fieldName: string, isZh: boolean): string {
+  return isZh ? `「${fieldName}」的内容不是数字` : `"${fieldName}" is not a number`
+}
+
+export function importCheckboxInvalid(fieldName: string, isZh: boolean): string {
+  return isZh ? `「${fieldName}」只能填"是"或"否"` : `"${fieldName}" must be yes or no`
+}
+
 /**
  * 客户反馈 2026-09-24 #4c — a dateTime cell the import cannot read as a wall clock. Values-free: names the
  * field and the expected form, never the cell text (the preview table already shows the row).
