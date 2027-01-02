@@ -287,7 +287,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     }
     await lists([
       ['delegate', MEMBERS, ['ours']], ['aAdmin', MEMBERS, ['ours', 'nobodys']],
-      ['aMember', '/api/roles?pageSize=200', ['ours']], ['aAdmin', '/api/roles?pageSize=200', ['ours', 'theirs', 'nobodys']],
+      ['aMember', '/api/roles?pageSize=200', ['ours']], ['aAdmin', '/api/roles?pageSize=200', ['ours', 'nobodys']], ['aAdmin', '/api/admin/roles', ['ours', 'nobodys']],
       ['delegate', '/api/admin/role-delegation/summary', ['ours']], ['aAdmin', '/api/admin/role-delegation/summary', ['ours', 'nobodys']],
       ['delegate', `/api/admin/role-delegation/users/${member}/access`, ['ours']],
       ['aAdmin', `/api/admin/role-delegation/users/${member}/access`, ['ours', 'nobodys']],
@@ -387,6 +387,103 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     expect((await stored(roles.ours)).holders).toBe(1)
   })
 
+  describe('in the role catalogue', () => {
+    const catalogue = (method: string, role: string, body?: object, actor: ActorKey = 'aAdmin') => method === 'POST'
+      ? fx.call(actor, 'POST', '/api/roles', { body: { id: role, ...body } }) : fx.call(actor, method, `/api/roles/${role}`, { body })
+    const trail = async (role: string) => (await q(`SELECT action, action_details, org_id, org_attribution FROM audit_logs
+      WHERE resource_type = 'role' AND resource_id = $1 ORDER BY created_at, id`, [role])).map(row => JSON.stringify(row).replaceAll(role, '<role>'))
+    /** What the page says it read of the role: a change of the codes of a role of the stock preparation has to. */
+    const READ = { expectedPermissions: ['stock-prep:read'] }
+    const changes: Record<string, { ask: (role: string) => Promise<Reply>; refusal: { status: number; code?: string } }> = {
+      'another name': { ask: role => catalogue('PUT', role, { name: 'Renamed' }), refusal: NOT_FOUND },
+      'other codes': { ask: role => catalogue('PUT', role, { permissions: ['approvals:read'], ...READ }), refusal: NOT_FOUND },
+      'the codes it had when it was read': { ask: role => catalogue('PUT', role, { permissions: [], ...READ, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }), refusal: NOT_FOUND },
+      'a code nobody knows': { ask: role => catalogue('PUT', role, { permissions: ['no:such'], ...READ }), refusal: NOT_FOUND },
+      'codes, without those it had': { ask: role => catalogue('PUT', role, { permissions: [] }), refusal: { status: 409, code: 'ROLE_MODIFIED' } },
+      'one code more': { ask: role => catalogue('POST', role, { permissions: ['approvals:read'] }), refusal: { status: 409, code: 'ROLE_ID_RESERVED' } },
+      'nothing at all': { ask: role => catalogue('POST', role), refusal: { status: 409, code: 'ROLE_ID_RESERVED' } },
+      'a deletion': { ask: role => catalogue('DELETE', role), refusal: { status: 200, code: undefined } },
+      'a list of who holds it': { ask: role => admin('GET', `/api/admin/roles/${role}/members`), refusal: { status: 404, code: 'ROLE_NOT_FOUND' } },
+    }
+    const held = async (role: string) => {
+      await reset(role)
+      await q('DELETE FROM audit_logs WHERE resource_type = $1 AND resource_id = $2', ['role', role])
+      if (role !== roles.unknown) await q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [fx.users.bMember, role])
+    }
+
+    it.each(Object.keys(changes))('one of another organization is asked for %s like one nobody has', async (what) => {
+      const { ask, refusal } = changes[what]!
+      for (const role of [roles.theirs, roles.unknown]) await held(role)
+      const before = await stored(roles.theirs)
+      const [theirs, unknown] = [await ask(roles.theirs), await ask(roles.unknown)]
+      expect(said(theirs), theirs.text).toEqual(refusal)
+      expect(theirs.text.replaceAll(roles.theirs, '<role>')).toBe(unknown.text.replaceAll(roles.unknown, '<role>'))
+      expect(await stored(roles.theirs)).toEqual(before)
+      expect(await trail(roles.theirs)).toEqual(await trail(roles.unknown))
+      expect(await q('SELECT id FROM roles WHERE id = $1', [roles.unknown])).toEqual([])
+    })
+
+    it('one of theirs is not waited for while it is changed there', async () => {
+      await held(roles.theirs)
+      const other = await fx.db.connect()
+      try {
+        await other.query('BEGIN')
+        await other.query('SELECT id FROM roles WHERE id = $1 FOR UPDATE', [roles.theirs])
+        for (const [what, { ask, refusal }] of Object.entries(changes)) {
+          const answer = await Promise.race([ask(roles.theirs), new Promise<undefined>(done => setTimeout(done, 3_000, undefined))])
+          expect.soft(answer && said(answer), what).toEqual(refusal)
+        }
+      } finally {
+        await other.query('ROLLBACK')
+        other.release()
+      }
+    })
+
+    it.each(['another name', 'other codes', 'one code more', 'a deletion'])('one that turns out to be theirs while the request waits for it is asked for %s in vain', async (what) => {
+      const { ask, refusal } = changes[what]!
+      const role = `stock-prep_c_${randomUUID().slice(0, 8)}`
+      await q("INSERT INTO roles (id, name) VALUES ($1, 'made')", [role])
+      await held(role)
+      const other = await fx.db.connect()
+      try {
+        await other.query('BEGIN')
+        await other.query('SELECT id FROM roles WHERE id = $1 FOR UPDATE', [role])
+        await other.query('INSERT INTO role_home_org (role_id, org_id) VALUES ($1, $2)', [role, fx.orgs.b])
+        const before = await stored(role)
+        const asked = ask(role)
+        for (let i = 0; i < 300 && (await q("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).length === 0; i++) {
+          await new Promise(done => setTimeout(done, 20))
+        }
+        await other.query('COMMIT')
+        expect(said(await asked)).toEqual(refusal)
+        expect(await stored(role)).toEqual(before)
+      } finally {
+        await other.query('ROLLBACK')
+        other.release()
+      }
+    })
+
+    it('ours, one nobody made and one of the deployment are changed as before, and all of them in compatibility mode', async () => {
+      const common = `catalogue_${suffix}`
+      const change = async (role: string, actor: ActorKey) => {
+        const more = await catalogue('POST', role, { name: 'Made', permissions: ['approvals:read'] }, actor)
+        const replies = [more, await catalogue('PUT', role, { name: 'Changed', permissions: ['approvals:write'], expectedPermissions: (await stored(role)).codes }, actor)]
+        return [replies.map(reply => reply.status), (({ name, codes }) => ({ name, codes }))(await stored(role))]
+      }
+      const changed = [[200, 200], { name: 'Changed', codes: ['approvals:write'] }]
+      for (const role of [common, roles.ours, roles.nobodys]) expect.soft(await change(role, 'aAdmin'), role).toEqual(changed)
+      expect((await admin('GET', `/api/admin/roles/${roles.ours}/members`)).status).toBe(200)
+      expect.soft(await change(roles.theirs, 'bAdmin')).toEqual(changed)
+      const made = `stock-prep_c_${randomUUID().slice(0, 8)}`
+      for (const role of [made, roles.theirs]) expect.soft(await compatibility(() => change(role, 'aAdmin')), role).toEqual(changed)
+      for (const role of [made, common]) expect.soft((await compatibility(() => catalogue('DELETE', role))).status).toBe(200)
+      for (const role of [roles.ours, roles.nobodys, roles.theirs]) {
+        await reset(role)
+        await q("INSERT INTO role_permissions (role_id, permission_code) VALUES ($1, 'stock-prep:read') ON CONFLICT DO NOTHING", [role])
+      }
+    })
+  })
+
   it('is told from one nobody has by no way a platform administrator can name it', async () => {
     for (const role of Object.values(roles)) await reset(role)
     const assign = (user: string, more: object = {}) => (role: string) => admin('POST', `/api/admin/users/${user}/roles/assign`, { roleId: role, ...more })
@@ -428,8 +525,16 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     // Without an organization named it is the one of the session.
     expect(await born(roles.theirs)).toEqual(unknown)
     expect(await born(roles.ours)).toMatchObject({ status: 200, accounts: 1 })
-    // The other organization has an administrator in use: its accounts are made there, and named from here nobody has it.
-    expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.b })).toMatchObject({ status: 404, code: 'ATTENDANCE_ORG_NOT_FOUND', accounts: 0 })
+    // The other organization has an administrator in use: its accounts are made there, and named from here nobody has it. That
+    // is said before the role is looked up, whichever role it is, or the role would tell the two apart.
+    const nowhere = `nowhere-${suffix}`
+    for (const role of [...Object.values(roles), 'stock-prep_puller']) {
+      for (const more of [{}, { admissionNamespaces: ['attendance'] }]) {
+        const answers = [await born(role, { attendanceOrgId: fx.orgs.b, ...more }), await born(role, { attendanceOrgId: nowhere, ...more })]
+        expect.soft(answers[0], role).toMatchObject({ status: 404, code: 'ATTENDANCE_ORG_NOT_FOUND', accounts: 0 })
+        expect.soft(answers[1], role).toEqual(answers[0])
+      }
+    }
     expect(await born(roles.theirs, {}, 'bAdmin')).toMatchObject({ status: 200, accounts: 1 })
     expect(await compatibility(() => born(roles.theirs))).toMatchObject({ status: 200, accounts: 1 })
 

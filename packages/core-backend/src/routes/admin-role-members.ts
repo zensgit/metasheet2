@@ -2,7 +2,10 @@ import { Router } from 'express'
 import type { Request, Response } from 'express'
 import { query } from '../db/pg'
 import { authenticate } from '../middleware/auth'
+import { actingOrgOf } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgRosterCondition } from '../org/org-directory-search'
+import { orgRoleCondition } from '../org/role-home-org'
 import { jsonError, jsonOk, parsePagination } from '../util/response'
 import { ensurePlatformAdmin } from './admin-users'
 
@@ -11,13 +14,14 @@ const MAX_PAGE_SIZE = 100
 
 /**
  * One statement so role existence, member total, and the ordered page share a snapshot.
- * Compatibility mode includes every persisted membership, even accounts with no name.
+ * Compatibility mode includes every persisted membership, even accounts with no name. In strict mode a role another
+ * organization made does not exist.
  */
-const roleMembersSql = (memberCondition: string) => `
+const roleMembersSql = (memberCondition: string, roleCondition: string) => `
 WITH target AS (
   SELECT r.id
   FROM roles r
-  WHERE r.id = $1
+  WHERE r.id = $1${roleCondition}
 ),
 members AS (
   SELECT
@@ -125,7 +129,9 @@ export function adminRoleMembersRouter(): Router {
 
       const { page, pageSize, offset } = boundedPagination(req.query as Record<string, unknown>)
       const params: unknown[] = [roleId, pageSize, offset]
-      const sql = roleMembersSql(orgRosterCondition(req, 'ur.user_id', params))
+      const memberCondition = orgRosterCondition(req, 'ur.user_id', params)
+      const sql = roleMembersSql(memberCondition, isMultiOrgStrict()
+        ? orgRoleCondition({ actingOrgId: actingOrgOf(req) ?? undefined, isAdminRole: true }, 'r.id', params) : '')
       const result = await query<MemberQueryRow>(sql, params)
       const row = result.rows[0]
       if (!row) {

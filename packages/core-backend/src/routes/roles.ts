@@ -18,7 +18,8 @@ import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MES
 import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
 import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { orgRoleCondition } from '../org/role-home-org'
+import { isRoleIdOpen, isRoleOfOthers, orgRoleCondition } from '../org/role-home-org'
+import { actingOrgOf } from '../org/acting-org'
 import { invalidateUserPerms } from '../rbac/service'
 import { deriveDelegatedAdminNamespace, roleIdMatchesNamespace } from '../rbac/namespace-admission'
 import {
@@ -404,6 +405,11 @@ async function lockRoleCatalogAuthority(
   }
 }
 
+const roleNotFound = (): RolePermissionRequestError => new RolePermissionRequestError(404, 'NOT_FOUND', 'Role not found')
+
+const roleIdReserved = (): RolePermissionRequestError =>
+  new RolePermissionRequestError(409, 'ROLE_ID_RESERVED', 'Role ids of this form are given by the stock preparation')
+
 /** Every organization uses the catalogue, so in strict mode nobody but a platform administrator changes it. */
 function roleCatalogRefusal(): RolePermissionRequestError {
   return new RolePermissionRequestError(403, 'ROLE_CATALOG_PLATFORM_ONLY', 'Only a platform administrator may change the role catalogue')
@@ -624,18 +630,24 @@ async function settlePostCommitEffect<T>(
   }
 }
 
+const onPool = (sql: string, params?: unknown[]) => pool!.query(sql, params)
+
 export function rolesRouter(): Router {
   const r = Router()
 
   r.get('/api/roles', rbacGuard('roles', 'read'), async (req: Request, res: Response) => {
     const { page, pageSize, offset } = parsePagination(req.query as Record<string, unknown>)
     if (pool) {
-      // In strict mode the roles another organization made are not listed, except to a platform administrator.
-      const fenced = isMultiOrgStrict() && !await readsAsPlatformActorAuthority(pool, req.user?.id?.toString(), { requireLiveRbacAdmin: true })
+      // In strict mode the roles another organization made are not listed, to a platform administrator either.
+      const fenced = isMultiOrgStrict()
+      const access = {
+        actingOrgId: fenced ? actingOrgOf(req) ?? undefined : undefined,
+        isAdminRole: fenced && await readsAsPlatformActorAuthority(pool, req.user?.id?.toString(), { requireLiveRbacAdmin: true }),
+      }
       const countParams: unknown[] = []
       const pageParams: unknown[] = [pageSize, offset]
-      const counted = fenced ? ` WHERE TRUE${orgRoleCondition(req, 'id', countParams)}` : ''
-      const listed = fenced ? ` WHERE TRUE${orgRoleCondition(req, 'id', pageParams)}` : ''
+      const counted = fenced ? ` WHERE TRUE${orgRoleCondition(access, 'id', countParams)}` : ''
+      const listed = fenced ? ` WHERE TRUE${orgRoleCondition(access, 'id', pageParams)}` : ''
       const count = await pool.query(`SELECT COUNT(*)::int AS c FROM roles${counted}`, ...(fenced ? [countParams] : []))
       const total = count.rows[0]?.c || 0
       const { rows } = await pool.query(`SELECT id, name, created_at, updated_at FROM roles${listed} ORDER BY id ASC LIMIT $1 OFFSET $2`, pageParams)
@@ -685,7 +697,10 @@ export function rolesRouter(): Router {
       : []
     if (pool) {
       let added: string[] = []
+      const orgId = isMultiOrgStrict() ? actingOrgOf(req) : null
       try {
+        // Asked before the transaction, which waits for the row of the role and locks it, and again under that lock.
+        if (!await isRoleIdOpen(onPool, orgId, id)) throw roleIdReserved()
         const deadlineAt = requestWriteDeadlineAt()
         // ONE transaction over the role row and its grants: a refused or failed grant must
         // not leave a freshly created role behind, and the gate's read of the CURRENT set
@@ -697,6 +712,7 @@ export function rolesRouter(): Router {
           // Serializes against a concurrent PUT/POST on the same role.
           if (perms.length) await client.query('SELECT id FROM roles WHERE id=$1 FOR UPDATE', [id])
           await assertRoleCatalogAuthority(client, actorId)
+          if (await isRoleOfOthers((sql, params) => client.query(sql, params), orgId, id)) throw roleIdReserved()
           if (!perms.length) return
           const current = await client.query('SELECT permission_code FROM role_permissions WHERE role_id=$1', [id])
           const currentCodes = new Set(
@@ -806,7 +822,10 @@ export function rolesRouter(): Router {
       let beforeCodes: string[] = []
       let added: string[] = []
       let removed: string[] = []
+      const orgId = isMultiOrgStrict() ? actingOrgOf(req) : null
       try {
+        // Asked before the transaction, which waits for the row of the role and locks it, and again under that lock.
+        if (await isRoleOfOthers(onPool, orgId, id)) throw roleNotFound()
         const deadlineAt = requestWriteDeadlineAt()
         // ONE transaction over the lookup, the rename AND the permission replacement: a
         // rejected or failed permission write must not leave a renamed role behind, the
@@ -821,9 +840,7 @@ export function rolesRouter(): Router {
           const locked = await client.query('SELECT id, name, updated_at FROM roles WHERE id=$1 FOR UPDATE', [id])
           await assertRoleCatalogAuthority(client, actorId)
           const lockedRow = (locked.rows as Array<{ id: string; name: string; updated_at?: unknown }>)[0]
-          if (!lockedRow) {
-            throw new RolePermissionRequestError(404, 'NOT_FOUND', 'Role not found')
-          }
+          if (!lockedRow || await isRoleOfOthers((sql, params) => client.query(sql, params), orgId, id)) throw roleNotFound()
           before = { id: lockedRow.id, name: lockedRow.name }
           name = req.body?.name ?? lockedRow.name
 
@@ -1008,6 +1025,7 @@ export function rolesRouter(): Router {
       return sendRolePermissionRequestError(res, error)
     }
     if (pool) {
+      const orgId = isMultiOrgStrict() ? actingOrgOf(req) : null
       let before: unknown = null
       let memberIds: string[] = []
       let membershipRemoval: RoleAssignmentResult | undefined
@@ -1022,7 +1040,10 @@ export function rolesRouter(): Router {
         // a protected role asks for is refused here, by a read that takes no lock and ends in the
         // same decision as the check under the locks. What the caller learns does not depend on
         // how many members the role has. The transaction asks again.
-        const plannedProtection = await readRoleDeleteProtection(pool, id)
+        // In strict mode a role another organization made is not there: nothing is read, locked or deleted, and the answer
+        // and the audit are those of an id nobody has.
+        const others = await isRoleOfOthers(onPool, orgId, id)
+        const plannedProtection = others ? null : await readRoleDeleteProtection(pool, id)
         if (plannedProtection && !await readsAsPlatformActorAuthority(pool, actorId, { requireLiveRbacAdmin: true })) {
           throw protectedRoleDeleteRefusal(id, plannedProtection)
         }
@@ -1033,7 +1054,7 @@ export function rolesRouter(): Router {
         // the first lock, and read again under the role row lock. A member that was not declared
         // stops the transaction before any account is locked; the delete is then planned once
         // more, and a second plan that does not hold either is answered as stale.
-        await applyWithDeclaredUsers({
+        if (!others) await applyWithDeclaredUsers({
           batch: 'role-delete',
           capacity: requireUserAccessBatchCapacity('role-delete'),
           plan: async () => {
@@ -1067,6 +1088,7 @@ export function rolesRouter(): Router {
             // FOR UPDATE, as the first read of the role: PUT/POST take the same row lock before touching
             // role_permissions, so the classification below cannot miss an admin code they add.
             const { rows } = await client.query('SELECT id, name FROM roles WHERE id=$1 FOR UPDATE', [id])
+            if (await isRoleOfOthers((sql, params) => client.query(sql, params), orgId, id)) return
             before = rows[0] ?? null
             // Deleting the seeded platform-admin role removes the only row `isAdmin` looks for,
             // i.e. it de-administrates the platform — the same blast radius as emptying its

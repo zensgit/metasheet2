@@ -259,6 +259,28 @@ function sendNamedOrgNotFound(res: Response): void {
   return jsonError(res, 404, 'ATTENDANCE_ORG_NOT_FOUND', 'attendanceOrgId does not match a known org')
 }
 
+/**
+ * Whether an account may be made in the organization a request names. The owner's item-D text is "支持显式 attendanceOrgId
+ * （不依赖考勤组/班次）⇒ canonical surface 变为真无条件" — it does not itself say how an unrecognized org id should be handled,
+ * which is that PR's own open adjudication point (see its explicit-org-path deviation note). Validated here against the org
+ * anchor; deliberately does NOT auto-create one for an unrecognized org id — that is the alternate (auto-vivify) reading the
+ * PR body flags as NOT shipped; this one ships fail-closed ("静默 fallback = 契约 bug").
+ *
+ * MO-A2b: an organization exists when the registry (MO-A2a) holds it and it is not closed. An image that runs before the
+ * MO-A2a migration has no registry (42P01): there it exists, as before, when it has a directory integration (round 6 A2B-3b).
+ *
+ * `actingOrgId` is given in strict mode: another organization than that is open only while nobody administers it.
+ */
+async function isNamedOrgOpen(named: string, actingOrgId?: string): Promise<boolean> {
+  if (actingOrgId !== undefined && named !== actingOrgId && await hasAdministratorInUse(query, named)) return false
+  try {
+    return (await query(`SELECT 1 AS found FROM orgs WHERE org_id = $1 AND status <> 'closed'`, [named])).rows.length > 0
+  } catch (error) {
+    if ((error as { code?: unknown })?.code !== '42P01') throw error
+    return (await query('SELECT 1 AS found FROM directory_integrations WHERE org_id = $1 LIMIT 1', [named])).rows.length > 0
+  }
+}
+
 function sendAdminUsersServerFailure(
   req: Request,
   res: Response,
@@ -841,8 +863,10 @@ function refuseExplicitExactDepartment(res: Response, action: string, intent: In
 }
 
 
+/** In strict mode without the roles other organizations made. */
 async function fetchRoleCatalog(req: Request) {
   const params: unknown[] = []
+  const ofOrg = isMultiOrgStrict() ? orgRoleCondition({ actingOrgId: actingOrgOf(req) ?? undefined, isAdminRole: true }, 'r.id', params) : ''
   const result = await query<AdminRoleCatalogRow>(
     `SELECT
         r.id,
@@ -852,7 +876,8 @@ async function fetchRoleCatalog(req: Request) {
         COUNT(DISTINCT ur.user_id)::int AS member_count
      FROM roles r
      LEFT JOIN role_permissions rp ON rp.role_id = r.id
-     LEFT JOIN user_roles ur ON ur.role_id = r.id${orgRosterCondition(req, 'ur.user_id', params)}
+     LEFT JOIN user_roles ur ON ur.role_id = r.id${orgRosterCondition(req, 'ur.user_id', params)}${ofOrg && `
+     WHERE TRUE${ofOrg}`}
      GROUP BY r.id, r.name, r.updated_at
      ORDER BY r.id ASC`,
     params.length ? params : undefined,
@@ -5181,6 +5206,9 @@ export function adminUsersRouter(): Router {
       const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
       if (orgId === null) return
       const namedOrg = cleanExplicitAttendanceOrgId
+      // Strict mode: before anything of that organization is read, its roles included. Otherwise the answer about a role
+      // would tell an organization that makes its own accounts from one nobody has.
+      if (orgId !== undefined && namedOrg && !await isNamedOrgOpen(namedOrg, orgId)) return sendNamedOrgNotFound(res)
       let rolePermissionCodes: string[] = []
       if (roleId) {
         // Strict mode: a role made by another organization than the one the account is made in is unknown, its codes included.
@@ -5240,39 +5268,10 @@ export function adminUsersRouter(): Router {
         }
       }
 
-      if (cleanExplicitAttendanceOrgId) {
-        // The owner's item-D text is "支持显式 attendanceOrgId（不依赖考勤组/班次）⇒ canonical
-        // surface 变为真无条件" — it does not itself say how an unrecognized org id should be
-        // handled, which is this PR's own open adjudication point (see the PR body's
-        // explicit-org-path deviation note). Validated here against `directory_integrations` —
-        // the org anchor every org acquires today (a `provider='local'` row via
-        // `getOrCreateLocalIntegration`, or a `provider='dingtalk'` integration). Deliberately
-        // does NOT auto-create an anchor for an unrecognized org id — that is the alternate
-        // (auto-vivify) reading the PR body flags as NOT shipped; this one ships fail-closed
-        // ("静默 fallback = 契约 bug").
-        // MO-A2b: an organization exists when the registry (MO-A2a) holds it and it is not closed. An image that runs
-        // before the MO-A2a migration has no registry (42P01): there it exists, as before, when it has a directory
-        // integration (round 6 A2B-3b).
-        const named = cleanExplicitAttendanceOrgId
-        const administersItself = strict && named !== actingOrgId && await hasAdministratorInUse(query, named)
-        const orgAnchorParams = [named]
-        let orgAnchor: { rows: { found: number }[] }
-        try {
-          orgAnchor = await query<{ found: number }>(
-            `SELECT 1 AS found FROM orgs WHERE org_id = $1 AND status <> 'closed'`,
-            orgAnchorParams,
-          )
-        } catch (error) {
-          if ((error as { code?: unknown })?.code !== '42P01') throw error
-          orgAnchor = await query<{ found: number }>(
-            'SELECT 1 AS found FROM directory_integrations WHERE org_id = $1 LIMIT 1',
-            orgAnchorParams,
-          )
-        }
-        if (orgAnchor.rows.length === 0 || administersItself) {
-          return sendNamedOrgNotFound(res)
-        }
-        if ((cleanAttendanceGroupId || cleanDefaultShiftId) && attendanceOrgId !== named) {
+      if (namedOrg) {
+        // Strict mode asked above, before the role was looked up.
+        if (!strict && !await isNamedOrgOpen(namedOrg)) return sendNamedOrgNotFound(res)
+        if ((cleanAttendanceGroupId || cleanDefaultShiftId) && attendanceOrgId !== namedOrg) {
           return jsonError(
             res,
             400,
@@ -5280,7 +5279,7 @@ export function adminUsersRouter(): Router {
             'attendanceOrgId conflicts with the org resolved from attendanceGroupId/defaultShiftId',
           )
         }
-        attendanceOrgId = named
+        attendanceOrgId = namedOrg
       }
 
       const defaultShiftStartDate = cleanDefaultShiftId

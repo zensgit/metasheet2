@@ -39,6 +39,26 @@ export function orgRoleCondition(access: RoleAccess, roleColumn: string, params:
 }
 
 /**
+ * Whether the role was made by another organization. The role catalogue is a platform administrator's to change, but a made
+ * role is its organization's own: asked for by its id from elsewhere it is as unknown as one nobody has. Never in compatibility
+ * mode.
+ */
+export async function isRoleOfOthers(query: OrgQuery, orgId: string | null, roleId: string): Promise<boolean> {
+  if (!isMultiOrgStrict()) return false
+  return (await query('SELECT 1 FROM role_home_org WHERE role_id = $1 AND org_id IS DISTINCT FROM $2', [roleId, orgId])).rows.length > 0
+}
+
+/**
+ * Whether the catalogue may write a role under this id, or make one. In strict mode the stock preparation alone makes ids of
+ * its form: one that is not there is refused like one another organization made, so that nobody learns which it is.
+ */
+export async function isRoleIdOpen(query: OrgQuery, orgId: string | null, roleId: string): Promise<boolean> {
+  if (!isMultiOrgStrict()) return true
+  if (await isRoleOfOthers(query, orgId, roleId)) return false
+  return !MADE_ROLE_ID.test(roleId) || (await query('SELECT 1 FROM roles WHERE id = $1', [roleId])).rows.length > 0
+}
+
+/**
  * Whether these people may be given the role: a made one when its organization is the home of every one of them.
  * `homeOrgId` stands for the home of somebody created in this transaction, who gets it after the role.
  */
