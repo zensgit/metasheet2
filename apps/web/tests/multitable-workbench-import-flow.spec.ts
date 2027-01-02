@@ -318,6 +318,152 @@ describe('MultitableWorkbench import flow', () => {
     app.mount(container)
   }
 
+  async function clickImportAction(label: string) {
+    const button = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.meta-import__actions .meta-import__btn'))
+      .find((item) => item.textContent?.trim() === label)
+    expect(button?.disabled).toBe(false)
+    button!.click()
+    await flushUi(10)
+  }
+
+  function pasteImportText(text: string) {
+    const textarea = document.body.querySelector<HTMLTextAreaElement>('.meta-import__textarea')!
+    textarea.value = text
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  /** Opens the modal, maps the pasted table and clicks Import — without waiting for the build. */
+  async function startImport(text: string, recordCount: number) {
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-open-import="true"]')!.click()
+    await flushUi()
+    pasteImportText(text)
+    await flushUi()
+    await clickImportAction('Preview')
+    await clickImportAction(`Import ${recordCount} record(s)`)
+  }
+
+  it('only creates the corrected row after returning to mapping and changing a column', async () => {
+    mountWorkbench([
+      { id: 'name', name: 'Name', type: 'string' },
+      { id: 'detail', name: 'Detail', type: 'string' },
+      { id: 'note', name: 'Note', type: 'string' },
+    ])
+    const create = workbenchMock.client.createRecord
+    create.mockResolvedValueOnce({}).mockRejectedValueOnce({ status: 422, message: 'Required' }).mockResolvedValue({})
+    await startImport('Name\tDetail\tNote\nAlpha\tok\ta\nBeta\t\tb', 2)
+    expect(document.body.querySelector('.meta-import__result')?.textContent).toContain('1 imported, 1 failed')
+    const input = document.body.querySelectorAll<HTMLInputElement>('.meta-import__fix-input')[1]
+    input.value = 'corrected'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await clickImportAction('Back to mapping')
+    const rows = document.body.querySelectorAll('.meta-import__preview-table tbody tr')
+    expect(rows[0].textContent).toContain('Already imported')
+    expect(rows[1].textContent).not.toContain('Already imported')
+    const note = document.body.querySelectorAll<HTMLSelectElement>('.meta-import__field-select')[2]
+    note.value = ''
+    note.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    await clickImportAction('Import 1 record(s)')
+    expect(create).toHaveBeenCalledTimes(3)
+    expect(create.mock.calls[2][0].data).toEqual({ name: 'Beta', detail: 'corrected' })
+    expect(document.body.querySelector('.meta-import-modal')).toBeNull()
+  })
+
+  it('keeps original row numbers across preflight failures, remapping and manual retry', async () => {
+    mountWorkbench([
+      { id: 'name', name: 'Name', type: 'string' },
+      { id: 'when', name: 'When', type: 'dateTime' },
+    ])
+    const create = workbenchMock.client.createRecord
+    create.mockResolvedValueOnce({}).mockRejectedValueOnce({ status: 422, message: 'Required' }).mockResolvedValue({})
+    await startImport('Name\tWhen\nAlpha\t\nBeta\tinvalid\nGamma\t', 3)
+    expect(create).toHaveBeenCalledTimes(2)
+    await clickImportAction('Back to mapping')
+    await clickImportAction('Import 2 record(s)')
+    expect(create).toHaveBeenCalledTimes(3)
+    expect(create.mock.calls[2][0].data.name).toBe('Gamma')
+    const summary = document.body.querySelector('.meta-import__result')?.textContent
+    expect(summary).toContain('2 imported in total')
+    expect(summary).toContain('1 imported, 1 failed this time')
+    expect(document.body.querySelector('.meta-import__fix')?.textContent).toContain('Fix Row 3')
+    const input = document.body.querySelectorAll<HTMLInputElement>('.meta-import__fix-input')[1]
+    input.value = '2026-09-24 09:00'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await clickImportAction('Apply fixes and retry')
+    expect(create).toHaveBeenCalledTimes(4)
+    expect(create.mock.calls[3][0].data.name).toBe('Beta')
+  })
+
+  it('marks the row that a later attempt created, not the one that failed before it', async () => {
+    mountWorkbench([
+      { id: 'name', name: 'Name', type: 'string' },
+      { id: 'when', name: 'When', type: 'dateTime' },
+    ])
+    workbenchMock.client.createRecord
+      .mockResolvedValueOnce({}).mockRejectedValueOnce({ status: 422, message: 'Required' }).mockResolvedValue({})
+    await startImport('Name\tWhen\nAlpha\t\nBeta\tinvalid\nGamma\t', 3)
+    await clickImportAction('Back to mapping')
+    await clickImportAction('Import 2 record(s)')
+    await clickImportAction('Back to mapping')
+    const marked = Array.from(document.body.querySelectorAll('.meta-import__preview-table tbody tr'))
+      .map((row) => row.textContent?.includes('Already imported'))
+    expect(marked).toEqual([true, false, true])
+  })
+
+  it('does not offer created rows again when only the refresh after the import fails', async () => {
+    mountWorkbench([{ id: 'name', name: 'Name', type: 'string' }])
+    const create = workbenchMock.client.createRecord
+    create.mockResolvedValue({})
+    gridMock.loadViewData.mockRejectedValueOnce(new Error('offline'))
+    await startImport('Name\nAlpha\nBeta', 2)
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(document.body.querySelector('.meta-import-modal')).toBeNull()
+  })
+
+  it.each(['paste', 'file'])('starts a fresh import on a new %s even with identical text', async (source) => {
+    mountWorkbench([{ id: 'name', name: 'Name', type: 'string' }])
+    const create = workbenchMock.client.createRecord
+    create.mockResolvedValueOnce({}).mockRejectedValueOnce({ status: 422, message: 'Required' }).mockResolvedValue({})
+    const text = 'Name\nAlpha\nBeta'
+    await startImport(text, 2)
+    await clickImportAction('Back to mapping')
+    await clickImportAction('Back')
+    await clickImportAction('Preview')
+    expect(document.body.querySelector('.meta-import__preview-table')?.textContent).toContain('Already imported')
+    await clickImportAction('Back')
+    if (source === 'paste') {
+      pasteImportText(text)
+    } else {
+      const input = document.body.querySelector<HTMLInputElement>('.meta-import__file-input')!
+      Object.defineProperty(input, 'files', { value: [{ name: 'rows.tsv', type: 'text/plain', text: async () => text }] })
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushUi()
+    await clickImportAction('Preview')
+    expect(document.body.querySelector('.meta-import__preview-table')?.textContent).not.toContain('Already imported')
+    await clickImportAction('Import 2 record(s)')
+    expect(create).toHaveBeenCalledTimes(4)
+  })
+
+  it('retains confirmed writes in a cancelled chunk and resumes the interrupted and unstarted rows', async () => {
+    mountWorkbench([{ id: 'name', name: 'Name', type: 'string' }])
+    const create = workbenchMock.client.createRecord
+    create.mockImplementationOnce((_payload: unknown, { signal }: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject({ name: 'AbortError' }), { once: true })
+    })).mockResolvedValue({})
+    const names = Array.from({ length: 11 }, (_, index) => `Row ${index}`)
+    await startImport(['Name', ...names].join('\n'), names.length)
+    expect(create).toHaveBeenCalledTimes(10)
+    await clickImportAction('Cancel import')
+    expect(document.body.textContent).toContain('Import cancelled')
+    expect(document.body.textContent).toContain('9 imported in total')
+    await clickImportAction('Import 2 record(s)')
+    expect(create).toHaveBeenCalledTimes(12)
+    expect(create.mock.calls.slice(10).map(([payload]: [{ data: { name: string } }]) => payload.data.name))
+      .toEqual([names[0], names[10]])
+  })
+
   it('retries transient backend failures within the initial workbench import attempt', async () => {
     mountWorkbench([
       { id: 'fld_name', name: 'Name', type: 'string' },
@@ -947,24 +1093,6 @@ describe('MultitableWorkbench import flow', () => {
         isActive: true,
       }))
       return { items, total: items.length, limit: 50, query: '' }
-    }
-
-    /** Opens the modal, maps the pasted table and clicks Import — without waiting for the build. */
-    async function startImport(text: string, recordCount: number) {
-      await flushUi()
-      container!.querySelector<HTMLButtonElement>('[data-open-import="true"]')!.click()
-      await flushUi()
-      const textarea = document.body.querySelector('.meta-import__textarea') as HTMLTextAreaElement
-      textarea.value = text
-      textarea.dispatchEvent(new Event('input', { bubbles: true }))
-      await flushUi()
-      ;(document.body.querySelector('.meta-import__btn--primary') as HTMLButtonElement)?.click()
-      await flushUi()
-      const importButton = Array.from(document.body.querySelectorAll('.meta-import__actions .meta-import__btn'))
-        .find((button) => button.textContent?.includes(`Import ${recordCount} record`))
-      expect(importButton).toBeTruthy()
-      importButton!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-      await flushUi(10)
     }
 
     async function runImport(text: string, recordCount: number) {

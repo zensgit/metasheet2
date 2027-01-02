@@ -290,6 +290,7 @@ on:
       - 'apps/web/tests/multitable-workbench-1672-1673.spec.ts'
       - 'apps/web/tests/multitable-workbench-bulk-delete.spec.ts'
       - 'apps/web/tests/multitable-workbench-drawer-button-wiring.spec.ts'
+      - 'apps/web/src/multitable/import/bulk-import.ts'
       - 'apps/web/tests/multitable-workbench-import-flow.spec.ts'
       # Import -> create-missing-fields: the sentinel/placeholder plumbing lives in
       # import/create-fields.ts + MetaImportModal.vue, and the WRITE gate (manage-fields re-check,
@@ -801,6 +802,7 @@ on:
       - 'apps/web/tests/multitable-workbench-1672-1673.spec.ts'
       - 'apps/web/tests/multitable-workbench-bulk-delete.spec.ts'
       - 'apps/web/tests/multitable-workbench-drawer-button-wiring.spec.ts'
+      - 'apps/web/src/multitable/import/bulk-import.ts'
       - 'apps/web/tests/multitable-workbench-import-flow.spec.ts'
       # Import -> create-missing-fields: the sentinel/placeholder plumbing lives in
       # import/create-fields.ts + MetaImportModal.vue, and the WRITE gate (manage-fields re-check,
