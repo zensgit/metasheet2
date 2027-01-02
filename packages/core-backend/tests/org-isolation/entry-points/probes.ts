@@ -639,6 +639,23 @@ function tokenCrossing(row: string, write?: Pick<WriteProbe, 'body' | 'state'>):
 }
 
 const installation = '/api/elearning-app/installation'
+
+/**
+ * The case with neither organization having the application. The matrix installs it for both (the onboarding rows), so
+ * those installations are set aside for the case and put back after it.
+ */
+async function withoutInstallation<T>(fx: MultiOrgFixture, run: () => Promise<T>): Promise<T> {
+  const tenants = [fx.orgs.a, fx.orgs.b]
+  const rename = (from: string, to: string) => fx.db.query(
+    'UPDATE platform_app_instances SET app_id = $2 WHERE app_id = $1 AND tenant_id = ANY($3)', [from, to, tenants])
+  await rename('elearning', 'elearning-set-aside')
+  try {
+    return await run()
+  } finally {
+    await fx.db.query("DELETE FROM platform_app_instances WHERE app_id = 'elearning' AND tenant_id = ANY($1)", [tenants])
+    await rename('elearning-set-aside', 'elearning')
+  }
+}
 const WRITTEN = 'written-by-someone-else'
 const tokenRecord = (o: OrgObjects): unknown => ({ sheetId: o.ids.sheet, data: { [o.ids.field!]: WRITTEN } })
 
@@ -690,7 +707,13 @@ export const CROSSINGS: readonly Crossing[] = [
   ...(['POST', 'PUT', 'GET'] as const).map((method): Crossing => ({
     row: `${method} ${installation}`,
     sealedStatus: 200,
-    run: async (fx) => {
+    run: (fx) => withoutInstallation(fx, async () => {
+      const ownCall = async (verb: 'POST' | 'PUT', body: object) => {
+        const done = await fx.call('aAdmin', verb, installation, { body })
+        if (done.status !== 200) throw new Error(`could not prepare the installation: ${done.text}`)
+      }
+      if (method !== 'POST') await ownCall('POST', {})
+      if (method === 'GET') await ownCall('PUT', { enabled: true, notificationsEnabled: true })
       const { url, headers } = injectOrg({ url: installation, byId: false, closedQuery: false }, fx.orgs.b)
       const body = method === 'POST' ? {} : method === 'PUT' ? { enabled: true, notificationsEnabled: true } : undefined
       const reply = await fx.call('aAdmin', method, url, { headers, body })
@@ -698,7 +721,7 @@ export const CROSSINGS: readonly Crossing[] = [
       const other = await fx.call('bAdmin', 'GET', installation)
       return { reply, crossed: reply.text !== own.text || own.data.status !== (method === 'POST' ? 'inactive' : 'active')
         || other.data.status !== 'not-installed' }
-    },
+    }),
   })),
   {
     row: 'GET /api/elearning/media/playback',
