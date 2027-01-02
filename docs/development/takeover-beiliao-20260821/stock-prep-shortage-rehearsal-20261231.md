@@ -13,14 +13,14 @@ pnpm --filter @metasheet/web exec vitest run tests/StockPreparationShortageView.
 pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep-verification.config.ts stock-prep-shortage.spec.ts
 ```
 
-第二条使用 CI 测试库环境，须看到 5 项 `synthetic-shortage` 用例实际通过。后台测试通过插件路由建表、试算、确认写入、导出和汇总。浏览器回归使用合成响应，单独核对页面行为。最后一条命令可去掉文件名，运行整组备料浏览器回归。
+第二条使用 CI 测试库环境，须看到 8 项 `synthetic-shortage` 用例实际通过。后台测试通过插件路由建表、试算、确认写入、导出和汇总。浏览器回归使用合成响应，单独核对页面行为。最后一条命令可去掉文件名，运行整组备料浏览器回归。
 
 另用专属空库复验 [PLM 归档测试](../../../packages/core-backend/tests/integration/stock-preparation-selected-append-realdb.test.ts) 中的 `archives a paired name and model write` 两项。测试文件的 `isolatedDatabase` 约束了本机测试实例和端口，未设置 `ISOLATED_PORT` 时整组跳过。名称和规格一起变化时，人工确认仍只包含这两项。核对来料批次与主表的单位，并检查恢复用的执行记录同时覆盖名称、规格和单位。
 
 ## 演示核对表
 
-1. 在工作台依次拉取 `SYN-PROJ-0001` 和 `SYN-PROJ-0002`，两次均预览新增 3 行。确认后各导出 3 行。两个项目的钢料分别为 2 × 3.125 = 6.25 kg、4 kg。固定的 31 列 Excel 可用于核对图号和数量，单位需另查备料表。此样本未设交付计划，导出应提示需求日期暂无法计算。
-2. 在物料缺口页按提示设置默认发料仓库 `SYN-W01`，由平台管理员手动刷新库存。跨项目需求共 10.25 kg。两批可用量之和为 (4.5 − 0.75) + (1.75 − 0.5) = 5 kg，仅扣一次。另一仓的 100 kg 与在途的 12 kg 均不抵扣。
+1. 在工作台依次拉取 `SYN-PROJ-0001` 和 `SYN-PROJ-0002`，两次均预览新增 3 行。确认后各导出 3 行。两个项目的钢料分别为 2 × 3.125 = 6.25 kg、4 kg。默认的 31 列物料清单可核对图号和数量，选择「BOM 对账明细」可逐行核对位置、单位和用量。此样本未设交付计划，导出应提示需求日期暂无法计算。
+2. 在物料缺口页按提示设置默认发料仓库 `SYN-W01`，由平台管理员手动刷新库存。跨项目需求共 10.25 kg。3 条库存明细共 2 批，现存 6.25 kg 减已预留 1.25 kg，合计可用 5 kg，仅扣一次。另一仓的 100 kg 与在途的 12 kg 均不抵扣。
 3. 展开钢料核对分项目需求。5 个非空编码中 4 个在库存出现，匹配率 80%。其中 3 项可计算，2 项待核。编码匹配本身不代表单位或仓库正确。
 
 | 合成物料 | 验收结果 |
@@ -31,13 +31,40 @@ pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep
 | SYN-NEW | 未找到编码，待核 |
 | SYN-WIRE | 米与卷不一致，待核，不换算 |
 
-4. 模拟 K3 两遍读取内容变化。拒绝发布不完整快照，页面只重查本地汇总。原快照满 24 小时后，缺口和匹配率均须隐藏。重新取得一致快照，钢料第一批现存变为 9.75 kg，可用量为 10.25 kg，钢料缺口归零。垫圈仍缺 4 件。参见[库存读取不一致时的页面](../../pr/stock-prep-shortage-expired.png)。
+4. 模拟 K3 两遍读取内容变化。拒绝发布不完整快照，页面只重查本地汇总。原快照满 24 小时后，缺口和匹配率均须隐藏。重新取得一致快照，钢料批 001 在 L1 的现存变为 9.75 kg，可用量为 10.25 kg，钢料缺口归零。垫圈仍缺 4 件。参见[库存读取不一致时的页面](../../pr/stock-prep-shortage-expired.png)。
 
 5. 模拟第二遍合成查询中断。此时页面提示未能读取库存来源。第 4 步中两遍读到的明细不一致，页面提示校验失败。两种情况都不发布新快照，页面先撤下原数字，再复核本地汇总。参见[查询中断后复核原快照的页面](../../pr/stock-prep-shortage-rechecked.png)。
 
 翻页或重试若仍使用原来有效的库存批次，页面继续提示刷新失败。仅计算时间变化不会清除此提示。换成新批次、成功刷新或切换组织后清除旧提示。重试汇总不会再次请求 K3。
 
 独立回归还会在第一个项目写入合成备注，重新拉取同一项目，检查备注没有丢失、没有串到第二个项目、需求没有翻倍。另模拟预留无权限与在途未配置，分别核对待核原因和在途未知标记。
+
+## 核对 PLM 的每个安装位置
+
+在[工作台导出预览](../../pr/stock-prep-bom-reconciliation.png)选「BOM 对账明细」，或在项目备料页点「导出 BOM 对账明细」。[手机预览](../../pr/stock-prep-bom-reconciliation-mobile.png)使用同一入口。默认物料清单保留原打印布局。对账文件按当前项目有效行逐行导出，包括待核和人工行，同父同料的两个位置各保留自己的子件。核对时先看「核对提示」，再按以下口径处理。
+
+- 「BOM 路径」是从根件到当前件的 PLM 零件标识数组。「安装位置路径」是逐层配置值数组，根件为空数组。两者均为 JSON 文本。不得按斜杠拆分或将编码转为数字。
+- 「BOM 行标识」标识本组织、本项目中的一个位置。取 `bom-v1-` 加上 `JSON.stringify([tenantId, idempotencyKey])` 的 UTF-8 SHA-256 十六进制摘要。唯一键由[展开器](../../../plugins/plugin-integration-core/lib/stock-preparation-bom-expansion.cjs)按项目、当前件、父件、完整零件路径和逐层配置生成。重排、重拉、改用量或改单位不改变位置标识，换父件或换位置会改变标识。沿「父行标识」能回到同一条安装分支。
+- PLM 原生明细 ID 由 `bomDetail.relationshipIdField` 提供，稳定安装配置由 `relationshipConfigField` 提供。合成样本分别用 `LineId` 与 `Position`。这两列必须独立，同一父位置内各自唯一，禁止用排序号或用量代替。原生明细 ID 只在来源侧核对，表内的位置标识不能证明两次拉取的原生 ID 没有换过。来源核对时保留每个父位置和原生 ID 的对应关系，出现变化即暂停。
+- 人工行、沿用行、旧表缺安装位置、重复位置、路径与唯一键不符或找不到上级时保留明细，留空无法验证的行标识。单位或用量缺失单独标为待核。未解释的待核行不得按零或按合计相等通过。
+- 「单层用量」和「总数量」按十进制文本导出。单位来自同一行的独立用量单位列。合成项目一的钢料是左侧位置，路径 `["assy","steel"]`，单层用量 3.125 kg，总用量 6.25 kg。项目二的钢料是根件，路径 `["steel"]`，总用量 4 kg。即使图号相同，两行也必须分别对应。
+- 请求沿用项目导出接口，显式传 `layout=reconciliation`。仅读取当前项目表，复用导出保护与审计，并在读表前与生成文件后核对表和列权限。拒绝时不返回文件。审计模式 `bom_reconciliation` 不改变「最近导出物料清单」的时间。下载不会发起 PLM 或 K3 查询。
+
+## 核对默认仓、预留与批次
+
+在物料缺口页展开钢料。对照[桌面版](../../pr/stock-prep-batch-1440.png)和[手机版](../../pr/stock-prep-batch-390.png)，检查各项目需求以及默认仓的可用量。页面只列汇总和批号，不返回库位、辅助属性、来源行键或预留分摊键。
+
+| 仓库 | 批号 | 库位 | 现存 kg | 已预留 kg | 可用 kg | 计入本仓 |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| SYN-W01 | 001 | L1 | 4.5 | 0.75 | 3.75 | 是 |
+| SYN-W01 | 001 | L2 | 1 | 0.25 | 0.75 | 是 |
+| SYN-W01 | 002 | L1 | 0.75 | 0.25 | 0.5 | 是 |
+| SYN-W02 | 001 | L1 | 100 | 0 | 100 | 否 |
+
+- 默认仓代码须与完整快照中的仓库匹配。整份快照没有该仓时保留可核实的需求，所有缺口待核。默认仓存在且同一物料仅在别仓出现，编码、内部标识和单位均无冲突时，本仓按零计算。全表查无此料、单位不符、预留不明或单条净库存为负时待核。
+- 汇总前逐行从现存中扣除已分摊预留。默认仓 3 条明细归为 2 批，批 001 可用 4.5 kg，批 002 可用 0.5 kg。两个项目只共用这 5 kg 一次。需求 10.25 kg，缺口 5.25 kg。在途 12 kg 不参与抵扣。
+- 更换默认仓后按同一有效快照重新计算。超过 20 批时只列完整总量、明细数和批数，避免把截断的清单当作全部。旧视图不能验证批数，页面单独说明。批次汇总不分配出库批次。
+- 合成回归还会复制库位、重复预留分摊键、改为整仓预留。每次均须拒绝整次刷新。只可继续使用仍有效、来源一致的上一份已验证快照。
 
 ## 真实只读窗口前的核对
 
@@ -55,7 +82,7 @@ pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep
 下列是代码约定，须由对方数据负责人另行确认。列名不代表客户现场已具备这些字段。
 
 - [PLM 读取计划](../../../plugins/plugin-integration-core/lib/stock-preparation-bom-expansion.cjs) 默认从 `FileCode` 定位项目，经目录和订单头关联订单行。核对订单行 `part_id`、`quantity` 与有效 BOM 的父子关系、版本和用量。`Bom_ExAttr1` 只是默认的用量字段。物料编码默认取 `IdentityNo`。明细和物料的 `designUnitField` 需独立映射，不能从物料名、规格或数量猜测。
-- [K3 库存读取](../../../plugins/plugin-integration-core/lib/stock-preparation-inventory-snapshot.cjs) 要求的 15 列如下。单遍上限 100,000 行。两遍均核对独立总数和连续行号，逐键对比明细，空结果不当作零库存。
+- [K3 库存读取](../../../plugins/plugin-integration-core/lib/stock-preparation-inventory-snapshot.cjs) 要求的 15 个基础列如下。单遍上限 100,000 行。两遍均核对独立总数和连续行号，逐键对比明细，空结果不当作零库存。
 
 | 类别 | 字段 | 验收口径 |
 | --- | --- | --- |
@@ -64,6 +91,18 @@ pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep
 | 数量 | `OnHand`, `Reserved`, `InTransit` | 普通十进制文本，不使用科学计数。现存减预留得到可用量，在途单列 |
 | 可信程度 | `ReservedStatus`, `InTransitStatus` | `ok`、`not_configured`、`permission_denied`、`read_failed`。非正常状态的对应数量返回文本类型的 NULL。预留不可读则待核，在途不可读则不显示不完整的在途合计 |
 | 截止时间 | `DataAsOf` | UTC ISO 文本，以 Z 结尾。记录最早数据时间与开始读取时间，取更早者计算新鲜度，默认满 24 小时过期 |
+
+### K3 明细模式的 6 个附加列
+
+原有 15 列视图保持兼容。只有在来源明确配置 `config.objects.inventory.detailMode = 'batch_location'` 时才读取 21 列。未配置或为 null 时按原视图读取，不从 `RecordKey` 猜批次。其他配置值一律拒绝。切换口径后需重新刷新，旧快照不可混用。新列均为 varchar 或 nvarchar，空值使用有类型的 SQL NULL。
+
+| 字段 | 验收口径 |
+| --- | --- |
+| `BatchManaged`, `BatchNo` | 同一物料在整个账套内一致。按批次管理用 `yes` 和非空批号，不按批次管理用 `no` 和 NULL。保留前导零 |
+| `LocationCode`, `AuxiliaryKey` | 无库位或辅助属性时填 NULL。物料内部 ID、仓库、批号、库位与辅助属性组合唯一。不得过滤有预留的零现存记录 |
+| `ReservedScope`, `ReservationKey` | 预留状态为 `ok` 时必须为 `detail`。正预留提供账套内唯一的明细分摊键，零预留键为 NULL。无法分摊时提供对应的不可用状态，预留量和这两列均为 NULL |
+
+[库存明细核对逻辑](../../../plugins/plugin-integration-core/lib/stock-preparation-inventory-basis.cjs)要求标识为无首尾空白、无控制字符的文本，最多 128 个 UTF-16 代码单元。两遍读取逐键比对所有明细列。预留应由来源先分摊并逐位置汇总，不能给每条明细另造一个键再重复整仓预留。唯一性检查不能替代与来源的预留控制总额对账。未来窗口还须核实单位、冻结库存处理和在途归属，由数据负责人确认视图口径。
 
 ### 演练与真实窗口的边界
 

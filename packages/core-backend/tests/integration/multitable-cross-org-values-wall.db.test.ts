@@ -1436,6 +1436,51 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       expect((await fx.db.query('SELECT 1 FROM meta_recovery_token_burns WHERE sheet_id = $1', [sheetId])).rows).toHaveLength(refused ? 0 : 1)
     })
 
+    /** Everything else the view stores names the field of its own sheet: what decides is this column alone. */
+    it.each([
+      { column: 'sort_info', path: 'rules[*].fieldId', setting: 'sortInfo', naming: (id: string) => ({ rules: [{ fieldId: id, desc: true }] }) },
+      { column: 'group_info', path: 'fieldIds[*]', setting: 'groupInfo', naming: (id: string) => ({ fieldIds: [id] }) },
+      { column: 'group_info', path: 'fieldId', setting: 'groupInfo', naming: (id: string) => ({ fieldId: id }) },
+    ])('checks the field that only $column $path of a shared view names', async ({ column, setting, naming }) => {
+      const [sheetId, fieldId, second, viewId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()]
+      await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheetId, owner.base])
+      await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type) VALUES ($1, $3, $1, 'string'), ($2, $3, $2, 'string')", [fieldId, second, sheetId])
+      const own = {
+        filterInfo: { conditions: [{ fieldId, operator: 'is', value: 'x' }] }, sortInfo: { rules: [{ fieldId }] }, groupInfo: { fieldIds: [fieldId] },
+        hiddenFieldIds: [fieldId], config: { aggregations: { [fieldId]: 'count' } },
+      }
+      const create = (id: string, named: string) =>
+        fx.call('aAdmin', 'POST', '/api/multitable/views', { body: { id, sheetId, name: id, ...own, [setting]: naming(named) } })
+      const patch = (named: string) => fx.call('aAdmin', 'PATCH', `/api/multitable/views/${viewId}`, { body: { [setting]: naming(named) } })
+      const stored = async (id: string) => (await fx.db.query(
+        'SELECT filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1', [id])).rows
+      const revisions = async (id: string) => (await fx.db.query('SELECT action FROM meta_config_revisions WHERE entity_id = $1', [id])).rowCount
+      const made = await create(viewId, fieldId)
+      expect(made.status, made.text).toBe(201)
+      const before = await stored(viewId)
+      expect(before).toMatchObject([{ [column]: naming(fieldId) }])
+
+      const refusals: string[] = []
+      for (const id of refused ? [target.field!, randomUUID()] : [target.field!]) {
+        const about = `${id === target.field ? 'target field' : 'unknown field'} ${id}`
+        const created = randomUUID()
+        const posted = await create(created, id)
+        expect.soft([posted.status, posted.code], `create with ${about}: ${posted.text}`).toEqual(refused ? [422, 'CROSS_ORG_REFERENCE'] : [201, undefined])
+        expect.soft(await stored(created), `created with ${about}`).toEqual(refused ? [] : [{ ...before[0], [column]: naming(id) }])
+        const known = await revisions(viewId)
+        const patched = await patch(id)
+        expect.soft([patched.status, patched.code], `patch to ${about}: ${patched.text}`).toEqual(refused ? [422, 'CROSS_ORG_REFERENCE'] : [200, undefined])
+        expect.soft(await stored(viewId), `patched to ${about}`).toEqual(refused ? before : [{ ...before[0], [column]: naming(id) }])
+        expect.soft(await revisions(viewId)).toBe(refused ? known : known! + 1)
+        if (refused) refusals.push(posted.text, patched.text)
+      }
+      // A foreign id and an unknown one are refused in the same words.
+      if (refused) expect.soft(new Set(refusals).size, refusals.join()).toBe(1)
+      const saved = await patch(second)
+      expect(saved.status, saved.text).toBe(200)
+      expect(await stored(viewId)).toEqual([{ ...before[0], [column]: naming(second) }])
+    })
+
     it('resolves shared and personal view settings only against fields of the selected sheet', async () => {
       vi.stubEnv('MULTITABLE_ENABLE_PERSONAL_VIEWS', 'true')
       const sheetId = randomUUID()

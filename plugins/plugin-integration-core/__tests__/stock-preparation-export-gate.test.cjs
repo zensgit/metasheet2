@@ -1085,6 +1085,8 @@ async function main() {
   // ── XR-08 ──────────────────────────────────────────────────────────────────────────────────────
   await run('XR-08 「最近导出」 skips export_refused rows: a refused export never shadows the real one behind it, and a project with only refusals has none', async () => {
     const entries = [
+      { projectId: 'P-A', mode: 'bom_reconciliation', createdAt: '2026-10-27T03:00:00.000Z', action: 'prep_line_export' },
+      { projectId: 'P-B', mode: 'bom_reconciliation', createdAt: '2026-10-27T04:00:00.000Z', action: 'prep_line_export' },
       { projectId: 'P-A', mode: 'export_refused', createdAt: '2026-10-26T03:00:00.000Z', action: 'prep_line_export' },
       { projectId: 'P-A', mode: 'export', createdAt: '2026-10-25T03:00:00.000Z', action: 'prep_line_export' },
       { projectId: 'P-B', mode: 'export_refused', createdAt: '2026-10-26T04:00:00.000Z', action: 'prep_line_export' },

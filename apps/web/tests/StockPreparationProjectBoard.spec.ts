@@ -2459,7 +2459,7 @@ describe('项目备料页 — the operator project board', () => {
     expect(banner.textContent, 'and nothing was being saved').not.toContain('没有保存成功')
   })
 
-  it('does not download a response that belongs to a browser scope replaced while export was in flight', async () => {
+  it.each(['export', 'reconciliation'])('does not download a stale %s when the browser scope changes', async layout => {
     const previousToken = localStorage.getItem('auth_token')
     const previousTenant = localStorage.getItem('tenantId')
     const previousWorkspace = localStorage.getItem('workspaceId')
@@ -2476,8 +2476,11 @@ describe('项目备料页 — the operator project board', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     try {
       const root = await mountBoard()
-      ;(root.querySelector('[data-testid="stock-prep-project-board-export"]') as HTMLButtonElement).click()
+      ;(root.querySelector(`[data-testid="stock-prep-project-board-${layout}"]`) as HTMLButtonElement).click()
       await nextTick()
+      const request = h.apiFetch.mock.calls.find(([url]) => String(url).includes('/prep-lines/export'))
+      expect(request).toBeDefined()
+      expect(String(request?.[0]).includes('layout=reconciliation')).toBe(layout === 'reconciliation')
       localStorage.setItem('tenantId', 'stock-prep-export-tenant-b')
       localStorage.setItem('workspaceId', 'stock-prep-export-workspace-b')
       resolveExport(new Response('workbook', { status: 200 }))

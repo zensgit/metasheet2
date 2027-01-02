@@ -75,8 +75,9 @@ function loadExecutor() {
 }
 const createExecutor = loadExecutor()
 
-async function scanLots(first, later) {
+async function scanLots(first, later, detailMode) {
   const { input } = fixture()
+  if (detailMode) input.system.config.objects.inventory.detailMode = detailMode
   const queries = []
   class ConnectionPool {
     async connect() { return this }
@@ -87,8 +88,8 @@ async function scanLots(first, later) {
         async query(sql) {
           queries.push({ sql, params })
           const lots = queries.length === 1 ? first : later
-          const rows = lots.map(([RecordKey, OnHand], i) => ({
-            ...base, RowNo: i + 1, TotalRows: lots.length, RecordKey, OnHand, Reserved: '0',
+          const rows = lots.map(([RecordKey, OnHand, detail], i) => ({
+            ...base, RowNo: i + 1, TotalRows: lots.length, RecordKey, OnHand, Reserved: '0', ...detail,
           }))
           return { recordset: rows.filter(r => r.RowNo > params.watermark_0).slice(0, 2) }
         },
@@ -103,8 +104,30 @@ async function scanLots(first, later) {
     assert.match(sql, /^SELECT TOP 2 .* FROM \[InventoryView\] WHERE \[TenantKey\] = @filter_0 AND \[LedgerKey\] = @filter_1 AND \[RowNo\] > @watermark_0 ORDER BY \[RowNo\]$/)
     assert.deepEqual([params.filter_0, params.filter_1], [tenant, ledger])
   }
-  return { snapshot, offsets: queries.map(q => q.params.watermark_0) }
+  return {
+    snapshot, offsets: queries.map(q => q.params.watermark_0),
+    projections: queries.map(q => q.sql.split(' FROM ')[0].slice('SELECT TOP 2 '.length)),
+  }
 }
+
+test('the built-in read-only executor selects the agreed columns on both passes, including lots only on opt-in', async () => {
+  const common = 'TenantKey LedgerKey DataAsOf RowNo TotalRows RecordKey FItemID MaterialCode Warehouse InventoryUnit'
+    + ' OnHand Reserved ReservedStatus InTransit InTransitStatus'
+  const extra = 'BatchManaged BatchNo LocationCode AuxiliaryKey ReservedScope ReservationKey'
+  const projection = columns => columns.split(' ').map(column => '[' + column + ']').join(', ')
+  const plain = [['R1', '4']]
+  const legacy = await scanLots(plain, plain)
+  assert.deepEqual(legacy.projections, [projection(common), projection(common)])
+  assert.equal(legacy.snapshot.inventory[0].batchCount, undefined)
+  const lots = [['R1', '4', {
+    MaterialCode: '0007', BatchManaged: 'yes', BatchNo: '001', LocationCode: 'L1', AuxiliaryKey: null,
+    ReservedScope: 'detail', ReservationKey: 'A1', Reserved: '1.25',
+  }]]
+  const detailed = await scanLots(lots, lots, 'batch_location')
+  const columns = projection(common + ' ' + extra)
+  assert.deepEqual(detailed.projections, [columns, columns])
+  assert.equal(detailed.snapshot.inventory[0].batches[0].netAvailable, '2.75')
+})
 
 test('page reordering repeats B and hides negative lot D', async () => {
   const lots = [['A', '5'], ['B', '5'], ['C', '5'], ['D', '-3']]
@@ -146,7 +169,7 @@ test('a scoped, read-only scan includes the last full page and deducts reservati
   assert.deepEqual(snapshot.inventory[0], {
     tenant, ledger, inventorySnapshot: snapshot.inventorySnapshot, fresh: true,
     erpMaterialInternalId: '11', erpMaterialCode: 'MAT-11', warehouse: 'W1', issueUnit: 'kg',
-    onHand: '7.25', reservedAlreadyDeducted: '2', netAvailable: '5.25', inTransit: '14',
+    detailCount: 2, onHand: '7.25', reservedAlreadyDeducted: '2', netAvailable: '5.25', inTransit: '14',
   })
   assert.deepEqual(calculate(snapshot, {}, {}), {
     status: 'ready', lineCount: 2, groups: [{
@@ -154,6 +177,118 @@ test('a scoped, read-only scan includes the last full page and deducts reservati
       demand: '20', netAvailable: '5.25', shortage: '14.75', inTransit: '14',
     }],
   })
+})
+
+function byBatch(changes = [{}], alter) {
+  const result = fixture(changes.map((change, i) => ({
+    MaterialCode: '0007', BatchManaged: 'yes', BatchNo: '001', LocationCode: 'L' + i, AuxiliaryKey: null,
+    ReservedScope: 'detail', ReservationKey: 'allocation-' + i, ...change,
+  })), alter)
+  result.input.system.config.objects.inventory.detailMode = 'batch_location'
+  return result
+}
+
+test('batch mode counts locations separately, rolls up each lot once and preserves leading zeros', async () => {
+  const { input, calls, writes } = byBatch([
+    { BatchNo: '01', OnHand: '0.75', Reserved: '0.25', InTransit: '0' },
+    { OnHand: '4.50', Reserved: '0.75', InTransit: '12' },
+    { OnHand: '1', Reserved: '0.25', InTransit: '0' },
+    { OnHand: '100', Reserved: '0', ReservationKey: null, Warehouse: 'W2', LocationCode: 'L1' },
+  ])
+  const snapshot = await read(input)
+  assert.equal(snapshot.complete, true)
+  assert.deepEqual(writes, [])
+  assert.deepEqual(calls.map(r => r.watermark.RowNo), [0, 2, 0, 2])
+  for (const call of calls) assert.deepEqual(call.columns.slice(-6),
+    ['BatchManaged', 'BatchNo', 'LocationCode', 'AuxiliaryKey', 'ReservedScope', 'ReservationKey'])
+  const [stock, other] = snapshot.inventory
+  assert.equal(stock.erpMaterialCode, '0007')
+  assert.equal(stock.batchCount, 2)
+  assert.equal(stock.detailCount, 3)
+  assert.equal(stock.onHand, '6.25')
+  assert.equal(stock.reservedAlreadyDeducted, '1.25')
+  assert.equal(stock.netAvailable, '5')
+  assert.equal(stock.inTransit, '12')
+  assert.deepEqual(stock.batches, [
+    { batchNo: '001', detailCount: 2, onHand: '5.5', reserved: '1', netAvailable: '4.5' },
+    { batchNo: '01', detailCount: 1, onHand: '0.75', reserved: '0.25', netAvailable: '0.5' },
+  ])
+  assert.equal(other.netAvailable, '100')
+  assert.doesNotMatch(JSON.stringify(stock), /allocation-|LocationCode|AuxiliaryKey|RecordKey/)
+  assert.equal(calculate(snapshot, { issueQtyFinal: '6.25' }, { issueQtyFinal: '4' }).groups[0].shortage, '5.25')
+})
+
+test('two different row keys cannot duplicate a stock position or a reservation, even in another warehouse', async () => {
+  for (const change of [
+    { LocationCode: 'L0' }, { ReservationKey: 'allocation-0' }, { Warehouse: 'W2', ReservationKey: 'allocation-0' },
+    { FItemID: 22, MaterialCode: '0008', ReservationKey: 'allocation-0' },
+    { BatchManaged: 'no', BatchNo: null },
+  ]) incomplete(await read(byBatch([{}, change]).input), 'source_contract_invalid')
+  const aux = await read(byBatch([{ LocationCode: null }, { LocationCode: null, AuxiliaryKey: 'A' }]).input)
+  assert.equal(aux.inventory[0].batches[0].detailCount, 2)
+  const ordinary = await read(byBatch([{ BatchManaged: 'no', BatchNo: null }, { BatchManaged: 'no', BatchNo: null }]).input)
+  assert.equal(ordinary.inventory[0].detailCount, 2)
+  assert.equal(ordinary.inventory[0].batchCount, 0)
+  assert.deepEqual(ordinary.inventory[0].batches, [])
+  const legacy = await read(fixture([{}, {}]).input)
+  assert.equal(legacy.inventory[0].detailCount, 2)
+  assert.equal(legacy.inventory[0].batchCount, undefined)
+})
+
+test('detailed inventory refuses ambiguous lots, missing allocations and unallocated warehouse totals', async () => {
+  for (const change of [
+    { BatchManaged: 'unknown' }, { BatchNo: null }, { BatchNo: '' }, { BatchNo: ' X' }, { BatchNo: 1 },
+    { BatchManaged: 'no' }, { LocationCode: 'L1 ' }, { AuxiliaryKey: '' }, { MaterialCode: ' 0007' },
+    { ReservationKey: null }, { ReservedScope: 'warehouse' }, { ReservedScope: null }, { ReservationKey: 'A ' },
+    { Reserved: '0' }, { Reserved: null }, { ReservedStatus: 'read_failed' }, { InTransitStatus: 'not_configured' },
+  ]) incomplete(await read(byBatch([change]).input), 'source_contract_invalid')
+  const missing = byBatch([{}], reply => { delete reply.records[0].AuxiliaryKey; return reply })
+  incomplete(await read(missing.input), 'source_contract_invalid')
+  const { input, calls } = byBatch()
+  input.system.config.objects.inventory.detailMode = 'batch'
+  incomplete(await read(input), 'source_config_invalid')
+  assert.equal(calls.length, 0)
+  const unknown = await read(byBatch([{}, {
+    ReservedStatus: 'permission_denied', Reserved: null, ReservedScope: null, ReservationKey: null,
+  }]).input)
+  assert.equal(unknown.inventory[0].reason, 'reserved_permission_denied')
+  assert.equal(unknown.inventory[0].batches, undefined)
+  const negative = await read(byBatch([{}, { OnHand: '0', Reserved: '0.00000000001' }]).input)
+  assert.equal(negative.inventory[0].reason, 'negative_stock')
+  assert.equal(negative.inventory[0].netAvailable, undefined)
+})
+
+test('all batch fields participate in both the SQL metadata check and the second read', async () => {
+  const fields = { BatchManaged: 'no', BatchNo: '9', LocationCode: 'other', AuxiliaryKey: 'A',
+    ReservedScope: 'warehouse', ReservationKey: 'other' }
+  for (const [name, value] of Object.entries(fields)) {
+    incomplete(await read(byBatch([{}], (r, n) => {
+      if (n === 2) r.records[0][name] = value
+      return r
+    }).input), 'source_incomplete')
+    incomplete(await read(byBatch([{}], r => {
+      r.records.columns = Object.fromEntries(Object.entries(r.records[0]).map(([k, v]) =>
+        [k, { type: { declaration: k === name ? 'nchar' : typeof v === 'number' ? 'int' : 'nvarchar' } }]))
+      return r
+    }).input), 'source_contract_invalid')
+  }
+})
+
+test('batch summaries use exact decimal math and never display a partial list', async () => {
+  const amount = '9007199254740993123456789.99999999999999999999'
+  const { inventory: [group] } = await read(byBatch([
+    { OnHand: amount, Reserved: '0.00000000000000000001' },
+    { OnHand: '0.00000000000000000002', Reserved: '0.0', ReservationKey: null },
+  ]).input)
+  assert.equal(group.batches[0].netAvailable, '9007199254740993123456790')
+  for (const n of [20, 21]) {
+    const stock = await read(byBatch(Array.from({ length: n }, (_, i) => ({ BatchNo: String(i) }))).input)
+    const [row] = stock.inventory
+    assert.equal(row.netAvailable, String(n * 3))
+    assert.equal(row.batchCount, n)
+    if (n === 20) assert.equal(row.batches.length, n)
+    else assert.equal(row.batches, null)
+  }
 })
 
 test('short final page, multiple lots and exact decimal carry', async () => {
@@ -418,6 +553,25 @@ test('expiry is exclusive from the earlier of data time and read start', async (
   for (const value of [undefined, new Date(NaN), 'invalid']) {
     incomplete(await read({ ...fixture().input, now: () => value }))
   }
+})
+
+test('the stored JSON contains lot balances, never the source row, location or reservation keys', async () => {
+  let persisted
+  const store = createStockPreparationInventoryStore({
+    now: () => end,
+    db: { transaction: fn => fn({ async insertOne(_table, row) {
+      persisted = row.inventory
+      return [row]
+    } }) },
+  })
+  const { input } = byBatch([{ AuxiliaryKey: 'size-S' }, { AuxiliaryKey: 'size-M' }])
+  const snapshot = await store.capture(input)
+  assert.equal(snapshot.complete, true)
+  assert.deepEqual(persisted, [{
+    erpMaterialInternalId: '11', erpMaterialCode: '0007', warehouse: 'W1', issueUnit: 'kg',
+    onHand: '8', reservedAlreadyDeducted: '2', netAvailable: '6', inTransit: '14', detailCount: 2,
+    batchCount: 1, batches: [{ batchNo: '001', detailCount: 2, onHand: '8', reserved: '2', netAvailable: '6' }],
+  }])
 })
 
 // Exercise the real structured db helper, including JSONB serialization and the transaction handle.
