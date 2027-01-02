@@ -188,6 +188,18 @@ describe.skipIf(!url)('MO-H10-P object cases: integration-core (core, calls of o
       .toEqual([{ name: 'renamed by its owner', tenant_id: fx.orgs.a }])
   })
 
+  // What a pipeline, a reconciliation and the shortage report ask before they read a sheet for a person.
+  it('the host\'s sheet read authority answers for the organization the work is for, and for no other', async () => {
+    const { a, b } = fx.orgs
+    const sheet = fx.objects.a.ids.sheet!
+    const ask = (actor: 'aMember' | 'bAdmin'): Promise<unknown> =>
+      plugin.services.multitableSheetReadAuthority.authorize({ userId: fx.users[actor], sheetId: sheet })
+    expect(await asOrg(a, () => ask('aMember'))).toMatchObject({ readableFieldIds: expect.any(Array) })
+    expect(await asOrg(b, () => ask('bAdmin'))).toBeNull()
+    expect(await asOrg(b, () => ask('aMember'))).toBeNull()
+    expect(await ask('aMember')).toBeNull()
+  })
+
   it('MX-40 plugin-api integration-core.installStaging', async () => {
     const { a, b } = fx.orgs
     const project = (org: string) => `${org}:integration-core`

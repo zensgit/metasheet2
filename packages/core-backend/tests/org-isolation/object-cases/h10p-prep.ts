@@ -261,9 +261,18 @@ export function prepCases(chain: HandoffChain): ObjectCases {
         actors: {}, leaks: ['b', 'admin', 'moved'], objects: world,
         url: at('/handoff/advance'),
         state: byColumn('integration_stock_prep_handoff', 'project_no', 'advanceProject'),
-        body: (_fx, _set, objects) => ({ projectNo: objects.ids.advanceProject, fromStepKey: 'prep_entry' }),
-        // Another organization has no chain here; `a`'s administrator naming `b`'s project finds no rows for it.
-        refusedAs: reply => (reply.status === 501 && reply.code === 'STOCK_PREPARATION_HANDOFF_NOT_CONFIGURED') || notTheirs(reply),
+        // The registration the project's own organization is shown; `b`, which has no chain, is shown none.
+        body: async (fx, set, objects) => {
+          const shown = await fx.call(set === 'b' ? 'bMember' : 'aMember', 'GET',
+            `/api/integration/stock-preparation/handoff?projectNo=${objects.ids.advanceProject}`)
+          return {
+            projectNo: objects.ids.advanceProject, fromStepKey: 'prep_entry',
+            expectedTargetId: shown.data?.data?.expectedTargetId || 'h10p-no-registration',
+          }
+        },
+        // Another organization has no chain here; `a`'s administrator naming `b`'s project has no registration of it.
+        refusedAs: reply => (reply.status === 501 && reply.code === 'STOCK_PREPARATION_HANDOFF_NOT_CONFIGURED')
+          || reply.code === 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED' || notTheirs(reply),
         shows: rows => rows.some(row => row.step_index === 1),
       }),
       'POST /api/integration/stock-preparation/material-mappings/candidates/sync': onObject({

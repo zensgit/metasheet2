@@ -1003,7 +1003,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/org-object-cases-h10p-actions-extra.db.test.ts',
-    test: 'MO-H10-P: conflict policies of another organization\'s project',
+    test: 'MO-H10-P: conflict policies of a project of another organization',
     rows: [
       'GET /api/integration/table-actions/:actionId/conflict-policies',
     ],
@@ -1140,7 +1140,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/org-object-cases-h10p-customer-packs.db.test.ts',
-    test: 'MO-H10-P: a customer pack is its organization\'s',
+    test: 'MO-H10-P: a customer pack belongs to one organization',
     rows: [
       'GET /api/integration/stock-preparation/customer-packs',
     ],

@@ -46,7 +46,7 @@ const PACKS = {
   [OWN.b.box]: pack(OWN.b.box, 'ext_bravoBox', { targetObjectId: OWN.b.boxObject }),
 }
 
-describe.skipIf(!url)('MO-H10-P: a customer pack is its organization\'s', () => {
+describe.skipIf(!url)('MO-H10-P: a customer pack belongs to one organization', () => {
   let fx: MultiOrgFixture
   let directory: string
 
@@ -136,12 +136,12 @@ describe.skipIf(!url)('MO-H10-P: a customer pack is its organization\'s', () => 
   it('names no column of another organization\'s pack where a project sheet cannot be made', async () => {
     vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
     const REFUSED = [409, 'STOCK_PREPARATION_PROJECT_TARGET_PACK_INCOMPLETE']
-    const theirs = await post('bAdmin', '/project-targets', { projectNo: 'H10P-PACK-NEW' })
+    const theirs = await post('bAdmin', '/projects/H10P-PACK-NEW/target', { purpose: 'pull' })
     expect([theirs.status, theirs.data?.error?.code], theirs.text).toEqual(REFUSED)
     expect(theirs.text).not.toMatch(OWN.a.mark)
     expect(theirs.data.error.details.missingExtensionFields).toEqual([])
     // The column's own organization is told which one it is.
-    const own = await post('aAdmin', '/project-targets', { projectNo: 'H10P-PACK-NEW' })
+    const own = await post('aAdmin', '/projects/H10P-PACK-NEW/target', { purpose: 'pull' })
     expect([own.status, own.data?.error?.code], own.text).toEqual(REFUSED)
     expect(own.data.error.details.missingExtensionFields).toEqual(['ext_alphaBox'])
     delete process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
@@ -177,13 +177,14 @@ describe.skipIf(!url)('MO-H10-P: a customer pack is its organization\'s', () => 
 
   // A sandbox table id travels hashed here, so the tables are counted: each has one, and not the other's.
   it('previews the Chinese headers without another organization\'s tables', async () => {
-    const sandboxes: string[] = []
+    const sandboxes: string[][] = []
     for (const [actor] of SIDES) {
       const { tables } = ok(await post(actor, '/managed-tables/relabel-zh', {}))
       const mine = tables.filter((table: { kind: string }) => table.kind === 'sandbox')
-      expect(mine, actor).toHaveLength(1)
-      sandboxes.push(mine[0].objectIdHash)
+      // Its own pack's table and the entry no pack declares, both looked for in its own project.
+      expect(mine, actor).toHaveLength(2)
+      sandboxes.push(mine.map((table: { objectIdHash: string }) => table.objectIdHash))
     }
-    expect(new Set(sandboxes).size).toBe(2)
+    expect(sandboxes[0]!.filter(hash => sandboxes[1]!.includes(hash))).toHaveLength(1)
   })
 })

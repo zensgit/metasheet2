@@ -1010,21 +1010,27 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
       }
     }
 
-    const before = await stored('wrong')
-    const theirs = await calls('wrong')
-    expect.soft(await theirs['the registration row']()).toBeNull()
-    expect.soft(await theirs['the rules binding']()).toBeNull()
-    for (const name of ['the material rules', 'the project fields', 'the pilot mark', 'the archive', 'the restore'] as const) {
-      await expect.soft(theirs[name](), name).rejects.toMatchObject(absent)
+    /** What each call answers, the refusal by its code: all of them are made, so that each shows on its own. */
+    const outcomes = async (made: Awaited<ReturnType<typeof calls>>): Promise<Record<string, unknown>> => {
+      const said: Record<string, unknown> = {}
+      for (const [name, call] of Object.entries(made)) {
+        said[name] = await call().then(value => value === null ? 'none' : 'answered', (error: { code?: string }) => error.code)
+      }
+      return said
     }
+    const writes = ['the material rules', 'the project fields', 'the pilot mark', 'the archive', 'the restore'] as const
+
+    const before = await stored('wrong')
+    expect(await outcomes(await calls('wrong'))).toEqual({
+      'the registration row': 'none', 'the rules binding': 'none',
+      ...Object.fromEntries(writes.map(name => [name, absent.code])),
+    })
     expect(await stored('wrong')).toEqual(before)
 
     const own = await calls('right')
     expect(await own['the registration row']()).toBe('right')
     expect(await own['the rules binding']()).toMatchObject({ targetId: 'right' })
-    for (const name of ['the material rules', 'the project fields', 'the pilot mark', 'the archive', 'the restore'] as const) {
-      await expect(own[name](), name).resolves.toBeTruthy()
-    }
+    for (const name of writes) await expect(own[name](), name).resolves.toBeTruthy()
     expect((await stored('right')).note).toBe('written')
   })
 })

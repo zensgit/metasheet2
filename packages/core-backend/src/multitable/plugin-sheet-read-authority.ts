@@ -1,3 +1,4 @@
+import { tenantContext } from '../db/sharding/tenant-context'
 import type { PluginSheetReadAuthority } from '../types/plugin'
 import { loadFieldsForSheet } from './loaders'
 import type { QueryFn } from './permission-service'
@@ -8,9 +9,12 @@ export function createPluginSheetReadAuthority(query: QueryFn): PluginSheetReadA
   return {
     async authorize({ userId, sheetId, purpose }) {
       try {
+        // Strict mode fences a sheet to one organization: the one this work is for, the request's or the job's. The fence
+        // reaches nothing when none is named, so without this everybody was refused there.
         const admission = await evaluateWebhookOwnerSheetAccess(query, userId, sheetId, {
           requireManageAutomation: false,
           refuseHiddenSheet: true,
+          actingOrgId: tenantContext.getTenantId() || undefined,
         })
         if (!admission.ok) return null
         const { access, capabilities } = admission

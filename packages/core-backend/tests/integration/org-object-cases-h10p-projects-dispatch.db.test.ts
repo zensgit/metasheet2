@@ -85,7 +85,7 @@ describe.skipIf(!url)('MO-H10-P object cases: selected dispatch and reduction, e
     const parsed = new URL(url!)
     for (const org of ['a', 'b'] as const) {
       const dataSource = `ds-h10pd-${org}-${randomUUID().slice(0, 8)}`
-      await done(ADMIN[org], 'POST', '/api/data-sources', {
+      const source = await done(ADMIN[org], 'POST', '/api/data-sources', {
         id: dataSource, name: dataSource, type: 'postgres',
         connection: { host: parsed.hostname, port: Number(parsed.port || 5432), database: new URL(process.env.DATABASE_URL!).pathname.slice(1) },
         credentials: { username: decodeURIComponent(parsed.username), password: decodeURIComponent(parsed.password) },
@@ -94,7 +94,7 @@ describe.skipIf(!url)('MO-H10-P object cases: selected dispatch and reduction, e
       })
       await done(ADMIN[org], 'POST', '/api/integration/external-systems', {
         id: `plm-h10pd-${org}`, name: `plm-h10pd-${org}`, kind: 'data-source:sql-readonly', role: 'source', status: 'active',
-        config: { dataSourceId: dataSource },
+        config: { dataSourceId: source.id },
       })
       await fx.db.query(`INSERT INTO integration_stock_prep_source_binding (id, tenant_id, action_id, external_system_id)
         VALUES ($1, $2, $3, $4)`, [`h10pd-binding-${org}`, fx.orgs[org], ACTION, `plm-h10pd-${org}`])

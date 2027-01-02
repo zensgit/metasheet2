@@ -23,7 +23,7 @@ if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is requ
 
 const KEY = 'GET /api/integration/table-actions/:actionId/conflict-policies'
 
-describe.skipIf(!url)('MO-H10-P: conflict policies of another organization\'s project', () => {
+describe.skipIf(!url)('MO-H10-P: conflict policies of a project of another organization', () => {
   let fx: MultiOrgFixture
 
   beforeAll(async () => {

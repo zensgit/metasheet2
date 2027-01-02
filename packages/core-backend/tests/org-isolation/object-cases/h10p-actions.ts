@@ -101,7 +101,7 @@ export function prepareSources(fx: MultiOrgFixture): Promise<void> {
     const url = new URL(process.env.DATABASE_URL!)
     for (const [set, system] of [['a', 'h10p-plm'], ['b', 'h10p-plm-b']] as const) {
       const dataSource = `ds-h10p-${set}-${hex(6)}`
-      await made(fx, adminOf(set), 'POST', '/api/data-sources', {
+      const source = await made(fx, adminOf(set), 'POST', '/api/data-sources', {
         id: dataSource, name: dataSource, type: 'postgres',
         connection: { host: url.hostname, port: Number(url.port || 5432), database: url.pathname.slice(1) },
         credentials: { username: decodeURIComponent(url.username), password: decodeURIComponent(url.password) },
@@ -110,7 +110,7 @@ export function prepareSources(fx: MultiOrgFixture): Promise<void> {
       })
       await made(fx, adminOf(set), 'POST', '/api/integration/external-systems', {
         id: system, name: system, kind: 'data-source:sql-readonly', role: 'source', status: 'active',
-        config: { dataSourceId: dataSource },
+        config: { dataSourceId: source.data.data?.id ?? source.data.id },
       })
     }
     await fx.db.query(`INSERT INTO integration_stock_prep_source_binding (id, tenant_id, action_id, external_system_id)

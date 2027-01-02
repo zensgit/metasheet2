@@ -80,7 +80,11 @@ describe.skipIf(!url)('MO-H10-P object cases: stock-preparation projects, under 
     await done('bAdmin', 'POST', `/projects/${N.shared}/target/manual-rows`, { confirmProjectNo: N.shared, policy: 'allowed' })
     expect((await fields(b.ids.sharedSheet!)).some(found => found.row.property?.stockPreparationManualRows === 'allowed')).toBe(true)
 
-    await done('bMember', 'PATCH', `/projects/${N.shared}/target/project-fields`, { note: `${b.marker}-note` })
+    const [{ row: shown }] = await registration(b.ids.sharedTarget!)
+    await done('bMember', 'PATCH', `/projects/${N.shared}/target/project-fields`, {
+      note: `${b.marker}-note`, expected: { note: shown.note },
+      expectedRegistrationVersion: createHash('sha256').update('project-fields:').update(b.ids.sharedTarget!).digest('hex'),
+    })
     expect((await registration(b.ids.sharedTarget!))[0].row.note).toBe(`${b.marker}-note`)
 
     const plan = { preset: 'custom', name: `${b.marker}-r`, overrides: {} }

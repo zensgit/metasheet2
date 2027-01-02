@@ -8,6 +8,7 @@
  * - A write that names nothing but the number: asked with a number only the object's organization has, and answered as
  *   for a number nobody has. What `b` does under the shared number is in the `-extra` test file.
  */
+import { createHash } from 'node:crypto'
 import { expect } from 'vitest'
 import type { MultiOrgFixture, ObjectSet, Reply } from '../../helpers/multi-org-fixture'
 import type { ObjectCases, ObjectRead, ObjectWrite } from './runner'
@@ -109,7 +110,7 @@ const WRITES: Record<string, ObjectWrite> = {
   }),
   [`PATCH ${KEY}/projects/:projectNo/target/project-fields`]: write({
     path: onlyProject('/target/project-fields'), ...byMember,
-    body: (_fx, _set, found) => ({ note: `${found.marker}-note` }),
+    body: async (fx, _set, found) => ({ note: `${found.marker}-note`, ...await projectFieldsRead(fx, found.ids.onlyTarget!) }),
     state: registration('onlyTarget'),
     refusedAs: answered(409, ABSENT),
     shows: (rows, sent) => rows[0]?.note === sent.note,
@@ -196,6 +197,15 @@ const WRITES: Record<string, ObjectWrite> = {
     answers: (_marker, found) => found.ids.execOpen!,
     accepted: reply => { expect(reply.text).toContain('inspectDigest'); return true },
   }),
+}
+
+/** What the page of a registration has read of its note: the route takes a change only with it. */
+async function projectFieldsRead(fx: MultiOrgFixture, targetId: string): Promise<Record<string, unknown>> {
+  const { rows } = await fx.db.query('SELECT note FROM integration_stock_prep_project_target WHERE id = $1', [targetId])
+  return {
+    expected: { note: rows[0]?.note ?? null },
+    expectedRegistrationVersion: createHash('sha256').update('project-fields:').update(targetId).digest('hex'),
+  }
 }
 
 export const PROJECT_CASES: ObjectCases = { reads: READS, writes: WRITES }
