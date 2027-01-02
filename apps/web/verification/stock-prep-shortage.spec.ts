@@ -55,6 +55,69 @@ test('平台管理员只刷新一次库存，成功后重新汇总', async ({ pa
   expectNoUnmockedRoutes(log)
 })
 
+test('库存刷新读到不完整数据时先核实旧快照，过期后隐藏缺口和匹配率', async ({ page }) => {
+  const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready', tab: 'shortage' })
+  await expect(page.getByTestId('stock-prep-shortage-code-match')).toBeVisible()
+  let attempts = 0
+  await page.route(/^https?:\/\/[\w.:-]+\/api\/integration\/stock-preparation\/inventory\/refresh$/, route => {
+    attempts++
+    return route.fulfill({ status: 422, json: {
+      ok: false, error: { code: 'STOCK_PREP_INVENTORY_REFRESH_FAILED', details: { reason: 'source_incomplete' } },
+    } })
+  })
+  await mockShortage(page, 409, {
+    ok: false, error: {
+      code: 'STOCK_PREP_SHORTAGE_UNAVAILABLE',
+      details: { reason: 'inventory_expired', projects: [], affectedProjectCount: 0, retryable: false },
+    },
+  })
+  await page.getByTestId('stock-prep-shortage-refresh-inventory').click()
+  await expect(page.getByTestId('stock-prep-shortage-error')).toContainText('库存快照已过期')
+  await expect(page.getByTestId('stock-prep-shortage-inventory-notice')).toContainText('未通过校验')
+  await expect(page.getByTestId('stock-prep-shortage-table')).toHaveCount(0)
+  await expect(page.getByTestId('stock-prep-shortage-code-match')).toHaveCount(0)
+  expect(attempts).toBe(1)
+  expectNoUnmockedRoutes(log)
+})
+
+for (const sameSnapshot of [true, false]) {
+  test(`刷新读取失败后只重试本地汇总，${sameSnapshot ? '原快照保留警示' : '新快照清除警示'}`, async ({ page }) => {
+    const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready', tab: 'shortage' })
+    const table = page.getByTestId('stock-prep-shortage-table')
+    const notice = page.getByTestId('stock-prep-shortage-inventory-notice')
+    await expect(table).toContainText('SYN-PART-0001')
+    const requests: string[] = []
+    page.on('request', request => {
+      if (/\/stock-preparation\/(inventory\/refresh|shortage)$/.test(new URL(request.url()).pathname)) {
+        requests.push(request.method())
+      }
+    })
+    await page.route(/^https?:\/\/[\w.:-]+\/api\/integration\/stock-preparation\/inventory\/refresh$/, route =>
+      route.fulfill({ status: 422, json: {
+        ok: false, error: { code: 'STOCK_PREP_INVENTORY_REFRESH_FAILED', details: { reason: 'source_read_failed' } },
+      } }))
+    await mockShortage(page, 409, {
+      ok: false, error: {
+        code: 'STOCK_PREP_SHORTAGE_UNAVAILABLE',
+        details: { reason: 'project_changed', projects: [], affectedProjectCount: 0, retryable: true },
+      },
+    })
+    await page.getByTestId('stock-prep-shortage-refresh-inventory').click()
+    await expect(page.getByTestId('stock-prep-shortage-error')).toContainText('读取期间项目数据已变更')
+    await expect(table).toHaveCount(0)
+    await expect(notice).toHaveText('未能读取库存来源，请稍后重试。')
+    await mockShortage(page, 200, { ok: true, data: {
+      ...ANSWER, inventorySnapshot: sameSnapshot ? ANSWER.inventorySnapshot : 'syn-inventory-0002',
+    } })
+    await page.getByTestId('stock-prep-shortage-retry').click()
+    await expect(table).toContainText('SYN-PART-0002')
+    if (sameSnapshot) await expect(notice).toHaveText('未能读取库存来源，请稍后重试。下方显示最近一次有效的库存快照。')
+    else await expect(notice).toHaveCount(0)
+    expect(requests).toEqual(['POST', 'GET', 'GET'])
+    expectNoUnmockedRoutes(log)
+  })
+}
+
 test('没有默认仓库时，备料管理员可以直接打开仓库设置', async ({ page }) => {
   const log = await openStockPrepHarness(page, { actor: 'stockadmin', scenario: 'ready', tab: 'help' })
   await mockShortage(page, 409, {
