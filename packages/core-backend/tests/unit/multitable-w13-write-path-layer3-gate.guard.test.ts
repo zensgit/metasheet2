@@ -824,6 +824,12 @@ const WRITE_PORTS: Record<PortId, Port> = {
         {
           disposition: 'EXEMPT',
           reason:
+            'Stock-preparation ADD batches carry only system-owned cells. The integration plugin checks the ' +
+            'writable field band and the host binds the lease to this one sheet and checks it in the transaction.',
+        },
+        {
+          disposition: 'EXEMPT',
+          reason:
             'Stock-preparation row replacement is an actor-less system write. It creates its successor under the ' +
             'same sheet lease and in the same host transaction as the other leg. ' +
             'The stock-preparation write-lock real-DB suite pins both legs and rollback.',

@@ -43,6 +43,7 @@ const INSERTS: Readonly<Record<string, InsertEntry>> = {
   '768252c5e7a68c59': { where: 'multitable/automation-executor.ts create from a form snapshot', idSource: 'generated', madeWithin: 10 },
   '12a72e01c2ce2883': { where: 'multitable/record-service.ts createRecord (copy of a sheet)', idSource: 'generated', madeWithin: 300 },
   f11ce1de31bd16f5: { where: 'multitable/record-service.ts createRecord', idSource: 'generated', madeWithin: 300 },
+  '840e9324258b91f3': { where: 'multitable/records.ts createRecord (stock preparation batch)', idSource: 'generated', madeWithin: 10 },
   b86f5dc77f358523: { where: 'multitable/records.ts createRecord', idSource: 'generated', madeWithin: 10 },
   '13a991a50ac6ad10': { where: 'routes/univer-meta.ts people directory sync', idSource: 'generated', madeWithin: 5 },
   '20a0567e75818501': { where: 'routes/univer-meta.ts seeded sheet scaffold', idSource: 'generated', madeWithin: 130 },

@@ -8,6 +8,7 @@ import { tenantContext } from '../db/sharding/tenant-context'
 import { isSheetInsideFence, sheetsInsideFence } from '../org/object-org'
 import { getObjectSheetId, pluginProjectAccess } from './provisioning'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isWriterFenceEnabled } from './canonical-sheet-fence'
 import { validateStockPreparationPersistUnitOfWorkInput } from './stock-preparation-persist-unit-of-work'
 import {
   assertStockPreparationReplacementFence,
@@ -1239,6 +1240,21 @@ export function createPluginScopedMultitableApi(
         await refuseGenericOverviewRecordWrite(sheetId)
         return multitable.records.createRecord({ ...copyInputValuesExcept(input, ['sheetId', 'writeFence']), sheetId, ...(writeFence ? { writeFence } : {}) } as unknown as typeof input)
       },
+      // An active operation ledger preserves a separate recovery point for every create.
+      ...(pluginName === 'plugin-integration-core' && !isWriterFenceEnabled()
+        && typeof multitable.records?.createStockPreparationRecords === 'function'
+        ? {
+            createStockPreparationRecords: async (input: Parameters<NonNullable<MultitableAPI['records']['createStockPreparationRecords']>>[0]) => {
+              refusePluginWriteConditionOnSurface(input, 'records.createStockPreparationRecords')
+              const { sheetId, rows } = input
+              const writeFence = resolvePluginWriteFence(pluginName, input.writeFence)
+              assertStockPreparationReplacementFence(sheetId, writeFence)
+              await assertSheetScopeOnce(sheetId)
+              await refuseGenericOverviewRecordWrite(sheetId)
+              return multitable.records.createStockPreparationRecords!({ sheetId, rows, writeFence: writeFence! })
+            },
+          }
+        : {}),
       ...(pluginName === 'plugin-integration-core' && typeof multitable.records?.replaceStockPreparationRecord === 'function'
         ? {
             replaceStockPreparationRecord: async (input: Parameters<NonNullable<MultitableAPI['records']['replaceStockPreparationRecord']>>[0]) => {

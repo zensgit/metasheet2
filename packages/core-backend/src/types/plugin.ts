@@ -981,6 +981,12 @@ export interface MultitableRecordsAPI {
    * `patchRecord` / `deleteRecord` (and the persist unit of work) refuse the overview for every plugin.
    */
   stockPreparationOverview?: StockPreparationOverviewRecordsPort
+  /** Ordinary stock-preparation ADDs. Only rolled_back permits single-row replay. */
+  createStockPreparationRecords?(input: {
+    sheetId: string
+    rows: Record<string, unknown>[]
+    writeFence: PluginRecordWriteFence
+  }): Promise<{ status: 'created'; recordIds: string[] } | { status: 'rolled_back' }>
   /** Same-sheet predecessor retirement and successor creation under one stock-preparation lease. */
   replaceStockPreparationRecord?(input: {
     sheetId: string

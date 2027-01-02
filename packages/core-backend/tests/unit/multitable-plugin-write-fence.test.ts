@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { createPluginScopedMultitableApi } from '../../src/multitable/plugin-scope'
 import {
@@ -138,6 +139,57 @@ describe('refusePluginWriteFenceOnUnfencedSurface', () => {
       expect((error as PluginWriteFenceError).details).toEqual({ surface: 'records.deleteRecord' })
     }
   })
+})
+
+it('stock-preparation batches never reach an overview, a forbidden sheet, or a different plugin', async () => {
+  vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'false')
+  onTestFinished(() => { vi.unstubAllEnvs() })
+  const sheetId = `sheet_${'a'.repeat(24)}`
+  const scopeKey = 'spw2:' + createHash('sha256').update(JSON.stringify(['stock-prep/sheet-write/v2', sheetId])).digest('hex')
+  const host = vi.fn()
+  const multitable = { provisioning: {}, records: { createStockPreparationRecords: host } } as never
+  const assertSheetScope = vi.fn(async () => {})
+  const isStockPreparationOverviewSheet = vi.fn(async () => true)
+  const input = { sheetId, rows: [{}, {}], writeFence: fence({ scopeKey }) }
+  expect(createPluginScopedMultitableApi(multitable, 'plugin-after-sales').records.createStockPreparationRecords).toBeUndefined()
+  const batch = createPluginScopedMultitableApi(multitable, PLUGIN, { assertSheetScope, isStockPreparationOverviewSheet }).records.createStockPreparationRecords!
+  await expect(batch(input)).rejects.toMatchObject({ code: 'STOCK_PREP_OVERVIEW_READ_ONLY' })
+  assertSheetScope.mockRejectedValueOnce(new Error('scope denied'))
+  isStockPreparationOverviewSheet.mockResolvedValue(false)
+  await expect(batch(input)).rejects.toThrow('scope denied')
+  expect(host).not.toHaveBeenCalled()
+  let reads = 0
+  await batch({ ...input, get sheetId() { return ++reads === 1 ? sheetId : 'other' } })
+  expect(reads).toBe(1)
+  expect(host).toHaveBeenCalledWith({ ...input, writeFence: { ...input.writeFence, pluginName: PLUGIN } })
+})
+
+it('scopes batch permission to the active organization even inside one metadata cache', async () => {
+  const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+  const { runWithMultitableRequestMetadataCache } = await import('../../src/multitable/request-metadata-cache')
+  const mode = await import('../../src/org/multi-org-mode')
+  const strict = vi.spyOn(mode, 'isMultiOrgStrict').mockReturnValue(true)
+  vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'false')
+  vi.stubEnv('MULTITABLE_ENABLE_REQUEST_METADATA_CACHE', 'true')
+  onTestFinished(() => { strict.mockRestore(); vi.unstubAllEnvs() })
+  const sheetId = `sheet_${'b'.repeat(24)}`
+  const scopeKey = 'spw2:' + createHash('sha256').update(JSON.stringify(['stock-prep/sheet-write/v2', sheetId])).digest('hex')
+  const host = vi.fn()
+  const multitable = { provisioning: {}, records: { createStockPreparationRecords: host } } as never
+  const assertSheetScope = vi.fn(async () => {
+    if (tenantContext.getTenantId() !== 'owner') throw new Error('scope denied')
+  })
+  const { createStockPreparationRecords: batch } = createPluginScopedMultitableApi(multitable, PLUGIN, {
+    assertSheetScope, isStockPreparationOverviewSheet: async () => false,
+  }).records
+  const input = { sheetId, rows: [{}, {}], writeFence: fence({ scopeKey }) }
+  await runWithMultitableRequestMetadataCache(async () => {
+    await tenantContext.runAsync('owner', () => batch!(input))
+    await expect(tenantContext.runAsync('other', () => batch!(input))).rejects.toThrow('scope denied')
+  })
+  expect(assertSheetScope).toHaveBeenCalledTimes(2)
+  expect(host).toHaveBeenCalledTimes(1)
+  expect(host).toHaveBeenCalledWith({ ...input, writeFence: { ...input.writeFence, pluginName: PLUGIN } })
 })
 
 describe('every plugin-facing write surface without fencing refuses a fence (plugin-scope)', () => {

@@ -48,6 +48,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { getObjectFieldId, getObjectSheetId } from './provisioning'
 
 export type PluginWriteFenceInput = {
   lock: string
@@ -192,6 +193,34 @@ export function assertStockPreparationReplacementFence(sheetId: string, fence: u
   if (resolved.pluginName !== 'plugin-integration-core' || resolved.scopeKey !== `spw2:${digest}`) {
     throw notAllowed('scope_mismatch')
   }
+}
+
+// The lease row is already held FOR SHARE by assertPluginWriteFence. Pin the active
+// project and host registry through COMMIT, deriving both physical fields on the host.
+export async function assertStockPreparationCreateTarget(
+  query: PluginWriteFenceQueryFn, sheetId: string, fence: PluginWriteFenceInput,
+  rows: Record<string, unknown>[], enabled: boolean,
+): Promise<string> {
+  if (!enabled) throw notAllowed('project_sheets_off')
+  const result = await query(
+    `SELECT t.tenant_id, t.project_no, t.object_id, r.project_id
+       FROM integration_stock_prep_project_write_lock l
+       JOIN integration_stock_prep_project_target t ON t.tenant_id = l.tenant_id
+       JOIN plugin_multitable_object_registry r ON r.sheet_id = t.sheet_id AND r.object_id = t.object_id
+      WHERE l.scope_key = $1 AND l.lease_purpose = 'small_apply' AND t.sheet_id = $2
+        AND t.status = 'active' AND r.plugin_name = 'plugin-integration-core'
+      FOR SHARE OF t, r`,
+    [fence.scopeKey, sheetId],
+  )
+  const target = result.rows[0] as { tenant_id: string; project_no: string; object_id: string; project_id: string }
+  if (result.rows.length !== 1) throw notAllowed('scope_mismatch')
+  const digest = createHash('sha256').update(target.tenant_id + ':' + target.project_no).digest('hex').slice(0, 24)
+  if (target.project_id !== target.tenant_id + ':integration-core'
+    || target.object_id !== 'plm_stock_preparation_sandbox_p_' + digest
+    || getObjectSheetId(target.project_id, target.object_id) !== sheetId) throw notAllowed('scope_mismatch')
+  const projectField = getObjectFieldId(target.project_id, target.object_id, 'projectNo')
+  if (rows.some((row) => row[projectField] !== target.project_no)) throw notAllowed('scope_mismatch')
+  return getObjectFieldId(target.project_id, target.object_id, 'idempotencyKey')
 }
 
 /**
