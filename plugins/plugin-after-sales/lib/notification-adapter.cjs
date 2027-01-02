@@ -9,6 +9,7 @@ const CHANNEL_TO_RECIPIENT_TYPE = Object.freeze({
 const {
   normalizeRecipientList,
 } = require('./recipient-utils.cjs')
+const { outsiders } = require('./recipient-members.cjs')
 
 const TOPIC_SPECS = Object.freeze([
   {
@@ -183,7 +184,41 @@ function buildNotificationsForTopic(input) {
     .filter(Boolean)
 }
 
-async function sendTopicNotification(context, input) {
+/** The users a topic would tell, as the input stands. */
+function userRecipientIds(input) {
+  return buildNotificationsForTopic(input)
+    .flatMap((request) => request.notification.recipients)
+    .filter((recipient) => recipient.type === 'user')
+    .map((recipient) => recipient.id)
+}
+
+/** The same notifications without the users who are not members of the organization; who was left out is recorded. */
+async function leaveOutOutsiders(context, orgId, requests) {
+  const users = requests
+    .flatMap((request) => request.notification.recipients)
+    .filter((recipient) => recipient.type === 'user')
+  const left = new Set(await outsiders(context, orgId, users.map((recipient) => recipient.id)))
+  if (left.size === 0) return requests
+  context.logger?.warn?.('after-sales notification recipients left out: not members of the organization', {
+    topic: requests[0].topic,
+    userIds: [...left],
+  })
+  return requests
+    .map((request) => ({
+      ...request,
+      notification: {
+        ...request.notification,
+        recipients: request.notification.recipients.filter((one) => one.type !== 'user' || !left.has(one.id)),
+      },
+    }))
+    .filter((request) => request.notification.recipients.length > 0)
+}
+
+/**
+ * `options.recipientOrgId` is for a sender that cannot be refused (an event). It is an argument of its own: the input
+ * comes from callers.
+ */
+async function sendTopicNotification(context, input, options = {}) {
   const notificationService = context?.services?.notification
   if (!notificationService || typeof notificationService.send !== 'function') {
     throw createAdapterError(
@@ -192,7 +227,10 @@ async function sendTopicNotification(context, input) {
     )
   }
 
-  const requests = buildNotificationsForTopic(input)
+  const built = buildNotificationsForTopic(input)
+  const requests = options.recipientOrgId === undefined
+    ? built
+    : await leaveOutOutsiders(context, options.recipientOrgId, built)
   const results = []
   for (const request of requests) {
     const result = await notificationService.send(request.notification)
@@ -212,4 +250,5 @@ module.exports = {
   getNotificationTopicSpec,
   buildNotificationsForTopic,
   sendTopicNotification,
+  userRecipientIds,
 }

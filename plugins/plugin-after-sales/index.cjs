@@ -6,7 +6,9 @@ const { buildDefaultBlueprint } = require('./lib/blueprint.cjs')
 const {
   getNotificationTopicSpecs,
   sendTopicNotification,
+  userRecipientIds,
 } = require('./lib/notification-adapter.cjs')
+const { PRINCIPAL_NOT_IN_ORG, assertNamedMembers, namedOnTicket } = require('./lib/recipient-members.cjs')
 const {
   buildRefundApprovalCommand,
   getRefundApproval,
@@ -179,6 +181,15 @@ function getCommunicationTenantId(context, args) {
   error.code = 'VALIDATION_ERROR'
   error.details = { field: 'tenantId' }
   throw error
+}
+
+/** Emits an event that names people; in a strict deployment once all of them are members of the organization. */
+function emitToMembers(context, tenantId, userIds, event, payload) {
+  const emit = () => {
+    context.api.events.emit(event, payload)
+    return { accepted: true, event, payload }
+  }
+  return isMultiOrgStrict(context) ? assertNamedMembers(context, tenantId, userIds).then(emit) : emit()
 }
 
 function getUserId(req) {
@@ -382,6 +393,10 @@ function sendWriteForbidden(res) {
     ok: false,
     error: { code: 'FORBIDDEN', message: 'After-sales write access required' },
   })
+}
+
+function sendPrincipalRefused(res, err) {
+  res.status(422).json({ ok: false, error: { code: err.code, message: err.message } })
 }
 
 function sendBadRequest(res, err) {
@@ -1445,6 +1460,7 @@ module.exports = {
 
           const projectId = current.projectId || installer.getProjectId(tenantId, appManifest.id)
           const command = buildCreateTicketCommand((req && req.body) || {})
+          await assertNamedMembers(context, tenantId, namedOnTicket(command.eventTicket))
           const sheetId = await findObjectSheetId(multitableApi.provisioning, projectId, 'serviceTicket')
           const record = await multitableApi.records.createRecord({
             sheetId,
@@ -1483,6 +1499,10 @@ module.exports = {
             },
           })
         } catch (err) {
+          if (err && err.code === PRINCIPAL_NOT_IN_ORG) {
+            sendPrincipalRefused(res, err)
+            return
+          }
           if (err && err.code === 'AFTER_SALES_EVENT_VALIDATION_FAILED') {
             sendBadRequest(res, err)
             return
@@ -4279,6 +4299,7 @@ module.exports = {
             requesterId: userId,
           })
 
+          await assertNamedMembers(context, tenantId, namedOnTicket(payload.ticket))
           context.api.events.emit('ticket.created', payload)
           res.status(202).json({
             ok: true,
@@ -4290,6 +4311,10 @@ module.exports = {
             },
           })
         } catch (err) {
+          if (err && err.code === PRINCIPAL_NOT_IN_ORG) {
+            sendPrincipalRefused(res, err)
+            return
+          }
           if (err && err.code === 'AFTER_SALES_EVENT_VALIDATION_FAILED') {
             sendBadRequest(res, err)
             return
@@ -4375,6 +4400,7 @@ module.exports = {
             requesterId: userId,
           })
 
+          await assertNamedMembers(context, tenantId, userRecipientIds({ topic: 'after-sales.ticket.overdue', payload }))
           context.api.events.emit('ticket.overdue', payload)
           res.status(202).json({
             ok: true,
@@ -4386,6 +4412,10 @@ module.exports = {
             },
           })
         } catch (err) {
+          if (err && err.code === PRINCIPAL_NOT_IN_ORG) {
+            sendPrincipalRefused(res, err)
+            return
+          }
           if (err && err.code === 'AFTER_SALES_EVENT_VALIDATION_FAILED') {
             sendBadRequest(res, err)
             return
@@ -4423,6 +4453,7 @@ module.exports = {
             requesterId: userId,
           })
 
+          await assertNamedMembers(context, tenantId, userRecipientIds({ topic: 'after-sales.followup.due', payload }))
           context.api.events.emit('followup.due', payload)
           res.status(202).json({
             ok: true,
@@ -4435,6 +4466,10 @@ module.exports = {
             },
           })
         } catch (err) {
+          if (err && err.code === PRINCIPAL_NOT_IN_ORG) {
+            sendPrincipalRefused(res, err)
+            return
+          }
           if (err && err.code === 'AFTER_SALES_EVENT_VALIDATION_FAILED') {
             sendBadRequest(res, err)
             return
@@ -4469,6 +4504,9 @@ module.exports = {
         return submitRefundApprovalDecision(context, args)
       },
       async sendNotificationTopic(args) {
+        if (isMultiOrgStrict(context)) {
+          await assertNamedMembers(context, getCommunicationTenantId(context, args), userRecipientIds(args || {}))
+        }
         return sendTopicNotification(context, args)
       },
       async handleRefundApprovalDecisionCallback(args) {
@@ -4481,8 +4519,7 @@ module.exports = {
           projectId: installer.getProjectId(tenantId, appManifest.id),
           requesterId: typeof args?.requesterId === 'string' ? args.requesterId : 'system',
         })
-        context.api.events.emit('ticket.created', payload)
-        return { accepted: true, event: 'ticket.created', payload }
+        return emitToMembers(context, tenantId, namedOnTicket(payload.ticket), 'ticket.created', payload)
       },
       emitTicketRefundRequested(args) {
         const tenantId = getCommunicationTenantId(context, args)
@@ -4501,8 +4538,7 @@ module.exports = {
           projectId: installer.getProjectId(tenantId, appManifest.id),
           requesterId: typeof args?.requesterId === 'string' ? args.requesterId : 'system',
         })
-        context.api.events.emit('ticket.overdue', payload)
-        return { accepted: true, event: 'ticket.overdue', payload }
+        return emitToMembers(context, tenantId, userRecipientIds({ topic: 'after-sales.ticket.overdue', payload }), 'ticket.overdue', payload)
       },
       emitFollowUpDue(args) {
         const tenantId = getCommunicationTenantId(context, args)
@@ -4511,8 +4547,7 @@ module.exports = {
           projectId: installer.getProjectId(tenantId, appManifest.id),
           requesterId: typeof args?.requesterId === 'string' ? args.requesterId : 'system',
         })
-        context.api.events.emit('followup.due', payload)
-        return { accepted: true, event: 'followup.due', payload }
+        return emitToMembers(context, tenantId, userRecipientIds({ topic: 'after-sales.followup.due', payload }), 'followup.due', payload)
       },
       async createTicket(args) {
         const tenantId = getCommunicationTenantId(context, args)
@@ -4522,6 +4557,7 @@ module.exports = {
           throw new Error('Multitable record writer is not available on plugin context')
         }
         const command = buildCreateTicketCommand(args || {})
+        await assertNamedMembers(context, tenantId, namedOnTicket(command.eventTicket))
         const sheetId = await findObjectSheetId(multitableApi.provisioning, projectId, 'serviceTicket')
         const record = await multitableApi.records.createRecord({
           sheetId,

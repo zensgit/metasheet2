@@ -309,6 +309,10 @@ function createWorkflowRuntime(context, options = {}) {
   const sendNotification = options.sendTopicNotification || sendTopicNotification
   const submitApproval = options.submitRefundApproval || submitRefundApproval
   const emitEvent = options.emitEvent || ((eventName, eventPayload) => context.api.events.emit(eventName, eventPayload))
+  // An event has nobody to refuse: who of the people it names is not of its organization is left out on sending.
+  const notify = (orgId, message) => (isMultiOrgStrict(context)
+    ? sendNotification(context, message, { recipientOrgId: orgId })
+    : sendNotification(context, message))
 
   return forHostTenant(context, {
     async onTicketCreated(payload = {}) {
@@ -363,8 +367,9 @@ function createWorkflowRuntime(context, options = {}) {
     },
 
     async onTicketAssigned(payload = {}) {
-      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'], messageTenantId(context, payload))
-      return sendNotification(context, {
+      const tenantId = messageTenantId(context, payload)
+      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'], tenantId)
+      return notify(tenantId, {
         topic: 'after-sales.ticket.assigned',
         payload,
         roleRecipients,
@@ -381,7 +386,7 @@ function createWorkflowRuntime(context, options = {}) {
         }
       }
       const roleRecipients = await resolveRoleRecipients(context, ['supervisor'], runtimeContext.tenantId)
-      return sendNotification(context, {
+      return notify(runtimeContext.tenantId, {
         topic: 'after-sales.service.recorded',
         payload: {
           ...payload,
@@ -433,8 +438,9 @@ function createWorkflowRuntime(context, options = {}) {
     },
 
     async onApprovalPending(payload = {}) {
-      const roleRecipients = await resolveRoleRecipients(context, ['finance', 'supervisor'], messageTenantId(context, payload))
-      return sendNotification(context, {
+      const tenantId = messageTenantId(context, payload)
+      const roleRecipients = await resolveRoleRecipients(context, ['finance', 'supervisor'], tenantId)
+      return notify(tenantId, {
         topic: 'after-sales.approval.pending',
         payload,
         roleRecipients,
@@ -451,7 +457,7 @@ function createWorkflowRuntime(context, options = {}) {
         }
       }
       const roleRecipients = await resolveRoleRecipients(context, ['supervisor'], runtimeContext.tenantId)
-      return sendNotification(context, {
+      return notify(runtimeContext.tenantId, {
         topic: 'after-sales.ticket.overdue',
         payload: {
           ...payload,
@@ -464,7 +470,7 @@ function createWorkflowRuntime(context, options = {}) {
     },
 
     async onFollowUpDue(payload = {}) {
-      return sendNotification(context, {
+      return notify(messageTenantId(context, payload), {
         topic: 'after-sales.followup.due',
         payload: {
           ...payload,
