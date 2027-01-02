@@ -200,7 +200,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -353,6 +353,8 @@ function rowId(rowIndex: number): string {
 }
 
 function toggleProjects(rowIndex: number): void {
+  checkExpiry()
+  if (!data.value) return
   const id = rowId(rowIndex)
   expandedRow.value = expandedRow.value === id ? null : id
 }
@@ -366,6 +368,29 @@ function resultChanged(previous: StockPrepOrgShortagePage, next: StockPrepOrgSho
     : previous.computedAt !== next.computedAt
 }
 
+// The displayed page keeps its own deadline even when a later page or a refresh is in flight.
+let expiry: { wall: number, monotonic: number } | null = null
+let expiryTimer: number | undefined
+
+function checkExpiry(): void {
+  if (!expiry) return
+  window.clearTimeout(expiryTimer)
+  // Elapsed wall time covers sleep. Monotonic time covers a clock set back while the tab was open.
+  const remaining = Math.min(expiry.wall - Date.now(), expiry.monotonic - performance.now())
+  if (remaining > 0) {
+    // A laptop can sleep with the tab still focused and its timer paused. Recheck locally on wake.
+    const delay = document.hidden ? remaining : Math.min(remaining, 1000)
+    expiryTimer = window.setTimeout(checkExpiry, Math.ceil(delay))
+    return
+  }
+  clearSummary()
+  if (!refreshing.value && !inventoryProblem.value) inventoryNotice.value = ''
+  failure.value = {
+    kind: 'conflict',
+    details: { reason: 'inventory_expired', projects: [], affectedProjectCount: 0, retryable: true },
+  }
+}
+
 async function load(requestedPage: number, detectUpdate: boolean): Promise<void> {
   const generation = scopeGeneration
   const ticket = ++loadTicket
@@ -373,14 +398,18 @@ async function load(requestedPage: number, detectUpdate: boolean): Promise<void>
   const current = () => generation === scopeGeneration && ticket === loadTicket
   loading.value = true
   failure.value = null
+  const previous = data.value
+  // Count the whole round trip against the server's remaining lifetime, without comparing device and server clocks.
+  const wall = Date.now()
+  const monotonic = performance.now()
   try {
     const result = await client.getPage(requestedPage)
     if (!current()) return
-    if (detectUpdate && data.value && resultChanged(data.value, result)) {
+    failure.value = null
+    if (detectUpdate && previous && resultChanged(previous, result)) {
+      clearSummary()
       dataUpdated.value = true
       if (requestedPage !== 1) {
-        data.value = null
-        expandedRow.value = null
         void load(1, false)
         return
       }
@@ -391,10 +420,11 @@ async function load(requestedPage: number, detectUpdate: boolean): Promise<void>
     }
     data.value = result
     expandedRow.value = null
+    expiry = { wall: wall + result.inventoryRemainingMs, monotonic: monotonic + result.inventoryRemainingMs }
+    checkExpiry()
   } catch (error) {
     if (!current()) return
-    data.value = null
-    expandedRow.value = null
+    clearSummary()
     if (error instanceof StockPreparationOrgShortageCallError && error.status === 403
       && error.code === 'STOCK_PREP_SHORTAGE_FORBIDDEN') {
       failure.value = { kind: 'forbidden' }
@@ -421,7 +451,8 @@ function requestPage(page: number, detectUpdate: boolean): void {
 }
 
 function goToPage(page: number): void {
-  if (page < 1 || page > totalPages.value) return
+  checkExpiry()
+  if (!data.value || page < 1 || page > totalPages.value) return
   requestPage(page, true)
 }
 
@@ -430,12 +461,20 @@ function retry(): void {
 }
 
 function clearSummary(): void {
+  window.clearTimeout(expiryTimer)
+  expiry = null
   data.value = null
   expandedRow.value = null
   dataUpdated.value = false
 }
 
+function clearReplacedInventory(): void {
+  clearSummary()
+  if (failure.value?.kind === 'conflict' && failure.value.details.reason === 'inventory_expired') failure.value = null
+}
+
 async function refreshInventory(): Promise<void> {
+  checkExpiry()
   if (!showRefreshInventory.value || refreshDisabled.value) return
   const generation = scopeGeneration
   const ticket = ++refreshTicket
@@ -454,7 +493,7 @@ async function refreshInventory(): Promise<void> {
     const result = await client.refreshInventory()
     if (!current()) return
     // A published snapshot supersedes the old one even if its source data has already expired.
-    clearSummary()
+    clearReplacedInventory()
     if (!result.configured || result.expired) {
       inventoryProblem.value = true
       inventoryNotice.value = result.expired
@@ -475,7 +514,7 @@ async function refreshInventory(): Promise<void> {
     inventoryProblem.value = true
     const refreshError = error instanceof StockPreparationOrgShortageCallError ? error : null
     const reason = refreshError?.refreshConflict
-    if (reason && reason !== 'updating') clearSummary()
+    if (reason && reason !== 'updating') clearReplacedInventory()
     if (reason === 'updating') {
       inventoryNotice.value = bi('已有库存刷新任务在进行，请稍后重试。', 'An inventory refresh is already running. Try again later.')
     } else if (reason === 'source_changed') {
@@ -524,7 +563,17 @@ watch(
   { immediate: true },
 )
 
+onMounted(() => {
+  document.addEventListener('visibilitychange', checkExpiry)
+  window.addEventListener('pageshow', checkExpiry)
+  window.addEventListener('focus', checkExpiry)
+})
+
 onBeforeUnmount(() => {
+  window.clearTimeout(expiryTimer)
+  document.removeEventListener('visibilitychange', checkExpiry)
+  window.removeEventListener('pageshow', checkExpiry)
+  window.removeEventListener('focus', checkExpiry)
   scopeGeneration += 1
   loadTicket += 1
   refreshTicket += 1
