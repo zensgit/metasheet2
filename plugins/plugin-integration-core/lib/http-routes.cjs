@@ -2614,6 +2614,7 @@ const MVP_PERSIST_LOGGABLE_CODES = new Set([
   'OPERATOR_SCOPE_TENANT_CONTRADICTED',
   'OPERATOR_SCOPE_TENANT_MISMATCH',
   'STOCK_PREPARATION_PROJECT_ABSENT',
+  'CUSTOMER_PACK_NOT_ALLOWED',
   'STOCK_PREPARATION_PROJECT_DELETE_BUSY',
   'STOCK_PREPARATION_PROJECT_DELETE_UNAVAILABLE',
   'STOCK_PREPARATION_MVP_SYNC_PERSIST_REQUEST_INVALID',
@@ -2706,6 +2707,8 @@ function isPublicMvpPersistRefusal(error, code) {
   if (error instanceof StockPreparationProjectTargetError) {
     return code === 'STOCK_PREPARATION_PROJECT_ABSENT' || code === 'STOCK_PREPARATION_PROJECT_ARCHIVED'
   }
+  // The refusal of another organization's field mapping: fixed words and a fixed reason.
+  if (error instanceof StockPreparationCustomerPackCatalogError) return code === 'CUSTOMER_PACK_NOT_ALLOWED'
   if (error instanceof StockPreparationTableActionError) {
     return ['TARGET_SCHEMA_INCOMPLETE', 'TARGET_SCHEMA_UNAVAILABLE',
       'STOCK_PREPARATION_MVP_SYNC_PARITY_MISMATCH', 'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY'].includes(code)
