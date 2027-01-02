@@ -25,6 +25,7 @@ import {
   parseDingTalkApprovalCardCallback,
   type DingTalkApprovalCardCallbackResult,
 } from '../../src/integrations/dingtalk/interactive-card-callback'
+import * as resourceScope from '../../src/auth/dingtalk-legacy-resource-scope'
 import type { DingTalkApprovalCardTerminalUpdate } from '../../src/integrations/dingtalk/interactive-card-update'
 
 const DELIVERY_ID = '11111111-2222-4333-8444-555555555555'
@@ -296,6 +297,8 @@ function makeHarness(state: {
   deliveryRows?: Record<string, unknown>[]
   linkRows?: Record<string, unknown>[]
   dispatchError?: unknown
+  /** Answers the company-timezone read of the approval's organization. */
+  companyTimezone?: () => Promise<{ rows: unknown[] }>
   /** P1-2: the corp_id the delivery's integration resolves to. `null` = integration row missing. */
   integrationCorpId?: string | null
 } = {}) {
@@ -317,6 +320,7 @@ function makeHarness(state: {
       return { rows: integrationCorpId === null ? [] : [{ corp_id: integrationCorpId }] }
     }
     if (sql.includes('FROM directory_accounts')) return { rows: linkRows }
+    if (sql.includes('JOIN attendance_rules')) return state.companyTimezone ? state.companyTimezone() : { rows: [] }
     if (sql.includes('FROM approval_instances')) {
       return {
         rows: [{
@@ -692,6 +696,70 @@ describe('B-4 hook: terminal card update at outcome production', () => {
       statusText: '已同意 · 2026/07/10 14:30',
       actionsVisible: false,
     }])
+  })
+
+  describe('company timezone of the approval', () => {
+    const acted = { card_state: 'acted', acted_action: 'approve', acted_by: 'u_appr', acted_at: '2026-01-15T02:00:00.000Z' }
+    const zoneReads = (h: ReturnType<typeof makeHarness>) => h.calls.filter(call => call.sql.includes('JOIN attendance_rules'))
+
+    it('shows the handled time in the zone read for the approval instance', async () => {
+      const h = makeHarness({
+        deliveryRows: [deliveryRow(acted)], companyTimezone: async () => ({ rows: [{ timezone: 'America/New_York' }] }),
+      })
+      const { sends, sender } = recordingSender()
+      await executeDingTalkApprovalCardCallback({ ...h.deps, cardUpdateSender: sender } as never, wirePayload())
+      expect(sends.map(send => send.statusText)).toEqual(['已同意 · 2026/01/14 21:00'])
+      expect(zoneReads(h).map(call => call.params)).toEqual([['inst_real']])
+    })
+
+    it('reads the zone after the decision, through the pool and not the decision transaction', async () => {
+      const scope = vi.spyOn(resourceScope, 'checkCardConnectionBeforeDispatch').mockResolvedValue('ordinary')
+      const h = makeHarness({ companyTimezone: async () => ({ rows: [{ timezone: 'America/New_York' }] }) })
+      const order: string[] = []
+      const query = async (sql: string, params?: unknown[]) => {
+        if (sql.includes('JOIN attendance_rules')) order.push('zone read')
+        return h.query(sql, params)
+      }
+      const transaction = async (work: (client: { query: typeof h.query }) => Promise<unknown>) => {
+        const result = await work({ query: async (sql, params) => {
+          if (sql.includes('JOIN attendance_rules')) order.push('zone read in the transaction')
+          return h.query(sql, params)
+        } })
+        order.push('committed')
+        return result
+      }
+      const { sends, sender } = recordingSender()
+      const result = await executeDingTalkApprovalCardCallback(
+        { ...h.deps, query, transaction, cardUpdateSender: sender } as never, wirePayload())
+      scope.mockRestore()
+      expect(result.outcome).toBe('executed')
+      expect(sends).toHaveLength(1)
+      expect(order).toEqual(['committed', 'zone read'])
+    })
+
+    it.each([
+      ['fails', async () => { throw new Error('READ_FAILED') }],
+      ['never answers', () => new Promise<never>(() => undefined)],
+    ])('updates the card in the business timezone when the read %s', async (_name, companyTimezone) => {
+      const h = makeHarness({ deliveryRows: [deliveryRow(acted)], companyTimezone })
+      const { sends, sender } = recordingSender()
+      const started = Date.now()
+      const result = await executeDingTalkApprovalCardCallback({ ...h.deps, cardUpdateSender: sender } as never, wirePayload())
+      expect(result.outcome).toBe('stale')
+      expect(sends.map(send => send.statusText)).toEqual(['已同意 · 2026/01/15 10:00'])
+      expect(Date.now() - started).toBeLessThan(2_000)
+    })
+
+    it('reads no zone for a card text without a handled time', async () => {
+      const unmapped = makeHarness({ linkRows: [] })
+      const expired = makeHarness({ deliveryRows: [deliveryRow({ card_state: 'expired' })] })
+      for (const h of [unmapped, expired]) {
+        const { sends, sender } = recordingSender()
+        await executeDingTalkApprovalCardCallback({ ...h.deps, cardUpdateSender: sender } as never, wirePayload())
+        expect(sends).toHaveLength(1)
+        expect(zoneReads(h)).toEqual([])
+      }
+    })
   })
 
   it('parse-level rejection and unsupported actions never touch the card updater (no-op rows)', async () => {

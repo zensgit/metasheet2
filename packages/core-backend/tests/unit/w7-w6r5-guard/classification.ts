@@ -100,6 +100,9 @@ export const ATTENDANCE_W7_CALCULATION_PATH_FILES_V1: readonly string[] = Object
   'plugins/plugin-attendance/lib/attendance-timezone-policy-store.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-policy.cjs',
   'packages/core-backend/src/attendance/attendance-multitable-cleaning-authority.ts',
+  // Company timezone readers for policy dates and the approval card; both aggregate bans apply.
+  'packages/core-backend/src/attendance/company-timezone.ts',
+  'plugins/plugin-attendance/lib/attendance-company-timezone.cjs',
   // Notification jobs read active org membership and share the core enforcement policy here.
   'packages/core-backend/src/attendance/notification-membership.ts',
   // Online punch identity and receipt framing feed the live calculation boundary;

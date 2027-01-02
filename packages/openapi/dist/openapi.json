@@ -7016,6 +7016,222 @@
                 ]
               }
             }
+          },
+          "attendanceReportDigestPolicy": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "timezone": {
+                "type": "string",
+                "deprecated": true,
+                "writeOnly": true,
+                "description": "Deprecated and ignored. A valid IANA id is still accepted so that old clients keep saving, but it is neither stored nor returned. Send times and day, week and month boundaries use the company timezone: the timezone of the organization's own default attendance rule, or the deployment's business timezone when that rule names none."
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "work_notification",
+                  "email_smtp"
+                ]
+              },
+              "cadences": {
+                "type": "object",
+                "properties": {
+                  "daily": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "sendAt": {
+                        "type": "string",
+                        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+                      },
+                      "recipients": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "self",
+                            "owner",
+                            "sub_owner"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "weekly": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "weekday": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 7,
+                        "description": "1 is Monday."
+                      },
+                      "sendAt": {
+                        "type": "string",
+                        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+                      },
+                      "recipients": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "self",
+                            "owner",
+                            "sub_owner"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "monthly": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "dayOfMonth": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 31
+                      },
+                      "sendAt": {
+                        "type": "string",
+                        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+                      },
+                      "recipients": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "self",
+                            "owner",
+                            "sub_owner"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "makeupPunchPolicy": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "timezone": {
+                "type": "string",
+                "deprecated": true,
+                "writeOnly": true,
+                "description": "Deprecated and ignored. A valid IANA id is still accepted so that old clients keep saving, but it is neither stored nor returned. \"Today\", the submit window and the future-date check use the company timezone: the timezone of the organization's own default attendance rule, or the deployment's business timezone when that rule names none."
+              },
+              "cycle": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "calendar_month"
+                    ]
+                  },
+                  "startDay": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 31
+                  }
+                }
+              },
+              "quota": {
+                "type": "object",
+                "properties": {
+                  "maxRequestsPerCycle": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 99
+                  },
+                  "countStatuses": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "approved"
+                      ]
+                    }
+                  },
+                  "principal": {
+                    "type": "string",
+                    "enum": [
+                      "self_service_user"
+                    ]
+                  }
+                }
+              },
+              "submitWindow": {
+                "type": "object",
+                "properties": {
+                  "unit": {
+                    "type": "string",
+                    "enum": [
+                      "calendar_day"
+                    ]
+                  },
+                  "days": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 180
+                  }
+                }
+              },
+              "allowedAnomalyTypes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "missing_check_in",
+                    "missing_check_out",
+                    "late",
+                    "severe_late",
+                    "absence_late",
+                    "early_leave",
+                    "normal"
+                  ]
+                }
+              },
+              "allowedRequestTypes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "missed_check_in",
+                    "missed_check_out",
+                    "time_correction"
+                  ]
+                }
+              },
+              "requireReason": {
+                "type": "boolean"
+              },
+              "requireAttachment": {
+                "type": "boolean"
+              }
+            }
           }
         }
       },

@@ -34,6 +34,7 @@ import {
   applyDingTalkApprovalCardTerminalUpdate,
   applyDingTalkApprovalCardWebTerminalUpdate,
   buildDingTalkApprovalCardTerminalUpdate,
+  buildDingTalkApprovalCardWebTerminalUpdate,
   createDingTalkApprovalCardStreamUpdateSender,
 } from '../../src/integrations/dingtalk/interactive-card-update'
 import type { DingTalkApprovalCardCallbackResult } from '../../src/integrations/dingtalk/interactive-card-callback'
@@ -43,7 +44,7 @@ import { Logger } from '../../src/core/logger'
 import type { ApprovalCardDeliverySummary } from '../../src/services/ApprovalCardDeliveryAction'
 
 const DELIVERY_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
-// 2026-07-10T06:30Z = 2026/07/10 14:30 Asia/Shanghai — the card audience timezone.
+// 2026-07-10T06:30Z = 2026/07/10 14:30 in the business timezone, which applies without a company timezone.
 const ACTED_AT = '2026-07-10T06:30:00.000Z'
 const ACTED_AT_TEXT = '2026/07/10 14:30'
 
@@ -192,6 +193,47 @@ describe('applyDingTalkApprovalCardWebTerminalUpdate (deep-link terminal converg
     expect(serialized).not.toContain('SECRET_API_BODY')
     expect(serialized).not.toContain('TITLE_CANARY')
     expect(serialized).not.toContain('COMMENT_CANARY')
+  })
+})
+
+describe('handled time in the company timezone', () => {
+  const actedAt = '2026-01-15T02:00:00.000Z' // 21:00 on the 14th in New York, 10:00 on the 15th in Shanghai.
+  const texts = (companyTimezone: string | null | undefined, at = actedAt) => [
+    buildDingTalkApprovalCardTerminalUpdate(executed(canarySummary({ actedAt: at })), { operatorDisplayName: '张审批', companyTimezone }),
+    buildDingTalkApprovalCardTerminalUpdate(executed(canarySummary({ actedAt: null })), { now: new Date(at), companyTimezone }),
+    buildDingTalkApprovalCardTerminalUpdate(
+      { outcome: 'stale', deliveryId: DELIVERY_ID, summary: canarySummary({ actedAt: at }) }, { companyTimezone }),
+    buildDingTalkApprovalCardWebTerminalUpdate(
+      { status: 'ok', summary: canarySummary({ actedAction: 'reject', actedAt: at }, { status: 'rejected' }) }, companyTimezone),
+  ].map(update => update?.statusText)
+  const expected = (time: string) => [`已由 张审批 同意 · ${time}`, `已同意 · ${time}`, `已同意 · ${time}`, `已驳回 · ${time}`]
+
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('shows the New York wall time in winter and in summer', () => {
+    expect(texts('America/New_York')).toEqual(expected('2026/01/14 21:00'))
+    expect(texts('America/New_York', '2026-07-10T14:00:00.000Z')).toEqual(expected('2026/07/10 10:00'))
+  })
+
+  it('keeps the text of a Shanghai company', () => {
+    expect(texts('Asia/Shanghai')).toEqual(expected('2026/01/15 10:00'))
+  })
+
+  it.each([undefined, null, '', 'UTC', 'Etc/GMT+5', 'Not/AZone'])('shows the business timezone for %j', companyTimezone => {
+    vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', '')
+    expect(texts(companyTimezone)).toEqual(expected('2026/01/15 10:00'))
+    vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'Asia/Tokyo')
+    expect(texts(companyTimezone)).toEqual(expected('2026/01/15 11:00'))
+  })
+
+  it('passes the zone from the web follow-up to the card', async () => {
+    const sends: { statusText: string }[] = []
+    await applyDingTalkApprovalCardWebTerminalUpdate(
+      { status: 'ok', summary: canarySummary({ actedAction: 'reject', actedAt }, { status: 'rejected' }) },
+      async (update) => { sends.push(update) },
+      'America/New_York',
+    )
+    expect(sends.map(send => send.statusText)).toEqual(['已驳回 · 2026/01/14 21:00'])
   })
 })
 
