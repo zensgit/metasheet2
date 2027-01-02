@@ -88,7 +88,10 @@ async function finish(
   return { done: true }
 }
 
-/** While a batch is being sent in strict mode its `failed_count` is this number, for whoever settles it after an interruption. */
+/**
+ * While a batch is being sent in strict mode its `failed_count` says how many have no receipt: who cannot be reached, and who is
+ * still waiting for the turn. Whoever settles it after an interruption goes by that.
+ */
 const unreachedOnRecord = (owned: { failed_count: number }): number => (isMultiOrgStrict() ? owned.failed_count : 0)
 
 const PURGE_CHECK_MS = 10 * 60 * 1000
@@ -209,9 +212,11 @@ export class AutomationBatchWorker {
       if (inbox) {
         publish.push(await insertBatchNotification(query, { batchId: id, userId, sheetId, createdBy, message }))
       } else if (binding || group) {
+        const waiting = acting.actingOrgId ? targets.recipients.filter(next => !handled.has(next.userId)).length : 0
+        const withoutReceipt = unreached + waiting
         await (acting.actingOrgId
           ? query(`UPDATE meta_automation_batches SET lease_until=clock_timestamp()+interval '90 seconds',failed_count=$2
-            WHERE id=$1`, [id, unreached])
+            WHERE id=$1`, [id, withoutReceipt])
           : query(`UPDATE meta_automation_batches SET lease_until=clock_timestamp()+interval '90 seconds'
             WHERE id=$1`, [id]))
         // The snapshot above is over by then. What a send cannot be made for any more is tried again with the batch,
@@ -221,7 +226,7 @@ export class AutomationBatchWorker {
           ? () => sendToGroup(this.deps, sender, group, now => sendBatchDingTalkGroup(now, text, path, this.deps.fetchFn))
             .catch(() => ({ status: 'failed' as const, reason: 'dingtalk_unavailable' }))
           : () => sendBatchDingTalk(binding!, text, path, this.deps.fetchFn, acting.actingOrgId, sender)
-        return { done: false, deliveryId, unreached, send }
+        return { done: false, deliveryId, unreached: withoutReceipt, send }
       }
     }
     if (deliveries.some(d => d.status === 'failed' && d.reason === 'dingtalk_unavailable')) {
