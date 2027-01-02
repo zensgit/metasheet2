@@ -208,9 +208,18 @@
           class="sp-board__button"
           data-testid="stock-prep-project-board-export"
           :disabled="busy || !board.projectNo || board.pullProgressUnread"
-          @click="exportMaterials"
+          @click="exportMaterials()"
         >
           {{ bi('导出物料清单(Excel)', 'Export materials (Excel)') }}
+        </button>
+        <button
+          type="button"
+          class="sp-board__quiet"
+          data-testid="stock-prep-project-board-reconciliation"
+          :disabled="busy || !board.projectNo || board.pullProgressUnread"
+          @click="exportMaterials('reconciliation')"
+        >
+          {{ bi('导出 BOM 对账明细', 'Export BOM reconciliation') }}
         </button>
       </div>
 
@@ -2714,7 +2723,7 @@ async function notifyNext(): Promise<void> {
   }, 'write', stillOpen)
 }
 
-async function exportMaterials(): Promise<void> {
+async function exportMaterials(layout?: 'reconciliation'): Promise<void> {
   const projectNo = board.value?.projectNo
   if (!projectNo || board.value?.pullProgressUnread) return
   exportEmptyNotice.value = false
@@ -2728,7 +2737,7 @@ async function exportMaterials(): Promise<void> {
   // A DOWNLOAD, which the workbench's write vocabulary already covers correctly ("that did not
   // save" is wrong, but this table's export entries say what actually happened).
   await run(async () => {
-    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo }, () => {
+    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo, layout }, () => {
       if (!sameSession()) {
         checkBoardSession()
         throw new Error('session changed')

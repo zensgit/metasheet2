@@ -1110,7 +1110,7 @@ function rowSourceOf(data) {
     : ROW_SOURCES.PLM
 }
 
-async function queryAllMainRows(recordsApi, sheetId, fieldIdMap, projectNo, objectId = null) {
+async function queryAllMainRows(recordsApi, sheetId, fieldIdMap, projectNo, objectId = null, project = unmapRow) {
   const physicalProjectNoKey = fieldIdMap.projectNo
   const rows = []
   const versions = []
@@ -1125,7 +1125,7 @@ async function queryAllMainRows(recordsApi, sheetId, fieldIdMap, projectNo, obje
       throw new StockPreparationPrepLineExportError(500, 'PREP_LINE_EXPORT_RECORDS_API_INVALID', 'queryRecords must return an array', { sheetId })
     }
     for (const row of pageRows) {
-      rows.push(unmapRow(row, fieldIdMap, objectId))
+      rows.push(project(row, fieldIdMap, objectId))
       versions.push([row?.id, row?.version])
     }
     if (pageRows.length < READ_PAGE_LIMIT) return { rows, versions }
@@ -1207,14 +1207,15 @@ async function demandDatesFor(rows, fieldId, dates, versions) {
   return new Map(result.dates.filter(date => date?.recordId).map(date => [date.recordId, date]))
 }
 
-async function exportStockPreparationPrepLines({ recordsApi, target, projectNo, permission, continuation, dates } = {}) {
+async function exportStockPreparationPrepLines({ recordsApi, target, projectNo, permission, continuation, dates, reconciliation } = {}) {
   assertAdminPermission(permission)
   const api = ensureReadOnlyRecordsApi(recordsApi)
   const boundTarget = normalizeExportTarget(target)
   const scopedProjectNo = requiredString(projectNo, 'projectNo')
 
   const resolution = resolveExportFieldBindings(boundTarget)
-  const { rows: allRows, versions } = await queryAllMainRows(api, boundTarget.sheetId, resolution.map, scopedProjectNo, boundTarget.objectId)
+  await reconciliation?.authorize()
+  const { rows: allRows, versions } = await queryAllMainRows(api, boundTarget.sheetId, resolution.map, scopedProjectNo, boundTarget.objectId, reconciliation?.project)
   if (allRows.length === 0) {
     throw new StockPreparationPrepLineExportError(
       404,
@@ -1226,6 +1227,13 @@ async function exportStockPreparationPrepLines({ recordsApi, target, projectNo, 
   const activeRows = allRows.filter((data) => data.active !== false)
   if (activeRows.length > MAX_EXPORT_ROWS) {
     throw new StockPreparationPrepLineExportError(422, 'PREP_LINE_EXPORT_ROWS_TOO_LARGE', 'stock-preparation export exceeded the row bound', { maxRows: MAX_EXPORT_ROWS })
+  }
+  if (reconciliation) {
+    // No display deduplication. The print walk is allowed to collapse siblings and entire subtrees.
+    return {
+      projectNo: scopedProjectNo, totalRowCount: allRows.length, activeRowCount: activeRows.length,
+      ...reconciliation.build(activeRows, continuationNotesFor(activeRows, continuation)),
+    }
   }
   const headers = EXPORT_COLUMNS.map((column) => column.label)
   // 人工补充行 B1 (ADR §6 「去重吞行」): EVERY `manual:` prefix row stays OUT of the tree's identity and out of the

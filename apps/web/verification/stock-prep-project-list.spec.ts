@@ -94,6 +94,8 @@ async function openRegisteredProjects(page: Page, options: { archived?: number; 
   })
   const actor = options.unlisted === undefined ? 'puller' : 'operator'
   await page.goto(`${STOCK_PREP_HARNESS}?actor=${actor}&scenario=ready&tab=home`)
+  // A cold Vite server may still be loading the workbench after the document's load event.
+  await page.getByTestId('stock-prep-tabs').waitFor({ state: 'attached' })
   await expect(page.getByTestId(home + '-card-rows')).toHaveCount(listed.filter(item => item.status === 'active').length)
   expect(reads).toEqual([])
   return { log, reads, state }
@@ -172,6 +174,46 @@ test('按登记表核对项目状态、有效明细、更新日期及导出前�
   await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'confirmation-queue')
   await expect(page.getByTestId('stock-prep-confirmation-project-input')).toHaveValue(samples[0].projectNo)
   expectNoUnmockedRoutes(log)
+})
+
+test('在导出预览中选 BOM 对账，下载后重新打开仍默认物料清单', async ({ page }, testInfo) => {
+  await openRegisteredProjects(page)
+  const requests: URL[] = []
+  await page.route(url => url.pathname.endsWith('/stock-preparation/prep-lines/export'), route => {
+    expect(route.request().method()).toBe('GET')
+    requests.push(new URL(route.request().url()))
+    return route.fulfill({
+      status: 200,
+      headers: { 'Content-Disposition': 'attachment; filename="bom-reconciliation-synthetic.xlsx"' },
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      body: 'synthetic workbook',
+    })
+  })
+  const open = cardFor(page, 2).getByTestId(home + '-card-action')
+  await open.click()
+  const dialog = page.getByRole('dialog', { name: '导出预览' })
+  const material = dialog.getByRole('radio', { name: /物料清单/ })
+  const detail = dialog.getByRole('radio', { name: /BOM 对账明细/ })
+  await expect(material).toBeChecked()
+  await detail.check()
+  await expect(detail).toBeChecked()
+  await expect(dialog).toContainText('安装位置')
+  await page.screenshot({ path: testInfo.outputPath('bom-reconciliation.png') })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(dialog).toBeInViewport({ ratio: 0.99 })
+  expect(await dialog.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+  await page.screenshot({ path: testInfo.outputPath('bom-reconciliation-mobile.png') })
+  expect(requests).toHaveLength(0)
+  const download = page.waitForEvent('download')
+  await page.getByTestId('stock-prep-export-confirm').click()
+  expect((await download).suggestedFilename()).toBe('bom-reconciliation-synthetic.xlsx')
+  expect(requests).toHaveLength(1)
+  expect(requests[0].searchParams.get('projectNo')).toBe(samples[2].projectNo)
+  expect(requests[0].searchParams.get('layout')).toBe('reconciliation')
+  await open.click()
+  await expect(material).toBeChecked()
+  await page.keyboard.press('Escape')
+  expect(requests).toHaveLength(1)
 })
 
 async function expectProjectSheet(page: Page, index: number) {

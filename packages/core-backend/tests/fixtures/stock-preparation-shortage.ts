@@ -46,7 +46,8 @@ function plm() {
     parts: [part('wire', 'SYN-WIRE', '合成线缆', { Unit: '米' }), part('new', 'SYN-NEW', '合成新件', { Unit: '件' })],
   })
   // One component uses the BOM usage unit. The other child inherits its part unit.
-  a.DN_PDM_BomDetailsInfo[0].UsageUnit = 'kg'
+  Object.assign(a.DN_PDM_BomDetailsInfo[0], { UsageUnit: 'kg', LineId: '001', Position: 'left' })
+  Object.assign(a.DN_PDM_BomDetailsInfo[1], { LineId: '002', Position: 'right' })
   return createSourceAdapter(Object.fromEntries(Object.keys(a).map(key => [key, [...a[key], ...b[key]]])))
 }
 
@@ -83,7 +84,7 @@ export async function createShortageDemo(context: PluginContext) {
   const target = { sheetId: 'sheet_env_synthetic', objectId: 'plm_stock_preparation_sandbox_synthetic_env', fieldIdMap: {} }
   const readPlan = {
     ...plan, part: { ...plan.part, designUnitField: 'Unit' },
-    bomDetail: { ...plan.bomDetail, designUnitField: 'UsageUnit' },
+    bomDetail: { ...plan.bomDetail, designUnitField: 'UsageUnit', relationshipIdField: 'LineId', relationshipConfigField: 'Position' },
   }
   const admin = { id: 'synthetic-admin', tenantId, permissions: ['integration:admin'] }
   const actor = { id: 'synthetic-puller', tenantId, permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'] }
