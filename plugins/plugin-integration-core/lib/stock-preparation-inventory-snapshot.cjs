@@ -35,13 +35,18 @@ function timestamp(value) {
   return iso.length === 24 && Number.isFinite(date.getTime()) && date.toISOString() === iso ? iso : null
 }
 
-function isInventorySnapshotFresh(snapshot, { now = new Date(), ttlMs = 24 * 60 * 60 * 1000 } = {}) {
+function inventorySnapshotRemainingMs(snapshot, { now = new Date(), ttlMs = 24 * 60 * 60 * 1000 } = {}) {
   const start = Date.parse(timestamp(snapshot?.startedAt))
   const end = Date.parse(timestamp(snapshot?.finishedAt))
   const data = Date.parse(timestamp(snapshot?.dataAsOf))
   const current = Date.parse(timestamp(now))
-  return snapshot?.complete === true && Number.isSafeInteger(ttlMs) && ttlMs > 0
-    && start <= end && data <= end && end <= current && current - Math.min(start, data) < ttlMs
+  if (snapshot?.complete !== true || !Number.isSafeInteger(ttlMs) || ttlMs <= 0
+    || !(start <= end && data <= end && end <= current)) return 0
+  return Math.max(0, ttlMs - (current - Math.min(start, data)))
+}
+
+function isInventorySnapshotFresh(snapshot, options) {
+  return inventorySnapshotRemainingMs(snapshot, options) > 0
 }
 
 function inventorySnapshotAt(snapshot, options) {
@@ -203,4 +208,4 @@ async function readStockPreparationInventory({ now = () => new Date(), ttlMs, ..
   }, { now: finishedAt, ttlMs })
 }
 
-module.exports = { readStockPreparationInventory, isInventorySnapshotFresh, inventorySnapshotAt }
+module.exports = { readStockPreparationInventory, isInventorySnapshotFresh, inventorySnapshotAt, inventorySnapshotRemainingMs }

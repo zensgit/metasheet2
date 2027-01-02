@@ -91,6 +91,7 @@ interface StockPrepCodeMatch {
 
 export interface StockPrepOrgShortagePage {
   inventorySnapshot: string
+  inventoryRemainingMs: number
   dataAsOf: string
   warehouseCode: string
   warehouseInStock: boolean
@@ -236,7 +237,9 @@ function clampItem(raw: unknown): StockPrepShortageItem | null {
 }
 
 function clampPage(raw: unknown, requestedPage: number): StockPrepOrgShortagePage | null {
+  // dataAsOf alone cannot prove freshness: the capture may have started earlier.
   if (!isRecord(raw) || !isText(raw.inventorySnapshot) || !isDate(raw.dataAsOf) || !isText(raw.warehouseCode)
+    || !isCount(raw.inventoryRemainingMs) || raw.inventoryRemainingMs < 1 || raw.inventoryRemainingMs > 86_400_000
     || typeof raw.warehouseInStock !== 'boolean' || !isCount(raw.projectCount) || !isCount(raw.excludedIssuedRowCount)
     || typeof raw.complete !== 'boolean' || !isCount(raw.incompleteProjectCount) || !Array.isArray(raw.incompleteProjects)
     || (raw.resultVersion !== undefined && (typeof raw.resultVersion !== 'string' || !/^[a-f0-9]{64}$/.test(raw.resultVersion)))
@@ -275,6 +278,7 @@ function clampPage(raw: unknown, requestedPage: number): StockPrepOrgShortagePag
   }
   return {
     inventorySnapshot: raw.inventorySnapshot,
+    inventoryRemainingMs: raw.inventoryRemainingMs,
     dataAsOf: raw.dataAsOf,
     warehouseCode: raw.warehouseCode,
     warehouseInStock: raw.warehouseInStock,
