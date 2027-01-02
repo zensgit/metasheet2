@@ -954,31 +954,32 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     }
   })
 
-  // The last attempt is interrupted after it was claimed, or after one chat got the message. Nobody sends again; the counts are settled.
+  // Three chats: one is silent at first, one is switched off, one was never there. The last attempt is interrupted after it was
+  // claimed, or after one chat got the message. Nobody sends again; the counts are settled.
   it.each([
-    ['before anything left', () => () => true, { sent: [], sent_count: 0, failed_count: 2, deliveries: [] }],
+    ['before anything left', () => () => true, { sent: [], sent_count: 0, failed_count: 3, deliveries: [] }],
     ['after one chat was written to', () => { const before = requests.length; return () => requests.length > before },
-      { sent: ['group'], sent_count: 1, failed_count: 1, deliveries: [{ target: 'chat-last', status: 'sent' }] }],
+      { sent: ['group'], sent_count: 1, failed_count: 2, deliveries: [{ target: 'chat-last', status: 'sent' }] }],
   ] as Array<[string, () => () => boolean, { sent: string[]; sent_count: number; failed_count: number; deliveries: object[] }]>)(
     'counts the chats of a merged message that were not reached, also when its last attempt is interrupted %s', async (_, interrupted, left) => {
       const { sent, deliveries, ...counts } = left
-      await query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, org_id, owner_org_id)
-        VALUES ('chat-last', 'last', 'later-group', $1, $2, $2)`, [user, orgB])
+      await query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, org_id, owner_org_id, enabled)
+        VALUES ('chat-last', 'last', 'later-group', $1, $2, $2, true), ('chat-off', 'off', 'test-group', $1, $2, $2, false)`, [user, orgB])
       silent.add('later-group')
       try {
-        expect(await merged('sheet-b', alert, { destinationIds: ['chat-last', 'group-nobody'], titleTemplate: 'T', bodyTemplate: 'B' }, {}, async (again, outcome) => {
-          expect(await outcome()).toMatchObject({ status: 'sealed', sent_count: 0, failed_count: 2 })
+        expect(await merged('sheet-b', alert, { destinationIds: ['chat-last', 'chat-off', 'group-nobody'], titleTemplate: 'T', bodyTemplate: 'B' }, {}, async (again, outcome) => {
+          expect(await outcome()).toMatchObject({ status: 'sealed', sent_count: 0, failed_count: 3 })
           silent.clear()
           gone = interrupted()
           await again(5)
           expect(await outcome()).toMatchObject({ status: 'sending' })
           gone = undefined
           await again()
-        })).toEqual({ sent, deliveries, batch: { status: 'failed', reason: 'internal_error', skipped_count: 0, ...counts } })
+        })).toEqual({ sent, deliveries: [...deliveries, { target: 'chat-off', status: 'failed' }], batch: { status: 'failed', reason: 'internal_error', skipped_count: 0, ...counts } })
       } finally {
         gone = undefined
         silent.clear()
-        await query("DELETE FROM dingtalk_group_destinations WHERE id = 'chat-last'")
+        await query("DELETE FROM dingtalk_group_destinations WHERE id IN ('chat-last', 'chat-off')")
       }
     })
 
