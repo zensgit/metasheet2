@@ -162,7 +162,8 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
       await first.client.query("INSERT INTO users VALUES($1,'admin',true,'activated','[]')", [id])
       await first.client.query('INSERT INTO user_orgs VALUES($1,$2,true)', [id, actor.tenantId])
     }
-    for (const name of ['090_create_integration_yida_delivery_ledger.sql', '091_create_integration_yida_create_fence.sql',
+    for (const name of ['087_create_integration_stock_prep_project_target.sql',
+      '090_create_integration_yida_delivery_ledger.sql', '091_create_integration_yida_create_fence.sql',
       '092_create_integration_yida_credential_materials.sql', '093_create_integration_yida_draft_plans.sql',
       '094_create_integration_yida_approved_target.sql', '095_create_integration_yida_send_approvals.sql',
       '096_create_integration_yida_initialization.sql']) await first.client.query(readFileSync(path.resolve(__dirname, '../../migrations', name), 'utf8'))
