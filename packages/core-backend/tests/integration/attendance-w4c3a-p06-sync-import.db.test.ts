@@ -11,6 +11,18 @@ import { Pool } from 'pg'
 import { up as w4c0Up } from '../../src/db/migrations/zzzz20260725120000_w4c0_attendance_segment_calculation_durable_storage'
 import { up as w4c3aUp } from '../../src/db/migrations/zzzz20260730120000_w4c3a_durable_legacy_execution_plan'
 import { up as rollbackUp } from '../../src/db/migrations/zzzz20260731120000_w4c3a_import_rollback_foundation'
+import { up as timezoneCompanionsUp } from '../../src/db/migrations/zzzz20261012120000_create_attendance_timezone_context_companions'
+import { createAttendanceLegacyPlanProcessorV1 } from '../../src/attendance/w4c3a-legacy-plan-processor'
+import {
+  buildP08FullPlanInput,
+  loadP08Org,
+  P08_RECORD_TIMEZONE,
+  P08_WORK_DATE,
+  runSerializable,
+  trx as p08Trx,
+} from '../utils/attendance-w4c3a-p08-fixture'
+import { reserveAttendanceLegacyImportPlanJobV1 } from '../../src/attendance/w4c3a-legacy-plan-enqueue'
+import { createAuthorizedAttendanceWriteContextV1 } from '../../src/attendance/w4c0-authorization'
 import {
   __setW4C3aSyncImportAfterPreconditionsForTests,
   createAttendanceSyncImportHostV1,
@@ -121,6 +133,44 @@ async function createBase(pool: Pool): Promise<void> {
       user_id text NOT NULL, created_at timestamptz, updated_at timestamptz,
       UNIQUE (org_id, group_id, user_id)
     )`)
+}
+
+// A frozen day: the companion insert trigger requires the record to already
+// be in the companion's zone. Companions cannot be updated or deleted.
+async function insertTimezoneCompanion(
+  pool: Pool,
+  input: {
+    recordId: string
+    orgId: string
+    userId: string
+    workDate: string
+    timezone: string
+  },
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO attendance_timezone_context_companions (
+       record_id, org_id, user_id, work_date, timezone,
+       absolute_start_at, absolute_end_at,
+       attribution_start_at, attribution_end_at,
+       context_fingerprint, original_freeze_fingerprint,
+       frame_snapshot, original_freeze_snapshot
+     ) VALUES (
+       $1::uuid, $2, $3, $4::date, $5,
+       $6::timestamptz, $7::timestamptz, $6::timestamptz, $7::timestamptz,
+       $8, $9, '{}'::jsonb, '{}'::jsonb
+     )`,
+    [
+      input.recordId,
+      input.orgId,
+      input.userId,
+      input.workDate,
+      input.timezone,
+      `${input.workDate}T00:00:00.000Z`,
+      `${input.workDate}T23:59:00.000Z`,
+      'e'.repeat(64),
+      'f'.repeat(64),
+    ],
+  )
 }
 
 function hostInput(input: {
@@ -346,6 +396,7 @@ describeIfDatabase('W4C-3a P06 sync import host (fresh PostgreSQL)', () => {
     await rollbackUp(db)
     await pool.query("CREATE TABLE attendance_rules (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), timezone text NOT NULL DEFAULT 'UTC')")
     await timezonePolicyUp(db)
+    await timezoneCompanionsUp(db)
     // This fixture proves import/rollback semantics; runtime guards have their own real-server lane.
     registerAttendanceRequestTimezoneSourceGuardV1(async () => async () => {})
   }, 120000)
@@ -1005,4 +1056,252 @@ describeIfDatabase('W4C-3a P06 sync import host (fresh PostgreSQL)', () => {
 
     delete process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
   })
+
+  async function seedFrozenDayActors(label: string) {
+    const orgId = crypto.randomUUID()
+    const actorId = `admin-p06-frozen-${label}-${run}`
+    const userId = crypto.randomUUID()
+    await pool.query(
+      `INSERT INTO users (id, is_active, activation_status, permissions)
+       VALUES ($1, true, 'activated', '["attendance:import","attendance:admin"]'::jsonb),
+              ($2, true, 'activated', '[]'::jsonb)`,
+      [actorId, userId],
+    )
+    await pool.query(
+      `INSERT INTO user_orgs (user_id, org_id, is_active)
+       VALUES ($1, $3, true), ($2, $3, true)`,
+      [actorId, userId, orgId],
+    )
+    await pool.query(
+      `INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`,
+      [actorId],
+    )
+    await pool.query(
+      `INSERT INTO user_namespace_admissions (user_id, namespace, enabled)
+       VALUES ($1, 'attendance', true)`,
+      [actorId],
+    )
+    return { orgId, actorId, userId }
+  }
+
+  async function seedRecordInZone(input: {
+    orgId: string
+    userId: string
+    workDate: string
+    timezone: string
+  }): Promise<string> {
+    const recordId = crypto.randomUUID()
+    await pool.query(
+      `INSERT INTO attendance_records (
+         id, org_id, user_id, work_date, first_in_at, last_out_at,
+         work_minutes, status, is_workday, timezone
+       ) VALUES (
+         $1::uuid, $2, $3, $4::date, $5::timestamptz, $6::timestamptz,
+         300, 'normal', true, $7
+       )`,
+      [
+        recordId,
+        input.orgId,
+        input.userId,
+        input.workDate,
+        `${input.workDate}T02:00:00.000Z`,
+        `${input.workDate}T07:00:00.000Z`,
+        input.timezone,
+      ],
+    )
+    return recordId
+  }
+
+  async function frozenDayState(orgId: string, recordId: string) {
+    const state = await pool.query(
+      `SELECT r.timezone AS record_timezone,
+              r.work_minutes,
+              c.timezone AS companion_timezone,
+              (SELECT count(*)::int FROM attendance_import_batches
+                WHERE org_id = $1) AS batches,
+              (SELECT count(*)::int FROM attendance_import_items
+                WHERE org_id = $1) AS items
+         FROM attendance_records r
+         LEFT JOIN attendance_timezone_context_companions c
+           ON c.record_id = r.id AND c.org_id = r.org_id
+        WHERE r.org_id = $1 AND r.id = $2::uuid`,
+      [orgId, recordId],
+    )
+    expect(state.rows).toHaveLength(1)
+    return state.rows[0] as Record<string, unknown>
+  }
+
+  it.each(['legacy', 'shadow', 'authoritative'] as const)(
+    'refuses a sync import (%s posture) that would re-zone a day frozen after prepare',
+    async (posture) => {
+      const previousAllowlist =
+        process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
+      const { orgId, actorId, userId } = await seedFrozenDayActors(
+        `sync-${posture}`,
+      )
+      const workDate = '2026-08-03'
+      const frozenTimezone = 'UTC'
+      try {
+        if (posture !== 'legacy') {
+          process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = orgId
+          await pool.query(
+            `INSERT INTO attendance_calculation_rollout_state
+               (org_id, state, engine_version, reason_code, actor_id, version, prior_state, scope)
+             VALUES ($1, 'legacy', 'w4c3a-p06-frozen', 'TEST_FIXTURE', $2, 1, NULL,
+                     'synthetic_staging')`,
+            [orgId, actorId],
+          )
+          // Legal rollout path: legacy -> shadow [-> eligible -> authoritative].
+          const steps = [
+            ['shadow', 'legacy', 2],
+            ['eligible', 'shadow', 3],
+            ['authoritative', 'eligible', 4],
+          ] as const
+          for (const [state, priorState, version] of steps.slice(
+            0,
+            posture === 'shadow' ? 1 : steps.length,
+          )) {
+            await pool.query(
+              `UPDATE attendance_calculation_rollout_state
+                  SET state = $2, prior_state = $3, version = $4
+                WHERE org_id = $1`,
+              [orgId, state, priorState, version],
+            )
+          }
+        }
+        expect((await loadP08Org(pool, orgId)).acceptedWritePosture).toBe(
+          posture === 'legacy' ? 'legacy_projection_only' : posture,
+        )
+        const recordId = await seedRecordInZone({
+          orgId,
+          userId,
+          workDate,
+          timezone: frozenTimezone,
+        })
+        // Prepare output: the plan writes the rule zone, not the record zone.
+        const prepared = hostInput({
+          orgId,
+          actorId,
+          batchId: crypto.randomUUID(),
+          userId,
+          workDate,
+          strategy: 'values',
+        })
+        expect(prepared.recordWrites[0].timezone).toBe('Asia/Shanghai')
+        // The day is frozen in its current zone before core applies the plan.
+        await insertTimezoneCompanion(pool, {
+          recordId,
+          orgId,
+          userId,
+          workDate,
+          timezone: frozenTimezone,
+        })
+
+        const outcome = await syncHost()
+          .commitSyncImportPlanV1(prepared)
+          .then(
+            () => 'committed',
+            (error: unknown) =>
+              `${(error as Error).name}:${errorCode(error)}`,
+          )
+        expect({ outcome, ...(await frozenDayState(orgId, recordId)) }).toEqual({
+          outcome:
+            'AttendanceSyncImportError:ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED',
+          record_timezone: frozenTimezone,
+          work_minutes: 300,
+          companion_timezone: frozenTimezone,
+          batches: 0,
+          items: 0,
+        })
+      } finally {
+        if (previousAllowlist === undefined) {
+          delete process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
+        } else {
+          process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED =
+            previousAllowlist
+        }
+      }
+    },
+    30000,
+  )
+
+  it('fails a queued import closed when its day is frozen after reservation', async () => {
+    const { orgId, actorId, userId } = await seedFrozenDayActors('async')
+    const frozenTimezone = 'UTC'
+    const recordId = await seedRecordInZone({
+      orgId,
+      userId,
+      workDate: P08_WORK_DATE,
+      timezone: frozenTimezone,
+    })
+    const ids = {
+      orgId,
+      orgBId: crypto.randomUUID(),
+      adminId: actorId,
+      targetUserId: userId,
+      sourceRef: `w4c3a-p06-frozen-async-${run}`,
+      batchId: crypto.randomUUID(),
+    }
+    const org = await loadP08Org(pool, orgId)
+    expect(org.acceptedWritePosture).toBe('legacy_projection_only')
+    const auth = createAuthorizedAttendanceWriteContextV1({
+      actorId,
+      actorPosture: 'platform_admin',
+      tokenSubjectUserId: actorId,
+      orgId,
+      subjectScope: { kind: 'self', userId: actorId },
+      capability: 'import',
+      sourceRef: ids.sourceRef,
+    })
+    // Prepare output: one existing-record write in the rule zone, no group effects.
+    const input = { ...buildP08FullPlanInput(org, ids), groupEffects: [] }
+    expect(input.recordWrites[0].timezone).toBe(P08_RECORD_TIMEZONE)
+    expect(P08_RECORD_TIMEZONE).not.toBe(frozenTimezone)
+    const reserved = await runSerializable(pool, (client) =>
+      reserveAttendanceLegacyImportPlanJobV1(p08Trx(client), auth, input),
+    )
+    if (reserved.kind !== 'created') {
+      throw new Error(`expected a created reservation: ${reserved.kind}`)
+    }
+    // Frozen after reservation, while the job is still queued.
+    await insertTimezoneCompanion(pool, {
+      recordId,
+      orgId,
+      userId,
+      workDate: P08_WORK_DATE,
+      timezone: frozenTimezone,
+    })
+
+    const processor = createAttendanceLegacyPlanProcessorV1({
+      acquireConnection: async () => {
+        const client = await pool.connect()
+        return { client, release: () => client.release() }
+      },
+    })
+    const result = await processor.processLegacyImportPlanV1(reserved.jobId)
+    const job = await pool.query(
+      `SELECT status, w4_execution_reason_code, error
+         FROM attendance_import_jobs
+        WHERE id = $1::uuid AND org_id = $2`,
+      [reserved.jobId, orgId],
+    )
+    expect({
+      result: result.kind === 'failed' ? `failed:${result.reason}` : result.kind,
+      job: job.rows[0],
+      ...(await frozenDayState(orgId, recordId)),
+    }).toEqual({
+      result: 'failed:ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED',
+      job: {
+        status: 'failed',
+        w4_execution_reason_code:
+          'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED',
+        error: null,
+      },
+      record_timezone: frozenTimezone,
+      work_minutes: 300,
+      companion_timezone: frozenTimezone,
+      batches: 0,
+      items: 0,
+    })
+  }, 30000)
 })
