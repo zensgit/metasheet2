@@ -138,6 +138,7 @@ import { filterEnabledDelegationNamespaces } from '../admin/delegated-scope-acti
 import type { AuditLogOptions } from '../audit/audit'
 import { classifyRecoveryConflict, RECOVERY_CONFLICT_HTTP_CODE, RECOVERY_CONFLICT_HTTP_MESSAGE } from '../db/recovery-conflict'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { orgRosterCondition } from '../org/org-directory-search'
 import { deriveDelegatedAdminNamespace, lockNamespaceAdmissionReads, roleIdMatchesNamespace } from '../rbac/namespace-admission'
 
 // ── vocabulary ─────────────────────────────────────────────────────────────────────────────────
@@ -1020,6 +1021,7 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       const grantableCodes = await grantorSelectableCodes(caller)
       const roles = await loadNamespaceRoles()
       const roleIds = roles.map((role) => role.id)
+      const memberParams: unknown[] = [STOCK_PREP_MEMBERS_NAMESPACE, roleIds]
       const membersResult = roleIds.length === 0
         ? { rows: [] as unknown[] }
         : await deps.query(
@@ -1029,9 +1031,9 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
              JOIN users u ON u.id = ur.user_id
              LEFT JOIN user_namespace_admissions una
                ON una.user_id = ur.user_id AND una.namespace = $1
-            WHERE ur.role_id = ANY($2::text[])
+            WHERE ur.role_id = ANY($2::text[])${orgRosterCondition({ authenticatedTenantId }, 'u.id', memberParams)}
             ORDER BY ur.role_id ASC, u.name ASC NULLS LAST, u.id ASC`,
-          [STOCK_PREP_MEMBERS_NAMESPACE, roleIds],
+          memberParams,
         )
       const memberRows = membersResult.rows as MemberRow[]
       const audit = await loadAudit()

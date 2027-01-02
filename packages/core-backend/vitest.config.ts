@@ -279,6 +279,7 @@ export default defineConfig({
       'tests/integration/org-home.db.test.ts',
       'tests/integration/org-home-isolation.db.test.ts',
       'tests/integration/org-member-groups.db.test.ts',
+      'tests/integration/org-people-candidates.db.test.ts',
       'tests/integration/org-root-tables.db.test.ts',
       // MO-S1 strict sessions: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/strict-session.db.test.ts',
@@ -297,10 +298,14 @@ export default defineConfig({
       // Multitable base ownership and inherited sheet isolation (own scratch database).
       'tests/integration/org-multitable-bases.db.test.ts',
       'tests/integration/multitable-org-fence-bases.db.test.ts',
+      'tests/integration/multitable-cross-org-reference-wall.db.test.ts',
       'tests/integration/multitable-org-fence.db.test.ts',
       'tests/integration/dingtalk-outbound-org.db.test.ts',
       'tests/integration/audit-files-org.db.test.ts',
       'tests/integration/strict-mode-closed-surfaces.db.test.ts',
+      'tests/integration/multitable-cross-org-values-wall.db.test.ts',
+      'tests/integration/org-people-grants.db.test.ts',
+      'tests/integration/org-people-cells.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.

@@ -1,4 +1,6 @@
 import { query } from '../db/pg'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { orgGroupCondition, orgPeopleCondition } from '../org/org-directory-search'
 
 /**
  * Minimal-exposure directory lookups for the approval-authoring assignee picker.
@@ -105,7 +107,7 @@ export async function listApprovalDepartments(
  * is candidate convenience only; `validateAndFreezeRequesterChoices` re-validates the actual
  * submitted choice server-side at create.
  */
-export interface DirectoryUserSearchScope {
+export interface DirectoryUserSearchScope extends OrgBoundAccess {
   userIds?: string[]
   roleIds?: string[]
 }
@@ -135,11 +137,12 @@ export async function searchDirectoryUsers(
     params.push(scopeRoleIds)
     conditions.push(`EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role_id = ANY($${params.length}::varchar[]))`)
   }
+  const people = orgPeopleCondition(scope, 'users.id', params)
   params.push(safeLimit)
   const sql = `
     SELECT id, name, COALESCE(email, '') AS email
     FROM users
-    WHERE ${conditions.join(' AND ')}
+    WHERE ${conditions.join(' AND ')}${people}
     ORDER BY name ASC
     LIMIT $${params.length}
   `
@@ -184,14 +187,15 @@ function sanitizeResolveIds(ids: readonly string[]): string[] {
  * scope-narrowing cap on the participant directory search route) so a hostile query cannot smuggle
  * an unbounded `id = ANY(...)` array. An empty/all-blank input short-circuits to `[]` with no query.
  */
-export async function resolveDirectoryUsersByIds(ids: readonly string[]): Promise<DirectoryUserOption[]> {
+export async function resolveDirectoryUsersByIds(ids: readonly string[], access: OrgBoundAccess = {}): Promise<DirectoryUserOption[]> {
   const safeIds = sanitizeResolveIds(ids)
   if (safeIds.length === 0) return []
+  const params: unknown[] = [safeIds]
   const result = await query<{ id: string; name: string | null; email: string }>(
     `SELECT id, name, COALESCE(email, '') AS email
      FROM users
-     WHERE id = ANY($1::varchar[]) AND is_active = TRUE AND deleted_at IS NULL`,
-    [safeIds],
+     WHERE id = ANY($1::varchar[]) AND is_active = TRUE AND deleted_at IS NULL${orgPeopleCondition(access, 'users.id', params)}`,
+    params,
   )
   return result.rows
     .filter((row) => typeof row.name === 'string' && row.name.trim().length > 0)
@@ -248,18 +252,20 @@ export interface DirectoryMemberGroupOption {
  * (unlike the publish gate, which defaults it) so a caller can never accidentally list an
  * unscoped/every-org view through this endpoint.
  */
-export async function listBoundMemberGroups(orgId: string): Promise<DirectoryMemberGroupOption[]> {
+export async function listBoundMemberGroups(orgId: string, access: OrgBoundAccess = {}): Promise<DirectoryMemberGroupOption[]> {
   const scopedOrgId = orgId.trim()
-  if (!scopedOrgId) return []
+  const actingOrg = fenceOrgOf(access)
+  if (!scopedOrgId || (actingOrg !== undefined && actingOrg !== scopedOrgId)) return []
+  const params: unknown[] = [scopedOrgId]
   const result = await query<{ id: string; name: string; member_count: string }>(
     `SELECT g.id, g.name, COUNT(m.user_id)::text AS member_count
      FROM approval_usable_member_groups b
      JOIN platform_member_groups g ON g.id = b.group_id
-     LEFT JOIN platform_member_group_members m ON m.group_id = g.id
-     WHERE b.org_id = $1
+     LEFT JOIN platform_member_group_members m ON m.group_id = g.id${orgPeopleCondition(access, 'm.user_id', params)}
+     WHERE b.org_id = $1${orgGroupCondition(access, 'g.org_id', params)}
      GROUP BY g.id, g.name
      ORDER BY g.name ASC`,
-    [scopedOrgId],
+    params,
   )
   return result.rows.map((row) => ({
     id: row.id,

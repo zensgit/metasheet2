@@ -1,5 +1,6 @@
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { resolveForeignSheetIdFromProperty, type ExactAnchorPlanAuthContext } from './exact-anchor-recovery-execute'
-import { isPersonSingleRecord, validatePersonValue } from './field-codecs'
+import { isPersonSingleRecord, normalizePersonValue, validatePersonValue } from './field-codecs'
 import { loadFieldsForSheet } from './loaders'
 import { deriveFieldPermissions, isFieldAlwaysReadOnly, isFieldWriteForbidden, type RecordPermissionScope } from './permission-derivation'
 import {
@@ -10,6 +11,7 @@ import {
   loadRowLevelReadDenyEnabled,
   type QueryFn,
 } from './permission-service'
+import { assertPersonCells } from './person-cell-wall'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import {
   fieldsCarryExactStockPreparationStanza,
@@ -130,12 +132,21 @@ export const createRecoveryPlanAuthorization = (
         const value = rw.patch[fid]
         if (value === null || value === undefined) continue
         try {
+          if (isMultiOrgStrict()) {
+            normalizePersonValue(value, fid, isPersonSingleRecord(field.property))
+            continue
+          }
           const allowed = await resolvePersonMemberUserIds(personRestrictGroupIds(field))
           validatePersonValue(value, fid, allowed, isPersonSingleRecord(field.property))
         } catch {
           return false
         }
       }
+    }
+    try {
+      await assertPersonCells(query, sheetId, ctx.revertWrites.map(({ patch }) => ({ data: patch })), fields, resolvePersonMemberUserIds)
+    } catch {
+      return false
     }
 
     // 5. Forward-link foreign authority (read + edit on the CURRENT foreign sheet + target records).

@@ -20,6 +20,7 @@ import { AutomationService } from '../../src/multitable/automation-service'
 import { DingTalkGroupDestinationService } from '../../src/multitable/dingtalk-group-destination-service'
 import { createAutomationRoutes } from '../../src/routes/automation'
 import { BASES_OF_ORG_SQL, SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
+import { ORG_OF_SHEET } from '../../src/org/reference-wall'
 import { apiTokensRouter } from '../../src/routes/api-tokens'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { BulkFillJobService } from '../../src/services/ai-bulk-job-service'
@@ -46,6 +47,10 @@ async function query(sql: string, params: unknown[] = []) {
   const id = String(params[0])
   if (sql === SHEETS_OF_ORG_SQL || sql === BASES_OF_ORG_SQL) {
     return { rows: (params[0] as string[]).filter(key => orgs.get(key) === params[1]).map(key => ({ id: key })) }
+  }
+  if (sql.startsWith('SELECT b.id FROM meta_bases') && sql.endsWith(ORG_OF_SHEET)) {
+    const org = orgs.get(String(params[1]))
+    return { rows: (params[0] as string[]).filter(key => org && orgs.get(key) === org).map(key => ({ id: key })) }
   }
   if (sql.startsWith('SELECT b.org_id FROM meta_sheets')) return { rows: [{ org_id: orgs.get(id) }] }
   if (sql.startsWith('SELECT base_id FROM meta_sheets')) return { rows: [{ base_id: id.replace('sheet-', 'base-') }] }
@@ -129,7 +134,7 @@ describe.each([
     expect(await resolveCopyTargetWritable(access, query, ' base-b ')).toBe(inside)
     expect(await resolveBaseWritable('reader', query, ' base-b ', access)).toBe(inside)
     const result = await resolveCrossBaseWriteAuthority({
-      actorId: 'reader', targetBaseId: 'base-b', declaredBaseClaim: 'base-b', queryFn: query, access,
+      actorId: 'reader', sourceSheetId: 'sheet-b', targetBaseId: 'base-b', declaredBaseClaim: 'base-b', queryFn: query, access,
     })
     expect(result.ok).toBe(inside)
     if (!inside) expect(statements.every(s => s.sql === BASES_OF_ORG_SQL)).toBe(true)
@@ -308,6 +313,8 @@ describe('automation organization scope', () => {
     const service = new AutomationService(new EventBus(), db as never, async (sql, params = []) => {
       const named = Array.isArray(params[0]) && params[0].includes(target)
       if (named && sql === SHEETS_OF_ORG_SQL && params[1] === 'org-b') return { rows: [{ id: target }] }
+      if (named && sql.endsWith(ORG_OF_SHEET) && params[1] === 'sheet-b') return { rows: [{ id: target }] }
+      if (named && sql.startsWith('SELECT 1 FROM meta_sheets')) return { rows: [{}] }
       if (named && sql.includes("->> 'system_kind'")) return { rows: [{ id: target }] }
       return query(sql, params)
     })
@@ -321,15 +328,22 @@ describe('automation organization scope', () => {
     const create = (sheet: string, targetId: string) => service.createRule(sheet, {
       triggerType: 'record.created', createdBy: 'admin', executionMode: 'workflow_job_v1', enabled: false, ...shape(targetId),
     })
-    const saved = await create('sheet-a', 'missing')
+    strict.on = false
+    // The stored rule names the sheet of the other organization, 'missing' is what the edit adds.
+    const saved = JSON.parse(JSON.stringify(await create('sheet-a', 'missing')).replaceAll('missing', target))
+    strict.on = true
+    db.insertInto.mockClear()
     vi.spyOn(service, 'getRule').mockResolvedValue(saved)
-    const results = await Promise.allSettled([
-      create('sheet-a', target),
-      service.updateRule(saved.id, 'sheet-a', shape(target), 'admin'),
-    ])
-    expect(results).toMatchObject([
-      { status: 'fulfilled', value: { sheet_id: 'sheet-a' } }, { status: 'fulfilled', value: { id: 'rule' } },
-    ])
+    const refusal = { code: 'CROSS_ORG_REFERENCE', statusCode: 422 }
+    for (const id of [target, 'missing']) {
+      await expect(create('sheet-a', id)).rejects.toMatchObject(refusal)
+      await expect(service.updateRule(saved.id, 'sheet-a', shape(id), 'admin')).rejects.toMatchObject(refusal)
+    }
+    const toggle = (enabled: boolean) => service.updateRule(saved.id, 'sheet-a', { enabled }, 'admin')
+    await expect(toggle(true)).rejects.toMatchObject(refusal)
+    expect(db.insertInto).not.toHaveBeenCalled()
+    expect(db.updateTable).not.toHaveBeenCalled()
+    await expect(toggle(false)).resolves.toMatchObject({ id: 'rule', enabled: false })
     await expect(create('sheet-b', target)).rejects.toMatchObject({ code: 'STOCK_PREP_OVERVIEW_READ_ONLY' })
   })
 

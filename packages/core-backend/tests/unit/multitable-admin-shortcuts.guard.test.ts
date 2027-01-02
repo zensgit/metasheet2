@@ -269,7 +269,9 @@ const omissions: Inventory = {
     'POST /api/multitable/dingtalk-groups/:id/test-send → testSend (conditional)': [destination],
     'GET /api/multitable/webhooks/:id/deliveries → authorizeWebhookOwnerCurrentAccess (conditional)': [compatibility('authorizeWebhookOwnerCurrentAccess')],
   },
-  'routes/approvals.ts': { 'GET /api/approvals/directory/departments → resolveApprovalRequesterOrgRelations': [approvals] },
+  'routes/approvals.ts': {
+    'GET /api/approvals/directory/departments → resolveApprovalRequesterOrgRelations (conditional)': [compatibility('requireActingOrg')],
+  },
   'routes/automation-test-run-sample.ts': {
     'withoutAttendanceMirrorWithheldFields → loadFieldsForSheet': [recordRead],
   },
@@ -278,6 +280,9 @@ const omissions: Inventory = {
     'listReadableExecutions → listExecutions (conditional)': [executionScope, executionScope],
     'GET /sheets/:sheetId/automations/:ruleId/logs → getByRule (conditional)': [behind('authorizeRuleScopedRead → resolveSheetCapabilities')],
     'GET /sheets/:sheetId/automations/:ruleId/stats → getStats (conditional)': [behind('authorizeRuleScopedRead → resolveSheetCapabilities')],
+  },
+  'routes/comments.ts': {
+    'loadBoundedMentionCandidates → listMentionCandidates (conditional)': [compatibility('listMentionCandidates')],
   },
   'routes/dashboard.ts': {
     'loadAllowedFieldIds → loadFieldsForSheet': [behind('requireSheetRead')],

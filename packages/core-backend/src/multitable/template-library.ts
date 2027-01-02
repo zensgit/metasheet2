@@ -659,7 +659,7 @@ export async function installMultitableTemplate(
   // servers cannot sort a later user view ahead of the template's own views.
   let installedViewSequence = 0
 
-  for (const templateSheet of template.sheets) {
+  const installSheet = async (templateSheet: MultitableTemplateSheet) => {
     const sheetId = stableChildId('sheet', baseId, template.id, templateSheet.id)
     const sheetResult = await createSheet({
       query: input.query,
@@ -672,9 +672,20 @@ export async function installMultitableTemplate(
     if (!sheetResult.created || !sheetResult.sheet) {
       throw new MultitableTemplateConflictError(`Sheet already exists: ${sheetId}`)
     }
+    return sheetResult.sheet
+  }
+
+  // A link may name a later sheet of this installation.
+  const created = new Map<string, MultitableProvisioningSheet>()
+  if (orgId !== undefined) {
+    for (const sheet of template.sheets) created.set(sheet.id, await installSheet(sheet))
+  }
+  for (const templateSheet of template.sheets) {
+    const sheet = created.get(templateSheet.id) ?? await installSheet(templateSheet)
+    const sheetId = sheet.id
     // S3 fix round 1 (R12): no `systemKind: null` key in the client-facing install response.
-    const { systemKind: installedSheetKind, ...installedSheet } = sheetResult.sheet
-    let responseSheet: InstallMultitableTemplateResult['sheets'][number] = installedSheetKind ? sheetResult.sheet : installedSheet
+    const { systemKind: installedSheetKind, ...installedSheet } = sheet
+    let responseSheet: InstallMultitableTemplateResult['sheets'][number] = installedSheetKind ? sheet : installedSheet
 
     const fieldIds = mapFieldIds(sheetId, template.id, templateSheet)
     const installedFields = await ensureFields({

@@ -37,6 +37,7 @@ export async function seedVerifiedArchive(input: {
   readonly query: RecoveryArchiveRestoreJobQuery
   readonly transaction: RecoveryArchiveRestoreJobTransaction
   readonly label: string
+  readonly orgId?: string
   readonly keyId?: string
   readonly expiresAt?: string
   readonly materialize?: (
@@ -68,10 +69,12 @@ export async function seedVerifiedArchive(input: {
     anchorSeq: '',
   }
 
-  await query(
-    `INSERT INTO public.meta_bases (id, name, workspace_id) VALUES ($1, $2, $3)`,
-    [fixture.baseId, `${prefix} base`, fixture.workspaceId],
-  )
+  const base = [fixture.baseId, `${prefix} base`, fixture.workspaceId]
+  if (input.orgId !== undefined) {
+    await query('INSERT INTO public.meta_bases (id, name, workspace_id, org_id) VALUES ($1, $2, $3, $4)', [...base, input.orgId])
+  } else {
+    await query('INSERT INTO public.meta_bases (id, name, workspace_id) VALUES ($1, $2, $3)', base)
+  }
   await query(
     `INSERT INTO public.meta_sheets (id, base_id, name) VALUES ($1, $2, $3)`,
     [fixture.sheetId, fixture.baseId, `${prefix} sheet`],

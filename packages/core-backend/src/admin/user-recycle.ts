@@ -22,6 +22,8 @@ import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE } from '../auth/user-
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite, supersedeDeprovisionEvidenceForAccessGraphWrite } from '../directory/access-graph-mutex'
+import type { OrgBoundAccess } from '../org/object-org'
+import { orgRosterCondition } from '../org/org-directory-search'
 import { lockNamespaceAdmissionWrites, disableNamespaceAdmissionsWithoutRoles, listRoleNamespaces } from '../rbac/namespace-admission'
 import { unassignUserRoles } from '../rbac/role-assignment'
 import { invalidateUserPerms } from '../rbac/service'
@@ -1225,24 +1227,26 @@ export async function rescrubPurgedUsers(input: {
   return results
 }
 
-export async function listRecycleBin(input: { q?: string; limit: number; offset: number }): Promise<{ total: number; items: RecycleBinUser[] }> {
+export async function listRecycleBin(input: { q?: string; limit: number; offset: number; access: OrgBoundAccess }): Promise<{ total: number; items: RecycleBinUser[] }> {
   const term = input.q?.trim() ? `%${escapeLikePattern(input.q.trim())}%` : ''
-  const where = term
+  const params: unknown[] = term ? [term] : []
+  const roster = orgRosterCondition(input.access, 'users.id', params)
+  const where = (term
     ? `WHERE deleted_at IS NOT NULL AND purged_at IS NULL AND (
         COALESCE(email, '') ILIKE $1 ESCAPE E'\\\\' OR COALESCE(name, '') ILIKE $1 ESCAPE E'\\\\' OR COALESCE(department, '') ILIKE $1 ESCAPE E'\\\\' OR id ILIKE $1 ESCAPE E'\\\\'
       )`
-    : 'WHERE deleted_at IS NOT NULL AND purged_at IS NULL'
+    : 'WHERE deleted_at IS NOT NULL AND purged_at IS NULL') + roster
   const count = await query<{ c: number }>(
     `SELECT COUNT(*)::int AS c FROM users ${where}`,
-    term ? [term] : undefined,
+    params.length ? params : undefined,
   )
   const list = await query<Record<string, unknown>>(
     `SELECT id, email, name, department, deleted_at, deleted_by, purge_after, active_before_delete
      FROM users
      ${where}
      ORDER BY deleted_at DESC
-     LIMIT $${term ? 2 : 1} OFFSET $${term ? 3 : 2}`,
-    term ? [term, input.limit, input.offset] : [input.limit, input.offset],
+     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, input.limit, input.offset],
   )
   return {
     total: count.rows[0]?.c ?? 0,

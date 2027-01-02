@@ -1,5 +1,6 @@
 import { visibleUserPredicate } from '../admin/user-visibility'
 import { query } from '../db/pg'
+import { orgPeopleCondition } from '../org/org-directory-search'
 import type { RoleAssignmentScope } from '../rbac/role-assignment'
 
 const ATTENDANCE_ROLE_NAMESPACES: readonly string[] = ['attendance']
@@ -97,6 +98,7 @@ export async function resolveBatchUsers(
   const lockClause = lockMembership
     ? scope.kind === 'org' ? 'FOR SHARE OF u, uo' : 'FOR SHARE OF u'
     : ''
+  const params: unknown[] = scope.kind === 'org' ? [userIds, scope.orgId] : [userIds]
   const found = scope.kind === 'org'
     ? await runQuery<AttendanceAdminResolvedUser>(
       `SELECT u.id, u.email, u.name, u.employee_no AS "employeeNo", u.department, u.is_active
@@ -107,9 +109,9 @@ export async function resolveBatchUsers(
         AND uo.is_active = true
        WHERE u.id = ANY($1::text[])
          AND u.is_active = true
-         AND ${visibleUserPredicate('u')}
+         AND ${visibleUserPredicate('u')}${orgPeopleCondition({ authenticatedTenantId: scope.orgId }, 'u.id', params)}
        ${lockClause}`,
-      [userIds, scope.orgId],
+      params,
     )
     : await runQuery<AttendanceAdminResolvedUser>(
       `SELECT u.id, u.email, u.name, u.employee_no AS "employeeNo", u.department, u.is_active
@@ -117,7 +119,7 @@ export async function resolveBatchUsers(
        WHERE u.id = ANY($1::text[])
          AND ${visibleUserPredicate('u')}
        ${lockClause}`,
-      [userIds],
+      params,
     )
 
   const byId = new Map(found.rows.map((row) => [String(row.id), row]))

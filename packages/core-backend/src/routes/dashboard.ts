@@ -30,7 +30,6 @@ import { Router } from 'express'
 import { randomUUID } from 'crypto'
 import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { poolManager } from '../integration/db/connection-pool'
-import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { MultitableCapabilities } from '../multitable/access'
 import type { AggregationFunction, ChartConfig, ChartCreateInput, ChartType } from '../multitable/charts'
 import { assertScatterFields, assertSeriesConstraints } from '../multitable/charts'
@@ -54,6 +53,7 @@ import type { ResolvedRequestAccess } from '../multitable/access'
 // (which sends univer-meta's body) is deliberately not used here.
 import { resolvePeopleSheetReadBound } from '../multitable/people-sheet-read-bound'
 import { isSheetOutsideFence, sendSheetNotLive } from '../multitable/sheet-refusals'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 
 const dashboardService = new DashboardService()
 const CHART_TYPES = new Set<ChartType>(['bar', 'line', 'pie', 'number', 'table', 'area', 'funnel', 'gauge', 'scatter'])
@@ -87,6 +87,14 @@ function sendForbidden(res: Response): void {
       message: 'Forbidden',
     },
   })
+}
+
+function sendWriteError(res: Response, err: unknown, status: number): void {
+  if (err instanceof CrossOrgReferenceError) {
+    res.status(err.statusCode).json({ ok: false, error: { code: err.code, message: err.message } })
+    return
+  }
+  res.status(status).json({ error: (err as Error).message })
 }
 
 type SheetAuthContext = {
@@ -208,13 +216,6 @@ async function requireSheetManageViews(
     return null
   }
   return { query, userId: access.userId, capabilities, access }
-}
-
-async function chartViewOnSheet(query: QueryFn, sheetId: string, viewId: unknown): Promise<boolean> {
-  if (viewId == null) return true
-  return typeof viewId === 'string' && (await query(
-    'SELECT 1 FROM meta_views WHERE id = $1 AND sheet_id = $2', [viewId, sheetId],
-  )).rows.length > 0
 }
 
 function filterVisiblePropertyFields(fields: MultitableField[]): MultitableField[] {
@@ -448,17 +449,13 @@ export function dashboardRouter() {
       assertSeriesConstraints(req.body?.dataSource as ChartConfig['dataSource'] | undefined, req.body?.type as ChartType, readBarMode(req.body?.display))
       // r12 M3: scatter requires x/y on the persisted path too (not just preview + config UI).
       assertScatterFields(req.body?.dataSource as ChartConfig['dataSource'] | undefined, req.body?.type as ChartType)
-      if (isMultiOrgStrict() && !await chartViewOnSheet(auth.query, req.params.sheetId, req.body?.viewId)) {
-        res.status(404).json({ error: 'View not found' })
-        return
-      }
       const chart = await dashboardService.createChart(req.params.sheetId, {
         ...req.body,
         createdBy: auth.userId,
       })
       res.status(201).json(chart)
     } catch (err: unknown) {
-      res.status(400).json({ error: (err as Error).message })
+      sendWriteError(res, err, 400)
     }
   })
 
@@ -531,14 +528,10 @@ export function dashboardRouter() {
       )
       // r12 M3: scatter requires x/y on the effective (merged) config.
       assertScatterFields((req.body?.dataSource ?? chart.dataSource) as ChartConfig['dataSource'], effectiveType)
-      if (isMultiOrgStrict() && !await chartViewOnSheet(auth.query, req.params.sheetId, req.body?.viewId)) {
-        res.status(404).json({ error: 'View not found' })
-        return
-      }
       const updated = await dashboardService.updateChart(req.params.id, req.body)
       res.json(updated)
     } catch (err: unknown) {
-      res.status(400).json({ error: (err as Error).message })
+      sendWriteError(res, err, 400)
     }
   })
 
@@ -555,7 +548,7 @@ export function dashboardRouter() {
       await dashboardService.deleteChart(req.params.id, auth.access)
       res.status(204).send()
     } catch (err: unknown) {
-      res.status(500).json({ error: (err as Error).message })
+      sendWriteError(res, err, 500)
     }
   })
 
@@ -655,7 +648,7 @@ export function dashboardRouter() {
       const updated = await dashboardService.updateDashboard(req.params.id, req.body)
       res.json(updated)
     } catch (err: unknown) {
-      res.status(400).json({ error: (err as Error).message })
+      sendWriteError(res, err, 400)
     }
   })
 

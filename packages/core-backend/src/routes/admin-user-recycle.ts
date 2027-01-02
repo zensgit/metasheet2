@@ -55,7 +55,7 @@ export function registerAdminUserRecycleRoutes(router: Router): void {
         defaultPageSize: 20,
         maxPageSize: 100,
       })
-      const listed = await listRecycleBin({ q, limit: pageSize, offset })
+      const listed = await listRecycleBin({ q, limit: pageSize, offset, access: req })
       return jsonOk(res, {
         ...listed,
         page,

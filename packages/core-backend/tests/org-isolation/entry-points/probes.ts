@@ -305,15 +305,6 @@ const isMemberOfA = async (fx: MultiOrgFixture, user: string): Promise<boolean> 
 
 const delegated = (path: string): string => `/api/admin/role-delegation${path}`
 
-/** On a sheet of one's own, people of every organization are offered. */
-const offersOutsiders = (path: string): Crossing => ({
-  row: `GET ${path}`,
-  run: async (fx) => {
-    const reply = await fx.call('bMember', 'GET', `${probeUrl(path, fx.objects.b)!.url}&q=${fx.users.aMember}`)
-    return { reply, crossed: answered(reply) && JSON.stringify(reply.data?.data?.items).includes(fx.users.aMember) }
-  },
-})
-
 const BATCHES = '/api/multitable/batch-pushes'
 const batchSheet = (fx: MultiOrgFixture): string => `/api/multitable/sheets/${fx.objects.b.ids.sheet}`
 
@@ -548,13 +539,137 @@ const AUDIT_CROSSINGS: readonly Crossing[] = [
 ]
 
 export const CROSSINGS: readonly Crossing[] = [
-  {
-    row: 'GET /api/auth/users',
+  ...['/api/auth/users', '/api/admin/users'].map((path): Crossing => ({
+    row: 'GET ' + path,
+    sealedStatus: 200,
     run: async (fx) => {
-      const reply = await fx.call('aAdmin', 'GET', `/api/auth/users?q=${fx.users.bMember}`)
-      return { reply, crossed: answered(reply) && reply.text.includes(fx.users.bMember) }
+      const reply = await fx.call('aAdmin', 'GET', path + '?q=' + fx.users.bMember)
+      return { reply, crossed: reply.data?.data?.total !== 0 || reply.data?.data?.items?.length !== 0 }
+    },
+  })),
+  {
+    row: 'GET /api/admin/roles/:roleId/members',
+    sealedStatus: 200,
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'GET', '/api/admin/roles/s2a_member/members')
+      return { reply, crossed: !reply.text.includes(fx.users.aMember) || reply.text.includes(fx.users.bMember) }
     },
   },
+  ...['/api/attendance-admin/users/search', '/api/attendance-admin/users/batch/resolve'].map((path): Crossing => ({
+    row: (path.endsWith('/search') ? 'GET ' : 'POST ') + path,
+    sealedStatus: 400,
+    run: async (fx) => {
+      const reply = path.endsWith('/search')
+        ? await fx.call('aAdmin', 'GET', path + '?scope=global&q=' + fx.users.bMember)
+        : await fx.call('aAdmin', 'POST', path, { body: { scope: 'global', userIds: [fx.users.bMember] } })
+      return { reply, crossed: reply.code !== 'USER_SCOPE_INVALID' }
+    },
+  })),
+  {
+    row: 'GET /api/attendance-admin/users/:userId/access',
+    sealedStatus: 404,
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'GET', `/api/attendance-admin/users/${fx.users.bMember}/access?orgId=${fx.orgs.a}`)
+      return { reply, crossed: answered(reply) || reply.text.includes(fx.users.bMember) }
+    },
+  },
+  ...['/api/approval-templates/directory/users', '/api/approvals/directory/users', '/api/approvals/directory/resolve']
+    .map((path): Crossing => ({
+      row: 'GET ' + path,
+      sealedStatus: 200,
+      run: async (fx) => {
+        const reply = await fx.call('aAdmin', 'GET', path + (path.endsWith('/resolve') ? '?userIds=' : '?q=') + fx.users.bMember)
+        return { reply, crossed: reply.data?.users?.length !== 0 }
+      },
+    })),
+  {
+    row: 'GET /api/approval-templates/directory/member-groups',
+    sealedStatus: 200,
+    run: async (fx) => {
+      await fx.db.query('INSERT INTO approval_usable_member_groups (org_id, group_id) VALUES ($1, $2)', [fx.orgs.b, fx.targets.group])
+      const reply = await fx.call('aAdmin', 'GET', '/api/approval-templates/directory/member-groups?orgId=' + fx.orgs.b)
+      return { reply, crossed: reply.data?.groups?.length !== 0 }
+    },
+  },
+  {
+    row: 'POST /api/approval-templates/directory/member-groups/:action(bind|unbind)',
+    sealedStatus: 404,
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'POST', '/api/approval-templates/directory/member-groups/bind',
+        { body: { orgId: fx.orgs.a, groupId: fx.targets.group } })
+      const count = await rows(fx, 'SELECT 1 FROM approval_usable_member_groups WHERE org_id = $1 AND group_id = $2', [fx.orgs.a, fx.targets.group])
+      return { reply, crossed: count !== 0 || reply.code !== 'PLATFORM_MEMBER_GROUP_NOT_FOUND' }
+    },
+  },
+  {
+    row: 'GET /api/approvals/directory/departments',
+    sealedStatus: 422,
+    run: async (fx) => {
+      // The actor has a linked account only in the other organization's integration.
+      const account = fx.targets.directoryAccounts[0]
+      await fx.db.query(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+        VALUES ($1, $2, 'linked', 'manual')`, [account, fx.users.bMember])
+      try {
+        const reply = await fx.call('bMember', 'GET', '/api/approvals/directory/departments')
+        return { reply, crossed: reply.code !== 'APPROVAL_DEPARTMENT_DIRECTORY_UNRESOLVED' }
+      } finally {
+        await fx.db.query('DELETE FROM directory_account_links WHERE directory_account_id = $1', [account])
+      }
+    },
+  },
+  ...['/api/comments/mention-candidates', '/api/multitable/:spreadsheetId/mention-candidates'].map((path): Crossing => ({
+    row: 'GET ' + path,
+    sealedStatus: 200,
+    run: async (fx) => {
+      const sheet = fx.objects.a.ids.sheet!
+      const reply = await fx.call('aAdmin', 'GET', `${path.replace(':spreadsheetId', sheet)}?spreadsheetId=${sheet}&q=${fx.users.bMember}`)
+      return { reply, crossed: reply.data?.data?.items?.length !== 0 }
+    },
+  })),
+  ...['/api/multitable', '/api/univer-meta'].flatMap((prefix): Crossing[] => [
+    ...['permission-candidates', 'form-share-candidates'].map((route): Crossing => ({
+      row: `GET ${prefix}/sheets/:sheetId/${route}`,
+      sealedStatus: 200,
+      run: async (fx) => {
+        const path = `${prefix}/sheets/${fx.objects.a.ids.sheet}/${route}?q=`
+        const person = await fx.call('aAdmin', 'GET', path + fx.users.bMember)
+        const reply = await fx.call('aAdmin', 'GET', path + fx.targets.group)
+        return { reply, crossed: person.status !== 200 || person.data?.data?.total !== 0 || reply.data?.data?.total !== 0 }
+      },
+    })),
+    {
+      row: 'POST ' + prefix + '/person-fields/prepare',
+      sealedStatus: 404,
+      run: async (fx) => {
+        const reply = await fx.call('aAdmin', 'POST', prefix + '/person-fields/prepare', { body: { sheetId: fx.objects.b.ids.sheet } })
+        return { reply, crossed: answered(reply) || reply.text.includes(fx.objects.b.ids.base!) }
+      },
+    },
+    {
+      row: 'GET ' + prefix + '/people-search',
+      sealedStatus: 200,
+      run: async (fx) => {
+        const prepared = await fx.call('bMember', 'POST', prefix + '/person-fields/prepare', { body: { sheetId: fx.objects.b.ids.sheet } })
+        const path = `${prefix}/people-search?baseId=${fx.objects.b.ids.base}&q=${fx.users.bMember}`
+        const owner = await fx.call('bMember', 'GET', path)
+        const reply = await fx.call('aAdmin', 'GET', path)
+        return { reply, crossed: !answered(prepared) || !owner.text.includes(fx.users.bMember) || reply.data?.data?.items?.length !== 0 }
+      },
+    },
+    {
+      row: 'GET ' + prefix + '/sheets/:sheetId/person-fields/:fieldId/directory',
+      sealedStatus: 200,
+      run: async (fx) => {
+        const sheet = fx.objects.a.ids.sheet
+        const field = 'person-' + fx.objects.a.marker
+        await fx.db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
+          VALUES ($1, $2, 'Person', 'person', '{}', 1) ON CONFLICT DO NOTHING`, [field, sheet])
+        const path = `${prefix}/sheets/${sheet}/person-fields/${field}/directory?match=exact&q=`
+        const reply = await fx.call('aAdmin', 'GET', path + fx.users.bMember)
+        return { reply, crossed: reply.data?.data?.items?.length !== 0 }
+      },
+    },
+  ]),
   {
     row: 'POST /api/admin/directory/accounts/:accountId/bind',
     run: async (fx) => {
@@ -722,11 +837,6 @@ export const CROSSINGS: readonly Crossing[] = [
       return { reply, crossed: written > 0 }
     },
   },
-  ...[
-    '/api/comments/mention-candidates', '/api/multitable/:spreadsheetId/mention-candidates',
-    '/api/multitable/sheets/:sheetId/form-share-candidates', '/api/multitable/sheets/:sheetId/permission-candidates',
-    '/api/univer-meta/sheets/:sheetId/form-share-candidates', '/api/univer-meta/sheets/:sheetId/permission-candidates',
-  ].map(offersOutsiders),
   ...TEMPLATE_CROSSINGS,
   ...SOURCE_CROSSINGS,
   ...AUDIT_CROSSINGS,

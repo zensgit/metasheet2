@@ -37,6 +37,7 @@ import { RECOVERY_READS, RECOVERY_WRITES } from '../org-isolation/entry-points/r
 import { entryRows, httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
 import { SEALED_WRITES as FIRST_WRITES, type SealedWrite } from '../org-isolation/entry-points/sealed-writes'
 import { gone, snapshot } from '../org-isolation/entry-points/state'
+import { REFERENCE_READS, REFERENCE_WRITES } from '../org-isolation/entry-points/reference-cases'
 import { TABLE_TOOL_WRITES } from '../org-isolation/entry-points/table-tool-writes'
 import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
 
@@ -135,11 +136,11 @@ const RECEIPT = 'GET /api/admin/authorization-operations/:clientOperationId'
 const AUTHORIZATION_OPERATIONS: readonly string[] = [PREVIEW, COMMIT, RECEIPT]
 
 const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
-  ...FIRST_WRITES, ...MULTITABLE_WRITES, ...TABLE_TOOL_WRITES, ...RECOVERY_WRITES, ...CONNECTION_WRITES,
+  ...FIRST_WRITES, ...MULTITABLE_WRITES, ...TABLE_TOOL_WRITES, ...RECOVERY_WRITES, ...CONNECTION_WRITES, ...REFERENCE_WRITES,
 }
 const WRITE_LEAKS = ['b', 'injected', 'admin', 'moved'] as const
 const leaksOf = ({ leaks }: SealedWrite) => WRITE_LEAKS.filter(leak => !leaks || leaks.includes(leak === 'injected' ? 'b' : leak))
-const READS: Readonly<Record<string, MultitableRead>> = { ...MULTITABLE_READS, ...RECOVERY_READS, ...CONNECTION_READS }
+const READS: Readonly<Record<string, MultitableRead>> = { ...MULTITABLE_READS, ...RECOVERY_READS, ...CONNECTION_READS, ...REFERENCE_READS }
 const readOf = (row: EntryRow): MultitableRead | undefined => READS[row.aliasOf ?? row.key]
 
 const ok = (reply: Reply): boolean => reply.status >= 200 && reply.status < 300
@@ -158,7 +159,7 @@ const ABSENT_IN_OTHER_WORDS: ReadonlyArray<readonly [path: RegExp, answer: Absen
   [/^\/api\/elearning\/admin\/analytics\/.*\/multitable$/, [404, 'not_found']],
 ]
 /** What a row of these slices answers about an object of another organization; undefined for the rows of others. */
-const ABSENT_IS_ABSENT: ReadonlySet<string> = new Set(['MO-H1', 'MO-H14'])
+const ABSENT_IS_ABSENT: ReadonlySet<string> = new Set(['MO-H1', 'MO-H2', 'MO-H14'])
 const absentAnswerOf = (row: EntryRow): AbsentAnswer | undefined =>
   ABSENT_IS_ABSENT.has(row.owner) ? ABSENT_IN_OTHER_WORDS.find(([path]) => path.test(row.path!))?.[1] ?? ABSENT : undefined
 /** E-learning says `{ error: CODE }`. */
