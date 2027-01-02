@@ -310,17 +310,23 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
   it('keeps the ids of projections from clients', async () => {
     const baseId = `${DEFAULT_BASE}_${'0'.repeat(24)}`
     const sheetId = 'sht_apr_proj_client'
-    const post = async (path: string, body: unknown) =>
-      (await fx.call('bAdmin', 'POST', `/api/multitable${path}`, { body })).status
+    const post = (path: string, body: unknown) => fx.call('bAdmin', 'POST', `/api/multitable${path}`, { body })
     const sheet = { id: sheetId, baseId: fx.objects.b.ids.base, name: 'Client' }
-    expect(await post('/bases', { id: baseId, name: 'Client' })).toBe(403)
-    expect(await post('/sheets', sheet)).toBe(403)
-    expect((await fx.db.query(
-      'SELECT id FROM meta_bases WHERE id = $1 UNION ALL SELECT id FROM meta_sheets WHERE id = $2', [baseId, sheetId])).rows)
-      .toEqual([])
+    const asked = async () => (await fx.db.query(
+      'SELECT id FROM meta_bases WHERE id = $1 UNION ALL SELECT id FROM meta_sheets WHERE id = $2', [baseId, sheetId])).rows
+    // In strict mode the server names a base and a sheet: an id of a projection that is asked for is as good as none.
+    const madeBase = await post('/bases', { id: baseId, name: 'Client' })
+    const madeSheet = await post('/sheets', sheet)
+    expect([madeBase.status, madeSheet.status], `${madeBase.text} ${madeSheet.text}`).toEqual([201, 200])
+    const [ownBase, ownSheet] = [madeBase.data.data.base.id, madeSheet.data.data.sheet.id]
+    expect(ownBase.startsWith(DEFAULT_BASE)).toBe(false)
+    expect(ownSheet.startsWith('sht_apr_proj_')).toBe(false)
+    expect(await asked()).toEqual([])
+    await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [ownSheet])
+    await fx.db.query('DELETE FROM meta_bases WHERE id = $1', [ownBase])
     vi.stubEnv('MULTI_ORG_ENABLED', 'false')
-    expect(await post('/bases', { id: baseId, name: 'Client' })).toBe(403)
-    expect(await post('/sheets', sheet)).toBe(200)
+    expect((await post('/bases', { id: baseId, name: 'Client' })).status).toBe(403)
+    expect((await post('/sheets', sheet)).status).toBe(200)
     await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [sheetId])
   })
 
