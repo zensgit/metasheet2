@@ -280,12 +280,16 @@ suite('Multitable bases in strict mode', () => {
       [`fld_link_${side}`, `fld_count_${side}`, `fld_formula_${side}`, { foreignSheetId: target.sheet },
         { linkedFieldId: `fld_link_${side}`, targetFieldId: target.field, aggregation: 'count' }, { expression: `={fld_count_${side}}+1` }])
     }
-    const reply = await fx.call(null, 'POST', '/api/multitable/views/form-view/submit', { body: { publicToken: 'form-token', data: {} } })
-    expect(reply.status, reply.text).toBe(200)
-    const { id, data } = reply.data.data.record
-    expect(data).toMatchObject({ fld_formula_own: 1 })
-    expect(data).not.toHaveProperty('fld_formula_other')
-    expect((await fx.db.query('SELECT data FROM meta_records WHERE id = $1', [id])).rows[0].data).toEqual({ fld_formula_own: 1 })
+    // A visitor signed in to the other organization is as anonymous as one without a session (MO-H15).
+    for (const actor of [null, 'bAdmin'] as const) {
+      const reply = await fx.call(actor, 'POST', '/api/multitable/views/form-view/submit', { body: { publicToken: 'form-token', data: {} } })
+      expect(reply.status, reply.text).toBe(200)
+      const { id, data } = reply.data.data.record
+      expect.soft(data, String(actor)).toMatchObject({ fld_formula_own: 1 })
+      expect.soft(data, String(actor)).not.toHaveProperty('fld_formula_other')
+      expect.soft((await fx.db.query('SELECT data FROM meta_records WHERE id = $1', [id])).rows[0].data, String(actor))
+        .toEqual({ fld_formula_own: 1 })
+    }
   })
 
   it('keeps dependent metadata inside the recovery organization', async () => {

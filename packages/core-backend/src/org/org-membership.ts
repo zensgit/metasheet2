@@ -98,3 +98,10 @@ export async function memberOrgOfSheet(query: OrgQuery, sheetId: string, userId:
   )
   return (rows[0] as { org_id: string } | undefined)?.org_id ?? null
 }
+
+/** A token stays with its creator's home even while the database permits corrections to that home. */
+export function apiTokenCreatorInOrgSql(userColumn: string, orgExpression: string): string {
+  return `${userColumn} IN (SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = ${orgExpression}
+    AND u.role <> 'disabled'
+    AND EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = uo.user_id AND h.org_id = uo.org_id))`
+}

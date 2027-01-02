@@ -139,6 +139,25 @@ describe.skipIf(!url)('webhooks scoped to the acting organization', () => {
     expect(await stored(id)).toBeUndefined()
   })
 
+  it('checks the sheet, the creator and the organization again where a webhook is written', async () => {
+    const [own, foreign] = [fx.objects.a.ids.sheet!, fx.objects.b.ids.sheet!]
+    const ids = async () => (await fx.db.query('SELECT id FROM multitable_webhooks ORDER BY id')).rows
+    const { id } = await service.createWebhook(fx.users.aAdmin, input(own), fx.orgs.a)
+    const before = await ids()
+    for (const [user, sheetId, org, refusal] of [
+      [fx.users.aAdmin, foreign, fx.orgs.a, { code: 'CROSS_ORG_REFERENCE' }],
+      [fx.users.bAdmin, own, fx.orgs.a, { message: 'Not authorized' }],
+      [fx.users.aAdmin, own, undefined, { message: 'Not authorized' }],
+    ] as const) {
+      await expect(service.createWebhook(user, input(sheetId), org)).rejects.toMatchObject(refusal)
+    }
+    expect(await ids()).toEqual(before)
+    await fx.db.query('UPDATE multitable_webhooks SET sheet_id = NULL WHERE id = $1', [id])
+    await expect(service.updateWebhook(id, fx.users.aAdmin, { sheetId: foreign }, fx.orgs.a))
+      .rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
+    expect((await stored(id)).sheet_id).toBeNull()
+  })
+
   it('hides a previous organization’s webhook and its log from its creator after a move and from the new administrator', async () => {
     const sheetId = fx.objects.mover.ids.sheet!
     const id = await create('moved', sheetId)
@@ -178,7 +197,10 @@ describe.skipIf(!url)('webhooks scoped to the acting organization', () => {
         const pending = await enqueue(id, sheetId)
         try {
           if (reason === 'left') await fx.db.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [fx.users.bAdmin])
-          if (reason === 'suspended') await fx.db.query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [fx.orgs.b])
+          if (reason === 'suspended') {
+            await fx.db.query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [fx.orgs.b])
+            expect.soft(await service.listWebhooks(fx.users.bAdmin, fx.orgs.b)).toEqual([])
+          }
           if (reason === 'unattributed') {
             await fx.db.query('UPDATE multitable_webhooks SET org_id = NULL WHERE id = $1', [id])
             expect.soft(await list('bAdmin')).not.toContain(id)

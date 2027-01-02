@@ -202,6 +202,8 @@ function createFakePool() {
     const p = (i: number) => String(params?.[i] ?? '')
 
     if (flat.startsWith('SELECT b.org_id FROM meta_sheets')) return { rows: [{ org_id: 'form-org' }] }
+    if (flat.startsWith('SELECT 1 FROM orgs')) return { rows: p(0) === 'form-org' ? [{}] : [] }
+    if (flat.startsWith('SELECT uo.user_id FROM user_orgs')) return { rows: [{ user_id: ACTOR.EDITOR.id }] }
     if (flat.startsWith('SELECT s.id FROM meta_sheets s JOIN meta_bases')) {
       return { rows: p(1) === 'form-org' ? [{ id: SHEET_LIVE }] : [] }
     }
@@ -353,7 +355,7 @@ function on(actor: ActorId) {
 
 beforeAll(async () => {
   app = await buildApp()
-})
+}, 60_000)
 
 // ── computed evidence ─────────────────────────────────────────────────────────
 
@@ -395,19 +397,18 @@ describe('#5839 B5 — sheet-existence oracle on POST /views/:viewId/submit and 
     const submit = (actor: ActorId, viewId: string, body: Record<string, unknown> = {}) =>
       on(actor).post(`/api/multitable/views/${viewId}/submit`).send({ data: { [FLD_TEXT]: 'x' }, ...body })
 
-    it('uses a verified public form for anonymous work and keeps an authenticated visitor in their session organization', async () => {
+    it('uses the verified form organization for anonymous and signed-in visitors alike', async () => {
       const mode = await import('../../src/org/multi-org-mode')
       const strict = vi.spyOn(mode, 'isMultiOrgStrict').mockReturnValue(true)
       const token = { publicToken: PUBLIC_TOKEN }
       try {
         sessionOrg = 'other-org'
         const foreign = await submit('EDITOR', VIEW_ON_LIVE, token)
-        expect(foreign.status).toBe(404)
-        expect(foreign.body).toEqual(SHEET_ABSENT_BODY)
-        expectNoSheetRowRead()
+        expect(foreign.status).toBe(200)
+        expect(sqlLog.some(({ sql, params }) => sql.startsWith('SELECT 1 FROM orgs') && params[0] === 'form-org')).toBe(true)
         const context = await on('EDITOR').get('/api/multitable/form-context').query({ viewId: VIEW_ON_LIVE, ...token })
-        expect(context.status).toBe(404)
-        expect(context.body).toEqual(SHEET_ABSENT_BODY)
+        expect(context.status).toBe(200)
+        expect(context.body).toEqual((await on('ANON').get('/api/multitable/form-context').query({ viewId: VIEW_ON_LIVE, ...token })).body)
         sessionOrg = 'form-org'
         expect((await submit('EDITOR', VIEW_ON_LIVE, token)).status).toBe(200)
         expect((await submit('ANON', VIEW_ON_LIVE, token)).status).toBe(200)

@@ -939,6 +939,11 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     ],
   },
   {
+    file: 'integration/sessionless-entry-org.db.test.ts',
+    test: 'records a refused write to another organization under the token that asked, and changes nothing',
+    rows: ['listener src/multitable/oapi-write-audit.ts oapiWriteAuditBoundary res.on(finish)'],
+  },
+  {
     file: 'integration/dingtalk-outbound-org.db.test.ts',
     test: 're-reads the approval organization and template at enqueue and delivery, without trusting event or queued display fields',
     rows: [

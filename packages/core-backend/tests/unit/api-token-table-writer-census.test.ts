@@ -134,6 +134,8 @@ const NON_WRITERS: readonly string[] = [
   `${CORE}/db/types.ts`,
   `${CORE}/db/migrations/zzzz20260414100002_create_multitable_api_tokens_and_webhooks.ts`,
   `${CORE}/db/migrations/zzzz20260629120000_add_api_token_base_sheet_scope.ts`,
+  // MO-H15: the readiness report counts usable tokens; it only reads.
+  `${CORE}/org/readiness.ts`,
 ]
 
 /** Registered parameterized writers retain their markers and the registry's statement count. */
@@ -258,6 +260,10 @@ const OTHER_REFERENCES: ReadonlyArray<{ file: string; line: string; why: string 
   { file: hardRuleVectors, line: '    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, \'\') = \'\')" }, \'public.multitable_api_tokens\'),', why: 'a hand-written count of the hard-rule scan; the scan only reads' },
   { file: hardRuleVectors, line: '  \'V-20\': of(\'x:multitable_api_tokens.base_ids\', \'x:multitable_api_tokens.sheet_ids\', \'v:V-20.token-creator\', \'v:V-20.token-without-organization\'),', why: 'a hand-written count of the hard-rule scan; the scan only reads' },
   { file: hardRuleVectors, line: '  \'V-20\': of(\'x:multitable_api_tokens.base_ids\', \'x:multitable_api_tokens.sheet_ids\', \'v:V-20.token-creator\', \'v:V-20.token-without-organization\'),', why: 'a hand-written count of the hard-rule scan; the scan only reads' },
+  // MO-H15: the statement that records a token's use names its columns for the creator's membership check.
+  { file: `${CORE}/multitable/api-token-service.ts`, line: '        .where(sql.raw<boolean>(apiTokenCreatorInOrgSql(\'multitable_api_tokens.created_by\', \'multitable_api_tokens.org_id\')))', why: 'column names of the UPDATE that records use (a registered writer)' },
+  { file: `${CORE}/multitable/api-token-service.ts`, line: '        .where(sql.raw<boolean>(apiTokenCreatorInOrgSql(\'multitable_api_tokens.created_by\', \'multitable_api_tokens.org_id\')))', why: 'column names of the UPDATE that records use (a registered writer)' },
+  { file: `${CORE}/org/readiness.ts`, line: '    AND column_name = \'org_id\' AND table_name IN (\'meta_bases\', \'multitable_api_tokens\')`)).rows[0]', why: 'asks the catalog whether the column exists; reads only' },
 ]
 
 /** Every occurrence of the table name that no direct position covers, as `file: line`. */

@@ -53,10 +53,15 @@ export function requireActingOrg(req: Request, res: Response): string | null {
   return null
 }
 
+/** An organization id an entry without a session may act for: as stored, with no white space around it. */
+export function isEntryOrgId(orgId: string | null | undefined): orgId is string {
+  return !!orgId && orgId.trim() === orgId
+}
+
 /** Strict entries without a session act only for the active organization of the verified object. */
 export async function deriveEntryOrg(
   query: OrgQuery, orgId: string | null | undefined,
 ): Promise<{ actingOrgId: string } | null> {
-  if (!orgId || orgId.trim() !== orgId || !await isOrgActive(query, orgId)) return null
+  if (!isEntryOrgId(orgId) || !await isOrgActive(query, orgId)) return null
   return { actingOrgId: orgId }
 }

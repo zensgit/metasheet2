@@ -5,8 +5,7 @@
  *
  * `taken` is as far as the suite can carry the genuine request. Forms, invites, sessions and both DingTalk sign-ins
  * (against a stand-in DingTalk) finish it. A playback ticket and an embed ticket are accepted and then stop for want of
- * course content or a PLM server, which is said next to each. An API token is known and then reaches nothing: it names no
- * organization until MO-H15.
+ * course content or a PLM server, which is said next to each. An API token reads and writes in its own organization.
  */
 import crypto from 'node:crypto'
 import type { MultiOrgFixture, Reply } from '../../helpers/multi-org-fixture'
@@ -103,24 +102,17 @@ const deletedRecord: Effect = {
 
 const FORGED_API_TOKEN = `mst_${'0'.repeat(48)}`
 
-type Answer = readonly [status: number, reason: string]
-/** A token without an organization is outside of every sheet's, also of the one its maker works on. */
-const OUTSIDE: Answer = [404, 'Sheet not found']
-const NO_RECORD: Answer = [404, 'Record not found']
-
 function apiToken(
   method: string,
   path: string,
   write: {
-    /** What the genuine token is answered; whatever `effect` counts stays as it was. */
-    answer?: Answer
     body?: (fx: MultiOrgFixture) => unknown
     effect?: Effect
     /** The object the genuine request spends, when it has to be one nothing else needs. */
     spend?: (fx: MultiOrgFixture) => Promise<string>
   } = {},
 ): CredentialCase {
-  const { answer: [status, reason] = OUTSIDE, body, effect, spend } = write
+  const { body, effect, spend } = write
   const ask = (fx: MultiOrgFixture, token: string, url: string): Promise<Reply> =>
     fx.call(null, method, url, { headers: { authorization: `Bearer ${token}` }, body: body?.(fx) })
   const url = (fx: MultiOrgFixture): string => probeUrl(path, fx.objects.b)!.url
@@ -130,8 +122,7 @@ function apiToken(
     genuine: async (fx) => {
       const target = spend ? await spend(fx) : url(fx)
       const genuine = (): Promise<Reply> => ask(fx, fx.objects.b.ids.apiTokenSecret!, target)
-      const { reply, change } = effect ? await counted(fx, target, effect, genuine) : { reply: await genuine(), change: 0 }
-      return { reply, taken: reply.status === status && reply.text.includes(reason) && change === 0 }
+      return effect ? written(fx, target, effect, genuine) : done(await genuine())
     },
   }
 }
@@ -165,10 +156,10 @@ const TOKEN_CASES: Readonly<Record<string, CredentialCase>> = {
     { body: recordBody, effect: sheetHolds('written-by-token') }),
   'TOKEN GET /api/multitable/records-summary': apiToken('GET', '/api/multitable/records-summary'),
   'TOKEN DELETE /api/multitable/records/:recordId': apiToken('DELETE', '/api/multitable/records/:recordId',
-    { answer: NO_RECORD, effect: deletedRecord, spend: spareRecord }),
-  'TOKEN GET /api/multitable/records/:recordId': apiToken('GET', '/api/multitable/records/:recordId', { answer: NO_RECORD }),
+    { effect: deletedRecord, spend: spareRecord }),
+  'TOKEN GET /api/multitable/records/:recordId': apiToken('GET', '/api/multitable/records/:recordId'),
   'TOKEN PATCH /api/multitable/records/:recordId': apiToken('PATCH', '/api/multitable/records/:recordId',
-    { answer: NO_RECORD, body: recordBody, effect: recordHolds('written-by-token') }),
+    { body: recordBody, effect: recordHolds('written-by-token') }),
   'TOKEN GET /api/multitable/sheets/:sheetId/view-aggregate': apiToken('GET', '/api/multitable/sheets/:sheetId/view-aggregate'),
   'TOKEN GET /api/multitable/view': apiToken('GET', '/api/multitable/view'),
 }
@@ -176,7 +167,7 @@ const TOKEN_CASES: Readonly<Record<string, CredentialCase>> = {
 // ── Public forms: B's view, shared by B ──────────────────────────────────────────────────────────────
 
 const shared = new WeakMap<MultiOrgFixture, string>()
-async function formToken(fx: MultiOrgFixture): Promise<string> {
+export async function formToken(fx: MultiOrgFixture): Promise<string> {
   let token = shared.get(fx)
   if (token) return token
   const { sheet, view } = fx.objects.b.ids

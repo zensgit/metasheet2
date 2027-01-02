@@ -10,6 +10,9 @@ import { Logger } from '../core/logger'
 import { refuseZeroReturning } from '../auth/strict-credential-chain'
 import { evaluateUserAuthenticationGate } from '../auth/user-activation'
 import { isSessionRenewalBusyError, lockUserAccessShared } from '../auth/user-access-lock'
+import { deriveEntryOrg } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { apiTokenCreatorInOrgSql } from '../org/org-membership'
 import { basesInsideFence, fenceOrgOf, sheetsInsideFence, type ObjectOrgQuery } from '../org/object-org'
 import type { Database } from '../db/types'
 import { nowTimestamp, toJsonValue } from '../db/type-helpers'
@@ -344,7 +347,7 @@ export class ApiTokenService {
    */
   async validateToken(
     plainTextToken: string,
-  ): Promise<{ valid: true; token: ApiToken } | { valid: false; reason: string }> {
+  ): Promise<{ valid: true; token: ApiToken; actingOrgId?: string } | { valid: false; reason: string }> {
     if (!plainTextToken || !plainTextToken.startsWith(TOKEN_PREFIX)) {
       return { valid: false, reason: 'Invalid token format' }
     }
@@ -361,14 +364,14 @@ export class ApiTokenService {
       return { valid: false, reason: 'Token not found' }
     }
 
-    if (row.revoked) {
-      return { valid: false, reason: 'Token has been revoked' }
-    }
+    const revoked = { valid: false, reason: 'Token has been revoked' } as const
+    if (row.revoked) return revoked
 
     if (row.expires_at && new Date(row.expires_at as unknown as string) < new Date()) {
       return { valid: false, reason: 'Token has expired' }
     }
 
+    const strict = isMultiOrgStrict()
     const creator = await this.db
       .selectFrom('users')
       .select([
@@ -384,7 +387,7 @@ export class ApiTokenService {
       .executeTakeFirst()
 
     if (!creator) {
-      return { valid: false, reason: 'Token creator not found' }
+      return strict ? revoked : { valid: false, reason: 'Token creator not found' }
     }
 
     const gate = evaluateUserAuthenticationGate({
@@ -396,25 +399,35 @@ export class ApiTokenService {
       purged_at: creator.purged_at,
     })
     if (gate) {
-      return { valid: false, reason: gate.message }
+      return strict ? revoked : { valid: false, reason: gate.message }
     }
 
-    const touched = await this.db
+    let touch = this.db
       .updateTable('multitable_api_tokens')
       .set({ last_used_at: nowTimestamp() })
       .where('id', '=', row.id)
       .where('revoked', '=', false)
-      .returning('id')
-      .execute()
-    if (touched.length === 0) {
-      return { valid: false, reason: 'Token has been revoked' }
+    let entry: { actingOrgId: string } | null = null
+    if (strict) {
+      const query: ObjectOrgQuery = (text, params) => this.db.executeQuery(CompiledQuery.raw(text, params ?? []))
+      entry = await deriveEntryOrg(query, row.org_id)
+      if (!entry
+        || (row.base_ids && (await basesInsideFence(query, row.base_ids, entry)).size !== new Set(row.base_ids).size)
+        || (row.sheet_ids && (await sheetsInsideFence(query, row.sheet_ids, entry)).size !== new Set(row.sheet_ids).size)) {
+        return revoked
+      }
+      // Check the membership in the statement that records use, including a concurrent change of home.
+      touch = touch.where('org_id', '=', entry.actingOrgId)
+        .where(sql.raw<boolean>(apiTokenCreatorInOrgSql('multitable_api_tokens.created_by', 'multitable_api_tokens.org_id')))
     }
+    const touched = await touch.returning('id').execute()
+    if (touched.length === 0) return revoked
 
     const token = rowToToken(row as Parameters<typeof rowToToken>[0])
     // Re-read to get updated last_used_at
     token.lastUsedAt = new Date().toISOString()
 
-    return { valid: true, token }
+    return { valid: true, token, ...entry }
   }
 
   /**
