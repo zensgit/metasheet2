@@ -486,11 +486,15 @@ describe('StockPreparationShortageView', () => {
     ],
   }
 
-  it('shows only complete batch balances, grouped by batch instead of by record', async () => {
-    const { root } = await mounted(page({ items: [item({
+  it('groups records by batch and clears expanded balances when the snapshot expires', async () => {
+    vi.useFakeTimers()
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 1000, items: [item({
       demand: '10.25', netAvailable: '5', shortage: '5.25', inTransit: '12',
+      projects: [{ projectNo: 'P1', quantity: '10.25' }],
       stockBasis: { ...batchBasis, source: 'do-not-display' },
-    })] }))
+    })] })))
+    const { root } = mount()
+    await tick()
     expect(root.querySelector('[data-testid="stock-prep-shortage-stock-basis"]')).toBeNull()
     root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-expand-0"]')!.click()
     await nextTick()
@@ -502,6 +506,15 @@ describe('StockPreparationShortageView', () => {
     expect(detail.textContent).not.toContain('do-not-display')
     expect(Array.from(detail.querySelectorAll('th[scope="row"]'), cell => cell.textContent)).toEqual(['001', '002'])
     expect(detail.querySelectorAll('tbody > tr')).toHaveLength(2)
+
+    await tick(999)
+    expect(root.contains(detail)).toBe(true)
+    await tick(1)
+    expect(root.querySelector('[data-testid="stock-prep-shortage-stock-basis"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-batches"]')).toBeNull()
+    expect(root.textContent).not.toContain('已预留 1.25')
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
   })
 
   it.each([
