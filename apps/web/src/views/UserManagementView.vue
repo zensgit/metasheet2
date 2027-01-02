@@ -3951,6 +3951,7 @@ function syncInviteSession(): boolean {
   parsedImportRows.value = []
   if (openIdReviewEnabled.value) reimportInputGeneration.value++
   openIdReviewEnabled.value = false
+  accessPresetsReady = undefined
   importIdentities.value = []
   updateIdentities.value = []
   batchCreatePreview.value = null
@@ -4334,12 +4335,20 @@ async function loadRoles(session?: InviteSession): Promise<boolean> {
   }
 }
 
-async function loadAccessPresets(): Promise<void> {
-  const session = readAuthSessionSignature()
+// Downloads must distinguish a missing capability from a response still in flight.
+let accessPresetsReady: Promise<boolean> | undefined
+function loadAccessPresets(): Promise<boolean> {
+  if (accessPresetsReady && namespaceAdmissionCapability.value === 'unknown') return accessPresetsReady
+  namespaceAdmissionCapability.value = 'unknown'
+  accessPresetsReady = readAccessPresets(inviteSession)
+  return accessPresetsReady
+}
+
+async function readAccessPresets(session: InviteSession): Promise<boolean> {
   try {
     const response = await apiFetch('/api/admin/access-presets')
     const payload = await readJson(response)
-    if (session !== readAuthSessionSignature()) return
+    if (!inviteStillCurrent(session)) return false
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '加载访问预设失败'))
     }
@@ -4348,11 +4357,14 @@ async function loadAccessPresets(): Promise<void> {
     openIdReviewEnabled.value = data?.capabilities?.dingTalkOpenIdReview === true
     accessPresets.value = Array.isArray(data?.items) ? data.items : []
     namespaceAdmissionCapability.value = readExplicitNamespaceAdmissionCapability(payload) ? 'ready' : 'unavailable'
+    return true
   } catch (error) {
-    if (session !== readAuthSessionSignature()) return
+    if (!inviteStillCurrent(session)) return false
+    accessPresetsReady = undefined
     openIdReviewEnabled.value = false
     namespaceAdmissionCapability.value = 'unavailable'
     setStatus(error instanceof Error ? error.message : '加载访问预设失败', 'error')
+    return false
   }
 }
 
@@ -6455,13 +6467,21 @@ async function rowsFromUpload(file: File): Promise<Array<Record<string, string>>
   return parseCsv(text)
 }
 
+// A manual retry can replace the initial read while we load a workbook or a member list.
+function latestDownloadPresets(session: InviteSession) {
+  return inviteStillCurrent(session) && accessPresetsReady
+}
+
 async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
   if (!syncInviteSession()) return
   const session = inviteSession
-  const [profileComplete, rolesLoaded] = await Promise.all([
-    loadProfileOptions(session), loadRoles(session), loadAttendanceOnboardingOptions(session), loadAttendanceOrgOptions(session),
+  const [profileComplete, rolesLoaded, presetsLoaded] = await Promise.all([
+    loadProfileOptions(session), loadRoles(session), accessPresetsReady ?? loadAccessPresets(),
+    loadAttendanceOnboardingOptions(session), loadAttendanceOrgOptions(session),
   ])
-  if (!inviteStillCurrent(session)) return
+  if (!presetsLoaded || !inviteStillCurrent(session)) return
+  const xlsx = kind === 'xlsx' ? await import('xlsx').catch(() => null) : null
+  if (!(await latestDownloadPresets(session)) || !inviteStillCurrent(session)) return
   const reference = [
     ['填写说明', '在用户列填写，每行一人；邮箱必填。姓名留空将使用邮箱前缀。'],
     ['填写说明', '手机号、员工号及日期建议设为文本。日期格式 YYYY-MM-DD。'],
@@ -6481,11 +6501,12 @@ async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
   if (!profileComplete) reference.push(['部门与岗位', '目录暂不可用。请手动填写部门和岗位。'])
   if (!rolesLoaded) reference.push(['角色', '角色目录暂不可用，请刷新后重新下载。'])
   if (attendanceSetupLoadError.value) reference.push(['考勤', attendanceSetupLoadError.value])
-  const downloadCsv = () => downloadText('user-import-template.csv', buildImportTemplateCsv(reference, openIdReviewEnabled.value), 'text/csv;charset=utf-8')
-  if (kind === 'csv') { downloadCsv(); return }
+  const downloadCsv = () => {
+    downloadText('user-import-template.csv', buildImportTemplateCsv(reference, openIdReviewEnabled.value), 'text/csv;charset=utf-8')
+    if (kind === 'xlsx') setStatus('Excel 模板暂不可用，已改为下载 CSV', 'error')
+  }
+  if (!xlsx) { downloadCsv(); return }
   try {
-    const xlsx = await import('xlsx')
-    if (!inviteStillCurrent(session)) return
     const book = xlsx.utils.book_new()
     const sheet = buildImportSheet(xlsx.utils, openIdReviewEnabled.value)
     xlsx.utils.book_append_sheet(book, sheet, '用户')
@@ -6494,9 +6515,7 @@ async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
     xlsx.utils.book_append_sheet(book, guide, '填写参考')
     xlsx.writeFile(book, 'user-import-template.xlsx')
   } catch {
-    if (!inviteStillCurrent(session)) return
-    downloadCsv()
-    setStatus('Excel 模板暂不可用，已改为下载 CSV', 'error')
+    if (inviteStillCurrent(session)) downloadCsv()
   }
 }
 
@@ -6769,7 +6788,13 @@ async function submitBulkConfirm(): Promise<void> {
 }
 
 async function exportUsersForUpdate(): Promise<void> {
-  const source = selectedUserIds.value.length > 0 ? selectedUsers.value : await collectFilteredUsers()
+  if (!syncInviteSession()) return
+  const session = inviteSession
+  const [source, presetsLoaded] = await Promise.all([
+    selectedUserIds.value.length > 0 ? selectedUsers.value : collectFilteredUsers(),
+    accessPresetsReady ?? loadAccessPresets(),
+  ])
+  if (!presetsLoaded || !(await latestDownloadPresets(session)) || !inviteStillCurrent(session)) return
   downloadText('user-update.csv', buildUpdateExportCsv(source, openIdReviewEnabled.value), 'text/csv;charset=utf-8')
   setStatus(`已导出 ${source.length} 名用户，可修改后重新导入`)
 }
