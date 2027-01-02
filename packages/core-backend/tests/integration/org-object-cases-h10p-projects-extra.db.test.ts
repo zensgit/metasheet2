@@ -129,9 +129,10 @@ describe.skipIf(!url)('MO-H10-P object cases: stock-preparation projects, under 
       FROM integration_stock_prep_audit WHERE tenant_id = $1 AND action = 'prep_line_export' ORDER BY created_at`, org)
     const ask = (actor: ActorKey, query: string): Promise<Reply> => call(actor, 'GET', `/prep-lines/export?${query}`)
 
-    expect((await ask('bMember', `projectNo=${N.shared}`)).status).toBe(200)
+    const first = await ask('bMember', `projectNo=${N.shared}`)
+    expect(await exported(a.org), 'b\'s export read a\'s project').toEqual([])
+    expect(first.status).toBe(200)
     expect(await exported(b.org)).toEqual([{ project_id: N.shared, total: '4' }])
-    expect(await exported(a.org)).toEqual([])
     expect((await ask('aMember', `projectNo=${N.shared}`)).status).toBe(200)
     expect(await exported(a.org)).toEqual([{ project_id: N.shared, total: '5' }])
 
@@ -170,10 +171,12 @@ describe.skipIf(!url)('MO-H10-P object cases: stock-preparation projects, under 
     for (const actor of ['aMember', 'bMember'] as const) await done(actor, 'POST', '/project-overview/ensure', {})
     expect((await done('aMember', 'POST', '/project-overview/refresh', {})).fresh).toBe(true)
     expect(await listed(a.org)).toEqual([N.shared, N.aOnly])
-    const theirs = await records(overviewOf(a.org))
-    expect((await done('bMember', 'POST', '/project-overview/refresh', {})).fresh).toBe(true)
+    // Emptied, so that a refresh that reached a's overview would show: a refresh of unchanged rows writes nothing.
+    await fx.db.query('DELETE FROM meta_records WHERE sheet_id = $1', [overviewOf(a.org)])
+    const refreshed = await done('bMember', 'POST', '/project-overview/refresh', {})
+    expect(await records(overviewOf(a.org)), 'b\'s refresh wrote a\'s overview').toEqual([])
+    expect(refreshed.fresh).toBe(true)
     expect(await listed(b.org)).toEqual([N.shared, N.bOnly])
-    expect(await records(overviewOf(a.org))).toEqual(theirs)
   }, 300_000)
 
   // GET /project-delete/access: the caller's own right, read from their membership of the session's organization.
@@ -247,12 +250,12 @@ describe.skipIf(!url)('MO-H10-P object cases: stock-preparation projects, under 
     // The same person's, from before they were moved from `a` to `b`.
     const former = await recorded(a.org, 'bAdmin')
 
-    const mine = await receipt('bAdmin', own)
-    expect(mine.status, mine.text).toBe(200)
-    expect(mine.data.data.tenantId).toBe(b.org)
     for (const challengeId of [theirs, former]) {
       refusedAsNobodys(await receipt('bAdmin', challengeId), await receipt('bAdmin', randomUUID()))
     }
+    const mine = await receipt('bAdmin', own)
+    expect(mine.status, mine.text).toBe(200)
+    expect(mine.data.data.tenantId).toBe(b.org)
     expect((await receipt('aAdmin', theirs)).status).toBe(200)
   })
 
