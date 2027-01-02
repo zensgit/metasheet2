@@ -1,0 +1,139 @@
+name: MO-H8Q scratch
+on: [push]
+concurrency: { group: "mo-h8q-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  gen:
+    name: types and registers
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: |
+          set +e; cd packages/core-backend; export NODE_OPTIONS=--max-old-space-size=6000; fail=0
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check | tail -40 || fail=1
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --all | grep -i pinned
+          npx tsx tests/org-isolation/generate-hard-rule-spec.ts | grep checks
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --write
+          npx tsc --noEmit -p tsconfig.json || fail=1
+          cd ../..; node --test scripts/ops/plugin-tests-parallel-contract.test.mjs > /tmp/contract.log 2>&1 || fail=1; grep -E '^# (pass|fail)|^not ok' /tmp/contract.log | head
+          git diff --binary > gen.patch; git status --short; git diff --stat; [ -s gen.patch ] && echo "REGISTERS CHANGED"; exit $fail
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: gen, path: gen.patch, if-no-files-found: ignore }
+  own:
+    name: own as it is
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - run: pnpm exec vitest --config vitest.integration.config.ts run tests/integration/admin-account-own-org.db.test.ts tests/integration/org-grant-writers.db.test.ts tests/integration/org-role-owners.db.test.ts tests/integration/org-home.db.test.ts --reporter=verbose
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' }
+        working-directory: packages/core-backend
+  before:
+    name: own before the fix
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - run: git fetch -q --depth=1 origin 765238f54d && git checkout -q 765238f54d -- packages/core-backend/src && git diff --stat HEAD
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - run: pnpm exec vitest --config vitest.integration.config.ts run tests/integration/admin-account-own-org.db.test.ts tests/integration/org-grant-writers.db.test.ts tests/integration/org-role-owners.db.test.ts tests/integration/org-home.db.test.ts --reporter=verbose
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' }
+        working-directory: packages/core-backend
+  guards:
+    name: guards
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: |
+          pnpm --filter @metasheet/core-backend exec vitest run tests/unit/authorization-input tests/unit/departure-vouching-census tests/unit/platform- tests/unit/role-assignment-boundary tests/unit/user-access-sites tests/unit/org-authorization-scope tests/unit/permissions-routes tests/unit/admin-user tests/unit/authz-version tests/unit/user-row-lock tests/unit/org-reference tests/unit/security-events-directory-closure tests/unit/login-alias-writers tests/unit/org-entry tests/unit/org-insert tests/unit/admin-directory-sources tests/unit/admin-tree tests/unit/admin-mounts tests/unit/multi-org-mode --reporter=default
+  fourth:
+    name: fourth ${{ matrix.part }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy: { fail-fast: false, matrix: { part: [0, 1, 2, 3, 4, 5] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - run: |
+          set +e; bad=0
+          for n in $( (python3 ../../.scratch/weaken.py --fourth; echo born-elsewhere-refused-as-conflict; echo born-elsewhere-audited-here; echo born-here-audited-elsewhere; echo born-alone-by-the-command) | awk -v p=${{ matrix.part }} 'NR%6==p'); do
+            (cd ../.. && python3 .scratch/weaken.py "$n") || { echo "CHANGE $n NOT APPLIED"; bad=1; continue; }
+            pnpm exec vitest --config vitest.integration.config.ts run $(python3 ../../.scratch/weaken.py --file "$n") --bail 6 --reporter=verbose > /tmp/out 2>&1 < /dev/null; r=$?
+            echo "CHANGE $n $([ $r != 0 ] && echo red || echo GREEN)"; [ $r != 0 ] || bad=1
+            sed -E 's/\x1b\[[0-9;]*m//g' /tmp/out | grep -aE '^ *(FAIL|Tests) |AssertionError|Error:' | grep -avE '^(error|warn): ' | sort | uniq -c | sort -k2,2r | cut -c1-320 | head -60
+            (cd ../.. && git checkout -q -- packages)
+          done; exit $bad
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' }
+        working-directory: packages/core-backend
