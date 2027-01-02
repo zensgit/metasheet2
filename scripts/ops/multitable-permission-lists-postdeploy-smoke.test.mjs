@@ -75,9 +75,8 @@ function happyApi({ failPath = '', cleanupStatus = 200, sheetResponseId = 'reque
       return
     }
     if (request.method === 'POST' && request.url === '/api/multitable/sheets') {
-      createdSheetId = request.parsedBody?.id || IDS.sheet
-      if (sheetResponseId && sheetResponseId !== 'requested') createdSheetId = sheetResponseId
-      sendJson(response, 201, { ok: true, data: { sheet: { id: sheetResponseId && createdSheetId } } })
+      createdSheetId = sheetResponseId === 'requested' ? request.parsedBody?.id || IDS.sheet : sheetResponseId
+      sendJson(response, 201, { ok: true, data: { sheet: { id: createdSheetId } } })
       return
     }
     if (request.method === 'POST' && request.url === '/api/multitable/fields') {
@@ -199,16 +198,38 @@ test('setup failure after sheet creation still cleans up and never runs permissi
   })
 })
 
-test('malformed successful sheet response still cleans up by the client-selected id', async () => {
-  await withApi(happyApi({ sheetResponseId: null }), async (baseUrl, requests) => {
-    const result = await runSmoke(smokeOptions(baseUrl))
-    assert.equal(result.exitCode, 1)
-    assert.equal(result.report.summary.setupFailureStep, 'sheet')
-    assert.equal(result.report.summary.setupFailureCode, 'MISSING_RESPONSE_ID')
-    assert.equal(result.report.summary.cleanupRequired, true)
-    assert.equal(result.report.summary.cleanupAttempted, true)
-    assert.equal(result.report.summary.cleanupOk, true)
-    assert.equal(requests.at(-1).path, `/api/multitable/sheets/${requests[1].body.id}`)
+// Each of these has made the sheet, and nobody said under which id. The one that was asked for may be anybody's.
+for (const { what, answer, status, code } of [
+  { what: 'an answer without an id', answer: response => sendJson(response, 201, { ok: true, data: { sheet: {} } }), status: 201, code: 'MISSING_RESPONSE_ID' },
+  { what: 'an empty id', answer: response => sendJson(response, 201, { ok: true, data: { sheet: { id: '' } } }), status: 201, code: 'MISSING_RESPONSE_ID' },
+  { what: 'an answer that cannot be read', answer: response => response.writeHead(201).end('<html>'), status: 201, code: 'MISSING_RESPONSE_ID' },
+  { what: 'a connection that ends before the answer', answer: response => response.destroy(), status: 'NETWORK_ERROR', code: 'NETWORK_ERROR' },
+  { what: 'no answer in time', answer: () => {}, status: 'TIMEOUT', code: 'TIMEOUT' },
+  { what: 'a gateway that gave up', answer: response => response.writeHead(504).end(), status: 504, code: '' },
+]) {
+  test(`deletes nothing and says the cleanup is open after ${what}`, async () => {
+    const api = happyApi()
+    const handler = (request, response) => request.method === 'POST' && request.url === '/api/multitable/sheets' ? answer(response) : api(request, response)
+    await withApi(handler, async (baseUrl, requests) => {
+      const result = await runSmoke({ ...smokeOptions(baseUrl), timeoutMs: 300 })
+      const { summary } = result.report
+      assert.equal(result.exitCode, 1)
+      assert.deepEqual([summary.setupFailureStep, summary.setupFailureHttp, summary.setupFailureCode], ['sheet', status, code])
+      assert.deepEqual(
+        [summary.cleanupRequired, summary.cleanupAttempted, summary.cleanupHttp, summary.cleanupOk],
+        [true, false, 'SHEET_ID_UNKNOWN', false],
+      )
+      assert.deepEqual(requests.map(({ method }) => method), ['GET', 'POST'])
+    })
+  })
+}
+
+test('a refused sheet leaves nothing to clean up', async () => {
+  await withApi(happyApi({ failPath: '/api/multitable/sheets' }), async (baseUrl, requests) => {
+    const { report: { summary }, exitCode } = await runSmoke(smokeOptions(baseUrl))
+    assert.equal(exitCode, 1)
+    assert.deepEqual([summary.setupFailureStep, summary.cleanupRequired, summary.cleanupHttp], ['sheet', false, 'NOT_RUN'])
+    assert.equal(requests.some(({ method }) => method === 'DELETE'), false)
   })
 })
 

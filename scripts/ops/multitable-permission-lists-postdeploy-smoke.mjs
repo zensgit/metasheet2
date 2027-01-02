@@ -140,6 +140,9 @@ class SetupFailure extends Error {
   }
 }
 
+/** What a request ends with that may have made its sheet all the same. */
+const OUTCOME_UNKNOWN = new Set(['TIMEOUT', 'NETWORK_ERROR', 502, 504])
+
 function requireCreatedId(step, outcome, value) {
   if (!outcome.ok) throw new SetupFailure(step, outcome)
   if (typeof value !== 'string' || value.length === 0) {
@@ -243,18 +246,17 @@ export async function runSmoke({
       })
       lastSheetOutcome = sheet
       if (!sheet.ok && (sheet.status === 403 || sheet.status === 404)) continue
-      if (!sheet.ok) {
-        if (sheet.status === 'TIMEOUT' || sheet.status === 'NETWORK_ERROR') {
-          sheetId = requestedSheetId
-          summary.cleanupRequired = true
+      // A server in strict organization mode names the sheet itself, whatever id it is asked for. Only the id of its
+      // answer is the new sheet's: without one nothing is deleted, and the cleanup is reported as not done.
+      const createdId = sheet.ok ? sheet.body?.data?.sheet?.id : undefined
+      if (sheet.ok || OUTCOME_UNKNOWN.has(sheet.status)) {
+        summary.cleanupRequired = true
+        if (typeof createdId !== 'string' || createdId.length === 0) {
+          summary.cleanupOk = false
+          summary.cleanupHttp = 'SHEET_ID_UNKNOWN'
         }
-        throw new SetupFailure('sheet', sheet)
       }
-      // The id asked for is what cleanup has if the answer names none. A server in strict organization mode names the
-      // sheet itself: what follows uses the id of its answer.
-      sheetId = requestedSheetId
-      summary.cleanupRequired = true
-      sheetId = requireCreatedId('sheet', sheet, sheet.body?.data?.sheet?.id)
+      sheetId = requireCreatedId('sheet', sheet, createdId)
       sentinels.push(sheetId)
       break
     }

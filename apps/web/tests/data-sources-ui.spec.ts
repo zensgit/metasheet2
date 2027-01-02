@@ -506,6 +506,19 @@ describe('DataSourcesView (UI-2 connection test reachability)', () => {
       expect(getMock).not.toHaveBeenCalled()
     })
 
+    it.each([['the new one', named], ['one of the list', 'ds-7']])('%s is gone when it was deleted here and the list cannot be read again', async (_which, id) => {
+      const container = await mountView()
+      await submitNew(container)
+      expect(container.querySelectorAll('[data-testid="ds-row"]')).toHaveLength(201)
+      deleteMock.mockResolvedValue(undefined)
+      listMock.mockRejectedValue(new Error('list failed'))
+      expect(await useDataSourcesStore().remove(id)).toBe(true)
+      for (let i = 0; i < 4; i += 1) await flush()
+      expect(rowsOf(container, id)).toHaveLength(0)
+      expect(container.querySelectorAll('[data-testid="ds-row"]')).toHaveLength(200)
+      expect(errorOf(container)).toBe('list failed')
+    })
+
     it('is said to be there when the answer does not say under which id', async () => {
       createMock.mockResolvedValue(undefined)
       const container = await mountView()

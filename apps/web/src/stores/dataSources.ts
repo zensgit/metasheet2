@@ -158,7 +158,10 @@ export const useDataSourcesStore = defineStore('dataSources', () => {
     error.value = null
     try {
       await deleteDataSource(id)
+      // Gone from here on, also when the list cannot be read again.
       created.delete(id)
+      items.value = items.value.filter(item => item.id !== id)
+      loadFailed.value = loadFailed.value.filter(item => item.id !== id)
       const remainingResults = { ...testResults.value }
       delete remainingResults[id]
       testResults.value = remainingResults
