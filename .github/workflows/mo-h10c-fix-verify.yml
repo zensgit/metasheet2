@@ -1,0 +1,122 @@
+name: MO-h10c fix verify
+on: [push]
+concurrency: { group: "mo-h10c-fix-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+env: { BASE: f8402cc286 }
+jobs:
+  db:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: cases, variant: as-is, files: org-remaining-columns org-hard-rule-scanner org-reference-manifests org-reference-manifests-attacks org-reference-manifests-regression org-reference-manifests-attacks-round5 org-reference-manifests-regression-round5 org-people-candidates }
+          - { name: matrix, variant: as-is, files: org-entry-points-matrix }
+          - { name: affected-org, variant: as-is, files: org-registry org-lifecycle org-home org-home-isolation org-member-groups org-people-candidates org-people-grants org-people-cells org-grant-writers org-role-owners org-root-tables org-multitable-bases org-directory-sources org-directory-sources-enforcing multi-org-latch-fallback multitable-api-token-org multitable-webhook-org record-subscription-org audit-files-org dingtalk-outbound-org integration-core-org-doors strict-session strict-session-bypasses strict-mode-closed-surfaces identity-first-admission-org identity-link-existing-org deprovision-other-org-membership departed-member-abilities }
+          - { name: affected-writers, variant: as-is, files: invite-accept-concurrency-rollback session-token-invite-lifecycle permission-ux-admin attendance-w4pre1b-admin-users-explicit-org directory-sync-orchestration stock-prep-substrate-p1a-realdb stock-preparation-request-record-approval stock-preparation-p4-repair-once-realdb multitable-automation-dispatch-loop-realdb multitable-automation-durable-activation-realdb multitable-automation-outbox-enqueue-realdb multitable-automation-outbox-schema-realdb multitable-automation-producer-emit-realdb multitable-automation-producer-family1-realdb multitable-automation-producer-family2-realdb multitable-automation-producer-family4-realdb multitable-automation-producer-family5-realdb multitable-fwb-activation-realdb multitable-fwb-update-activation-realdb multitable-fwb-write-action-realdb multitable-p2-fwb-eight-scenario-matrix directory-activation-source-lock directory-deprovision-grant-table directory-integration-lifecycle-history-readable directory-sync-membership-local-account-gate strict-credential-chain }
+          - { name: recycle-review, variant: as-is, files: admin-user-recycle-review, db: admin_review_synthetic }
+          - { name: red-before, variant: base-code, files: org-remaining-columns org-people-candidates }
+          - { name: red-no-sender-membership, variant: no-sender-membership, files: org-remaining-columns, only: 'asks the sender again under the locks' }
+          - { name: red-no-activation-hook, variant: no-activation-hook, files: org-remaining-columns, only: 'where a first membership names the home' }
+          - { name: red-host-storage, variant: no-executing-org, files: org-remaining-columns, only: 'holds the storage that the plugin host hands out' }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - name: The product code of this variant
+        run: |
+          if [ ${{ matrix.variant }} = base-code ]; then git checkout -q $BASE -- packages/core-backend/src plugins/plugin-integration-core/lib plugins/plugin-integration-core/index.cjs; fi
+          cat > /tmp/mutate.py <<'PY'
+          import sys
+          v = sys.argv[1]
+          def sub(p, a, b):
+              s = open(p).read()
+              assert s.count(a) == 1, (a, s.count(a))
+              open(p, 'w').write(s.replace(a, b))
+          if v == 'no-sender-membership':
+              sub('packages/core-backend/src/routes/admin-users.ts', "if (orgId === null || await readSessionOrgState(runQuery, adminUserId, orgId) !== 'active') return { refused: 'sender' }", '')
+          if v == 'no-activation-hook':
+              sub('packages/core-backend/src/auth/user-activate.ts', 'await endInvitesAwayFromHome((sql, params) => client.query(sql, params), userId, { firstMembership: true })', '')
+          if v == 'no-executing-org':
+              sub('packages/core-backend/src/plugins/plugin-durable-storage.ts', ' AND plugin_kv.org_id = $6::text', '')
+          PY
+          python3 /tmp/mutate.py ${{ matrix.variant }}
+          git diff --stat HEAD -- packages/core-backend/src plugins
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres ${{ matrix.db || 'metasheet_test' }} || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/${{ matrix.db || 'metasheet_test' }}
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/${{ matrix.db || 'metasheet_test' }}
+          EXPECT_DB: '1'
+          ONLY: ${{ matrix.only }}
+        run: |
+          cd packages/core-backend; list=()
+          for f in ${{ matrix.files }}; do
+            found=$(ls tests/integration/$f.db.test.ts tests/integration/$f.test.ts tests/integration/$f.api.test.ts 2>/dev/null | head -1)
+            [ -n "$found" ] || { echo "no file for $f"; exit 1; }
+            list+=("$found")
+          done
+          only=(); [ -z "$ONLY" ] || only=(-t "$ONLY")
+          run() {
+            config=vitest.integration.config.ts; [ -z "${{ matrix.db }}" ] || config=vitest.admin-users-realdb.config.ts
+            pnpm exec vitest --config $config run "${list[@]}" "${only[@]}" --reporter=default --reporter=json --outputFile.json=/tmp/db.json
+            status=$?
+            node -e "const r=require('/tmp/db.json');console.log('RESULT files',r.testResults.length,'passed',r.numPassedTests,'failed',r.numFailedTests,'pending',r.numPendingTests);for(const s of r.testResults)for(const t of s.assertionResults)if(t.status==='failed')for(const m of t.failureMessages)console.log('FAILED',t.title,'::',m.split('\\n').slice(0,2).join(' | ').slice(0,300))"
+          }
+          run
+          exit $status
+        shell: bash {0}
+  units:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { shard: [1, 2, 3, 4] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: pnpm --filter @metasheet/core-backend run test --shard=${{ matrix.shard }}/4 --reporter=default
+  lanes:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - name: Types, lane contract, plugin chain
+        run: |
+          (cd packages/core-backend && NODE_OPTIONS=--max-old-space-size=6000 npx tsc --noEmit -p tsconfig.json)
+          node --test scripts/ops/plugin-tests-parallel-contract.test.mjs 2>&1 | grep -E '^# (pass|fail)|^not ok'
+          test ${PIPESTATUS[0]} -eq 0
+          (cd plugins/plugin-integration-core && node scripts/test-chain.cjs > /tmp/chain.log 2>&1) || { tail -40 /tmp/chain.log; exit 1; }
+          echo chain done
