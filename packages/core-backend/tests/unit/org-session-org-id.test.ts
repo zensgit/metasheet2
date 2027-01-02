@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activationOrgId, isSessionOrgId, namedOrgId } from '../../src/org/org-membership-at-home'
+import { activationOrgId, isSessionOrgId, namedOrgId, storedOrgId } from '../../src/org/org-membership-at-home'
 
 /**
  * MO-A3a: which organization ids a session may carry. In multi-organization mode an id with white space around it, in
@@ -25,23 +25,24 @@ describe('the organization id of a session', () => {
     }
   })
 
-  it('reading a named id in multi-organization mode drops only ordinary spaces and line breaks', () => {
-    expect([namedOrgId(' corp\n', MULTI), namedOrgId('\u00a0corp', MULTI), namedOrgId('\u00a0', MULTI)])
-      .toEqual(['corp', '\u00a0corp', undefined])
+  it.each(PADDED)('is read as written in multi-organization mode, so it never turns into the id without the padding: %j', (id) => {
+    expect(namedOrgId(id, MULTI)).toBe(id)
+    for (const blank of ['', ' \n', '\u00a0', null, 1]) expect(namedOrgId(blank, MULTI)).toBeUndefined()
   })
 
-  // A long run of spaces inside an id must not cost more than reading it once: an end-anchored pattern takes several
-  // seconds here, a walk from both ends a few milliseconds.
+  // Sign-in reads the id of a request before it checks the password: a long run of spaces must not cost more than reading
+  // it once.
   it('reads an id with a long run of spaces inside quickly and unchanged', () => {
     const inner = `a${' '.repeat(100_000)}b`
     const started = performance.now()
     expect(namedOrgId(inner, MULTI)).toBe(inner)
-    expect(namedOrgId(`  ${inner}\n`, MULTI)).toBe(inner)
+    expect(namedOrgId(`  ${inner}\n`, MULTI)).toBe(`  ${inner}\n`)
     expect(performance.now() - started).toBeLessThan(2_000)
   })
 
-  it.each(PADDED)('activation compares it as written in multi-organization mode, with `trim` otherwise: %j', (id) => {
-    expect([activationOrgId(id, MULTI), activationOrgId(id, COMPAT)]).toEqual([id, id.trim()])
+  it.each(PADDED)('activation reads a named one as written in multi-organization mode, with `trim` otherwise, and never trims a stored one: %j', (id) => {
+    expect([activationOrgId(id, MULTI), activationOrgId(id, COMPAT), storedOrgId(id)]).toEqual([id, id.trim(), id])
+    for (const blank of [' ', '\u00a0', null]) expect(storedOrgId(blank)).toBe('')
     for (const env of [MULTI, COMPAT]) expect([activationOrgId('  ', env), activationOrgId(null, env)]).toEqual(['', ''])
   })
 

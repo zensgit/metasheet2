@@ -1416,15 +1416,22 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       const bare = await authService.login(user.email, PASSWORD)
       const hinted = await authService.login(user.email, PASSWORD, { tenantId: ` ${base}` })
       expect([bare?.user.tenantId ?? null, hinted?.user.tenantId ?? null]).toEqual([null, null])
+      // Nor does somebody of the other organization get a session of it by naming this one.
+      const neighbour = await newUser()
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [neighbour.id, base])
+      const named = await Promise.all([` ${base}`, `${base}\n`, base].map(tenantId => authService.login(neighbour.email, PASSWORD, { tenantId })))
+      expect(named.map(login => login?.user.tenantId ?? null)).toEqual([null, null, base])
       // A malformed id left in the registry would keep a later case from closing it.
-      await q(`DELETE FROM user_orgs WHERE user_id = $1`, [user.id])
-      await q(`DELETE FROM user_home_org WHERE user_id = $1`, [user.id])
+      await q(`DELETE FROM user_orgs WHERE user_id = ANY($1::text[])`, [[user.id, neighbour.id]])
+      await q(`DELETE FROM user_home_org WHERE user_id = ANY($1::text[])`, [[user.id, neighbour.id]])
       await q(`DELETE FROM orgs WHERE org_id IN ($1, $2)`, [` ${base}`, base])
       await setMode('enforcing')
     })
 
-    it('activation writes the membership into the connection organization exactly, not into a trimmed one', async () => {
-      await setMode('enforcing')
+    it.each([
+      ['multi-organization', 'enforcing', undefined], ['compatibility', 'shadow', undefined], ['compatibility', 'shadow', 'named'],
+    ] as const)('activation writes the membership into the connection organization exactly, not into a trimmed one: %s mode, %s, %s', async (mode, rule, named) => {
+      await setMode(rule)
       const base = `corpact${uid()}`
       const orgSpaced = `\u00a0${base}`
       await newOrg(orgSpaced)
@@ -1443,8 +1450,40 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       ))[0].id)
       await q(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
         VALUES ($1::uuid, $2, 'linked', 'manual')`, [account, user.id])
-      await activation.activatePendingUser({ userId: user.id, mode: 'admin_no_password', adminUserId: ADMIN_ID })
-      expect((await q(`SELECT org_id FROM user_orgs WHERE user_id = $1`, [user.id])).map((row) => row.org_id)).toEqual([orgSpaced])
+      if (mode === 'compatibility') process.env.MULTI_ORG_ENABLED = 'false'
+      try {
+        await activation.activatePendingUser({ userId: user.id, mode: 'admin_no_password', adminUserId: ADMIN_ID, ...(named ? { orgId: base } : {}) })
+        expect((await q(`SELECT org_id FROM user_orgs WHERE user_id = $1`, [user.id])).map((row) => row.org_id)).toEqual([orgSpaced])
+      } finally {
+        process.env.MULTI_ORG_ENABLED = 'true'
+        await setMode('enforcing')
+      }
+    })
+
+    it('activation in compatibility mode chooses neither of two connection organizations that differ in white space only', async () => {
+      await setMode('shadow')
+      const base = `corptwo${uid()}`
+      const user = await newUser({ activation: 'pending_activation' })
+      for (const org of [`\u00a0${base}`, base]) {
+        await newOrg(org)
+        const corp = `corp-two-${uid()}`
+        await q(`WITH i AS (INSERT INTO directory_integrations (org_id, provider, name, corp_id, status, sync_enabled)
+            VALUES ($1, 'dingtalk', $2, $2, 'active', false) RETURNING id),
+          a AS (INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, external_key, name, is_active)
+            SELECT id, $2, $2, $2, 'held', true FROM i RETURNING id)
+          INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+            SELECT id, $3, 'linked', 'manual' FROM a`, [org, corp, user.id])
+      }
+      process.env.MULTI_ORG_ENABLED = 'false'
+      try {
+        const activate = (orgId?: string) => activation.activatePendingUser({ userId: user.id, mode: 'admin_no_password', adminUserId: ADMIN_ID, ...(orgId ? { orgId } : {}) })
+          .then(() => 'activated', (error: { code?: string }) => error.code)
+        expect([await activate(base), await activate()]).toEqual(['ACTIVATE_ORG_MISMATCH', 'ACTIVATE_ORG_AMBIGUOUS'])
+        expect(await q(`SELECT org_id FROM user_orgs WHERE user_id = $1`, [user.id])).toEqual([])
+      } finally {
+        process.env.MULTI_ORG_ENABLED = 'true'
+        await setMode('enforcing')
+      }
     })
 
     it('compatibility mode signs in, renews and verifies with the organization id read by `trim`, as before', async () => {
@@ -1843,6 +1882,13 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       const aliceLogin = await authService.login(alice.email, PASSWORD)
       const encSpaced = encodeURIComponent(orgSpaced)
       const enforcingListOwn = await request(app).get(`/api/multitable/dingtalk-groups?orgId=${encSpaced}`).set('Authorization', `Bearer ${aliceLogin!.token}`)
+      // The administrator of the other organization does not get to their own by a name with a space before it.
+      const plainAdmin = await newUser({ isAdmin: true })
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [plainAdmin.id])
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [plainAdmin.id, orgPlain])
+      const plainLogin = await authService.login(plainAdmin.email, PASSWORD)
+      const listedAs = (orgId: string) => request(app).get(`/api/multitable/dingtalk-groups?orgId=${encodeURIComponent(orgId)}`).set('Authorization', `Bearer ${plainLogin!.token}`)
+      expect([(await listedAs(orgPlain)).status, (await listedAs(` ${orgPlain}`)).status]).toEqual([200, 403])
       const enforcingCreateOwn = await request(app).post('/api/multitable/dingtalk-groups').set('Authorization', `Bearer ${aliceLogin!.token}`).send({
         name: 'Spaced Own Group',
         webhookUrl: 'https://oapi.dingtalk.com/robot/send?access_token=spaced-own',

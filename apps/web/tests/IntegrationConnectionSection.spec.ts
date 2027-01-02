@@ -280,8 +280,9 @@ describe('IntegrationConnectionSection (unit)', () => {
     // The whole point of the fold: a source registered in the embedded panel must become
     // selectable in the connection draft below WITHOUT a reload. That only holds if the panel's
     // `changed` emit actually reaches the host's refresh callback.
-    listDataSourcesMock.mockResolvedValue([])
-    createDataSourceMock.mockResolvedValue({ id: 'src-1' })
+    listDataSourcesMock.mockImplementation(async () => createDataSourceMock.mock.calls.length === 0 ? []
+      : [{ id: 'src-1', name: 'Source 1', type: 'postgres', connected: false }])
+    createDataSourceMock.mockResolvedValue('src-1')
     const onDataSourcesChanged = vi.fn(noopFn)
     await mountSection(baseProps({ onDataSourcesChanged }))
 
