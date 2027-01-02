@@ -1376,7 +1376,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       const due = 'due-' + randomUUID()
       await q("INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, 'due', 'date', '{}', 9)", [due, named.b.sheet])
       await q('UPDATE meta_records SET data = data || jsonb_build_object($2::text, $3::text) WHERE id = $1', [named.b.record, due, new Date().toISOString().slice(0, 10)])
-      const id = await store({ org: 'b', trigger: 'schedule.date_field', when: { dateFieldId: due, offsetDays: 0, direction: 'before' }, steps: steps() })
+      const id = await store({ org: 'b', trigger: 'schedule.date_field', when: { dateFieldId: due, offsetDays: 0, direction: 'before', timeOfDay: '00:00' }, steps: steps() })
       const claimed = () => q('SELECT record_id FROM meta_automation_date_reminder_fires WHERE rule_id = $1', [id])
       await status('suspended')
       await tick(id)
