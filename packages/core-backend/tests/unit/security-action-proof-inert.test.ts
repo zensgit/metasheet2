@@ -1,6 +1,6 @@
 /**
  * Production wiring of the action proof service: with the switch on and the production binding,
- * every purpose is refused before any statement; the table, the service module and the route module
+ * every purpose is refused before any statement outside strict multi-organization mode; the table, the service module and the route module
  * have exactly the expected readers, importers and mount; the real-PG suite is wired into CI; and the
  * OpenAPI source declares the route.
  */
@@ -36,13 +36,13 @@ vi.mock('../../src/auth/security-action-privilege', async (importOriginal) => {
   return { ...actual, assessSecurityActionPrivilege: classifierMocks.assess, readPrivilegeInputs: classifierMocks.read }
 })
 
-import { isSecurityActionPurposeAvailable, SECURITY_ACTION_PURPOSES } from '../../src/auth/external-login-assurance'
+import { isSecurityActionPurposeAvailable, SECURITY_ACTION_PURPOSE_REGISTRY, SECURITY_ACTION_PURPOSES } from '../../src/auth/external-login-assurance'
 import type { SecurityActionPurpose } from '../../src/auth/external-login-assurance'
-import { consumeSecurityActionProof, issueSecurityActionProof, SecurityActionProofError } from '../../src/auth/security-action-proof'
+import { consumeHandedOverSecurityActionProof, consumeSecurityActionProof, issueSecurityActionProof, SecurityActionProofError } from '../../src/auth/security-action-proof'
 import type { SecurityActionConsumeInput, SecurityActionVerifyRequest } from '../../src/auth/security-action-proof'
 import { securityActionsRouter } from '../../src/routes/security-actions'
 import { importSpecifiers, listSourceFiles } from '../helpers/import-edge-allowlist'
-import { CONNECTION, contextFor, ORG, TARGET_IDENTITY, TARGET_WITNESS, tokenFor, USER } from '../helpers/security-action-proof-harness'
+import { CONNECTION, contextFor, ORG, requestFor, TARGET_WITNESS, tokenFor, USER } from '../helpers/security-action-proof-harness'
 
 const pinned = usePinnedServer()
 
@@ -63,6 +63,7 @@ const PROOF_STORAGE = path.join(SRC, 'auth', 'admin-grant-proof-storage.ts')
 const PROOF_SET_MIGRATION = path.join(SRC, 'db', 'migrations', 'zzzz20261118100000_admin_grant_proof_sets.ts')
 const SCOPE_MIGRATION = path.join(SRC, 'db', 'migrations', 'zzzz20261118120000_strict_login_grant_scope.ts')
 const GRANT_PROOF = path.join(SRC, 'auth', 'admin-grant-proof.ts')
+const CONFIRMATION = path.join(SRC, 'auth', 'login-identity-confirmation.ts')
 const DB_SPEC = 'tests/integration/security-action-proof.db.test.ts'
 const TABLE = 'security_action_challenges'
 
@@ -191,14 +192,17 @@ function expectNothingHappened(): void {
 }
 
 function verifyBodyFor(purpose: SecurityActionPurpose): Record<string, unknown> {
-  return purpose === 'external_identity_bind'
-    ? { purpose, connectionId: CONNECTION, method: 'local_password', password: 'pw' }
-    : { purpose, connectionId: CONNECTION, targetIdentityId: TARGET_IDENTITY, expectedBindingRevision: 0, method: 'local_password', password: 'pw' }
+  return { ...requestFor(purpose), password: 'pw' }
 }
 
-describe('production binding', () => {
-  it('with the switch on and the production registry, every purpose is unavailable', () => {
-    for (const purpose of SECURITY_ACTION_PURPOSES) expect(isSecurityActionPurposeAvailable(purpose)).toBe(false)
+describe('production binding (outside strict multi-organization mode)', () => {
+  it('the registry makes the two purposes about a directory account available, and the binding still refuses them', () => {
+    expect(SECURITY_ACTION_PURPOSES.filter((purpose) => isSecurityActionPurposeAvailable(purpose)))
+      .toEqual(SECURITY_ACTION_PURPOSES.filter((purpose) => SECURITY_ACTION_PURPOSE_REGISTRY[purpose].targetKind === 'empty_slot'))
+    const source = parse(SERVICE)
+    const gate = source.statements.find((statement): statement is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(statement) && statement.name?.text === 'isPurposeAvailable')
+    expect(gate?.body?.statements.map((statement) => statement.getText(source))).toEqual(['return isMultiOrgStrict() && isSecurityActionPurposeAvailable(purpose)'])
   })
 
   it('route: with the switch on, verify refuses every purpose with 403 before the classifier is read and before any statement; nothing is issued, consumed, superseded or audited (counted from the route handler onward; the session gate is a stub outside the count)', async () => {
@@ -219,6 +223,9 @@ describe('production binding', () => {
       expect(response.status).toBe(403)
       expect(response.body).toEqual({ ok: false, error: { code: 'SECURITY_ACTION_PURPOSE_UNAVAILABLE', message: 'Security action refused' } })
       expect(response.headers['cache-control']).toBe('no-store')
+      const shown = await via(app).get('/api/auth/security-actions/target').set('Authorization', `Bearer ${token}`)
+        .query({ purpose, connectionId: CONNECTION, directoryAccountId: CONNECTION })
+      expect([shown.status, shown.body]).toEqual([403, response.body])
     }
     expectNothingHappened()
   })
@@ -235,12 +242,20 @@ describe('production binding', () => {
         proof: 'sap1.aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.' + 'b'.repeat(43),
         purpose,
         connectionId: CONNECTION,
-        target: { kind: purpose === 'external_identity_bind' ? 'empty_slot' : 'identity_revision', witness: TARGET_WITNESS },
+        target: { kind: SECURITY_ACTION_PURPOSE_REGISTRY[purpose].targetKind, witness: TARGET_WITNESS },
         lockedUser: { id: USER } as SecurityActionConsumeInput['lockedUser'],
       }
-      const consumed = await consumeSecurityActionProof(client as never, contextFor(USER, 'sid-inert', ORG), input).then(() => null, (error: unknown) => error)
-      expect(consumed).toBeInstanceOf(SecurityActionProofError)
-      expect((consumed as SecurityActionProofError).code).toBe('SECURITY_ACTION_PURPOSE_UNAVAILABLE')
+      const handedOver = {
+        proof: input.proof, purpose, lockedUser: input.lockedUser, targets: [{ ...input.target, orgId: ORG, connectionId: CONNECTION, ref: 'ref' }],
+      }
+      for (const consuming of [
+        consumeSecurityActionProof(client as never, contextFor(USER, 'sid-inert', ORG), input),
+        consumeHandedOverSecurityActionProof(client as never, handedOver),
+      ]) {
+        const consumed = await consuming.then(() => null, (error: unknown) => error)
+        expect(consumed).toBeInstanceOf(SecurityActionProofError)
+        expect((consumed as SecurityActionProofError).code).toBe('SECURITY_ACTION_PURPOSE_UNAVAILABLE')
+      }
     }
     expect(client.query).not.toHaveBeenCalled()
     expectNothingHappened()
@@ -263,8 +278,8 @@ describe('production binding', () => {
       if (ts.isPropertyAssignment(property)) bindings.set(property.name.getText(source), property.initializer.getText(source))
       if (ts.isShorthandPropertyAssignment(property)) bindings.set(property.name.text, property.name.text)
     }
-    expect(bindings.get('isPurposeAvailable')).toBe('isSecurityActionPurposeAvailable')
-    expect(bindings.get('resolvers')).toBe('Object.freeze({})')
+    expect(bindings.get('isPurposeAvailable')).toBe('isPurposeAvailable')
+    expect(bindings.get('resolvers')).toBe('Object.freeze({ external_identity_bind: resolveLinkTarget, login_grant_enable: resolvePermissionTarget })')
     expect(bindings.get('runOwnedAttempt')).toBe('runOwnedAttempt')
     expect(bindings.get('recordAudit')).toBe('auditSecurityAction')
     expect(bindings.get('policyRevision')).toBe('SECURITY_ACTION_POLICY_REVISION')
@@ -316,6 +331,9 @@ describe('module boundaries', () => {
       'auth/admin-grant-target-ceremony.ts',
       'auth/admin-login-grant-command.ts',
       'auth/admin-login-grant-command.ts',
+      'auth/login-identity-confirmation.ts',
+      'auth/login-identity-confirmation.ts',
+      'auth/security-action-directory-target.ts',
       'auth/strict-login-grant-bundle.ts',
       'routes/admin-dingtalk-openid-review.ts',
       'routes/admin-grant-proofs.ts',
@@ -328,6 +346,9 @@ describe('module boundaries', () => {
       'auth/admin-grant-proof.ts': ['AuthenticatedSessionContext', 'SECURITY_ACTION_FAILURE_LIMIT', 'SECURITY_ACTION_FAILURE_WINDOW_SECONDS', 'SECURITY_ACTION_SQL', 'SecurityActionProofError', 'assertAuthenticatedSessionContext', 'computeCredentialWitness'],
       'auth/admin-grant-target-ceremony.ts': ['AuthenticatedSessionContext', 'assertAuthenticatedSessionContext'],
       'auth/admin-login-grant-command.ts': ['AuthenticatedSessionContext', 'assertAuthenticatedSessionContext'],
+      // The value import of this one is loaded when a proof is consumed.
+      'auth/login-identity-confirmation.ts': ['SecurityActionHandedOverInput'],
+      'auth/security-action-directory-target.ts': ['SecurityActionHandedOverTarget', 'SecurityActionTargetRequest', 'SecurityActionTargetResolution'],
       'auth/strict-login-grant-bundle.ts': ['AuthenticatedSessionContext'],
       'routes/admin-dingtalk-openid-review.ts': ['readAuthenticatedSessionContext'],
       'routes/admin-grant-proofs.ts': ['SecurityActionProofContractError', 'readAuthenticatedSessionContext'],
@@ -345,16 +366,18 @@ describe('module boundaries', () => {
     expect(exportedRuntimeNames(SERVICE)).toEqual([
       'SECURITY_ACTION_CREDENTIAL_WITNESS_DOMAIN', 'SECURITY_ACTION_FAILURE_CODES', 'SECURITY_ACTION_FAILURE_LIMIT', 'SECURITY_ACTION_FAILURE_WINDOW_SECONDS',
       'SECURITY_ACTION_NEXT_STEPS', 'SECURITY_ACTION_PROOF_HASH_DOMAIN', 'SECURITY_ACTION_PROOF_STATUSES', 'SECURITY_ACTION_PROOF_TTL_SECONDS', 'SECURITY_ACTION_SQL',
-      'SecurityActionProofContractError', 'SecurityActionProofError', 'assertAuthenticatedSessionContext', 'clientBindingDigestOf', 'computeCredentialWitness', 'consumeSecurityActionProof',
+      'SecurityActionProofContractError', 'SecurityActionProofError', 'assertAuthenticatedSessionContext', 'clientBindingDigestOf', 'computeCredentialWitness', 'consumeHandedOverSecurityActionProof', 'consumeSecurityActionProof',
       'createSecurityActionProofService', 'hashProofSecret', 'issueSecurityActionProof', 'parseProof', 'parseSecurityActionVerifyRequest', 'readAuthenticatedSessionContext',
     ])
     expect(importedNames(ROUTE, '../auth/security-action-proof')).toEqual(['SecurityActionProofError', 'issueSecurityActionProof', 'parseSecurityActionVerifyRequest', 'readAuthenticatedSessionContext'])
   })
 
-  it('keeps consumption inside the service module and limits statement reuse to four audited members', () => {
+  it('keeps consumption inside the service module and the one module that carries out what an owner confirmed, and limits statement reuse to four audited members', () => {
     for (const file of listSourceFiles(SRC)) {
       if (file === SERVICE) continue
       expect(identifierCount(file, 'consumeSecurityActionProof'), file).toBe(0)
+      expect(identifierCount(file, 'consumeHandedOver'), file).toBe(0)
+      expect(identifierCount(file, 'consumeHandedOverSecurityActionProof'), file).toBe(file === CONFIRMATION ? 2 : 0)
       if (file === GRANT_PROOF) continue
       expect(identifierCount(file, 'SECURITY_ACTION_SQL'), file).toBe(0)
     }
@@ -373,10 +396,13 @@ describe('module boundaries', () => {
   it('imports a fixed set of modules and never a cache, a request field, the environment or a session helper', () => {
     expect(importEdges(SERVICE).sort()).toEqual([
       '../audit/audit', '../directory/access-graph-mutex', '../directory/access-graph-mutex', '../multitable/automation-durable-dispatcher',
-      '../multitable/pg-transaction-guard', './AuthService', './external-login-assurance', './external-login-assurance', './security-action-attempt-admission',
-      './security-action-privilege', './security-action-proof-flag', './user-activation', 'express', 'node:crypto',
+      '../multitable/pg-transaction-guard', '../org/multi-org-mode', './AuthService', './external-login-assurance', './external-login-assurance', './security-action-attempt-admission',
+      './security-action-directory-target', './security-action-privilege', './security-action-proof-flag', './user-activation', 'express', 'node:crypto',
     ])
-    expect(importEdges(ROUTE).sort()).toEqual(['../auth/security-action-proof', '../auth/security-action-proof-flag', '../core/logger', 'express', 'express'])
+    expect(importEdges(ROUTE).sort()).toEqual([
+      '../auth/security-action-proof', '../auth/security-action-proof-flag', '../auth/security-action-target-view', '../core/logger',
+      '../middleware/rate-limiter', 'express', 'express',
+    ])
     for (const file of [SERVICE, ROUTE]) {
       const source = readFileSync(file, 'utf8')
       for (const forbidden of ['isUserSessionActive', 'resolveSessionTenantId', 'getUserById', 'verifyToken', 'listUserPermissions', 'req.user.tenantId', 'process.env', 'rbac/service']) {
@@ -525,7 +551,11 @@ describe('wiring', () => {
     expect(properties.purpose.enum).toEqual([...SECURITY_ACTION_PURPOSES])
     expect(properties.method.enum).toEqual(['local_password'])
     expect(schema.required).toEqual(['purpose', 'connectionId', 'method', 'password'])
-    expect(Object.keys(properties).sort()).toEqual(['clientBindingDigest', 'connectionId', 'expectedBindingRevision', 'method', 'password', 'purpose', 'targetIdentityId'])
+    expect(Object.keys(properties).sort()).toEqual(['clientBindingDigest', 'connectionId', 'directoryAccountId', 'expectedBindingRevision', 'method', 'password', 'purpose', 'targetIdentityId'])
     expect(Object.keys(operation?.responses as object).sort()).toEqual(['200', '401', '403', '409', '422', '429', '503'])
+    const shown = doc.paths['/api/auth/security-actions/target']?.get as Record<string, unknown> | undefined
+    expect(shown?.security).toEqual([{ bearerAuth: [] }])
+    expect((shown?.parameters as Array<{ name: string }>).map(({ name }) => name)).toEqual(['purpose', 'connectionId', 'directoryAccountId'])
+    expect(Object.keys(shown?.responses as object).sort()).toEqual(['200', '401', '403', '404', '409', '422', '429', '503'])
   })
 })

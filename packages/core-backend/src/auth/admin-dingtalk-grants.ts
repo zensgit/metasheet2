@@ -1,21 +1,38 @@
-import { supersedeDeprovisionEvidenceForAccessGraphWrite, type AccessGraphTransactionClient } from '../directory/access-graph-mutex'
+import {
+  supersedeDeprovisionEvidenceForAccessGraphWrite, type AccessGraphTransactionClient, type LockedAccessGraphUser,
+} from '../directory/access-graph-mutex'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { AccountLinkRefusedError, accountsGivenNewSignIn } from './account-link-refusal'
+import { consumePermissionConfirmations, isProofSent } from './login-identity-confirmation'
 
 const DINGTALK_PROVIDER = 'dingtalk'
 const DINGTALK_OPEN_ID_REQUIRED_FOR_GRANT_ERROR =
   'User is missing DingTalk openId and cannot enable DingTalk login grant yet: with the account bound to its DingTalk member and activated, have them sign in with DingTalk once, then refresh and enable DingTalk login'
 
+/** Strict mode: the locked rows of the users, and the proof in which each of them confirmed the permission. */
+export type DingTalkGrantConfirmations = Readonly<{
+  owners: ReadonlyMap<string, LockedAccessGraphUser>
+  proofOf: (userId: string) => unknown
+}>
+
 export async function assertUsersCanEnableDingTalkGrant(
   client: AccessGraphTransactionClient,
   userIds: string[],
+  confirmations?: DingTalkGrantConfirmations,
 ): Promise<void> {
   if (userIds.length === 0) return
 
   if (isMultiOrgStrict()) {
     // Switching the permission on is the person's to confirm, also for an account that still waits for activation.
     const toConfirm = await accountsGivenNewSignIn(client, { provider: DINGTALK_PROVIDER, userIds, permission: true })
-    if (toConfirm.length > 0) throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+    const confirmed = [...confirmations?.owners.values() ?? []]
+      .map((owner) => ({ owner, proof: confirmations?.proofOf(owner.id) }))
+      .filter(({ proof }) => isProofSent(proof))
+    const confirmedIds = new Set(confirmed.map(({ owner }) => owner.id))
+    if (toConfirm.some((userId) => !confirmedIds.has(userId))) {
+      throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+    }
+    if (confirmed.length > 0) await consumePermissionConfirmations(client, confirmed)
   }
 
   const identityResult = await client.query(

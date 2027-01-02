@@ -6,8 +6,9 @@ import { SAMPLE_PLUGIN_CASES } from '../org-isolation/manifests/matrix-expectati
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // The operator manifest is plain JavaScript outside this package.
 import { countListEntries, GLOBAL_HISTORY_FLAG_BY_KEY, isActivatedIn } from '../../../../scripts/ops/global-history-flag-manifest.mjs'
-import { shouldAutoLinkEmail, shouldAutoProvision } from '../../src/auth/dingtalk-account-admission-flags'
+import { shouldAutoLinkEmail, shouldAutoProvision, shouldRequireGrant } from '../../src/auth/dingtalk-account-admission-flags'
 import { isDingTalkContainerLoginEnabled } from '../../src/auth/dingtalk-container-login-flag'
+import { isSecurityActionProofEnabled } from '../../src/auth/security-action-proof-flag'
 import { isPlmEnabled } from '../../src/config/product-mode'
 import { isDirectoryDeprovisionEnabled } from '../../src/directory/deprovision-flag'
 import { readDingTalkAllowedCorpIds } from '../../src/integrations/dingtalk/runtime-policy'
@@ -18,9 +19,10 @@ import { isMetricsStreamEnabled } from '../../src/services/metrics-stream-flag'
 
 const KEYS = [
   'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED', 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
-  'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', 'DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'ENABLE_PLM',
+  'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', 'DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION',
+  'DINGTALK_AUTH_REQUIRE_GRANT', 'ENABLE_PLM',
   'RBAC_BYPASS', 'ENABLE_METRICS_STREAM', 'DIRECTORY_DEPROVISION_ENABLED', 'APPROVAL_S1_ORG_PIN_ENABLED',
-  'DINGTALK_CONTAINER_LOGIN_ENABLED',
+  'DINGTALK_CONTAINER_LOGIN_ENABLED', 'SECURITY_ACTION_PROOF_ENABLED',
 ]
 const ENV = [...KEYS, 'PRODUCT_MODE', 'DINGTALK_CLIENT_ID', 'DINGTALK_APP_KEY', 'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS']
 const VALUES = [undefined, '', 'true', 'TRUE', ' true ', '1', 'yes', 'on', 'enabled', 'false', '0', 'no', 'off', 'disabled', 'maybe']
@@ -59,6 +61,7 @@ function satisfy(): void {
   process.env.MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED = 'true'
   process.env.DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED = 'true'
   process.env.EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED = 'true'
+  process.env.DINGTALK_AUTH_REQUIRE_GRANT = 'true'
   process.env.ENABLE_PLM = 'false'
 }
 
@@ -76,12 +79,14 @@ describe('MO-S1 readiness: switches', () => {
       EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED: 'on',
       DINGTALK_AUTH_AUTO_LINK_EMAIL: 'off',
       DINGTALK_AUTH_AUTO_PROVISION: 'off',
+      DINGTALK_AUTH_REQUIRE_GRANT: 'on',
       ENABLE_PLM: 'off',
       RBAC_BYPASS: 'unset',
       ENABLE_METRICS_STREAM: 'off',
       DIRECTORY_DEPROVISION_ENABLED: 'report-only',
       APPROVAL_S1_ORG_PIN_ENABLED: 'report-only',
       DINGTALK_CONTAINER_LOGIN_ENABLED: 'report-only',
+      SECURITY_ACTION_PROOF_ENABLED: 'report-only',
     })
     expect(report.switches).toHaveLength(KEYS.length)
   })
@@ -92,6 +97,17 @@ describe('MO-S1 readiness: switches', () => {
     const report = await readStrictModeReadiness(reads(), true, [], closed)
     expect(report.switches.filter(entry => !entry.met)).toEqual([])
     expect(report.ready).toBe(true)
+  })
+
+  it('is not ready while the DingTalk login permission is not required, whatever else is met', async () => {
+    satisfy()
+    for (const value of [undefined, '', 'false', '0', 'maybe']) {
+      setEnv('DINGTALK_AUTH_REQUIRE_GRANT', value)
+      const report = await readStrictModeReadiness(reads(), true, [], closed)
+      expect([value, report.ready, report.switches.filter(entry => !entry.met)]).toEqual([
+        value, false, [{ key: 'DINGTALK_AUTH_REQUIRE_GRANT', reading: 'off', requirement: 'on', met: false }],
+      ])
+    }
   })
 
   it('is not ready while nobody looked at the closed surfaces, or something ahead of the gate serves one', async () => {
@@ -132,11 +148,13 @@ describe('MO-S1 readiness: switches', () => {
   const parsers: Array<[string, () => boolean]> = [
     ['DINGTALK_AUTH_AUTO_LINK_EMAIL', shouldAutoLinkEmail],
     ['DINGTALK_AUTH_AUTO_PROVISION', shouldAutoProvision],
+    ['DINGTALK_AUTH_REQUIRE_GRANT', shouldRequireGrant],
     ['ENABLE_PLM', () => isPlmEnabled()],
     ['DIRECTORY_DEPROVISION_ENABLED', isDirectoryDeprovisionEnabled],
     ['APPROVAL_S1_ORG_PIN_ENABLED', () => isOrgPinEnabled()],
     ['DINGTALK_CONTAINER_LOGIN_ENABLED', () => isDingTalkContainerLoginEnabled()],
     ['ENABLE_METRICS_STREAM', () => isMetricsStreamEnabled()],
+    ['SECURITY_ACTION_PROOF_ENABLED', () => isSecurityActionProofEnabled()],
   ]
   for (const [key, parser] of parsers) {
     it(`${key}: the report and the manifest answer what its own parser answers`, async () => {
@@ -184,7 +202,10 @@ describe('MO-S1 readiness: switches', () => {
   })
 
   it('reports a switch that must be on as unmet while it is off, and as met once it is on', async () => {
-    for (const key of ['MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED', 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED', 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED']) {
+    for (const key of [
+      'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED', 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED', 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
+      'DINGTALK_AUTH_REQUIRE_GRANT',
+    ]) {
       expect(await item(key), key).toEqual({ key, reading: 'off', requirement: 'on', met: false })
       process.env[key] = 'true'
       expect(await item(key), key).toEqual({ key, reading: 'exact-true', requirement: 'on', met: true })

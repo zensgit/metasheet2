@@ -22,14 +22,16 @@
  * wait for the user row while holding the session row or a proof row. The caller must not perform an
  * irreversible external effect before that transaction commits; an external call goes after the
  * commit or is idempotent on the proof id. Binding inputs come only from a context built by
- * readAuthenticatedSessionContext. Consumption applies the same account gate and the same method
- * eligibility check as issuance; either refusal is reported as a stale proof. The privilege witness
- * is compared at consumption time; every purpose stays unavailable until every authorization-input
- * writer serializes with consumption, proofs are bound to the browser that started them, and
- * verification attempts are limited per user and per session.
+ * readAuthenticatedSessionContext, or, for a proof its owner handed to whoever carries the action
+ * out, from the stored proof (consumeHandedOver). Consumption applies the same account gate and the
+ * same method eligibility check as issuance; either refusal is reported as a stale proof. The
+ * privilege witness is compared at consumption time. A local password is an eligible method only
+ * when its owner set the current one themselves: one that somebody else chose is known to them.
  *
  * Every entry point refuses before any statement unless SECURITY_ACTION_PROOF_ENABLED is exactly
- * 'true'. This module is the only reader and writer of security_action_challenges.
+ * 'true', and the production binding also outside strict multi-organization mode, which is where
+ * the actions ask for a proof. This module is the only reader and writer of
+ * security_action_challenges.
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Request } from 'express'
@@ -38,6 +40,7 @@ import { lockUsersForAccessGraphWrite } from '../directory/access-graph-mutex'
 import type { LockedAccessGraphUser } from '../directory/access-graph-mutex'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertInTransaction } from '../multitable/pg-transaction-guard'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { authService } from './AuthService'
 import {
   evaluateSecurityActionPolicy,
@@ -49,6 +52,7 @@ import {
 import type { PrivilegeClass, SecurityActionPurpose, SecurityActionTargetKind } from './external-login-assurance'
 import { assessSecurityActionPrivilege } from './security-action-privilege'
 import { runOwnedAttempt } from './security-action-attempt-admission'
+import { resolveLinkTarget, resolvePermissionTarget } from './security-action-directory-target'
 import { isSecurityActionProofEnabled } from './security-action-proof-flag'
 import { evaluateUserAuthenticationGate } from './user-activation'
 
@@ -94,7 +98,10 @@ export const SECURITY_ACTION_SQL = Object.freeze({
   account: `SELECT password_hash, local_password_set, must_change_password, activation_status, is_active, role,
        (to_jsonb(users) ->> 'deleted_at') AS deleted_at,
        (to_jsonb(users) ->> 'purged_at') AS purged_at,
-       COALESCE(access_generation, 0)::text AS access_generation
+       COALESCE(access_generation, 0)::text AS access_generation,
+       EXISTS (SELECT 1 FROM user_local_credential_establishments e
+                WHERE e.user_id = users.id AND e.credential_version = users.local_credential_version
+                  AND e.kind = 'self_password_change') AS password_set_by_owner
   FROM users
  WHERE id = $1`,
   membership: `SELECT 1 AS present
@@ -141,6 +148,10 @@ RETURNING created_at, expires_at`,
    AND status = 'issued' AND expires_at > clock_timestamp()
 RETURNING id::text AS id, created_at, method, assurance, privilege_class`,
   reloadProof: `SELECT status, (expires_at > clock_timestamp()) AS live
+  FROM security_action_challenges
+ WHERE id = $1::uuid AND user_id = $2`,
+  madeIn: `SELECT session_id, connection_id::text AS connection_id, target_witness,
+       floor(extract(epoch FROM created_at))::text AS created_at_s
   FROM security_action_challenges
  WHERE id = $1::uuid AND user_id = $2`,
 })
@@ -246,6 +257,12 @@ export type AuthenticatedSessionContext = Readonly<{
 
 const sessionContexts = new WeakSet<object>()
 
+function sessionContextOf(fields: { userId: string; sessionId: string; tokenIssuedAt: number; orgId: string | null }): AuthenticatedSessionContext {
+  const context = Object.freeze({ ...fields }) as unknown as AuthenticatedSessionContext
+  sessionContexts.add(context)
+  return context
+}
+
 function bearerOf(req: Pick<Request, 'headers'>): string | null {
   const header = req.headers?.authorization
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null
@@ -282,9 +299,7 @@ export function readAuthenticatedSessionContext(req: Request): AuthenticatedSess
   if (claimedUser !== userId) return null
   const orgId = trimmedNonEmpty(req.authenticatedTenantId)
   if (orgId !== null && trimmedNonEmpty(payload.tenantId) !== orgId) return null
-  const context = Object.freeze({ userId, sessionId, tokenIssuedAt, orgId }) as unknown as AuthenticatedSessionContext
-  sessionContexts.add(context)
-  return context
+  return sessionContextOf({ userId, sessionId, tokenIssuedAt, orgId })
 }
 
 function assertSessionContext(session: unknown): asserts session is AuthenticatedSessionContext {
@@ -302,6 +317,7 @@ export { assertSessionContext as assertAuthenticatedSessionContext }
 export type SecurityActionVerifyRequest = Readonly<{
   purpose: SecurityActionPurpose
   connectionId: string
+  directoryAccountId?: string
   targetIdentityId?: string
   expectedBindingRevision?: number
   method: 'local_password'
@@ -309,7 +325,7 @@ export type SecurityActionVerifyRequest = Readonly<{
   clientBindingDigest?: string
 }>
 
-const REQUEST_FIELDS = ['purpose', 'connectionId', 'targetIdentityId', 'expectedBindingRevision', 'method', 'password', 'clientBindingDigest'] as const
+const REQUEST_FIELDS = ['purpose', 'connectionId', 'directoryAccountId', 'targetIdentityId', 'expectedBindingRevision', 'method', 'password', 'clientBindingDigest'] as const
 const UNKNOWN_FIELD = '_unknown'
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -348,6 +364,10 @@ export function parseSecurityActionVerifyRequest(body: unknown):
   const targetRequired = isSecurityActionPurpose(purpose)
     ? SECURITY_ACTION_PURPOSE_REGISTRY[purpose].targetKind === 'identity_revision'
     : null
+  // A purpose is about a stored identity or about a directory account, never about both.
+  const accountPresent = has('directoryAccountId')
+  if (targetRequired !== null && accountPresent === targetRequired) invalid.add('directoryAccountId')
+  if (accountPresent && !isUuid(body.directoryAccountId)) invalid.add('directoryAccountId')
   const targetPresent = has('targetIdentityId')
   const revisionPresent = has('expectedBindingRevision')
   if (targetRequired === true && !targetPresent) invalid.add('targetIdentityId')
@@ -370,6 +390,7 @@ export function parseSecurityActionVerifyRequest(body: unknown):
     method: 'local_password',
     password,
   }
+  if (accountPresent) request.directoryAccountId = (body.directoryAccountId as string).toLowerCase()
   if (targetPresent) {
     request.targetIdentityId = (body.targetIdentityId as string).toLowerCase()
     request.expectedBindingRevision = body.expectedBindingRevision
@@ -423,13 +444,15 @@ type AccountRow = Readonly<{
   deletedAt: string | null
   purgedAt: string | null
   accessGeneration: string
+  /** The current password is one its owner chose, not one that was given to them. */
+  passwordSetByOwner: boolean
 }>
 
 function isMarked(value: unknown): boolean {
   return value != null && String(value).trim().length > 0
 }
 
-export function computeCredentialWitness(account: AccountRow): string {
+export function computeCredentialWitness(account: Omit<AccountRow, 'passwordSetByOwner'>): string {
   const encoded = JSON.stringify([
     account.passwordHash,
     account.localPasswordSet,
@@ -450,6 +473,7 @@ export type SecurityActionTargetRequest = Readonly<{
   userId: string
   orgId: string
   connectionId: string
+  directoryAccountId: string | null
   targetIdentityId: string | null
   expectedBindingRevision: string | null
 }>
@@ -506,6 +530,23 @@ export type SecurityActionConsumeInput = Readonly<{
   target: Readonly<{ kind: SecurityActionTargetKind; witness: string }>
   lockedUser: LockedAccessGraphUser
   actionRef?: string
+}>
+
+/** Something a handed-over proof may stand for; `ref` is recorded with the consumed proof. */
+export type SecurityActionHandedOverTarget = Readonly<{
+  orgId: string
+  connectionId: string
+  kind: SecurityActionTargetKind
+  witness: string
+  ref: string
+}>
+
+export type SecurityActionHandedOverInput = Readonly<{
+  proof: unknown
+  purpose: SecurityActionPurpose
+  /** The owner of the proof, whose account the action changes. */
+  lockedUser: LockedAccessGraphUser
+  targets: readonly SecurityActionHandedOverTarget[]
 }>
 
 export type VerifiedSecurityAction = Readonly<{
@@ -601,6 +642,7 @@ async function readAccount(executor: Queryable, userId: string): Promise<Account
     || typeof row.must_change_password !== 'boolean'
     || typeof row.activation_status !== 'string'
     || typeof row.is_active !== 'boolean'
+    || typeof row.password_set_by_owner !== 'boolean'
     || accessGeneration === null || !/^\d+$/.test(accessGeneration)) {
     throw unavailable()
   }
@@ -614,6 +656,7 @@ async function readAccount(executor: Queryable, userId: string): Promise<Account
     deletedAt: typeof row.deleted_at === 'string' ? row.deleted_at : null,
     purgedAt: typeof row.purged_at === 'string' ? row.purged_at : null,
     accessGeneration,
+    passwordSetByOwner: row.password_set_by_owner,
   })
 }
 
@@ -629,9 +672,9 @@ function accountGateDenies(account: AccountRow): boolean {
   }) !== null
 }
 
-/** The local password is an eligible method only for an account that set one and is not required to change it. */
+/** The local password is an eligible method only for an account whose owner set it themselves and is not required to change it. */
 function localPasswordEligible(account: AccountRow): boolean {
-  return account.localPasswordSet === true && account.mustChangePassword === false
+  return account.localPasswordSet === true && account.mustChangePassword === false && account.passwordSetByOwner === true
 }
 
 async function isMember(executor: Queryable, userId: string, orgId: string): Promise<boolean> {
@@ -697,6 +740,7 @@ function isActionRef(value: unknown): value is string {
 export function createSecurityActionProofService(deps: SecurityActionProofServiceDeps): {
   issue(session: AuthenticatedSessionContext, request: SecurityActionVerifyRequest): Promise<IssuedSecurityActionProof>
   consume(client: Queryable, session: AuthenticatedSessionContext, input: SecurityActionConsumeInput): Promise<VerifiedSecurityAction>
+  consumeHandedOver(client: Queryable, input: SecurityActionHandedOverInput): Promise<VerifiedSecurityAction>
 } {
   async function setReadCommitted(executor: Queryable): Promise<void> {
     await executor.query(SECURITY_ACTION_SQL.setReadCommitted)
@@ -736,6 +780,7 @@ export function createSecurityActionProofService(deps: SecurityActionProofServic
       userId: session.userId,
       orgId,
       connectionId: request.connectionId,
+      directoryAccountId: request.directoryAccountId ?? null,
       targetIdentityId: request.targetIdentityId ?? null,
       expectedBindingRevision: request.expectedBindingRevision === undefined ? null : String(request.expectedBindingRevision),
     })
@@ -996,7 +1041,42 @@ export function createSecurityActionProofService(deps: SecurityActionProofServic
     }
   }
 
-  return Object.freeze({ issue, consume })
+  /**
+   * Consumes a proof that its owner handed to somebody else, who carries out what the owner confirmed. The caller has no
+   * session of the owner, so the session is the one the proof was made in; when its token was issued is not stored, and
+   * the time of the proof is the latest that can be. `targets` is everything the caller would change; the proof says
+   * which of it was confirmed, and the organization is that target's. A proof bound to a browser cannot be handed over.
+   * Every check is the one of `consume`.
+   */
+  async function consumeHandedOver(client: Queryable, input: SecurityActionHandedOverInput): Promise<VerifiedSecurityAction> {
+    if (!isSecurityActionProofEnabled()) throw new SecurityActionProofError('SECURITY_ACTION_PROOF_UNAVAILABLE')
+    if (deps.isPurposeAvailable(input.purpose) !== true) throw new SecurityActionProofError('SECURITY_ACTION_PURPOSE_UNAVAILABLE')
+    const token = parseProof(input.proof)
+    if (!token) throw new SecurityActionProofError('SECURITY_ACTION_PROOF_INVALID')
+    const { lockedUser, purpose } = input
+    let made: Record<string, unknown> | undefined
+    try {
+      made = (await readRows(client, SECURITY_ACTION_SQL.madeIn, [token.id, lockedUser.id]))[0]
+    } catch (error) {
+      throw asProofError(error)
+    }
+    if (!made) throw new SecurityActionProofError('SECURITY_ACTION_PROOF_INVALID')
+    const target = input.targets.find((one) => one.connectionId === made.connection_id && one.witness === made.target_witness)
+    if (!target) throw new SecurityActionProofError('SECURITY_ACTION_PROOF_SCOPE_MISMATCH')
+    const session = sessionContextOf({
+      userId: lockedUser.id, sessionId: String(made.session_id), tokenIssuedAt: Number(made.created_at_s), orgId: target.orgId,
+    })
+    return consume(client, session, {
+      proof: input.proof as string,
+      purpose,
+      connectionId: target.connectionId,
+      target: { kind: target.kind, witness: target.witness },
+      lockedUser,
+      actionRef: target.ref,
+    })
+  }
+
+  return Object.freeze({ issue, consume, consumeHandedOver })
 }
 
 // ---------------------------------------------------------------------------
@@ -1014,9 +1094,14 @@ async function auditSecurityAction(event: SecurityActionAuditEvent): Promise<voi
   })
 }
 
+/** Only strict multi-organization mode asks for a confirmation; elsewhere there is nothing to confirm. */
+function isPurposeAvailable(purpose: SecurityActionPurpose): boolean {
+  return isMultiOrgStrict() && isSecurityActionPurposeAvailable(purpose)
+}
+
 const PRODUCTION = createSecurityActionProofService(Object.freeze({
-  isPurposeAvailable: isSecurityActionPurposeAvailable,
-  resolvers: Object.freeze({}),
+  isPurposeAvailable,
+  resolvers: Object.freeze({ external_identity_bind: resolveLinkTarget, login_grant_enable: resolvePermissionTarget }),
   runOwnedAttempt,
   recordAudit: auditSecurityAction,
   policyRevision: SECURITY_ACTION_POLICY_REVISION,
@@ -1024,3 +1109,4 @@ const PRODUCTION = createSecurityActionProofService(Object.freeze({
 
 export const issueSecurityActionProof = PRODUCTION.issue
 export const consumeSecurityActionProof = PRODUCTION.consume
+export const consumeHandedOverSecurityActionProof = PRODUCTION.consumeHandedOver

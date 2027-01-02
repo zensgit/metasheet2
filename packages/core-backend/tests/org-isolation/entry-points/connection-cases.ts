@@ -1,12 +1,13 @@
 /**
  * MO-H14: what a table is connected to outside the platform: the DingTalk groups its rules write to and the databases it
- * is filled from. Asked as sealed-writes.ts says; as in multitable-writes.ts, no refusal of a group is named.
+ * is filled from. Asked as sealed-writes.ts says; as in multitable-writes.ts, no refusal of a group is named. And the directory, whose
+ * members are asked to confirm a link.
  */
 import { randomUUID } from 'node:crypto'
 import { ROBOT } from './fake-dingtalk'
 import { once, orgOf, type MultitableRead } from './multitable-objects'
 import { M, fresh, withAliases, write, type Own } from './multitable-writes'
-import { creatorOf, deleted, made, type Row, type SealedWrite } from './sealed-writes'
+import { creatorOf, deleted, idOf, made, type Row, type SealedWrite } from './sealed-writes'
 import { rowsOf } from './state'
 import { inPlaceOf, type Seat } from './table-tool-writes'
 
@@ -84,7 +85,19 @@ const SOURCE_WRITES: Readonly<Record<string, SealedWrite>> = {
   [`DELETE ${SOURCES}/:id`]: source({ shows: deleted }),
 }
 
+// ── The directory ────────────────────────────────────────────────────────────────────────────────────
+
+/** Somebody in the directory of the organization who is linked to nobody: every member may be asked to confirm that link. */
+const unlinkedMember = once('unlinkedMember', async (fx, set) => {
+  const integration = idOf(fx, set === 'b' ? 'b' : 'a', 'integration')
+  const [name, id] = [fresh(`${fx.objects[set].marker}-member`), randomUUID()]
+  await fx.db.query(`INSERT INTO directory_accounts (id, integration_id, corp_id, external_user_id, external_key, name, open_id, union_id)
+    SELECT $2, id, corp_id, $3, $3, $3, $3, $3 FROM directory_integrations WHERE id = $1`, [integration, id, name])
+  return { integration, directoryAccount: id }
+})
+
 export const CONNECTION_READS: Readonly<Record<string, MultitableRead>> = {
+  'GET /api/auth/security-actions/target': { objects: unlinkedMember },
   [`GET ${M}/dingtalk-groups`]: { objects: once('group', ownGroup) },
   [`GET ${M}/dingtalk-groups/:id/deliveries`]: { objects: once('group', ownGroup) },
   // The health list shows ids only, and the server gave this one: it carries no marker.

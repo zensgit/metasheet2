@@ -61,3 +61,13 @@ export function activeMemberInOrgSql(userColumn: string, orgExpression: string):
   return `${userColumn} IN (SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = ${orgExpression}
     AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')})`
 }
+
+/** Whether the organization is the person's home and they are an active member of it. */
+export async function isAtHomeInOrg(query: OrgQuery, userId: string, orgId: string): Promise<boolean> {
+  const { rows } = await query(
+    `SELECT 1 FROM user_home_org h WHERE h.user_id = $1 AND h.org_id = $2 AND ${activeMemberInOrgSql('h.user_id', 'h.org_id')}`,
+    [userId, orgId],
+  )
+  return rows.length > 0
+}
+

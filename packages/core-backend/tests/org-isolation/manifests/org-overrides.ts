@@ -72,12 +72,12 @@ export const FAMILY_ORG: Readonly<Record<string, EntryOrg>> = {
 export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   // MX-01
   'GET /api/auth/dev-token': 'none',
-  'POST /api/auth/dingtalk/callback': 'none',
+  'POST /api/auth/dingtalk/callback': 'object',
   'GET /api/auth/dingtalk/launch': 'none',
   'POST /api/auth/invite/accept': 'none',
   'GET /api/auth/invite/preview': 'none',
   'POST /api/auth/login': 'none',
-  'POST /api/auth/login/dingtalk/container': 'none',
+  'POST /api/auth/login/dingtalk/container': 'object',
   'POST /api/auth/refresh-token': 'none',
   'POST /api/auth/register': 'none',
   // MX-08

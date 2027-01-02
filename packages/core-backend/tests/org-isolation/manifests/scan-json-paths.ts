@@ -430,7 +430,7 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     skip: { '$.eventId': 'the event of the same task or list' },
   },
   // The identity row is deployment-global and the profile names one connection: the row holds nothing to disagree with.
-  // Whether an identity must stay inside that connection's organization is MO-H8c's rule.
+  // Which organization it signs in to is decided at the sign-in, from the enterprise of the login connection.
   'user_external_identities.profile': { none: 'one directory connection per deployment-global identity row' },
   'user_sessions.external_auth_context': { paths: [
     ['$.connectionId', 'integration'], ['$.identityId', 'identity'], ['$.grantId', 'loginGrant'], ['$.evidenceId', 'evidence'], ['$.orgId', 'org'],

@@ -106,6 +106,7 @@ const OTHER_ORG = 'sa-proof-org-' + randomUUID()
 const CONNECTION = randomUUID()
 const OTHER_CONNECTION = randomUUID()
 const TARGET_IDENTITY = randomUUID()
+const DIRECTORY_ACCOUNT = randomUUID()
 const PASSWORD = 'correct-horse-' + randomUUID()
 const WRONG = 'wrong-' + randomUUID()
 const ROLLBACK = Symbol('sa-proof-rollback')
@@ -236,7 +237,7 @@ afterAll(async () => {
 // Fixtures
 // ---------------------------------------------------------------------------
 
-type UserSeed = { localPasswordSet?: boolean; mustChange?: boolean; isActive?: boolean; isAdmin?: boolean; role?: string; legacy?: unknown; orgs?: string[] }
+type UserSeed = { localPasswordSet?: boolean; ownPassword?: boolean; mustChange?: boolean; isActive?: boolean; isAdmin?: boolean; role?: string; legacy?: unknown; orgs?: string[] }
 
 async function seedUser(seed: UserSeed = {}): Promise<string> {
   const id = 'sa-proof-' + randomUUID()
@@ -248,7 +249,21 @@ async function seedUser(seed: UserSeed = {}): Promise<string> {
   )
   for (const org of seed.orgs ?? [ORG]) await q('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [id, org])
   seededUsers.push(id)
+  if (seed.localPasswordSet !== false && seed.ownPassword !== false && !seed.mustChange) await chosenByOwner(id)
   return id
+}
+
+async function setsAnother(userId: string): Promise<void> {
+  await q('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, await bcrypt.hash('other-' + randomUUID(), 4)])
+}
+
+/** Records the current password as one its owner chose. The table is append-only: these rows stay behind. */
+async function chosenByOwner(userId: string): Promise<void> {
+  await q(
+    `INSERT INTO user_local_credential_establishments (user_id, credential_version, kind, source_session_id)
+     SELECT id, local_credential_version, 'self_password_change', 'sa-proof' FROM users WHERE id = $1`,
+    [userId],
+  )
 }
 
 async function seedSession(userId: string, options: { expired?: boolean } = {}): Promise<string> {
@@ -343,7 +358,7 @@ function request(overrides: Partial<Record<keyof SecurityActionVerifyRequest, un
 }
 
 function bindRequest(overrides: Partial<Record<keyof SecurityActionVerifyRequest, unknown>> = {}): SecurityActionVerifyRequest {
-  return request({ purpose: 'external_identity_bind', targetIdentityId: undefined, expectedBindingRevision: undefined, ...overrides })
+  return request({ purpose: 'external_identity_bind', directoryAccountId: DIRECTORY_ACCOUNT, targetIdentityId: undefined, expectedBindingRevision: undefined, ...overrides })
 }
 
 async function expectRefusal(promise: Promise<unknown>, code: SecurityActionErrorCode): Promise<SecurityActionProofError> {
@@ -363,7 +378,7 @@ async function rowsOf(userId: string): Promise<Array<Record<string, unknown>>> {
 
 async function witnessFor(purpose: SecurityActionPurpose, req: SecurityActionVerifyRequest, userId: string, revision: { value: string }): Promise<string> {
   const resolution = await fakeResolver(purpose, revision)({ query: async () => ({ rows: [], rowCount: 0 }) }, {
-    userId, orgId: ORG, connectionId: req.connectionId, targetIdentityId: req.targetIdentityId ?? null,
+    userId, orgId: ORG, connectionId: req.connectionId, directoryAccountId: req.directoryAccountId ?? null, targetIdentityId: req.targetIdentityId ?? null,
     expectedBindingRevision: req.expectedBindingRevision === undefined ? null : String(req.expectedBindingRevision),
   })
   if (resolution.ok !== true) throw new Error('resolver refused')
@@ -1215,6 +1230,7 @@ suite('issuance', () => {
   it.each([
     ['no local password is set on an otherwise active account', { localPasswordSet: false }],
     ['a password change is required', { mustChange: true }],
+    ['the password is not one its owner chose', { ownPassword: false }],
   ] satisfies Array<[string, UserSeed]>)('refuses with 403 METHOD_UNAVAILABLE and a next step, writing nothing and comparing nothing, when %s', async (_label, seed) => {
     const userId = await seedUser({ ...seed, isActive: true })
     const sid = await seedSession(userId)
@@ -1257,7 +1273,7 @@ suite('issuance', () => {
     await grant?.(userId)
     const sid = await seedSession(userId)
     const service = serviceOn()
-    for (const req of [bindRequest(), request({ purpose: 'login_grant_enable' })]) {
+    for (const req of [bindRequest(), bindRequest({ purpose: 'login_grant_enable' })]) {
       const refusal = await expectRefusal(service.service.issue(contextOf(userId, sid), req), 'SECURITY_ACTION_HIGH_PRIVILEGE_SELF_SERVICE_DENIED')
       expect(refusal.status).toBe(403)
     }
@@ -1310,7 +1326,8 @@ suite('issuance', () => {
 
   it.each([
     ['the access generation advanced', async (id: string) => { await q('UPDATE users SET access_generation = access_generation + 1 WHERE id = $1', [id]) }, 'SECURITY_ACTION_STATE_CHANGED'],
-    ['the password hash changed', async (id: string) => { await q('UPDATE users SET password_hash = $2 WHERE id = $1', [id, await bcrypt.hash('other-' + randomUUID(), 4)]) }, 'SECURITY_ACTION_STATE_CHANGED'],
+    ['the owner changed the password', async (id: string) => { await setsAnother(id); await chosenByOwner(id) }, 'SECURITY_ACTION_STATE_CHANGED'],
+    ['somebody else changed the password', setsAnother, 'SECURITY_ACTION_METHOD_UNAVAILABLE'],
     ['the admin role was granted', async (id: string) => { await grantRole(id, 'admin') }, 'SECURITY_ACTION_STATE_CHANGED'],
     ['the session was revoked', async (id: string, sid: string) => { await revokeUserSession(sid, { revokedBy: id, reason: 'test' }) }, 'SECURITY_ACTION_SESSION_REQUIRED'],
   ] satisfies Array<[string, (id: string, sid: string) => Promise<void>, SecurityActionErrorCode]>)('refuses with %s when %s between the two reads and writes no proof', async (_label, drift, code) => {
@@ -1437,7 +1454,8 @@ suite('consumption', () => {
 
   it.each([
     ['the access generation advanced', async (id: string) => { await callerTransaction(id, (client) => supersedeDeprovisionEvidenceForAccessGraphWrite(client, { userIds: [id], actorId: id, reason: 'test' })) }, 'SECURITY_ACTION_PROOF_STALE'],
-    ['the password hash changed', async (id: string) => { await q('UPDATE users SET password_hash = $2 WHERE id = $1', [id, await bcrypt.hash('other-' + randomUUID(), 4)]) }, 'SECURITY_ACTION_PROOF_STALE'],
+    ['the owner changed the password', async (id: string) => { await setsAnother(id); await chosenByOwner(id) }, 'SECURITY_ACTION_PROOF_STALE'],
+    ['somebody else changed the password', setsAnother, 'SECURITY_ACTION_PROOF_STALE'],
     ['the admin role was granted (unbind)', async (id: string) => { await grantRole(id, 'admin') }, 'SECURITY_ACTION_PROOF_STALE'],
     ['a wildcard direct permission was granted', async (id: string) => { await grantDirect(id, '*:*') }, 'SECURITY_ACTION_PROOF_STALE'],
     ['the admin flag was set', async (id: string) => { await q('UPDATE users SET is_admin = true WHERE id = $1', [id]) }, 'SECURITY_ACTION_PROOF_STALE'],
@@ -1611,6 +1629,7 @@ suite('concurrency', () => {
     if (label === 'repeatable read default') {
       expect((await repeatableReadPool().query('SHOW default_transaction_isolation')).rows[0].default_transaction_isolation).toBe('repeatable read')
       await q('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, await bcrypt.hash(PASSWORD, 16)])
+      await chosenByOwner(userId)
       const databaseUrl = issueDatabaseUrl('repeatable read')
       const holder = startIssueChild({ databaseUrl, userId, sid, password: PASSWORD })
       const waiter = { stop: () => undefined } as { stop: () => void; done?: Promise<ChildEvent>; pid?: number }

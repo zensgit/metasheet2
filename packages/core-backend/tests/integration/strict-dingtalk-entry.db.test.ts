@@ -1234,10 +1234,20 @@ describeDb('strict dingtalk entry native', () => {
     const payload = authService.readTokenPayload(web.token)
     const savedAge = process.env[STRICT_SESSION_MAX_AGE_ENV]
     process.env[STRICT_SESSION_MAX_AGE_ENV] = '300'
-    // The registry is not part of this fixture: the one column the check reads.
-    await pool.query('CREATE TABLE orgs (org_id text PRIMARY KEY, status text NOT NULL)')
+    // The registry and the enterprises of an organization are not part of this fixture: the columns the checks read.
+    await pool.query(`
+      CREATE TABLE orgs (org_id text PRIMARY KEY, status text NOT NULL);
+      CREATE TABLE org_directory_sources (org_id text, provider text, tenant_key text, state text, tenant_claim integer);
+      ALTER TABLE directory_integrations
+        ADD COLUMN source_provider text GENERATED ALWAYS AS (lower(provider)) STORED,
+        ADD COLUMN source_tenant_key text GENERATED ALWAYS AS (lower(corp_id)) STORED;
+    `)
     try {
       await pool.query(`INSERT INTO orgs (org_id, status) VALUES ($1, 'active')`, [seeded.orgId])
+      await pool.query(
+        `INSERT INTO org_directory_sources SELECT org_id, source_provider, source_tenant_key, 'bound', 0 FROM directory_integrations WHERE id = $1::uuid`,
+        [seeded.connectionId],
+      )
       expect((await authService.verifyToken(web.token, { multiOrgStrict: true }))?.tenantId).toBe(seeded.orgId)
       await pool.query(`UPDATE orgs SET status = 'suspended' WHERE org_id = $1`, [seeded.orgId])
       const before = await sessionText(pool, web.sid)
@@ -1276,7 +1286,10 @@ describeDb('strict dingtalk entry native', () => {
     } finally {
       if (savedAge === undefined) delete process.env[STRICT_SESSION_MAX_AGE_ENV]
       else process.env[STRICT_SESSION_MAX_AGE_ENV] = savedAge
-      await pool.query('DROP TABLE orgs')
+      await pool.query(`
+        DROP TABLE orgs, org_directory_sources;
+        ALTER TABLE directory_integrations DROP COLUMN source_provider, DROP COLUMN source_tenant_key;
+      `)
     }
   }, 180_000)
 

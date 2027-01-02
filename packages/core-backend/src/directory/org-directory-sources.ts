@@ -188,7 +188,12 @@ export async function assertDirectoryConnectionOrgOpen(orgId: string, reader: Qu
  * holds, under a higher claim. `hold`: it stays so until the transaction ends; the rows are locked in the order above, and
  * the organization last.
  */
-export async function isDirectoryAdmitting(reader: Queryable, orgId: string, connectionIds: readonly string[], hold = false): Promise<boolean> {
+export async function isDirectoryAdmitting(
+  reader: { query: (sql: string, params?: unknown[]) => Promise<{ rows: readonly unknown[] }> },
+  orgId: string,
+  connectionIds: readonly string[],
+  hold = false,
+): Promise<boolean> {
   const result = await reader.query(
     `SELECT 1 FROM directory_integrations i
        JOIN orgs o ON o.org_id = i.org_id AND o.status = 'active'
@@ -198,6 +203,26 @@ export async function isDirectoryAdmitting(reader: Queryable, orgId: string, con
     [orgId, connectionIds],
   )
   return result.rows.length > 0
+}
+
+/**
+ * Whether the connection is in use for giving somebody a way to sign in: it is switched on, and it admits as above. One
+ * predicate for the confirmation that is made, the confirmation that is used and the link that is written; a paused
+ * connection is confirmed for and written with by none of them, whether or not it still synchronizes. `hold`: it stays so
+ * until the transaction ends.
+ */
+export async function isDirectoryConnectionInUse(
+  reader: { query: (sql: string, params?: unknown[]) => Promise<{ rows: readonly unknown[] }> },
+  orgId: string,
+  connectionId: string,
+  hold = false,
+): Promise<boolean> {
+  const { rows } = await reader.query(
+    `SELECT 1 FROM directory_integrations
+      WHERE org_id = $1 AND id = $2::uuid AND status = 'active'${hold ? ' FOR SHARE' : ''}`,
+    [orgId, connectionId],
+  )
+  return rows.length > 0 && isDirectoryAdmitting(reader, orgId, [connectionId], hold)
 }
 
 // ---- source rows ------------------------------------------------------------------------------------------------

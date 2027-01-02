@@ -95,6 +95,14 @@ describe('user admission key protocol', () => {
 describe('57014 classification around the repair lock phase', () => {
   beforeEach(() => {
     db.transaction.mockReset()
+    db.query.mockResolvedValue({ rows: [{ registry: false }] })
+  })
+
+  it('rollback: when nobody can tell whether the database serves several organizations, nothing is done', async () => {
+    db.query.mockRejectedValue(new Error('connection lost'))
+    await expect(run.rollback('synthetic-id', 'synthetic-actor', 'synthetic-digest', 'rollback', 'synthetic-password'))
+      .rejects.toThrow(/^DINGTALK_IDENTITY_REPAIR_REFUSED$/)
+    expect(db.transaction).not.toHaveBeenCalled()
   })
 
   it.each(['rollback', 'release'] as const)('%s: a 57014 on the core-table LOCK TABLE is REPAIR_LOCK_BUSY', async (action) => {
