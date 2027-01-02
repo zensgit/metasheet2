@@ -5,6 +5,7 @@ const {
   assertB2aReadAuthorization, B2aReadAuthorizationError, B2A_PURPOSE_STOCK_PREPARATION_INVENTORY_REFRESH,
 } = require('./b2a-trial-registry.cjs')
 const { createStockPreparationInventoryStore } = require('./stock-preparation-inventory-store.cjs')
+const { inventorySnapshotRemainingMs } = require('./stock-preparation-inventory-snapshot.cjs')
 const { StockPreparationOperatorScopeError } = require('./stock-preparation-operator-scope.cjs')
 const { AUDIT_TABLE } = require('./stock-preparation-audit-store.cjs')
 const { StockPreparationProjectWriteLockError, PROJECT_WRITE_ERROR_CODES } = require('./stock-preparation-project-write-lock.cjs')
@@ -45,7 +46,7 @@ function summary(source, snapshot) {
   }
 }
 
-function createStockPreparationInventoryRefresh({ db, lock, audit, externalSystems, queryExecutor, now }) {
+function createStockPreparationInventoryRefresh({ db, lock, audit, externalSystems, queryExecutor, now = () => new Date() }) {
   const snapshots = createStockPreparationInventoryStore({ db, now })
 
   async function latest({ tenantId, headOnly = false }) {
@@ -157,7 +158,7 @@ function createStockPreparationInventoryRefresh({ db, lock, audit, externalSyste
     return refusal.reason === 'not_configured' ? { data: summary(refusal) } : refusal
   }
 
-  return { status, refresh, latest }
+  return { status, refresh, latest, remainingMs: head => inventorySnapshotRemainingMs(head, { now: now() ?? null }) }
 }
 
 module.exports = { createStockPreparationInventoryRefresh }

@@ -531,7 +531,7 @@ test('in-process entries stay tenant bound, and evict the oldest of 16 completed
     async refreshFacts() { return { ready: true, byProjectNo: new Map() } },
     async recheckAccess() {},
     warehouse: { async read() { return { warehouseCode: 'W', version: 1 } } },
-    inventory: { async latest({ tenantId, headOnly }) {
+    inventory: { remainingMs: () => 1000, async latest({ tenantId, headOnly }) {
       if (!headOnly) loads.push(tenantId)
       return { tenant: tenantId, ledger, inventorySnapshot: 'shared-id', dataAsOf: asOf, inventory: [] }
     } },
@@ -844,6 +844,67 @@ test('inventory must still be fresh after the final sheet permission check', asy
   h.project('P1').add('A', 8)
   h.state.duringAccess = n => { if (n === 2) h.state.now = '2026-01-02T00:00:00.000Z' }
   conflict(await h.get(), 'inventory_expired')
+})
+
+const lastFresh = '2026-01-01T23:59:59.999Z'
+const expired = '2026-01-02T00:00:00.000Z'
+
+test('a cold scan crossing expiry during the last project check cannot publish or cache the numbers', async h => {
+  h.project('P1').add('A', 8)
+  h.state.now = lastFresh
+  h.state.duringAccess = n => { if (n === 3) h.state.now = expired }
+  conflict(await h.get(), 'inventory_expired')
+  h.state.now = lastFresh
+  assert.equal(ok(await h.get()).inventoryRemainingMs, 1)
+  assert.equal(h.state.loads, 2)
+})
+
+test('a cache hit uses the earlier of capture start and source time and rechecks after membership', async h => {
+  h.project('P1').add('A', 8)
+  h.snapshot.data_as_of = h.snapshot.finished_at = '2026-01-01T00:05:00.000Z'
+  h.state.now = '2026-01-01T23:59:59.000Z'
+  const first = ok(await h.get())
+  assert.equal(first.inventoryRemainingMs, 1000)
+  h.state.now = lastFresh
+  const cached = ok(await h.get())
+  assert.equal(cached.inventoryRemainingMs, 1)
+  assert.equal(cached.resultVersion, first.resultVersion)
+  assert.equal(cached.computedAt, first.computedAt)
+  let calls = 0
+  h.services.tenantPrincipalDirectory.verifyTenantMembership = async () => {
+    if (++calls === 2) h.state.now = expired
+    return { member: true }
+  }
+  conflict(await h.get(), 'inventory_expired')
+  assert.equal(h.state.loads, 1)
+})
+
+test('a waiting reader can cross expiry independently of the successful scan', async h => {
+  h.project('P1').add('A', 8)
+  h.snapshot.started_at = h.snapshot.finished_at = '2026-01-01T01:00:00.000Z'
+  h.state.now = lastFresh
+  h.state.duringRead = () => new Promise(resolve => setImmediate(resolve))
+  let checks = 0
+  h.state.duringAccess = (_n, id) => { if (id === 'waiting' && ++checks === 2) h.state.now = expired }
+  const [first, waiting] = await Promise.all([h.get(), h.get({}, { user: { ...user, id: 'waiting' } })])
+  assert.equal(ok(first).inventoryRemainingMs, 1)
+  conflict(waiting, 'inventory_expired')
+  assert.equal(h.state.loads, 1)
+})
+
+test('access loss takes precedence over concurrent inventory expiry', async h => {
+  const project = h.project('P1')
+  project.add('A', 8)
+  h.state.duringAccess = n => {
+    if (n === 3) {
+      h.state.now = expired
+      project.denied = true
+    }
+  }
+  const res = await h.get()
+  assert.equal(res.statusCode, 403)
+  assert.equal(res.body.data, undefined)
+  assert.equal(res.body.error.details, undefined)
 })
 
 test('membership lost during the last inventory check withholds the answer', async h => {
