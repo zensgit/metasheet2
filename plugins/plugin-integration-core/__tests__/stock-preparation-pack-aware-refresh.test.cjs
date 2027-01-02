@@ -331,7 +331,11 @@ function controlIsByteIdentical() {
   // The bands themselves, independently of the digest.
   const derived = derivePackAwarePlmWritableFields({ templateFields: TEMPLATE_FIELDS })
   assert.deepEqual(derived.humanPreservedFieldIds, HUMAN_PRESERVED_FIELD_IDS.slice())
-  assert.deepEqual(derived.plmWritableFieldIds, legacy.summary.plmSystemFields)
+  const fields = TEMPLATE_FIELDS.filter(field => !field.optionalColumn)
+  const original = derivePackAwarePlmWritableFields({ templateFields: fields })
+  assert.deepEqual(original.plmWritableFieldIds, legacy.summary.plmSystemFields)
+  const pull = { template: { ...STOCK_PREPARATION_MAIN_TABLE_TEMPLATE, fields }, installedFieldProperties: installedWithPack() }
+  assert.deepEqual(plan({ ...pull, designUnitWritable: true }), plan(pull))
   assert.deepEqual(derived.packPlmWritableFieldIds, [])
   assert.deepEqual(derived.packHumanPreservedFieldIds, [])
   assert.equal(derived.packAware, false)
@@ -394,6 +398,7 @@ function stampedPackPlmColumnsJoinTheWrites() {
 
   // ADD: the pack column is carried into the new record.
   const rows = expandedRows()
+  rows[0].designUnit = '件'
   rows[0][EXT_PLM] = 'REV-C'
   rows[0][EXT_PLM_SECOND] = 'anodized'
   rows[1][EXT_PLM] = 'REV-D'

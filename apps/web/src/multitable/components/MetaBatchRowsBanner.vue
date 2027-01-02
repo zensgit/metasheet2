@@ -16,6 +16,8 @@ const props = defineProps<{
   isZh: boolean
   /** The server would not show this batch. Nothing is listed, and the whole table is one click away. */
   refused?: boolean
+  /** Some original members are no longer readable. Their number is deliberately unknown. */
+  partial?: boolean
   /** Rows the grid shows now, null while they are being read or could not be read. */
   shown: number | null
   /** How many records of the batch this reader can read, null while unknown. */
@@ -27,11 +29,13 @@ const tr = (zh: string, en: string) => props.isZh ? zh : en
 const title = computed(() => {
   if (props.refused) return tr('无法只显示本批记录：这批记录不存在、其中有记录已删除，或您不能查看。', 'This batch cannot be shown: it does not exist, one of its records was deleted, or you may not view it.')
   if (props.shown === null) return tr('正在查看本批记录', 'Viewing this batch')
-  if (props.total === null) return tr(`正在查看本批记录：当前显示 ${props.shown} 条`, `Viewing this batch: ${props.shown} shown`)
+  if (props.partial || props.total === null) return tr(`正在查看本批记录：当前显示 ${props.shown} 条`, `Viewing this batch: ${props.shown} shown`)
   return tr(`正在查看本批记录：本批 ${props.total} 条，当前显示 ${props.shown} 条`, `Viewing this batch: ${props.total} in the batch, ${props.shown} shown`)
 })
 const hint = computed(() => {
-  if (props.refused || props.shown === null || props.total === null) return ''
+  if (props.refused || props.shown === null) return ''
+  if (props.partial) return tr('部分行已删除或当前不能查看', 'Some rows were deleted or are no longer visible to you.')
+  if (props.total === null) return ''
   const missing = props.total - props.shown
   return missing > 0 ? tr(`其余 ${missing} 条被筛选或搜索隐藏。`, `The other ${missing} are hidden by a filter or search.`) : ''
 })

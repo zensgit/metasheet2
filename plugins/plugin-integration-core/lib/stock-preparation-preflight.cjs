@@ -427,7 +427,8 @@ async function inspectCarryTargetBinding({ context, projectId, target }) {
   let ownedByProject = null
   if (provisioning && typeof provisioning.isSheetOwnedByProject === 'function' && boundSheetId) {
     try {
-      ownedByProject = await provisioning.isSheetOwnedByProject(boundSheetId, projectId) === true
+      const reply = await provisioning.isSheetOwnedByProject(boundSheetId, projectId)
+      if (typeof reply === 'boolean') ownedByProject = reply
     } catch (error) {
       ownedByProject = null
     }
@@ -436,8 +437,11 @@ async function inspectCarryTargetBinding({ context, projectId, target }) {
   let derived = null
   if (provisioning && typeof provisioning.getObjectSheetId === 'function' && boundSheetId && objectId) {
     try {
-      derivedSheetId = String(provisioning.getObjectSheetId(projectId, objectId) || '')
-      derived = derivedSheetId === boundSheetId
+      const reply = await provisioning.getObjectSheetId(projectId, objectId)
+      if (typeof reply === 'string') {
+        derivedSheetId = reply
+        derived = derivedSheetId === boundSheetId
+      }
     } catch (error) {
       derivedSheetId = ''
       derived = null

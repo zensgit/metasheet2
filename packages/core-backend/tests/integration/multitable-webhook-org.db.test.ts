@@ -110,7 +110,7 @@ describe.skipIf(!url)('webhooks scoped to the acting organization', () => {
     expect((await stored(id)).failure_count).toBe(0)
   }
 
-  it('uses the verified organization for creation and update and keeps the unknown-sheet answer for administrators', async () => {
+  it('uses the verified organization for creation and update and refuses a sheet of another organization as a reference', async () => {
     const sheetId = fx.objects.a.ids.sheet!
     const id = await create('aAdmin', sheetId)
     expect.soft(await stored(id)).toMatchObject({ org_id: fx.orgs.a, sheet_id: sheetId })
@@ -123,8 +123,14 @@ describe.skipIf(!url)('webhooks scoped to the acting organization', () => {
       const send = (sheet: string) => fx.call('aAdmin', method, route, { body: input(sheet) })
       const missing = await send(randomUUID())
       const other = await send(fx.objects.b.ids.sheet!)
-      expect(missing).toMatchObject({ status: 404, code: 'NOT_FOUND' })
+      expect(missing).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
       expect([other.status, other.text]).toEqual([missing.status, missing.text])
+    }
+    // The service asks again, for a sheet that moves between the check of the route and the write.
+    for (const sheet of [randomUUID(), fx.objects.b.ids.sheet!]) {
+      const refusal = { code: 'CROSS_ORG_REFERENCE', statusCode: 422 }
+      await expect(service.createWebhook(fx.users.aAdmin, input(sheet), fx.orgs.a)).rejects.toMatchObject(refusal)
+      await expect(service.updateWebhook(id, fx.users.aAdmin, { sheetId: sheet }, fx.orgs.a)).rejects.toMatchObject(refusal)
     }
     expect((await stored(id)).sheet_id).toBeNull()
     expect((await fx.call('aAdmin', 'PATCH', root + '/' + id, { body: { sheetId } })).status).toBe(200)

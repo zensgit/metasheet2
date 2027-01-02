@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction, RequestHandler } from 'express'
+import { insertAuditRow } from '../audit/audit-org'
 import { apiPathEquals, apiPathHasPrefix, isApiPath } from '../auth/api-path-policy'
 import { Logger, getLogContext } from '../core/logger'
 import { sessionAuditOrg } from '../audit/audit-org'
@@ -271,7 +272,7 @@ export function attendanceAuditMiddleware(): RequestHandler {
     const requestId = getLogContext()?.requestId ?? String(req.headers['x-request-id'] || '')
     const actorId = pickUserId(req)
     // Of the verified session, as in every other audit row: read here, where the request still has its context.
-    const orgId = sessionAuditOrg()
+    const sessionOrg = sessionAuditOrg()
 
     let responseOk: boolean | null = null
     let errorCode: string | null = null
@@ -404,6 +405,9 @@ export function attendanceAuditMiddleware(): RequestHandler {
         const auditExtra = (res.locals && typeof res.locals.attendanceAuditExtra === 'object' && res.locals.attendanceAuditExtra !== null)
           ? res.locals.attendanceAuditExtra as Record<string, unknown>
           : null
+        // What was acted on may be of another organization than the session: the row belongs to the one whose it is,
+        // like everything the row names.
+        const orgId = typeof auditExtra?.org_id === 'string' && auditExtra.org_id.trim() ? auditExtra.org_id : sessionOrg
         const meta = {
           ok: responseOk,
           operation: op,
@@ -420,7 +424,8 @@ export function attendanceAuditMiddleware(): RequestHandler {
         }
 
         // Best effort insert; do not block the request lifecycle on audit issues.
-        await query(
+        await insertAuditRow(
+          query,
           `INSERT INTO operation_audit_logs (
             actor_id,
             actor_type,

@@ -26,38 +26,66 @@ export class CrossOrgReferenceError extends Error {
 
 /** The organization of a base, of a sheet: expressions over `$2`. */
 export const ORG_OF_BASE = '(SELECT own.org_id FROM meta_bases own WHERE own.id = $2)'
-export const ORG_OF_SHEET = '(SELECT own.org_id FROM meta_sheets os JOIN meta_bases own ON own.id = os.base_id WHERE os.id = $2)'
+export const ORG_OF_SHEET = orgOfSheetSql('$2')
+
+/** The organization of the sheet an SQL expression names; NULL when it is gone or belongs to none. Never a request value. */
+export function orgOfSheetSql(sheet: string): string {
+  return `(SELECT own.org_id FROM meta_sheets os JOIN meta_bases own ON own.id = os.base_id WHERE os.id = ${sheet})`
+}
+
+/** A condition for a larger statement: the other sheets belong to the organization of the first. Empty in compatibility mode. */
+export function andBesideSql(sheet: string, ...others: string[]): string {
+  return isMultiOrgStrict() ? others.map(other => ` AND ${orgOfSheetSql(other)} = ${orgOfSheetSql(sheet)}`).join('') : ''
+}
 const SHEETS_BESIDE = 'SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE s.id = ANY($1::text[]) AND b.org_id = '
 const BASES_BESIDE = 'SELECT b.id FROM meta_bases b WHERE b.id = ANY($1::text[]) AND b.org_id = '
 
 /** The object that carries the references: a sheet, or the base of a sheet that is not stored yet. */
 export type ReferenceOwner = { readonly sheetId: string } | { readonly baseId: string }
 
-async function assertBeside(
-  query: ObjectOrgQuery, statement: string, table: string, owner: ReferenceOwner, ids: readonly string[], stored: readonly string[],
-): Promise<void> {
+/** Those not beside the owner, but for ids that are gone and were in `stored`. */
+async function notBeside(
+  query: ObjectOrgQuery, statement: string, table: string, owner: ReferenceOwner | { readonly orgId: string },
+  ids: readonly string[], stored: readonly string[],
+): Promise<string[]> {
   const wanted = [...new Set(ids)]
-  if (!isMultiOrgStrict() || wanted.length === 0) return
-  const [org, id] = 'sheetId' in owner ? [ORG_OF_SHEET, owner.sheetId] : [ORG_OF_BASE, owner.baseId]
+  if (!isMultiOrgStrict() || wanted.length === 0) return []
+  const [org, id] = 'orgId' in owner ? ['$2::text', owner.orgId]
+    : 'sheetId' in owner ? [ORG_OF_SHEET, owner.sheetId] : [ORG_OF_BASE, owner.baseId]
   const { rows } = await query(statement + org, [wanted, id])
-  if (rows.length === wanted.length) return
+  if (rows.length === wanted.length) return []
   const beside = new Set((rows as Array<{ id: string }>).map(row => row.id))
   const rest = wanted.filter(wantedId => !beside.has(wantedId))
-  if (rest.some(restId => !stored.includes(restId))) throw new CrossOrgReferenceError()
-  const existing = await query(`SELECT 1 FROM ${table} WHERE id = ANY($1::text[]) LIMIT 1`, [rest])
-  if (existing.rows.length) throw new CrossOrgReferenceError()
+  const kept = rest.filter(restId => stored.includes(restId))
+  if (kept.length === 0) return rest
+  const existing = new Set(((await query(`SELECT id FROM ${table} WHERE id = ANY($1::text[])`, [kept])).rows as Array<{ id: string }>).map(row => row.id))
+  return rest.filter(restId => existing.has(restId) || !stored.includes(restId))
+}
+
+/** The sheets {@link assertSheetReferences} refuses. */
+export function refusedSheets(
+  query: ObjectOrgQuery, owner: ReferenceOwner | { readonly orgId: string }, sheetIds: readonly string[], stored: readonly string[] = [],
+): Promise<string[]> {
+  return notBeside(query, SHEETS_BESIDE, 'meta_sheets', owner, sheetIds, stored)
 }
 
 /** Refuses unless every sheet (deleted ones included) belongs to the organization of the owner, or is gone and was in `stored`. */
-export function assertSheetReferences(
-  query: ObjectOrgQuery, owner: ReferenceOwner, sheetIds: readonly string[], stored: readonly string[] = [],
+export async function assertSheetReferences(
+  query: ObjectOrgQuery, owner: ReferenceOwner | { readonly orgId: string }, sheetIds: readonly string[], stored: readonly string[] = [],
 ): Promise<void> {
-  return assertBeside(query, SHEETS_BESIDE, 'meta_sheets', owner, sheetIds, stored)
+  if ((await refusedSheets(query, owner, sheetIds, stored)).length > 0) throw new CrossOrgReferenceError()
+}
+
+/** The bases {@link assertBaseReferences} refuses, for an organization as well. */
+export function refusedBases(
+  query: ObjectOrgQuery, owner: ReferenceOwner | { readonly orgId: string }, baseIds: readonly string[], stored: readonly string[] = [],
+): Promise<string[]> {
+  return notBeside(query, BASES_BESIDE, 'meta_bases', owner, baseIds, stored)
 }
 
 /** Refuses unless every base (deleted ones included) belongs to the organization of the owner, or is gone and was in `stored`. */
-export function assertBaseReferences(
+export async function assertBaseReferences(
   query: ObjectOrgQuery, owner: ReferenceOwner, baseIds: readonly string[], stored: readonly string[] = [],
 ): Promise<void> {
-  return assertBeside(query, BASES_BESIDE, 'meta_bases', owner, baseIds, stored)
+  if ((await notBeside(query, BASES_BESIDE, 'meta_bases', owner, baseIds, stored)).length > 0) throw new CrossOrgReferenceError()
 }

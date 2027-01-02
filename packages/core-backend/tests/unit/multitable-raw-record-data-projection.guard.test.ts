@@ -196,6 +196,17 @@ const ALLOWLIST: Record<string, Record<string, { disposition: Disposition; reaso
       reason: 'record-link picker keeps the cell map only for server-side display fallback over preferredFieldIds already derived from the viewer field-permission scope; the response emits only {id, display}, and real-DB tests pin hidden/denied fields to the generic label',
     },
   },
+  'services/stock-preparation-fill-history-reader.ts': {
+    'data: row.data': {
+      disposition: 'INTERNAL',
+      reason:
+        'After sheet read/edit and tenant checks, selectedRows excludes denied rows and builds JSON only ' +
+        'from readable ids bound by targetFields (fillable columns must also be writable). The target map stays ' +
+        'internal for matching, comparisons and blank detection. Candidate values come from readSources ' +
+        'after per-sheet read, field visibility and row-denial checks, limited to fillHistoryKeys. Display-only ' +
+        'componentName and componentSpec also require both sheets and the target view to show each field.',
+    },
+  },
 }
 
 describe('n2 raw record-data projection guard — egress-guard blind-spot closure', () => {

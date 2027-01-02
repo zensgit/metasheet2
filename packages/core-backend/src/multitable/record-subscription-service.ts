@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
 import { CompiledQuery, sql, type Kysely } from 'kysely'
+import { isApprovalNotice, isLearningNotice, learningNoticeTargets, noticeInstance } from '../org/hard-rule-scanner'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { activeMemberInOrgSql } from '../org/org-membership'
@@ -67,39 +68,57 @@ export interface InsertRecordSubscriptionNotificationsInput {
 const ACTIVE_SHEETS = `FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
     JOIN orgs o ON o.org_id = b.org_id AND o.status = 'active'`
 
+/**
+ * The organization of the course a learning notice is about: of the assignment or the course version it names as its
+ * record, as its message says. Like the scan, no notice is looked for among the other kind.
+ */
+function learningOrgs(notice: string): string {
+  const uuid = "'^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'"
+  const id = `CASE WHEN ${isLearningNotice(notice)} AND ${notice}.record_id ~ ${uuid} THEN ${notice}.record_id::uuid END`
+  return Object.entries(learningNoticeTargets(notice))
+    .map(([table, named]) => `SELECT org_id FROM ${table} WHERE id = ${id} AND ${named}`).join(' UNION ALL ')
+}
+
+/**
+ * One statement for the input and for those of the same event in `others`: their recipients, message and key are their
+ * own, all the rest is that of the input.
+ */
 export async function insertRecordSubscriptionNotifications(
   query: QueryFn,
   input: InsertRecordSubscriptionNotificationsInput,
+  others: ReadonlyArray<Pick<InsertRecordSubscriptionNotificationsInput, 'userIds' | 'message' | 'idempotencyKey'>> = [],
 ): Promise<{ inserted: number; userIds?: string[] }> {
   const strict = isMultiOrgStrict()
-  const userIds = input.userIds
+  const recordId = input.recordId ?? ''
+  const values = [input, ...others].flatMap(({ userIds, message, idempotencyKey }) => userIds
     .map((userId) => (typeof userId === 'string' ? userId.trim() : ''))
     .filter((userId) => userId.length > 0)
-  if (userIds.length === 0) return strict ? { inserted: 0, userIds: [] } : { inserted: 0 }
-
-  const recordId = input.recordId ?? ''
-  const values = userIds.map((userId) => ({
-    id: input.idempotencyKey
-      ? createHash('sha256').update(JSON.stringify(['inbox', input.idempotencyKey, userId])).digest('hex').slice(0, 32)
-      : randomUUID(),
-    sheet_id: input.sheetId,
-    record_id: recordId,
-    user_id: userId,
-    event_type: input.eventType,
-    actor_id: input.actorId ?? null,
-    revision_id: input.revisionId ?? null,
-    comment_id: input.commentId ?? null,
-    message: input.message ?? null,
-  }))
+    .map((userId) => ({
+      id: idempotencyKey
+        ? createHash('sha256').update(JSON.stringify(['inbox', idempotencyKey, userId])).digest('hex').slice(0, 32)
+        : randomUUID(),
+      sheet_id: input.sheetId,
+      record_id: recordId,
+      user_id: userId,
+      event_type: input.eventType,
+      actor_id: input.actorId ?? null,
+      revision_id: input.revisionId ?? null,
+      comment_id: input.commentId ?? null,
+      message: message ?? null,
+    })))
+  if (values.length === 0) return strict ? { inserted: 0, userIds: [] } : { inserted: 0 }
 
   const params = [JSON.stringify(values)]
   let recipients = ''
   if (strict) {
-    const approval = input.sheetId === '' && recordId === '' && input.eventType === 'notification.sent' && input.approvalInstanceId
+    const sheetless = input.sheetId === '' && input.eventType === 'notification.sent'
+    const approval = sheetless && recordId === '' && input.approvalInstanceId
     if (approval) params.push(approval)
     const parent = approval
       ? `FROM approval_instances a JOIN orgs o ON o.org_id = a.org_id AND o.status = 'active' WHERE a.id = $2`
-      : `${ACTIVE_SHEETS} WHERE s.id = item.sheet_id`
+      : sheetless && recordId !== ''
+        ? `FROM (${learningOrgs('item')}) course JOIN orgs o ON o.org_id = course.org_id AND o.status = 'active' WHERE true`
+        : `${ACTIVE_SHEETS} WHERE s.id = item.sheet_id`
     recipients = ` WHERE EXISTS (SELECT 1 ${parent} AND ${activeMemberInOrgSql('item.user_id', 'o.org_id')})`
   }
   const conflict = input.idempotencyKey ? ' ON CONFLICT (id) DO NOTHING' : ''
@@ -143,7 +162,7 @@ export async function insertRecordSubscriptionNotifications(
     const written = (result.rows as Array<{ user_id: string }>).map(row => row.user_id)
     return { inserted: written.length, userIds: written }
   }
-  return { inserted: input.idempotencyKey ? result.rowCount ?? userIds.length : userIds.length }
+  return { inserted: input.idempotencyKey ? result.rowCount ?? values.length : values.length }
 }
 
 export async function subscribeRecord(
@@ -297,11 +316,26 @@ export async function notifyRecordSubscribersWithKysely<DB>(
   return { inserted: userIds.length, userIds }
 }
 
-function notificationSheetFilter(params: unknown[], access: OrgBoundAccess = {}): string {
+/**
+ * Whether a notification belongs to the organization of the access: the one condition of the list, the unread count and
+ * both read marks. A notification of a sheet belongs to the organization of the sheet. One that names no sheet belongs
+ * to the organization of what it is about, with one arm for each such kind.
+ */
+function notificationOrgFilter(params: unknown[], access: OrgBoundAccess = {}): string {
   const orgId = fenceOrgOf(access)
   if (orgId === undefined) return ''
   params.push(orgId)
-  return ` AND sheet_id IN (SELECT s.id ${ACTIVE_SHEETS} WHERE b.org_id = $${params.length})`
+  const org = `$${params.length}`
+  const about = (kind: string, target: string): string => `EXISTS (
+       SELECT 1 FROM (SELECT sheet_id, record_id, event_type, message) notice
+       JOIN ${target} JOIN orgs o ON o.org_id = target.org_id AND o.status = 'active'
+       WHERE ${kind} AND target.org_id = ${org})`
+  const kinds = [
+    `sheet_id IN (SELECT s.id ${ACTIVE_SHEETS} WHERE b.org_id = ${org})`,
+    about(isApprovalNotice('notice'), `approval_instances target ON target.id = ${noticeInstance('notice')}`),
+    about(isLearningNotice('notice'), `LATERAL (${learningOrgs('notice')}) target ON true`),
+  ]
+  return ` AND (${kinds.join(' OR ')})`
 }
 
 export async function listRecordSubscriptionNotifications(
@@ -326,7 +360,7 @@ export async function listRecordSubscriptionNotifications(
   const result = await query(
     `SELECT id, sheet_id, record_id, user_id, event_type, actor_id, revision_id, comment_id, message, created_at, read_at
      FROM meta_record_subscription_notifications
-     WHERE ${filters.join(' AND ')}${notificationSheetFilter(params, input.access)}
+     WHERE ${filters.join(' AND ')}${notificationOrgFilter(params, input.access)}
      ORDER BY created_at DESC, id DESC
      LIMIT $2 OFFSET $3`,
     params,
@@ -351,7 +385,7 @@ export async function markRecordSubscriptionNotificationsRead(
   const result = await query(
     `UPDATE meta_record_subscription_notifications
      SET read_at = now()
-     WHERE user_id = $1 AND id::text = ANY($2) AND read_at IS NULL${notificationSheetFilter(params, input.access)}`,
+     WHERE user_id = $1 AND id::text = ANY($2) AND read_at IS NULL${notificationOrgFilter(params, input.access)}`,
     params,
   )
   return Number(result.rowCount ?? 0)
@@ -365,7 +399,7 @@ export async function markAllRecordSubscriptionNotificationsRead(
   const result = await query(
     `UPDATE meta_record_subscription_notifications
      SET read_at = now()
-     WHERE user_id = $1 AND read_at IS NULL${notificationSheetFilter(params, input.access)}`,
+     WHERE user_id = $1 AND read_at IS NULL${notificationOrgFilter(params, input.access)}`,
     params,
   )
   return Number(result.rowCount ?? 0)
@@ -379,7 +413,7 @@ export async function countUnreadRecordSubscriptionNotifications(
   const result = await query(
     `SELECT COUNT(*)::int AS count
      FROM meta_record_subscription_notifications
-     WHERE user_id = $1 AND read_at IS NULL${notificationSheetFilter(params, input.access)}`,
+     WHERE user_id = $1 AND read_at IS NULL${notificationOrgFilter(params, input.access)}`,
     params,
   )
   return Number((result.rows[0] as { count: number } | undefined)?.count ?? 0)

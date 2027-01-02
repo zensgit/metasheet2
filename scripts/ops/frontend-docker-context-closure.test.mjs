@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 // Not modelled (each needs its own rule here first): bare workspace-package imports, Vite-only
 // references (import.meta.glob, new URL(), SFC src=, CSS url()), template-literal import() and
 // triple-slash paths, and RUN steps that delete copied files. The real-repo test refuses shapes the
-// coverage rule cannot read: an ignore file, a WORKDIR other than one /app, or a second build RUN.
+// coverage rule cannot read: unfamiliar ignore rules, a WORKDIR other than one /app, or a second build RUN.
 
 const repo = path.resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.mjs', '.cjs', '.vue', '.json']
@@ -142,9 +142,40 @@ export function collectReach(root, webSrc) {
   return [...seen].map(file => toPosix(path.relative(root, file))).sort()
 }
 
+// Model exactly the reviewed exclusions, including excluded parent directories.
+// Dockerfile-specific overrides take precedence over the shared policy, so reject them.
+const exclusions = [
+  '**/.git', '**/node_modules', '**/.npmrc', '**/.env', '**/.env.*', '**/*.env', '**/*.env.*',
+]
+
+export function dockerExcludes(root, name) {
+  assert.equal(fs.existsSync(path.join(root, name + '.dockerignore')), false,
+    name + '.dockerignore filters the ' + name + ' build context independently')
+  const file = path.join(root, '.dockerignore')
+  if (!fs.existsSync(file)) return () => false
+  const rules = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(line => line && !line.startsWith('#'))
+  assert.deepEqual(rules, exclusions, '.dockerignore filters the ' + name + ' build context with unreviewed patterns')
+  return rel => rel.split('/').some(part =>
+    ['.git', 'node_modules', '.npmrc'].includes(part) || part.endsWith('.env') || part.includes('.env.'))
+}
+
+test('both application builders exclude local configuration without excluding application inputs', () => {
+  for (const name of ['Dockerfile.backend', 'Dockerfile.frontend']) {
+    const excluded = dockerExcludes(repo, name)
+    for (const file of [
+      '.git/config', 'plugins/example/node_modules/pkg/file', 'node_modules/pkg/file', '.npmrc',
+      '.env', 'packages/core-backend/.env', 'apps/web/.env.production', 'scripts/job.env', 'x/job.env.local',
+    ]) assert.equal(excluded(file), true, file)
+    for (const file of ['vendor/pkg.tgz', 'apps/web/src/env.d.ts', 'packages/core-backend/src/db/pg.ts']) {
+      assert.equal(excluded(file), false, file)
+    }
+  }
+})
+
 // The files the web build needs that the builder stage does not copy, at their own path, before it runs.
 export function missingFromBuilderStage(root, webSrc, stage) {
-  return collectReach(root, webSrc).filter(rel => !isCopiedAtOwnPath(rel, stage))
+  const excluded = dockerExcludes(root, 'Dockerfile.frontend')
+  return collectReach(root, webSrc).filter(rel => excluded(rel) || !isCopiedAtOwnPath(rel, stage))
 }
 
 test('relative specifier extraction covers static, side-effect, dynamic and require forms', () => {
@@ -248,9 +279,6 @@ test('Dockerfile.frontend copies everything the web build reaches, at its own pa
   const dockerfile = fs.readFileSync(path.join(repo, 'Dockerfile.frontend'), 'utf8')
   const stage = parseBuilderStage(dockerfile)
   // Shapes the coverage rule cannot read fail here instead of passing unchecked.
-  for (const ignoreFile of ['.dockerignore', 'Dockerfile.frontend.dockerignore']) {
-    assert.equal(fs.existsSync(path.join(repo, ignoreFile)), false, `${ignoreFile} filters the build context; teach this guard its patterns before adding one`)
-  }
   assert.deepEqual(stage.workdirs.map(workdir => workdir.dir), ['/app'], 'COPY destinations are read relative to a single WORKDIR /app')
   assert.ok(stage.copies.every(copy => copy.index > stage.workdirs[0].index), 'WORKDIR /app must come before every COPY')
   assert.equal(stage.webBuilds.length, 1, 'exactly one builder-stage RUN may build @metasheet/web')

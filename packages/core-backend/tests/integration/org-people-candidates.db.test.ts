@@ -144,12 +144,19 @@ suite('People and member groups offered to the session organization', () => {
     const members = 1_001
     type Query = (text: string, params?: unknown[]) => Promise<{ rows: any[] }>
     /** Everything happens in one transaction that is not kept: other cases count the members of this organization. */
-    async function inBigOrganization(check: (query: Query, sync: () => Promise<Array<{ recordId: string }>>, sheetId: string) => Promise<void>) {
+    async function inBigOrganization(check: (
+      query: Query, sync: () => Promise<Array<{ recordId: string }>>, sheetId: string, reads: Array<{ text: string; rows: number }>,
+    ) => Promise<void>) {
       const { syncOrganizationPeople } = await import('../../src/multitable/people-sheet-sync')
       const client = await fx.db.connect()
       try {
         await client.query('BEGIN')
-        const query: Query = (text, params) => client.query(text, params)
+        const reads: Array<{ text: string; rows: number }> = []
+        const query: Query = async (text, params) => {
+          const result = await client.query(text, params)
+          reads.push({ text, rows: result.rows.length })
+          return result
+        }
         const sheetId = randomUUID()
         await query("INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, 'People')", [sheetId, fx.objects.b.ids.base])
         await query(`INSERT INTO users (id, username, email, name, password_hash, role, is_admin, is_active, activation_status)
@@ -158,7 +165,7 @@ suite('People and member groups offered to the session organization', () => {
         await query("INSERT INTO user_orgs (user_id, org_id, is_active) SELECT id, $1, true FROM users WHERE id LIKE 'bulk%'", [fx.orgs.b])
         await check(query, () => syncOrganizationPeople(query, {
           orgId: fx.orgs.b, sheetId, userIdFieldId: 'uid', nameFieldId: 'name', retiredFieldIds: ['email'],
-        }), sheetId)
+        }), sheetId, reads)
       } finally {
         await client.query('ROLLBACK')
         client.release()
@@ -201,6 +208,25 @@ suite('People and member groups offered to the session organization', () => {
         expect(rows.find(row => row.data.uid === 'bulk_0002')?.data).toEqual({ uid: 'bulk_0002', name: 'New name' })
         expect(await sync()).toEqual([])
         expect((await query(bulk, [sheetId])).rows).toEqual(rows)
+      })
+    })
+
+    it('decodes the old rows once, five hundred at a time, however many batches of members there are', async () => {
+      await inBigOrganization(async (query, sync, sheetId, reads) => {
+        // Rows from before: of every member, of people who left, and one that holds no person at all.
+        await query(`INSERT INTO meta_records (id, sheet_id, data, version)
+          SELECT 'old-' || id, $1, to_jsonb(jsonb_build_object('uid', id, 'name', CASE WHEN id = 'bulk_0700' THEN 'Old' ELSE id END)::text), 1
+            FROM (SELECT id FROM users WHERE id LIKE 'bulk%' UNION ALL SELECT 'left_' || n FROM generate_series(1, 200) n) people`, [sheetId])
+        await query("INSERT INTO meta_records (id, sheet_id, data, version) VALUES ('old-text', $1, '\"no object\"', 1)", [sheetId])
+        reads.length = 0
+        expect((await sync()).map(row => row.recordId)).toEqual(['old-bulk_0700'])
+        const old = reads.filter(({ text }) => text.includes("jsonb_typeof(data) <> 'object'")).map(({ rows }) => rows)
+        expect(old).toEqual([500, 500, members + 201 - 1000])
+        // Nobody got a second row, and the rows of people who left are as they were.
+        const { rows } = await query(`SELECT count(*)::int AS all, count(*) FILTER (WHERE id LIKE 'old-%')::int AS old,
+          count(*) FILTER (WHERE id LIKE 'old-left%' AND version = 1)::int AS untouched FROM meta_records
+          WHERE sheet_id = $1 AND (id LIKE 'old-%' OR data ->> 'uid' LIKE 'bulk%')`, [sheetId])
+        expect(rows).toEqual([{ all: members + 201, old: members + 201, untouched: 200 }])
       })
     })
 
@@ -311,6 +337,13 @@ suite('People and member groups offered to the session organization', () => {
         expect((await get(actor, path + fx.orgs.a)).data.groups).toMatchObject([{ id: groupA }])
         expect((await get(actor, path + fx.orgs.b)).data.groups).toContainEqual(expect.objectContaining({ id: groupB, memberCount: 2 }))
       })
+    }
+    // An old entry lets the other organization use a group of this one. Its list is still not this session's to ask for.
+    await fx.db.query('INSERT INTO approval_usable_member_groups (org_id, group_id) VALUES ($1, $2)', [fx.orgs.a, groupB])
+    try {
+      for (const actor of ['bMember', 'bAdmin'] as const) expect((await get(actor, path + fx.orgs.a)).data.groups).toEqual([])
+    } finally {
+      await fx.db.query('DELETE FROM approval_usable_member_groups WHERE org_id = $1 AND group_id = $2', [fx.orgs.a, groupB])
     }
   })
 
@@ -806,17 +839,20 @@ suite('People and member groups offered to the session organization', () => {
     try {
       for (const actor of ['bMember', 'bAdmin'] as const) {
         for (const author of [true, false]) {
-          const preview = async (id: string) => {
-            const reply = author
-              ? await fx.call(actor, 'POST', `/api/approval-templates/${templateId}/route-preview`, { body: { sampleFormData: {}, sampleRequesterChoices: { chosen: [id] } } })
-              : await fx.call(actor, 'POST', '/api/approvals/preview', { body: { templateId, formData: {}, requesterChoices: { chosen: [id] } } })
+          const preview = (id: string) => author
+            ? fx.call(actor, 'POST', `/api/approval-templates/${templateId}/route-preview`, { body: { sampleFormData: {}, sampleRequesterChoices: { chosen: [id] } } })
+            : fx.call(actor, 'POST', '/api/approvals/preview', { body: { templateId, formData: {}, requesterChoices: { chosen: [id] } } })
+          const shown = async (id: string) => {
+            const reply = await preview(id)
             expect(reply.status, reply.text).toBe(200)
             return reply.data.route[0].assignees[0].name
           }
-          expect(await preview(foreign)).toBe(foreign)
-          expect(await preview(local)).toBe(`Label ${local}`)
+          const [refused, unknown] = [await preview(foreign), await preview(randomUUID())]
+          expect([refused.status, refused.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
+          expect(refused.text).toBe(unknown.text)
+          expect(await shown(local)).toBe(`Label ${local}`)
           await compatibility(async () => {
-            expect(await preview(foreign)).toBe(`Label ${foreign}`)
+            expect(await shown(foreign)).toBe(`Label ${foreign}`)
           })
         }
       }

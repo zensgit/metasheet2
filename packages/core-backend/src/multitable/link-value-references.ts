@@ -1,6 +1,6 @@
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { ObjectOrgQuery } from '../org/object-org'
-import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
+import { assertSheetReferences, CrossOrgReferenceError, ORG_OF_SHEET, orgOfSheetSql } from '../org/reference-wall'
 import { mapFieldType, normalizeJson, normalizeLinkIds } from './field-codecs'
 import { resolveForeignSheetId } from './link-writer-fence'
 import { assertPersonCells, type CellField } from './person-cell-wall'
@@ -14,8 +14,89 @@ export interface CheckedCells {
 }
 
 /**
+ * What a request links to and is not in the linked sheet. In strict mode a wrong reference, the same for a record that
+ * another organization has and for one nobody has; in compatibility mode the caller says it in its own words.
+ */
+export function refuseMissingLinkTargets(missing: readonly string[]): void {
+  if (missing.length > 0 && isMultiOrgStrict()) throw new CrossOrgReferenceError()
+}
+
+/** The definitions of the fields the values name, and the sheet each link among them points to. */
+async function loadLinkFields(query: ObjectOrgQuery, sheetId: string, values: readonly Record<string, unknown>[]) {
+  const links = new Map<string, ReturnType<typeof resolveForeignSheetId>>()
+  const keys = new Set<string>()
+  for (const data of values) for (const key of Object.keys(data)) keys.add(key)
+  if (!keys.size) return { fields: [], links }
+  const definitions = await query(
+    `SELECT id, name, type, property FROM meta_fields
+      WHERE sheet_id = $1 AND id = ANY($2::text[])`,
+    [sheetId, [...keys]],
+  )
+  const fields = definitions.rows as CellField[]
+  for (const { id, type, property } of fields) {
+    if (mapFieldType(type) === 'link') links.set(id, resolveForeignSheetId(property))
+  }
+  return { fields, links }
+}
+
+/**
+ * Cells that come back from the bin may name records that are gone. What this organization has, or had and has in its bin,
+ * stays in the cell. Any other id is left out, whether another organization has the record or nobody does: neither the
+ * answer nor the row tells the two apart. `live` are the linked records that exist now: only to them an edge may be drawn.
+ * A field that itself links to a sheet of another organization is left as it is, for the wall to refuse.
+ */
+export async function withoutUnknownLinks(
+  query: ObjectOrgQuery,
+  sheetId: string,
+  values: readonly Record<string, unknown>[],
+  selfRecordId?: string,
+): Promise<{ values: readonly Record<string, unknown>[]; live?: ReadonlySet<string> }> {
+  if (!isMultiOrgStrict()) return { values }
+  const live = new Set(selfRecordId ? [selfRecordId] : [])
+  const { links } = await loadLinkFields(query, sheetId, values)
+  const targets = [...links.values()].flatMap(foreign => foreign.kind === 'resolved' ? [foreign.sheetId] : [])
+  if (!targets.length) return { values, live }
+  const outside = await query(
+    `SELECT s.id FROM meta_sheets s WHERE s.id = ANY($1::text[]) AND ${orgOfSheetSql('s.id')} IS DISTINCT FROM ${ORG_OF_SHEET}`,
+    [targets, sheetId],
+  )
+  const refused = new Set((outside.rows as Array<{ id: string }>).map(row => row.id))
+  const fieldIds = [...links].flatMap(([id, foreign]) => foreign.kind === 'resolved' && !refused.has(foreign.sheetId) ? [id] : [])
+  const recordIds = [...new Set(values.flatMap(data => fieldIds.flatMap(id => normalizeLinkIds(data[id]))))]
+  if (!recordIds.length) return { values, live }
+  const { rows } = await query(
+    `SELECT known.id, known.live FROM (
+       SELECT id, sheet_id, true AS live FROM meta_records WHERE id = ANY($1::text[])
+       UNION ALL
+       SELECT t.record_id, t.sheet_id, false FROM meta_records_trash t
+        WHERE t.record_id = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM meta_records r WHERE r.id = t.record_id)
+     ) known
+     WHERE ${orgOfSheetSql('known.sheet_id')} = ${ORG_OF_SHEET}`,
+    [recordIds, sheetId],
+  )
+  const known = new Set(live)
+  for (const row of rows as Array<{ id: string; live: boolean }>) {
+    known.add(row.id)
+    if (row.live) live.add(row.id)
+  }
+  return {
+    live,
+    values: values.map(data => {
+      const changed: Record<string, unknown> = {}
+      for (const fieldId of fieldIds) {
+        const ids = normalizeLinkIds(data[fieldId])
+        const kept = ids.filter(id => known.has(id))
+        if (kept.length < ids.length) changed[fieldId] = kept
+      }
+      return Object.keys(changed).length ? { ...data, ...changed } : data
+    }),
+  }
+}
+
+/**
  * Replays and direct cell writes can carry record ids that no longer match the field definition. `stored` holds the cells
  * a replay leaves alone or brings back: a record they name may be gone, and the sheet with it. No edge is drawn to it.
+ * With `mustExist` each record has to be in the sheet its field links to, as for a value somebody sends.
  */
 export async function assertLinkValueReferences(
   query: ObjectOrgQuery,
@@ -24,25 +105,16 @@ export async function assertLinkValueReferences(
   edgeFields: Iterable<string> = [],
   selfRecordId?: string,
   stored: readonly Record<string, unknown>[] = [],
+  mustExist = false,
 ): Promise<CheckedCells> {
   if (!isMultiOrgStrict() || values.length === 0) return { fields: [] }
-  const keys = new Set<string>()
-  for (const data of values) for (const key of Object.keys(data)) keys.add(key)
-  if (!keys.size) return { fields: [] }
-  const definitions = await query(
-    `SELECT id, name, type, property FROM meta_fields
-      WHERE sheet_id = $1 AND id = ANY($2::text[])`,
-    [sheetId, [...keys]],
-  )
-  const fields = definitions.rows as CellField[]
+  if (!values.some(data => Object.keys(data).length)) return { fields: [] }
+  const { fields, links } = await loadLinkFields(query, sheetId, values)
   // An edge may have been planned from a field that has since moved or changed type.
   const expected = new Set(edgeFields)
-  const links = new Map<string, ReturnType<typeof resolveForeignSheetId>>()
-  for (const { id, type, property } of fields) {
-    if (mapFieldType(type) === 'link') links.set(id, resolveForeignSheetId(property))
-  }
   const targets = new Set<string>()
   const recordIds = new Set<string>()
+  const linked: Array<readonly [recordId: string, sheetId: string]> = []
   for (const data of values) {
     for (const [id, value] of Object.entries(data)) {
       const foreign = links.get(id)
@@ -52,12 +124,16 @@ export async function assertLinkValueReferences(
       if (foreign?.kind !== 'resolved') throw new CrossOrgReferenceError()
       targets.add(foreign.sheetId)
       for (const recordId of ids) {
+        // SQL text cannot hold NUL; mustExist callers refuse that cell in its own row, so good rows still commit.
+        if (mustExist && recordId.includes('\0')) continue
         if (recordId === selfRecordId) targets.add(sheetId)
         else recordIds.add(recordId)
+        linked.push([recordId, foreign.sheetId])
       }
     }
   }
   const live = new Set<string>()
+  const sheetOf = new Map<string, string>()
   if (selfRecordId) live.add(selfRecordId)
   if (recordIds.size) {
     const records = await query(
@@ -66,14 +142,16 @@ export async function assertLinkValueReferences(
     )
     for (const row of records.rows as Array<{ id: string; sheet_id: string }>) {
       live.add(row.id)
+      sheetOf.set(row.id, row.sheet_id)
       targets.add(row.sheet_id)
     }
     const kept = new Set(stored.flatMap(data => [...links.keys()].flatMap(id => normalizeLinkIds(data[id]))))
     if ([...recordIds].some(id => !live.has(id) && !kept.has(id))) throw new CrossOrgReferenceError()
   }
-  const linked = [...links].flatMap(([id, foreign]) =>
+  if (mustExist) refuseMissingLinkTargets(linked.filter(([recordId, linkedSheetId]) => sheetOf.get(recordId) !== linkedSheetId).map(([recordId]) => recordId))
+  const sheetsOfStored = [...links].flatMap(([id, foreign]) =>
     foreign.kind === 'resolved' && stored.some(data => normalizeLinkIds(data[id]).length) ? [foreign.sheetId] : [])
-  await assertSheetReferences(query, { sheetId }, [...targets], linked)
+  await assertSheetReferences(query, { sheetId }, [...targets], sheetsOfStored)
   return { fields, live }
 }
 
@@ -115,6 +193,6 @@ export async function preflightPartialCellWrites(
     return restore ? { checked, data } : { checked, data, previous }
   })
   const { fields } = await assertLinkValueReferences(query, sheetId, writes.map(write => write.checked), [], undefined,
-    restore ? [...snapshots.values()] : [])
+    restore ? [...snapshots.values()] : [], !restore)
   await assertPersonCells(query, sheetId, writes, fields)
 }

@@ -5060,7 +5060,7 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
         const batchId = sources[version - 1].source_batch_id
         const incoming = await received(batchId)
         const line = incoming.rows.find((row: { componentCode: string }) => row.componentCode === 'PART')
-        expect(line).toMatchObject({ snapshotLineId: expect.any(String), componentName: name, specification, receivedQuantity: 2 })
+        expect(line).toMatchObject({ snapshotLineId: expect.any(String), componentName: name, specification, receivedQuantity: 2, designUnit: '件' })
         expect(incoming).not.toHaveProperty('appliedSpecChanges')
         expect(incoming).not.toHaveProperty('appliedNameChanges')
         const page = await review('GET', 'change-plans/current')
@@ -5101,7 +5101,7 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
       expect(cells(rows)).toEqual({ ...cells(landed), [fields.componentName]: afterName, [fields.componentSpec]: 'M2' })
       expect(rows.filter(row => row.id !== part.id)).toEqual(landed.filter(row => row.id !== part.id))
       expect(rows.find(row => row.id === part.id)).toMatchObject({ version: part.version + 1,
-        data: { [fields.rawQuantity]: 2, [fields.totalQuantity]: 2 } })
+        data: { [fields.rawQuantity]: 2, [fields.totalQuantity]: 2, [fields.designUnit]: '件' } })
       const pending = await readAppliedPlan(registrationId, batchId, changePlanId)
       expect(pending).toMatchObject({ status: 'written', confirmed_by: operator, reviewed_at: null, execution: 'succeeded' })
       const journal = await query(`SELECT h.detail->>'reason' AS reason, j.fieldsets, j.entry_count,
@@ -5109,7 +5109,8 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
         FROM integration_stock_prep_refresh_execution_intent j
         JOIN integration_stock_prep_change_plan p ON p.execution_id=j.execution_id
         JOIN integration_stock_prep_refresh_hold h ON h.id=p.hold_ids->>0 WHERE p.id=$1`, [changePlanId])
-      expect(journal.rows).toEqual([{ reason: 'component_identity_conflict', fieldsets: [['componentName', 'componentSpec']],
+      // The review covers name and model only. Recovery must verify the PLM unit written with them too.
+      expect(journal.rows).toEqual([{ reason: 'component_identity_conflict', fieldsets: [['componentName', 'componentSpec', 'designUnit']],
         entry_count: 1, record_id: part.id, operation: 'u' }])
       const history = (reviewedAt: string | null) => {
         const event = { snapshotLineId, confirmedAt: pending.confirmed_at.toISOString(), writtenAt: pending.written_at.toISOString(), reviewedAt }
@@ -7523,6 +7524,7 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
     expect(rows.find(r => r.id === w.recordId)).toMatchObject({ data: w.existingData, version: 1 })
     const appended = rows.find(r => r.id === receipt.recordId)
     expect(appended?.data[w.fieldIdMap.totalQuantity]).toBe(quantity)
+    expect(appended?.data[w.fieldIdMap.designUnit]).toBe(w.input.designUnit)
     expect(appended?.data[w.fieldIdMap.componentSpec]).toBe(model)
     expect(appended?.data).not.toHaveProperty(w.fieldIdMap.notes)
     expect(appended?.data).not.toHaveProperty(w.fieldIdMap.warehouseDone)

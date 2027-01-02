@@ -388,7 +388,8 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
       return [reply.status, reply.code, reply.text]
     }
     const own = { sheetId: sheet, recordId: record, instanceId: approval }
-    const rows = http('MX-21').filter(row => row.path!.includes('/stock-prep-'))
+    // The history route refuses an empty body before it looks at the sheet, so this says nothing about it: it is owed.
+    const rows = http('MX-21').filter(row => row.path!.includes('/stock-prep-') && !row.path!.endsWith('/stock-prep-fill-history'))
     expect(rows).toHaveLength(22)
     // An approval of a hand-over is bound to the organization of its instance.
     const linked = await fx.db.query(`UPDATE approval_instances SET metadata = metadata || '{"stockPreparationFlowId": "flow"}'

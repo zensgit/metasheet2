@@ -5,6 +5,7 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { normalizeStockPreparationReadonlyIntake } = require('../lib/stock-preparation-readonly-intake.cjs')
 
 const {
   EXCEPTION_TYPES,
@@ -28,10 +29,9 @@ function baseInput(overrides = {}) {
     bomSnapshotLines: [
       {
         snapshotLineId: 'snapshot_line_1',
-        parentDrawingNo: 'parent_drawing_alpha',
         childDrawingNo: 'child_drawing_alpha',
         childVersion: 'A',
-        pathKey: '0/1',
+        pathKey: '["root"]',
         designQty: 2,
         designUnit: 'piece',
       },
@@ -216,7 +216,80 @@ function testErpMaterialResolution() {
   }
 }
 
+function testIssueTotals() {
+  const fixture = baseInput()
+  const [base] = fixture.bomSnapshotLines
+  const issue = (...bomSnapshotLines) => generate({ bomSnapshotLines })
+  const [imported] = normalizeStockPreparationReadonlyIntake({
+    snapshotBatchId: fixture.snapshotBatchId,
+    plmBomLines: [{ ...base, projectId: fixture.projectId, pathKey: 'import', designQty: undefined, quantity: '2' }],
+  }).bomSnapshotLines
+  const top = { ...base, snapshotLineId: 'top', bomLevel: '1' }
+  for (const line of [imported, top, { ...base, pathKey: undefined }, { ...base, totalQuantity: '  ' },
+    { ...top, pathKey: '{"path":["a"]}', totalQuantity: null }]) {
+    assert.deepEqual(issue(line).lines.map(row => [row.designQty, row.issueQtyRaw, row.issueQtyFinal]), [[2, 3.3, 4]])
+  }
+  for (const child of [
+    { parentDrawingNo: 'A' }, { bomLevel: 2 }, { pathKey: '["a","b"]' },
+    { pathKey: '{"path":["a","b"]}' }, { pathKey: ['a', 'b'] },
+  ]) {
+    const result = issue({ ...base, ...child }, top)
+    assert.deepEqual(result.lines.map(row => row.snapshotLineId), ['top'])
+    assert.deepEqual(exceptionTypes(result), [EXCEPTION_TYPES.INVALID_QTY])
+    assert.match(result.exceptions[0].message, /来源.*下级.*总用量.*展开 BOM.*source.*child.*expand/i)
+  }
+  for (const totalQuantity of [false, 0, '0', -1, Infinity, 'bad', 2 ** 53]) {
+    const result = issue({ ...base, totalQuantity })
+    assertSingleException(result, EXCEPTION_TYPES.INVALID_QTY)
+    assert.match(result.exceptions[0].message, /核对数量和.*换算规则.*check.*quantity.*conversion rule/i)
+  }
+  const child = { ...base, parentDrawingNo: 'A', totalQuantity: '6' }
+  const [converted] = issue(child).lines
+  assert.deepEqual([converted.designQty, converted.issueQtyRaw, converted.issueQtyFinal], [2, 9.9, 10])
+  assert.equal(issue({ ...child, designQty: null }).status, 'ready')
+  const parent = { ...top, bomLevel: 0, pathKey: '["A"]', designQty: 3, totalQuantity: 3 }
+  const stored = { ...base, parentDrawingNo: parent.childDrawingNo, pathKey: '["A","B"]', designQty: 0.1, totalQuantity: 3 * 0.1 }
+  const result = generate({
+    bomSnapshotLines: [parent, stored],
+    unitConversionRules: [{ ...fixture.unitConversionRules[0], conversionFactor: 1, lossRate: 0, roundingRule: 'pack_size', minimumIssueQty: 0.1 }],
+  })
+  assert.equal(result.lines[1].issueQtyRaw, stored.totalQuantity, 'use the stored total without replaying the path')
+  assert.equal(result.lines[1].issueQtyFinal, 0.3, 'the stored value equals three packs at binary precision')
+}
+
+function testSlashPathsWithoutLevels() {
+  const { bomSnapshotLines: [line] } = baseInput()
+  const row = (pathKey) => ({ ...line, snapshotLineId: pathKey, pathKey, parentDrawingNo: undefined, bomLevel: undefined, totalQuantity: undefined })
+  // '11' is not below '1', and 'X/9' has no parent row here.
+  const result = generate({ bomSnapshotLines: ['1', '11', '1/2', 'X/9'].map(row) })
+  assert.deepEqual(result.lines.map((entry) => entry.snapshotLineId), ['1', '11', 'X/9'])
+  assert.deepEqual(result.exceptions.map((entry) => [entry.snapshotLineId, entry.exceptionType]), [['1/2', 'invalid_qty']])
+}
+
+function testRoundingBoundaries() {
+  const { bomSnapshotLines: [line], unitConversionRules: [rule] } = baseInput()
+  for (const [totalQuantity, conversionFactor, lossRate, roundingRule, minimumIssueQty, expected] of [
+    [3, 1 / 3, 0, 'floor', 0, 1], [3, 1 / 6, 0, 'nearest', 0, 1], [1, 1, 0, 'pack_size', 1 / 3, 1],
+    [30, 1 / 3, 0.1, 'floor', 0, 11], [30, 0.333333333333, 0.1, 'floor', 0, 10],
+    [9, 1 / 3, 0, 'pack_size', 1 / 6, 3], [15, 1 / 3, 0, 'pack_size', 1 / 14, 5],
+    [49, 1 / 49, 0, 'floor', 0, 1], [3, 0.333333333333, 0, 'floor', 0, 0],
+    [0.999999999999, 1, 0, 'floor', 0, 0], [0.499999999999, 1, 0, 'nearest', 0, 0],
+    [0.300000000001, 1, 0, 'pack_size', 0.1, 0.4], [0.07, 1, 0, 'pack_size', 0.01, 0.07],
+    [0.29, 100, 0, 'floor', 0, 29], [100, 1, 0.1, 'ceil', 0, 110], [0.1, 0.2, 0, 'none', 0, 0.02],
+    [0.6, 1.5, 0.1, 'pack_size', 0.3, 1.2],
+  ]) {
+    const result = generate({
+      bomSnapshotLines: [{ ...line, totalQuantity }],
+      unitConversionRules: [{ ...rule, conversionFactor, lossRate, roundingRule, minimumIssueQty }],
+    })
+    assert.equal(result.lines[0].issueQtyFinal, expected, [totalQuantity, conversionFactor, roundingRule].join(' '))
+  }
+}
+
 function main() {
+  testSlashPathsWithoutLevels()
+  testRoundingBoundaries()
+  testIssueTotals()
   testUnitEvidence()
   testStoredConversionQuantities()
   testErpMaterialResolution()

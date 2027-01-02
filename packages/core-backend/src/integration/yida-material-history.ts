@@ -91,7 +91,9 @@ async function changesFor(deps: HistoryDependencies, identity: YidaIdentity, set
     if (!Array.isArray(previous) || previous.length !== 1 || previous[0].idempotencyKey !== binding.keyValue) return null
     const changes: Change[] = []
     for (const { fieldId, source: alias } of setting.columns) {
-      const before = value(previous[0], alias), after = value(current, alias)
+      // Older snapshots held the original date in rowsText.
+      const before = value(source.sourceBinding.rawDates ?? {}, alias) ?? value(previous[0], alias)
+      const after = value(current, alias)
       if (before !== after) changes.push({ fieldId, before, after })
     }
     return changes

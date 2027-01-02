@@ -504,12 +504,16 @@ test('R-18 (E2d) archived project, switch ON: small apply, conflict-policies sav
   try {
     const ARCHIVED = 'PRJ-S1-ARCH'
     registerActive(h, ARCHIVED, { archived: true })
+    const turn = async projectNo => {
+      const status = await call(h.routes, 'GET', '/api/integration/stock-preparation/handoff', { user: PLATFORM_ADMIN, query: { projectNo } })
+      return { projectNo, fromStepKey: 'prep_entry', expectedTargetId: status.body.data.expectedTargetId }
+    }
     const actionId = PLM_STOCK_PREPARATION_ACTION_ID
     const cases = [
       ['POST', APPLY_PATH, { params: { actionId }, body: { parameters: { projectNo: ARCHIVED } }, query: { tenantId: TENANT } }],
       ['PUT', POLICIES_PATH, { params: { actionId }, body: {}, query: { tenantId: TENANT, projectNo: ARCHIVED } }],
       ['DELETE', POLICIES_PATH, { params: { actionId }, body: {}, query: { tenantId: TENANT, projectNo: ARCHIVED } }],
-      ['POST', HANDOFF_ADVANCE_PATH, { body: { projectNo: ARCHIVED, fromStepKey: 'prep_entry' }, query: {} }],
+      ['POST', HANDOFF_ADVANCE_PATH, { body: await turn(ARCHIVED), query: {} }],
     ]
     for (const [method, routePath, req] of cases) {
       const res = await call(h.routes, method, routePath, { user: PLATFORM_ADMIN, ...req })
@@ -521,7 +525,7 @@ test('R-18 (E2d) archived project, switch ON: small apply, conflict-policies sav
     // Positive control for the handoff case: the same request against an ACTIVE project gets past the
     // lookup (it then fails on the existence probe against the empty sheet — a different refusal).
     registerActive(h)
-    const active = await call(h.routes, 'POST', HANDOFF_ADVANCE_PATH, { user: PLATFORM_ADMIN, body: { projectNo: PROJECT, fromStepKey: 'prep_entry' }, query: {} })
+    const active = await call(h.routes, 'POST', HANDOFF_ADVANCE_PATH, { user: PLATFORM_ADMIN, body: await turn(PROJECT), query: {} })
     assert.notEqual(active.body.error && active.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
   } finally { h.restore() }
 })
@@ -699,6 +703,32 @@ test('First pull: a large BOM with a verified first row can reach background pre
     assert.equal(preview.body.data?.status, 'large_bom_bounded')
     assert.equal(h.records.calls.filter(([method]) => ['createRecord', 'patchRecord'].includes(method)).length, 0)
   } finally { h.restore() }
+})
+
+test('First pull: the source check reads the bound SQL source only; a sheet source is refused before its adapter exists', async () => {
+  for (const kind of ['metasheet:staging', 'data-source:sql-readonly']) {
+    const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
+    const registry = h.services.externalSystemRegistry
+    const load = registry.getExternalSystemForAdapter
+    registry.getExternalSystemForAdapter = async input => ({ ...await load(input), kind })
+    const createAdapter = h.services.adapterRegistry.createAdapter
+    const adapterDeps = []
+    h.services.adapterRegistry.createAdapter = (system, deps) => { adapterDeps.push(deps); return createAdapter(system, deps) }
+    try {
+      const response = await createTarget(h.routes, PULLER, PROJECT, { purpose: 'pull' })
+      if (kind === 'metasheet:staging') {
+        assert.equal(response.statusCode, 503, JSON.stringify(response.body))
+        assert.equal(response.body.error.code, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED')
+        assert.deepEqual(adapterDeps, [])
+        assert.deepEqual(h.source.calls, [])
+        assert.equal(h.provisioning.objects.size, 0)
+      } else {
+        assert.equal(response.statusCode, 201, JSON.stringify(response.body))
+        assert.ok(adapterDeps.length > 0)
+        assert.equal(adapterDeps.some(deps => 'operatorId' in deps), false, 'the check of the PLM source names no sheet reader')
+      }
+    } finally { h.restore() }
+  }
 })
 
 test('First pull: unknown operation or client-supplied source evidence cannot initiate a read or provision', async () => {
@@ -1042,6 +1072,20 @@ test('R-10 the wall: a registered sheet the registry does not attribute to the c
     assert.equal(res.body.error.code, 'TABLE_ACTION_TARGET_TENANT_MISMATCH')
     assert.deepEqual({ ...res.body.error.details }, { objectId })
     assert.deepEqual(h.records.queries, [], 'refused before any records IO')
+  } finally { h.restore() }
+})
+
+test('R-10b the wall: an ownership check that throws never lends the host error its status, code or text', async () => {
+  const provisioning = makeProvisioning({ owned: () => {
+    throw Object.assign(new Error('synthetic host detail'), { status: 418, code: 'SYNTHETIC_HOST_CODE', details: { note: 'synthetic host note' } })
+  } })
+  const h = mount({ env: { [PROJECT_SHEETS_ENABLED_ENV]: 'true' }, provisioning })
+  try {
+    registerActive(h)
+    const res = await dryRun(h.routes, PULLER)
+    assert.equal(res.statusCode, 500, JSON.stringify(res.body))
+    assert.doesNotMatch(JSON.stringify(res.body), /synthetic|SYNTHETIC/)
+    assert.deepEqual(h.records.queries, [], 'no records IO')
   } finally { h.restore() }
 })
 

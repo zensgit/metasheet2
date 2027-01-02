@@ -184,12 +184,12 @@ function getCommunicationTenantId(context, args) {
 }
 
 /** Emits an event that names people; in a strict deployment once all of them are members of the organization. */
-function emitToMembers(context, tenantId, userIds, event, payload) {
+function emitToMembers(context, userIds, event, payload) {
   const emit = () => {
     context.api.events.emit(event, payload)
     return { accepted: true, event, payload }
   }
-  return isMultiOrgStrict(context) ? assertNamedMembers(context, tenantId, userIds).then(emit) : emit()
+  return isMultiOrgStrict(context) ? assertNamedMembers(context, payload, userIds).then(emit) : emit()
 }
 
 function getUserId(req) {
@@ -1460,7 +1460,7 @@ module.exports = {
 
           const projectId = current.projectId || installer.getProjectId(tenantId, appManifest.id)
           const command = buildCreateTicketCommand((req && req.body) || {})
-          await assertNamedMembers(context, tenantId, namedOnTicket(command.eventTicket))
+          await assertNamedMembers(context, { tenantId, projectId }, namedOnTicket(command.eventTicket))
           const sheetId = await findObjectSheetId(multitableApi.provisioning, projectId, 'serviceTicket')
           const record = await multitableApi.records.createRecord({
             sheetId,
@@ -4299,7 +4299,7 @@ module.exports = {
             requesterId: userId,
           })
 
-          await assertNamedMembers(context, tenantId, namedOnTicket(payload.ticket))
+          await assertNamedMembers(context, payload, namedOnTicket(payload.ticket))
           context.api.events.emit('ticket.created', payload)
           res.status(202).json({
             ok: true,
@@ -4400,7 +4400,7 @@ module.exports = {
             requesterId: userId,
           })
 
-          await assertNamedMembers(context, tenantId, userRecipientIds({ topic: 'after-sales.ticket.overdue', payload }))
+          await assertNamedMembers(context, payload, userRecipientIds({ topic: 'after-sales.ticket.overdue', payload }))
           context.api.events.emit('ticket.overdue', payload)
           res.status(202).json({
             ok: true,
@@ -4453,7 +4453,7 @@ module.exports = {
             requesterId: userId,
           })
 
-          await assertNamedMembers(context, tenantId, userRecipientIds({ topic: 'after-sales.followup.due', payload }))
+          await assertNamedMembers(context, payload, userRecipientIds({ topic: 'after-sales.followup.due', payload }))
           context.api.events.emit('followup.due', payload)
           res.status(202).json({
             ok: true,
@@ -4504,10 +4504,12 @@ module.exports = {
         return submitRefundApprovalDecision(context, args)
       },
       async sendNotificationTopic(args) {
-        if (isMultiOrgStrict(context)) {
-          await assertNamedMembers(context, getCommunicationTenantId(context, args), userRecipientIds(args || {}))
-        }
-        return sendTopicNotification(context, args)
+        if (!isMultiOrgStrict(context)) return sendTopicNotification(context, args)
+        const tenantId = getCommunicationTenantId(context, args)
+        const named = typeof args?.payload?.projectId === 'string' ? args.payload.projectId.trim() : ''
+        const recipientScope = { tenantId, projectId: named || installer.getProjectId(tenantId, appManifest.id) }
+        await assertNamedMembers(context, recipientScope, userRecipientIds(args || {}))
+        return sendTopicNotification(context, args, { recipientScope })
       },
       async handleRefundApprovalDecisionCallback(args) {
         return handleRefundApprovalDecisionCallback(context, args)
@@ -4519,7 +4521,7 @@ module.exports = {
           projectId: installer.getProjectId(tenantId, appManifest.id),
           requesterId: typeof args?.requesterId === 'string' ? args.requesterId : 'system',
         })
-        return emitToMembers(context, tenantId, namedOnTicket(payload.ticket), 'ticket.created', payload)
+        return emitToMembers(context, namedOnTicket(payload.ticket), 'ticket.created', payload)
       },
       emitTicketRefundRequested(args) {
         const tenantId = getCommunicationTenantId(context, args)
@@ -4538,7 +4540,7 @@ module.exports = {
           projectId: installer.getProjectId(tenantId, appManifest.id),
           requesterId: typeof args?.requesterId === 'string' ? args.requesterId : 'system',
         })
-        return emitToMembers(context, tenantId, userRecipientIds({ topic: 'after-sales.ticket.overdue', payload }), 'ticket.overdue', payload)
+        return emitToMembers(context, userRecipientIds({ topic: 'after-sales.ticket.overdue', payload }), 'ticket.overdue', payload)
       },
       emitFollowUpDue(args) {
         const tenantId = getCommunicationTenantId(context, args)
@@ -4547,7 +4549,7 @@ module.exports = {
           projectId: installer.getProjectId(tenantId, appManifest.id),
           requesterId: typeof args?.requesterId === 'string' ? args.requesterId : 'system',
         })
-        return emitToMembers(context, tenantId, userRecipientIds({ topic: 'after-sales.followup.due', payload }), 'followup.due', payload)
+        return emitToMembers(context, userRecipientIds({ topic: 'after-sales.followup.due', payload }), 'followup.due', payload)
       },
       async createTicket(args) {
         const tenantId = getCommunicationTenantId(context, args)
@@ -4557,7 +4559,7 @@ module.exports = {
           throw new Error('Multitable record writer is not available on plugin context')
         }
         const command = buildCreateTicketCommand(args || {})
-        await assertNamedMembers(context, tenantId, namedOnTicket(command.eventTicket))
+        await assertNamedMembers(context, { tenantId, projectId }, namedOnTicket(command.eventTicket))
         const sheetId = await findObjectSheetId(multitableApi.provisioning, projectId, 'serviceTicket')
         const record = await multitableApi.records.createRecord({
           sheetId,

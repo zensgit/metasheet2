@@ -138,6 +138,7 @@ import {
 import { resolveSheetCapabilitiesForUser } from './multitable/sheet-capabilities'
 import { SheetNotLiveError, assertSheetLive, loadSheetLiveness } from './multitable/sheet-liveness'
 import { isRecordReadDeniedForUser, loadRowLevelReadDenyEnabled, type QueryFn } from './multitable/permission-service'
+import { createPluginSheetReadAuthority } from './multitable/plugin-sheet-read-authority'
 import {
   assertPluginOwnsObject,
   assertPluginOwnsSheet,
@@ -301,7 +302,7 @@ import { pendingSourceRegistry } from './services/pending-source-registry'
 import { approvalPendingSource } from './services/approval-pending-source'
 import { handlerPendingSource } from './services/handler-pending-source'
 import { taskPendingSource } from './services/task-pending-source'
-import { authRouter } from './routes/auth'
+import { accountLocaleBodyError, authRouter } from './routes/auth'
 import { securityActionParseErrorHandler, securityActionsRouter } from './routes/security-actions'
 import { auditLogsRouter } from './routes/audit-logs'
 import { approvalHistoryRouter } from './routes/approval-history'
@@ -407,6 +408,8 @@ import {
   isElearningWatchSurfaceEnabled,
   resolveElearningCatalogFeature,
 } from './elearning/feature-flags'
+import { isElearningOnboardingEnabled } from './elearning/onboarding-flag'
+import { runDueElearningOnboarding } from './services/elearning-onboarding'
 import { createElearningMediaPlaybackRouter } from './routes/elearning-media-playback'
 import { isElearningCreditSurfaceEnabled } from './services/elearning-credit-ledger'
 import { getBootedElearningMediaRangeStore } from './services/elearning-media-runtime'
@@ -454,9 +457,11 @@ import { strictSessionOrgMiddleware } from './routes/strict-session-org-middlewa
 import { refuseClosedSurface, strictModeSurfaceGate } from './org/strict-mode-surface-gate'
 import { actingOrgOf, requireActingOrg } from './org/acting-org'
 import { isOrgActive } from './org/org-membership'
+import { isFileOfOrg } from './org/file-org'
 import { isSheetInsideFence } from './org/object-org'
 import { createPluginSheetOrgAuthority } from './multitable/plugin-sheet-org-authority'
 import { filterActiveMembers } from './org/org-membership'
+import { keepMembersOfAfterSalesProject } from './services/after-sales-recipients'
 import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
 import { isRealtimeRevalidationEnabled, REALTIME_REVALIDATION_FLAG } from './realtime-authz/revalidation-flag'
 import { secretManager } from './security/SecretManager'
@@ -473,9 +478,11 @@ import './services/notification-adapter-bootstrap'
 import { meNotificationPreferencesRouter } from './routes/me-notification-preferences'
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
 import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
+import { userAccessTransaction } from './auth/user-access-transaction'
 import { startHandoffNoticeRecovery } from './multitable/stock-preparation-row-handoff'
 import { assertUnleasedPluginProjectWritable, stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
+import { startApprovalPersonalNoticeWorker } from './services/approval-personal-worker'
 import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
 import { createCanaryInterceptor } from './canary/CanaryInterceptor'
@@ -488,7 +495,7 @@ import plmEmbedDiscussionWriteRouter from './routes/plm-embed-discussion'
 import plmEmbedDiscussionReadRouter from './routes/plm-embed-discussion-read'
 import { createHostPluginStorage } from './plugins/plugin-durable-storage'
 import { univerMockRouter } from './routes/univer-mock'
-import { invalidateSheetDisplayNameCaches, univerMetaRouter } from './routes/univer-meta'
+import { invalidateSheetDisplayNameCaches, stockPreparationExportDates, univerMetaRouter } from './routes/univer-meta'
 import {
   createRecoveryArchiveApplication,
   type RecoveryArchiveApplication,
@@ -779,7 +786,7 @@ export class MetaSheetServer {
     database: { transaction: yidaOwnerTransaction },
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
-    hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
+    hasVerifiedFormRead: (actor, input, missing) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input, false, missing),
     readRotationEnablement: () => process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED,
     hasVerifiedRotationForm: (actor, command, form, saved) =>
       this.yidaConnectionTestRuntime.hasVerifiedRotationForm(actor, command, form, saved),
@@ -855,6 +862,7 @@ export class MetaSheetServer {
     import('./services/dingtalk-todo-mirror-service').DingTalkTodoMirrorSubscription | null = null
   /** Mirror delivery worker interval handle — only ever set when the mirror flag is ON. */
   private stopDingTalkTodoMirrorWorker?: () => Promise<void>
+  private stopApprovalPersonalNoticeWorker?: () => Promise<void>
   private readonly recoveryArchiveApplication: RecoveryArchiveApplication
   private readonly startupSignal?: AbortSignal
   private readonly manageProcessSignals: boolean
@@ -1309,7 +1317,7 @@ export class MetaSheetServer {
               })
             })
           },
-          patchObjectFieldProperty: async ({ projectId, objectId, fieldId, propertyPatch }) => {
+          patchObjectFieldProperty: async ({ projectId, objectId, fieldId, propertyPatch, expectedSelectProperty }) => {
             return poolManager.get().transaction(async ({ query }) => {
               const txQuery: MultitableProvisioningQueryFn = async (sql, params) => {
                 const result = await query(sql, params)
@@ -1328,6 +1336,7 @@ export class MetaSheetServer {
                 objectId,
                 fieldId,
                 propertyPatch,
+                expectedSelectProperty,
               })
             })
           },
@@ -1557,9 +1566,9 @@ export class MetaSheetServer {
               offset,
             })
           },
-          readSheetChangeTimes: async ({ projectId, sheetIds }) => readSheetChangeTimes(
+          readSheetChangeTimes: async (input) => readSheetChangeTimes(
             (sql, params) => poolManager.get().query(sql, params),
-            { projectId, sheetIds },
+            input,
           ),
           createRecord: async ({ sheetId, data, writeFence }) => {
             return poolManager.get().transaction(async ({ query }) => {
@@ -2238,6 +2247,7 @@ export class MetaSheetServer {
     this.app.use(ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware)
     this.app.use(express.json({ limit: '10mb' }))
     this.app.use(express.urlencoded({ extended: true }))
+    this.app.use('/api/auth/me/locale', accountLocaleBodyError)
 
     // 指标端点与请求指标（尽早注册）
     installMetrics(this.app)
@@ -3226,6 +3236,12 @@ export class MetaSheetServer {
         // description; every other plugin gets undefined and the consumer's fail-closed path.
         approvalAssigneeResolver:
           manifest.name === 'plugin-attendance' ? this.buildApprovalAssigneeResolverPort() : undefined,
+        fileOrganization: manifest.name === 'plugin-attendance'
+          ? {
+              isFileOfOrg: async (trx: { query(sql: string, params?: unknown[]): Promise<unknown[]> }, fileId: string, orgOfRequest: () => Promise<string>) =>
+                !isMultiOrgStrict() || isFileOfOrg(async (sql, params) => ({ rows: await trx.query(sql, params) }), fileId, await orgOfRequest()),
+            }
+          : undefined,
         getAttendanceApprovalInboxAccess: manifest.name === 'plugin-attendance'
           ? async (userId: string, tab: 'mine' | 'pending' | 'processed') => {
               if (await isRbacAdmin(userId)) return { fullAdmin: true }
@@ -3275,6 +3291,17 @@ export class MetaSheetServer {
                     throw new ElearningExamError('unavailable')
                   }
                   return settleExpiredElearningExamAttempt(poolManager.get(), input)
+                },
+              }
+            : undefined,
+        // Tenants and candidates are resolved by core, never by plugin input.
+        elearningOnboarding:
+          manifest.name === 'plugin-elearning' && isElearningOnboardingEnabled()
+            ? {
+                runDue: async () => {
+                  if (!isElearningOnboardingEnabled()) return
+                  const db = poolManager.get()
+                  await runDueElearningOnboarding({ query: db.query.bind(db), transaction: userAccessTransaction })
                 },
               }
             : undefined,
@@ -3340,7 +3367,7 @@ export class MetaSheetServer {
                 ) => {
                   if ('deliveryId' in input) {
                     if (!isElearningNotificationDispatchEnabled()) return false
-                    return checkElearningEventNotificationEligibility(poolManager.get(), input)
+                    return checkElearningEventNotificationEligibility(poolManager.get(), input, { signalSuspension: true })
                   }
                   if (!isElearningAssignmentSurfaceEnabled()) {
                     throw new ElearningAssignmentReminderError('unavailable')
@@ -3961,9 +3988,8 @@ export class MetaSheetServer {
         rbacProvisioning,
         platformAppInstances,
         keepOrgMembers: manifest.name === 'plugin-after-sales'
-          ? async (orgId: string, userIds: readonly string[]) => (isMultiOrgStrict()
-              ? filterActiveMembers((sql, params) => poolManager.get().query(sql, params), orgId, userIds)
-              : [...userIds])
+          ? (projectId: string, tenantId: string, userIds: readonly string[]) =>
+              keepMembersOfAfterSalesProject((sql, params) => poolManager.get().query(sql, params), projectId, tenantId, userIds)
           : undefined,
         // 列映射副驾: the governed AI boundary for plugin-integration-core ONLY. The plugin's
         // schema-mapping copilot calls `governedAi.suggest({ dataClass: 'business', ... })`; the
@@ -3973,7 +3999,7 @@ export class MetaSheetServer {
         // new prep-lines/export route calls `stockPreparationXlsxExport.buildWorkbookBuffer(...)`;
         // absent for every other plugin.
         stockPreparationXlsxExport: manifest.name === 'plugin-integration-core'
-          ? { buildWorkbookBuffer: buildStockPreparationExportWorkbookBuffer }
+          ? { buildWorkbookBuffer: buildStockPreparationExportWorkbookBuffer, datesFor: stockPreparationExportDates }
           : undefined,
         stockPreparationProjectWriterActivity: manifest.name === 'plugin-integration-core'
           ? createStockPreparationProjectWriterActivity(() => poolManager.getStockPreparationActivityPool().getInternalPool())
@@ -4091,6 +4117,9 @@ export class MetaSheetServer {
         // those). Never throws: the plugin's run result is never changed by its summary.
         integrationRunEvents: manifest.name === 'plugin-integration-core'
           ? { publish: (summary: unknown, route: unknown) => publishIntegrationRunFinished(summary, route, 'plugin') }
+          : undefined,
+        multitableSheetReadAuthority: manifest.name === 'plugin-integration-core'
+          ? createPluginSheetReadAuthority((sql, params) => poolManager.get().query(sql, params) as ReturnType<QueryFn>)
           : undefined,
         security: this.pluginRuntimeSecurityService,
       } as unknown as import('./types/plugin').PluginServices,
@@ -4409,6 +4438,10 @@ export class MetaSheetServer {
     }
     if (this.durableDeliveryLoop) {
       approvalProducerDrains.push(this.observeShutdownTask(this.durableDeliveryLoop.stop()))
+    }
+    if (this.stopApprovalPersonalNoticeWorker) {
+      approvalProducerDrains.push(this.observeShutdownTask(this.stopApprovalPersonalNoticeWorker()))
+      this.stopApprovalPersonalNoticeWorker = undefined
     }
     if (this.stopDingTalkTodoMirrorWorker) {
       approvalProducerDrains.push(this.observeShutdownTask(this.stopDingTalkTodoMirrorWorker()))
@@ -5103,6 +5136,7 @@ export class MetaSheetServer {
             )
           }
         },
+        reachableOrganizations: () => breachNotifier.organizationsWithChannel(),
         // T1-1 node-level SLA: dispatch per-node overdue reminders to the node's active assignees.
         onNodeReminder: async ({ instanceId, assigneeIds }) => {
           try {
@@ -6089,6 +6123,8 @@ export class MetaSheetServer {
       this.stopFilesOrphanBlobRetention = startFilesOrphanBlobRetention({ logger: this.logger })
       this.stopMultitableAttachmentBlobPurge = startMultitableAttachmentBlobPurge({ logger: this.logger })
       this.stopNotificationRetention = startNotificationRetention({ logger: this.logger })
+      this.stopApprovalPersonalNoticeWorker = startApprovalPersonalNoticeWorker(() =>
+        this.logger.warn('Approval personal notification worker failed'))
     }
 
     this.registerProcessSignals()

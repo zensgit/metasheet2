@@ -21,7 +21,7 @@
 import { HARD_RULE_SPEC as GENERATED_SPEC } from './hard-rule-spec-generated'
 import { KIND_TABLES, OBJECT_TABLES } from './hard-rule-kinds'
 import type { ScanCheck, ScanRetired, ScanSpec, ScanTableOrg, ScanTarget } from './hard-rule-types'
-import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_KEY } from '../db/seeds/approval-cancel-round-published-definition'
+import { systemApprovalTemplateSql } from '../db/seeds/system-approval-templates'
 import { HARD_RULE_EXTRA_CHECKS, projectOrgSql, vectorsOfCheck } from './hard-rule-vectors'
 import type { IsolationRulesQuery } from './isolation-rules'
 
@@ -64,10 +64,11 @@ const TARGET_KEYS: Readonly<Record<string, string>> = {
   integration_yida_send_approvals: 'grant_id',
   integration_yida_approved_target: 'target_ref',
   integration_yida_saved_connections: 'connection_id',
+  role_home_org: 'role_id',
 }
 
-/** Rows of the notification table that belong to an approval, not to a sheet (tests/org-isolation/ownership.ts). */
-const APPROVAL_NOTICES = 'meta_record_subscription_notifications'
+/** Approvals and onboarding share the sheet inbox (tests/org-isolation/ownership.ts). */
+const NOTICES = 'meta_record_subscription_notifications'
 
 const UUID = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 const IDENT = /^[a-z_][a-z0-9_]*$/
@@ -125,6 +126,7 @@ interface Built { sql: string; partial: boolean }
 class Builder {
   private alias = 0
   private partial = false
+  private sheetlessOnly = false
   /** True for a row of the check's table that has no organization by design: it is not a row yet to be attributed. */
   private rowWithout: string | null = null
 
@@ -188,15 +190,39 @@ class Builder {
       const key = column ?? this.keyOf(spec.parent, child)
       return this.equals(parent, spec.parent, key, `${alias}.${ident(child)}`, this.type(table, child))
     })
-    const inherited = this.org(spec.parent, parent, depth + 1)
-    if (inherited === null) return null
-    const through = `(SELECT ${inherited} FROM public.${ident(spec.parent)} ${parent} WHERE ${on.join(' AND ')} LIMIT 1)`
-    if (table !== APPROVAL_NOTICES) return through
+    let through: string
+    try {
+      const inherited = this.org(spec.parent, parent, depth + 1)
+      if (inherited === null) return null
+      through = `(SELECT ${inherited} FROM public.${ident(spec.parent)} ${parent} WHERE ${on.join(' AND ')} LIMIT 1)`
+    } catch (error) {
+      // Until MO-H1 supplies the sheet's organization, only the two checks
+      // with sheetless variants can run. All sheet-only checks stay pending.
+      if (table !== NOTICES || !(error instanceof Pending) || error.slice !== 'MO-H1'
+        || !['p-live:meta_record_subscription_notifications.user_id', 'x:meta_record_subscription_notifications.record_id'].includes(this.check.id)) throw error
+      this.partial = this.sheetlessOnly = true
+      through = 'NULL::text'
+    }
+    if (table !== NOTICES) return through
     const instance = this.next('n')
     const instanceOrg = this.org('approval_instances', instance, depth + 1)
     return `(CASE WHEN ${isApprovalNotice(alias)}
       THEN (SELECT ${instanceOrg} FROM public.approval_instances ${instance} WHERE ${instance}.id = ${noticeInstance(alias)})
+      WHEN ${isLearningNotice(alias)} THEN (SELECT org FROM (${this.learningNoticeLookup(alias)}) learning)
       ELSE ${through} END)`
+  }
+
+  /** Use one resolver for the recipient and record checks. A UUID can exist in both
+   *  tables, so a missing target must never fall through to a different kind. */
+  private learningNoticeLookup(alias: string): string {
+    const spec = this.spec.tables[NOTICES]
+    if (spec.via !== 'parent' || !spec.learningVersionMessages?.length) throw new Error('missing learning notice variants')
+    const names = learningNoticeTargets(alias, spec.learningVersionMessages)
+    const id = `${alias}.record_id`
+    const course = this.lookup([{ table: 'elearning_course_versions' }], id, 'text', true)
+    const assignment = this.lookup([{ table: 'elearning_assignments' }], id, 'text', true)
+    return `${course} AND ${names.elearning_course_versions}
+      UNION ALL ${assignment} AND ${names.elearning_assignments}`
   }
 
   /**
@@ -222,7 +248,7 @@ class Builder {
     const on = (): string => spec.on.map(([child, column]) =>
       this.equals(parent, spec.parent, column ?? this.keyOf(spec.parent, child), `${alias}.${ident(child)}`, this.type(table, child))).join(' AND ')
     const through = inherited === null ? null : `EXISTS (SELECT 1 FROM public.${ident(spec.parent)} ${parent} WHERE ${on()} AND ${inherited})`
-    if (table !== APPROVAL_NOTICES) return through
+    if (table !== NOTICES) return through
     const instance = this.next('n')
     const mirror = this.orgless('approval_instances', instance, depth + 1)
     if (mirror === null) return through
@@ -258,7 +284,7 @@ class Builder {
   shared(table: string, alias: string, depth = 0): string | null {
     if (table === 'approval_templates') {
       this.type(table, 'key')
-      return `COALESCE(${alias}.id::text = ${literal(CANCEL_ROUND_TEMPLATE_ID)} AND ${alias}.key = ${literal(CANCEL_ROUND_TEMPLATE_KEY)}, false)`
+      return systemApprovalTemplateSql(alias)
     }
     const spec: ScanTableOrg | undefined = this.spec.tables[table]
     if (!spec || spec.via !== 'parent' || depth > 8) return null
@@ -404,7 +430,15 @@ class Builder {
         const lookup = this.lookup([{ table: target.table, key }], many.value, many.type, true)
         return this.countObjects(source + many.from, rowOrg, `(${many.value})::text <> ''`, lookup, siblings, target.table)
       }
+      if (this.sheetlessOnly) {
+        return this.countObjects(source, rowOrg, isLearningNotice(alias), this.learningNoticeLookup(alias), siblings)
+      }
       const found = this.tableLookup(table, alias, target)
+      if (table === NOTICES && column === 'record_id') {
+        const learning = isLearningNotice(alias)
+        found.lookup = `${found.lookup} AND NOT ${learning}
+          UNION ALL SELECT * FROM (${this.learningNoticeLookup(alias)}) learning WHERE ${learning}`
+      }
       const builtIn = rowOrg === null ? null : this.shared(table, alias)
       if (!builtIn) return this.countObjects(source, rowOrg, found.present, found.lookup, siblings, target.table)
       // A built-in row has no organization to compare; it is judged by what it points at instead.
@@ -547,6 +581,7 @@ class Builder {
     const present = [`${many.value} IS NOT NULL`, `(${many.value})::text <> ''`]
     const anchor = this.spec.anchors[check.table]
     const rowOrg = this.org(check.table, alias)
+    if (this.sheetlessOnly) present.push(`(${isApprovalNotice(alias)} OR ${isLearningNotice(alias)})`)
     this.rowWithout = this.orgless(check.table, alias)
     let siblings: string | null = null
     if (rowOrg === null) siblings = anchor && anchor !== check.column ? this.homeOf(`${alias}.${ident(anchor)}`) : this.siblings(check.table, alias)
@@ -636,7 +671,13 @@ class Builder {
       byDesign = `COALESCE(${value} IS NULL AND ${designed}, false)`
     }
     const empty = check.optional ? 'false' : byDesign === null ? `${value} IS NULL` : `${value} IS NULL AND NOT (${byDesign})`
-    return `SELECT count(*) FILTER (WHERE ${value} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.orgs g WHERE g.org_id = ${value})) AS violations,
+    // Onboarding writes a redundant org_id beside its parent key. An import
+    // can disagree with that parent even when both organizations are registered.
+    // The reference check separately reports a missing parent as dangling.
+    const parentOrg = spec?.via === 'parent' && check.table.startsWith('elearning_onboarding_') && check.column === 'org_id'
+      ? this.org(check.table, alias) : null
+    const mismatch = parentOrg ? ` OR ${value} <> ${parentOrg}` : ''
+    return `SELECT count(*) FILTER (WHERE ${value} IS NOT NULL AND (NOT EXISTS (SELECT 1 FROM public.orgs g WHERE g.org_id = ${value})${mismatch})) AS violations,
       0 AS dangling, count(*) FILTER (WHERE ${empty}) AS unresolved, ${byDesign === null ? '0' : `count(*) FILTER (WHERE ${byDesign})`} AS listed
       FROM public.${ident(check.table)} ${alias}`
   }
@@ -693,7 +734,9 @@ class Builder {
         if (!table) throw new Error(`hard-rule scan: ${check.id}: unknown kind ${kind}`)
         try {
           const lookup = this.lookup([{ table }], 'x.v', 'text', true)
-          parts.push(this.countObjects(values, rowOrg, only, lookup, null, table))
+          const objects = this.countObjects(values, rowOrg, only, lookup, null, table)
+          // A role without an organization is the deployment's, or a made one that `v:V-36` counts.
+          parts.push(kind === 'role' ? `SELECT violations, 0 AS dangling, unresolved, listed FROM (${objects}) c` : objects)
         } catch (error) {
           if (!(error instanceof Pending)) throw error
           this.partial = true
@@ -756,14 +799,38 @@ class Builder {
   }
 }
 
+/** The notifications of a course, which live in the same table with no sheet and name what they are about as their record. */
+export function isLearningNotice(alias: string): string {
+  return `COALESCE(${alias}.sheet_id = '' AND ${alias}.record_id <> '' AND ${alias}.event_type = 'notification.sent', false)`
+}
+
+/** When a learning notice names a course version, and when an assignment: its message decides. */
+export function learningNoticeTargets(
+  alias: string, versionMessages: readonly string[] = learningVersionMessages(),
+): Record<LearningNoticeTarget, string> {
+  const version = `${alias}.message IN (${versionMessages.map(literal).join(', ')})`
+  return {
+    elearning_course_versions: version,
+    elearning_assignments: `NOT (${version}) AND ${alias}.message ~ ${literal('\n/(learn|admin/elearning)$')}`,
+  }
+}
+
+export type LearningNoticeTarget = 'elearning_course_versions' | 'elearning_assignments'
+
+function learningVersionMessages(): readonly string[] {
+  const spec = HARD_RULE_SPEC.tables[NOTICES]
+  if (spec?.via !== 'parent' || !spec.learningVersionMessages?.length) throw new Error('missing learning notice variants')
+  return spec.learningVersionMessages
+}
+
 /** The notifications of an approval, which live in the sheets' notification table with no sheet and no record. */
-function isApprovalNotice(alias: string): string {
+export function isApprovalNotice(alias: string): string {
   return `${alias}.sheet_id = '' AND ${alias}.record_id = '' AND ${alias}.event_type = 'notification.sent'`
 }
 
 /** The approval a notice is about, from the internal route on its last line: the detail page, or the batch filling
  *  page of a pending task (the two forms of tests/org-isolation/ownership.ts). */
-function noticeInstance(alias: string): string {
+export function noticeInstance(alias: string): string {
   const path = `split_part(${alias}.message, E'\\n', -1)`
   const detail = literal('^/approvals/([^/[:space:]]+)$')
   const batch = literal("^/multitable/[A-Za-z0-9%._~!*'()-]+/batch\\?batchInstance=([A-Za-z0-9_-]{1,128})$")

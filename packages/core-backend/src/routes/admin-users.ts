@@ -1,6 +1,7 @@
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
-import { assertGrantTargets, hasGroupScope, isInMemberGroup, keepGrantTargets, sendIfGrantTargetOutsideOrg } from '../org/grant-target'
+import { assertGrantTargets, assertOwnAccounts, GrantTargetOutsideOrgError, hasGroupScope, isInMemberGroup, keepGrantTargets, keepOwnAccounts, sendIfGrantTargetOutsideOrg, sendPrincipalNotInOrg } from '../org/grant-target'
 import { orgRoleCondition, type RoleAccess } from '../org/role-home-org'
+import { PrincipalNotInOrgError } from '../org/principal-refusal'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgGroupCondition, orgPeopleCondition, orgRosterCondition } from '../org/org-directory-search'
 import { writeNamingRowOrg } from '../org/row-org'
@@ -253,6 +254,12 @@ function sendSessionRevocationFailed(res: Response, applied: Record<string, bool
   jsonError(res, 409, SESSION_REVOCATION_FAILED_CODE, SESSION_REVOCATION_FAILED_MESSAGE, { retryable: true, applied, existingSessionsRevoked: false })
 }
 
+/** The role a body names is not there; in strict mode one that another organization made is answered alike. */
+function sendNamedRoleNotFound(res: Response): void {
+  if (isMultiOrgStrict()) return sendPrincipalNotInOrg(res, 'role')
+  return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+}
+
 function sendAdminUsersServerFailure(
   req: Request,
   res: Response,
@@ -264,13 +271,11 @@ function sendAdminUsersServerFailure(
     if (error.code === 'NOT_FOUND') return jsonError(res, 404, 'NOT_FOUND', 'User not found')
     return jsonError(res, 409, 'USER_IN_RECYCLE_BIN', error.message)
   }
-  if (sendIfGrantTargetOutsideOrg(res, error)) return
+  if (sendIfGrantTargetOutsideOrg(res, error, 'path')) return
   if (error instanceof DelegationAuthorityRefusal || error instanceof PlatformActorAuthorityLost) {
     return jsonError(res, 403, error.code, error.message)
   }
-  if (error instanceof RoleRowMissingError) {
-    return jsonError(res, 404, error.code, error.message)
-  }
+  if (error instanceof RoleRowMissingError) return sendNamedRoleNotFound(res)
   // The wait for the account ran out before the transaction took any other lock or wrote anything.
   if (isUserAccessBusyError(error)) {
     return jsonError(res, 409, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, { retryable: true })
@@ -1484,7 +1489,7 @@ function sendDelegatedRoleRefusal(res: Response, refusal: DelegatedRoleRefusal):
     case 'ROLE_DELEGATION_PLATFORM_PERMISSION_FORBIDDEN':
       return jsonError(res, 403, 'ROLE_DELEGATION_PLATFORM_PERMISSION_FORBIDDEN', 'Only a platform administrator can assign or revoke a role that carries permissions outside your delegated namespace')
     default:
-      return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+      return sendNamedRoleNotFound(res)
   }
 }
 
@@ -2970,6 +2975,10 @@ export const ACTIVATE_ERROR_POLICY: Readonly<Record<ActivateErrorCode, ActivateP
     ),
   ) as Readonly<Record<ActivateErrorCode, ActivatePolicyRow>>
 
+const UNCONFIRMED_SIGN_IN = (({ status, code, message }) => Object.freeze({ status, code, message }))(
+  new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED'),
+)
+
 /**
  * Error surface for `POST /api/admin/users/:id/activate`.
  *
@@ -3029,6 +3038,8 @@ export function mapActivateError(error: unknown): { status: number; code: string
     }
   }
   const rawCode = (error as { code?: unknown } | null)?.code
+  // Not a reason of the activation itself: the permission to sign in that was asked for is the owner's to confirm.
+  if (rawCode === UNCONFIRMED_SIGN_IN.code) return { ...UNCONFIRMED_SIGN_IN }
   // Exact membership, never a prefix. `.code` is the only property read off the thrown value.
   if (typeof rawCode === 'string') {
     const policy = ACTIVATE_ERROR_POLICY_LOOKUP.get(rawCode)
@@ -3040,7 +3051,7 @@ export function mapActivateError(error: unknown): { status: number; code: string
 
 const MAX_BULK_ACTIVATE_ITEMS = 100
 
-type ParsedActivateRequest = Omit<ActivateUserInput, 'adminUserId'>
+type ParsedActivateRequest = Omit<ActivateUserInput, 'adminUserId' | 'actingOrgId'>
 
 type BulkActivateResult =
   | {
@@ -3187,7 +3198,8 @@ export function adminUsersRouter(): Router {
     if (error instanceof AuthorizationOperationError || error instanceof AuthorizationOperationInvalid || error instanceof OperationAdmissionConflict || error instanceof AuthorizationOperationFenceUnavailable || error instanceof AuthorizationInputContractError) {
       return jsonError(res, error.status, error.code, error.message)
     }
-    if (sendIfGrantTargetOutsideOrg(res, error)) return
+    if (error instanceof PrincipalNotInOrgError) return jsonError(res, error.statusCode, error.code, error.message)
+    if (sendIfGrantTargetOutsideOrg(res, error, 'body')) return
     if (error instanceof PlatformActorAuthorityLost) return jsonError(res, 403, 'FORBIDDEN', 'Admin access required')
     return jsonError(res, 503, commit ? 'AUTHORIZATION_OPERATION_OUTCOME_UNKNOWN' : 'AUTHORIZATION_OPERATION_UNAVAILABLE', commit ? 'Operation outcome is unknown; query its receipt.' : 'Authorization operation is unavailable.')
   }
@@ -4428,7 +4440,7 @@ export function adminUsersRouter(): Router {
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
       await assertGrantTargets(query, orgId, [userId])
-      if (!roleRow.rows.length) return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+      if (!roleRow.rows.length) return sendNamedRoleNotFound(res)
       if (!delegation.isPlatformAdmin && !roleIdMatchesNamespaces(roleId, delegation.delegableNamespaces)) {
         return jsonError(res, 403, 'ROLE_DELEGATION_FORBIDDEN', 'Role is outside your delegated namespaces')
       }
@@ -5359,7 +5371,7 @@ export function adminUsersRouter(): Router {
           [roleId],
         )
         if (!roleRow.rows.length) {
-          return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+          return sendNamedRoleNotFound(res)
         }
         const storedCodes = roleRow.rows[0]?.permissions
         rolePermissionCodes = Array.isArray(storedCodes)
@@ -5886,13 +5898,15 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/users/:userId/dingtalk-access', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
       const profile = await fetchUserProfile(userId)
-      if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!profile || (await keepOwnAccounts(query, orgId, [userId])).length === 0) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       return jsonOk(res, {
         userId,
@@ -6052,6 +6066,8 @@ export function adminUsersRouter(): Router {
   r.patch('/api/admin/users/:userId/dingtalk-grant', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const deadlineAt = requestWriteDeadlineAt()
@@ -6061,8 +6077,10 @@ export function adminUsersRouter(): Router {
       if (typeof enabled !== 'boolean') return jsonError(res, 400, 'ENABLED_REQUIRED', 'enabled boolean is required')
 
       const found = await transaction(async (client) => {
+        await assertOwnAccounts(client.query, orgId, [userId])
         await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, [userId])
+        await assertOwnAccounts(client.query, orgId, [userId])
         if (!locked.has(userId)) return false
         if (enabled) await assertUsersCanEnableDingTalkGrant(client, [userId])
         await guardAdminLegacyGrantSwitch(client, { userId, actorId: adminUserId, enabled })
@@ -6112,6 +6130,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/dingtalk-grants/bulk', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const deadlineAt = requestWriteDeadlineAt()
@@ -6121,8 +6141,10 @@ export function adminUsersRouter(): Router {
       if (userIds.length === 0) return jsonError(res, 400, 'USER_IDS_REQUIRED', 'userIds array is required')
 
       const missingUserIds = await transaction(async (client) => {
+        await assertOwnAccounts(client.query, orgId, userIds)
         await declareUsersForAccessGraphWrite(client, userIds, { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, userIds)
+        await assertOwnAccounts(client.query, orgId, userIds)
         const missing = userIds.filter((userId) => !locked.has(userId))
         if (missing.length > 0) return missing
         if (enabled) await assertUsersCanEnableDingTalkGrant(client, userIds)
@@ -6157,6 +6179,9 @@ export function adminUsersRouter(): Router {
         userIds,
       })
     } catch (error) {
+      if (error instanceof GrantTargetOutsideOrgError) {
+        return jsonError(res, 404, 'USERS_NOT_FOUND', 'One or more users were not found', { missingUserIds: error.userIds })
+      }
       if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {
         return jsonError(res, 403, 'strict_connection', 'DingTalk legacy grant enable is closed for this connection')
       }
@@ -6198,7 +6223,7 @@ export function adminUsersRouter(): Router {
         query<{ id: string }>('SELECT id FROM roles WHERE id = $1', [roleId]),
         fetchUserProfile(userId),
       ])
-      if (!roleRow.rows.length) return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+      if (!roleRow.rows.length) return sendNamedRoleNotFound(res)
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       const membership = await assignPlatformUserRoleCommand({ actorId: adminUserId, userId, roleId, expectedUpdatedAt })
@@ -6925,6 +6950,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/activate/bulk', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     const rawItems = req.body?.items
     if (
@@ -6966,6 +6993,7 @@ export function adminUsersRouter(): Router {
         const result = await activatePendingUser({
           ...item,
           adminUserId,
+          actingOrgId: orgId,
         })
         await auditActivateSuccess(adminUserId, result, item.mode, 'admin_activate_bulk')
         results.push({ userId: item.userId, ok: true, result })
@@ -7009,6 +7037,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/:id/activate', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
     let input: ParsedActivateRequest
     try {
       input = parseActivateRequest(req.body ?? {}, String(req.params.id || ''))
@@ -7022,6 +7052,7 @@ export function adminUsersRouter(): Router {
       const result = await activatePendingUser({
         ...input,
         adminUserId,
+        actingOrgId: orgId,
       }, undefined, { deadlineAt: requestWriteDeadlineAt() })
       await auditActivateSuccess(adminUserId, result, input.mode, 'admin_activate')
       return jsonOk(res, result)

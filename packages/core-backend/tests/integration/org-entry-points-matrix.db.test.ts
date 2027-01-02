@@ -21,12 +21,16 @@ import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type OrgObjects, type Reply } from '../helpers/multi-org-fixture'
 import { CONNECTION_READS, CONNECTION_WRITES, disconnectSources } from '../org-isolation/entry-points/connection-cases'
 import { CREDENTIAL_CASES, DINGTALK_ENV, EMBED_ENV } from '../org-isolation/entry-points/credentials'
+import {
+  ONBOARDING_HTTP_CASES, ONBOARDING_TIMER, prepareOnboarding, publishOnboardingTargets,
+} from '../org-isolation/entry-points/onboarding'
+import { checkOnboardingTimer, pauseOnboardingTimer } from '../org-isolation/entry-points/onboarding-timer'
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { MULTITABLE_READS, openMultitable, type Multitable, type MultitableRead } from '../org-isolation/entry-points/multitable-objects'
 import { MULTITABLE_WRITES } from '../org-isolation/entry-points/multitable-writes'
 import { namedInputError } from '../org-isolation/entry-points/named-inputs'
 import {
-  ACTOR_TARGET, CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, OWNERS, aboutNobody, bodyAboutNobody, injectOrg, nameOrg, namedOnTheWire, probeUrl,
+  ACTOR_TARGET, CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, OWNERS, aboutNobody, bodyAboutNobody, callWithOrg, injectOrg, probeUrl,
   saysWithoutIds, writeRequest, type Leak, type Naming,
 } from '../org-isolation/entry-points/probes'
 import { RECOVERY_READS, RECOVERY_WRITES } from '../org-isolation/entry-points/recovery-cases'
@@ -125,11 +129,10 @@ const sessionRows = rows.filter(row => (row.kind === 'route' || row.kind === 'ov
 const gatedRows = sessionRows.filter(row => !gateExempt(row))
 const platformRows = rows.filter(row => (row.kind === 'route' || row.kind === 'override') && row.status === 'platform' && reachable(row))
 
-/** Platform rows with cases of their own below: each needs a request the route takes before it can refuse the caller. */
+/** Each needs a request the route takes before it can refuse the caller. Whom a delegate decides about: org-grant-writers.db.test.ts. */
 const PREVIEW = 'POST /api/admin/authorization-operations/preview'
 const COMMIT = 'POST /api/admin/authorization-operations'
 const RECEIPT = 'GET /api/admin/authorization-operations/:clientOperationId'
-const AUTHORIZATION_OPERATIONS: readonly string[] = [PREVIEW, COMMIT, RECEIPT]
 
 const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
   ...FIRST_WRITES, ...MULTITABLE_WRITES, ...TABLE_TOOL_WRITES, ...RECOVERY_WRITES, ...CONNECTION_WRITES, ...REFERENCE_WRITES,
@@ -163,6 +166,7 @@ const answerOf = (reply: Reply): readonly [number, unknown] => [reply.status, re
 
 suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   let fx: MultiOrgFixture
+  let training: Awaited<ReturnType<typeof publishOnboardingTargets>>
   /** Read before the move: could the person to be moved see their own object through this row? */
   const moverSaw = new Map<string, boolean>()
 
@@ -211,6 +215,8 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     // While they still belong to `a`: what the person to be moved sees, and what they make for the writes.
     for (const key of Object.keys(READ_CASES)) moverSaw.set(key, await sees('moved', rowOf(key), 'mover'))
     for (const [key, probe] of Object.entries(SEALED_WRITES)) if (leaksOf(probe).includes('moved')) await objectsOf(rowOf(key), 'mover')
+    pauseOnboardingTimer()
+    training = await publishOnboardingTargets(fx)
     await fx.moveMover()
   }, 600_000)
 
@@ -252,8 +258,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   })
 
   describe('platform rows refuse a member who is not a platform administrator', () => {
-    const plain = platformRows.filter(row => !AUTHORIZATION_OPERATIONS.includes(row.key))
-    it.each(plain.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
+    it.each(platformRows.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
       const { method, headers } = writeRequest(row)
       const body = method === 'GET' ? undefined : await platformBody(row.key)
       const reply = await fx.call('bMember', method, concretePath(row.path!), { headers, body })
@@ -261,7 +266,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     })
 
     // Preview, commit and receipt of one operation, in that order: each needs what the one before produced.
-    describe('authorization operations', () => {
+    describe('authorization operations refuse a member who gives no rights', () => {
       const clientOperationId = randomUUID()
       const operation = (): Record<string, unknown> => ({
         targetUserId: fx.targets.users.localAccount, action: { kind: 'role.assign', roleId: 'user' }, admissionChanges: [], reason: 'mo-s2a',
@@ -272,7 +277,6 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
       const refused = (reply: Reply): void => expect([reply.status, reply.code], describeReply(reply)).toEqual([403, 'FORBIDDEN'])
 
       it(rowOf(PREVIEW).caseId, async () => {
-        expect(rowOf(PREVIEW).status).toBe('platform')
         refused(await fx.call('bMember', 'POST', '/api/admin/authorization-operations/preview', { body: operation() }))
         const control = await fx.call('aAdmin', 'POST', '/api/admin/authorization-operations/preview', { body: operation() })
         expect(control.status, describeReply(control)).toBe(200)
@@ -407,24 +411,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   /** `naming`, for ④: the request also gives A, the organization of the object, under that one name. */
   async function write(actor: ActorKey, row: EntryRow, url: string, body: unknown, naming?: Naming): Promise<Reply> {
     const { method, headers } = writeRequest(row)
-    const plain = { url, headers, body }
-    const sent = naming ? nameOrg(plain, fx.orgs.a, naming) : plain
-    const call = (): Promise<Reply> => fx.call(actor, method, sent.url, { headers: sent.headers, body: sent.body })
-    if (!naming) return call()
-    // A request that lost the name on its way out is refused just the same, so what reached `fetch` is read too.
-    const wire = vi.spyOn(globalThis, 'fetch')
-    try {
-      const pending = call()
-      // `fx.call` hands its request to `fetch` before it first yields: the first call seen is this one.
-      const sentCall = wire.mock.calls[0]
-      // Judged only once the request is over: a failure here must not leave it running into the next case.
-      const reply = await pending
-      const [url, init] = sentCall as [string, RequestInit]
-      expect(namedOnTheWire(url, init), `what was sent to ${url}`).toEqual([[naming.join(' '), fx.orgs.a]])
-      return reply
-    } finally {
-      wire.mockRestore()
-    }
+    return callWithOrg(fx, actor, method, { url, headers, body }, naming)
   }
 
   describe('writes against gap rows: another organization really changes the object', () => {
@@ -552,6 +539,19 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
           `owner: answered ${owner.status}; whether the rows carry what was asked, before and after`).toEqual([false, true])
       }
       if (probe.accepted) expect(probe.accepted(owner), `owner: ${describeReply(owner)}`).toBe(true)
+    })
+  })
+
+  it(`MX-28 object: ${ONBOARDING_TIMER}`, async () => {
+    await checkOnboardingTimer(fx)
+  })
+
+  describe('MX-28 onboarding objects', () => {
+    let context: Awaited<ReturnType<typeof prepareOnboarding>>
+    beforeAll(async () => { context = await prepareOnboarding(fx, training) }, 60_000)
+    it.each(Object.entries(ONBOARDING_HTTP_CASES))('%s', async (key, check) => {
+      expect(rowOf(key).status).toBe('sealed')
+      await check(context, key)
     })
   })
 })

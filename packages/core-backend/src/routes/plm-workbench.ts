@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express'
 import { Router } from 'express'
-import { sessionAuditOrg } from '../audit/audit-org'
+import { insertAuditRow, sessionAuditOrg } from '../audit/audit-org'
 import { Logger } from '../core/logger'
 import { db } from '../db/db'
 import { query as pgQuery } from '../db/pg'
@@ -294,7 +294,8 @@ async function persistPlmCollaborativeAuditEvent(params: {
   meta: Record<string, unknown>
 }) {
   try {
-    await pgQuery(
+    await insertAuditRow(
+      pgQuery,
       `INSERT INTO operation_audit_logs (
         actor_id,
         actor_type,

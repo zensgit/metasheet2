@@ -141,7 +141,7 @@ const { STOCK_PREP_ADMIN, STOCK_PREP_OPERATE, STOCK_PREP_PULL, STOCK_PREP_READ }
 const { PLM_STOCK_PREPARATION_ACTION_ID } = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
 const { STOCK_PREPARATION_TODO_VIEW_LOGICAL_ID } = require(path.join(LIB, 'stock-preparation-target-provisioning.cjs'))
 const { PULL_TARGET_PAGE_LIMIT, PULL_TARGET_MAX_PAGES } = require(path.join(LIB, 'stock-preparation-pull-target-scan.cjs'))
-const { PROJECT_FIELD_KEYS, PROJECT_FIELD_TEXT_LIMITS } = require(path.join(LIB, 'stock-preparation-project-target-store.cjs'))
+const { PROJECT_FIELD_KEYS, PROJECT_FIELD_TEXT_LIMITS, __internals: { rowToProjectFields } } = require(path.join(LIB, 'stock-preparation-project-target-store.cjs'))
 
 const TENANT = 'tenant-s3-overview'
 const PROJECT = 'PRJ-S3-O1'
@@ -172,7 +172,12 @@ const DAY = '2026-12-24'
 
 const getFields = (h, user, projectNo = PROJECT) => projectSheet.call(h.routes, 'GET', FIELDS_PATH, { user, params: { projectNo }, query: { tenantId: TENANT } })
 // Fix round 1 (R9): the project-level columns are a PARTIAL update — PATCH.
-const patchFields = (h, user, body, projectNo = PROJECT) => projectSheet.call(h.routes, 'PATCH', FIELDS_PATH, { user, params: { projectNo }, body })
+const rawPatchFields = (h, user, body, projectNo = PROJECT) => projectSheet.call(h.routes, 'PATCH', FIELDS_PATH, { user, params: { projectNo }, body })
+function patchFields(h, user, body, projectNo = PROJECT) {
+  const snapshot = rowToProjectFields(registryRow(h, projectNo))
+  const expected = Object.fromEntries(PROJECT_FIELD_KEYS.filter(key => Object.hasOwn(body, key)).map(key => [key, snapshot?.[key] ?? null]))
+  return rawPatchFields(h, user, { expected, expectedRegistrationVersion: snapshot?.registrationVersion ?? '0'.repeat(64), ...body }, projectNo)
+}
 const refresh = (h, user = FLOOR) => projectSheet.call(h.routes, 'POST', REFRESH_PATH, { user, body: {} })
 const ensure = (h, user = PULLER) => projectSheet.call(h.routes, 'POST', ENSURE_PATH, { user, body: {} })
 const listTargets = (h, user = FLOOR) => projectSheet.call(h.routes, 'GET', LIST_PATH, { user, query: { tenantId: TENANT } })
@@ -324,6 +329,33 @@ const overviewRows = (h) => h.rows.filter((row) => row.sheetId === overviewSheet
 const logical = (row, key) => row.data[phys(OVERVIEW_OBJECT, key)]
 const hostWrites = (h) => h.provisioning.calls.filter((c) => ['ensureObject', 'ensureView', 'ensureMissingObjectFields', 'patchObjectFieldProperty', 'grantSheetRoleWrite', 'grantOverviewRoleRead'].includes(c[0]))
 
+async function seedProjectWithPendingDecision(h) {
+  const { OBJECT_ID, STATUSES } = require(path.join(LIB, 'stock-preparation-confirmation-decisions.cjs'))
+  projectSheet.seedObject(h.provisioning, STAGING, OBJECT_ID, ['status'])
+  assert.equal((await createTarget(h)).statusCode, 201)
+  seedProjectRows(h, PROJECT, { total: 1, active: 1 })
+  const sheetId = h.provisioning.sheetIdOf(STAGING, OBJECT_ID)
+  for (const [id, projectNo, status] of [
+    ['pending', PROJECT, STATUSES.PENDING],
+    ['confirmed', PROJECT, STATUSES.CONFIRMED],
+    ['other', PROJECT_B, STATUSES.PENDING],
+  ]) {
+    h.rows.push({ id, sheetId, data: { [phys(OBJECT_ID, 'projectNo')]: projectNo, [phys(OBJECT_ID, 'status')]: status } })
+  }
+  return sheetId
+}
+
+async function assertPendingMatchesDirectory(h) {
+  const res = await directory(h)
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body.data.ledgerReady, true)
+  const project = res.body.data.projects.find((item) => item.projectNo === PROJECT)
+  assert.equal(project.pendingDecisionCount, 1)
+  const row = overviewRows(h).find((item) => logical(item, 'projectNo') === PROJECT)
+  assert.equal(logical(row, 'pendingDecisionCount'), project.pendingDecisionCount)
+  assert.equal(logical(row, 'postureKey'), 'pending_decision')
+}
+
 function registryRow(h, projectNo = PROJECT) {
   return h.registryRows().find((row) => row.project_no === projectNo)
 }
@@ -376,6 +408,7 @@ test('O-02 the posture mirrors the web word for word; 「已归档」 first even
   assert.deepEqual(p({ pendingDecisionCount: 2, missingComponentsCount: 5, pulledRowCount: 9 }), { key: 'pending_decision', zh: '等您拿主意 2 件', en: '2 waiting on your decision', tone: 'warning' })
   assert.deepEqual(p({ pendingDecisionCount: 0, missingComponentsCount: 5, pulledRowCount: 9 }), { key: 'blocked', zh: '卡住了:缺件 5 种', en: 'Blocked: 5 missing part(s)', tone: 'danger' })
   assert.deepEqual(p({ pulledRowCount: 1 }), { key: 'ready', zh: '可以导出', en: 'Ready to export', tone: 'success' })
+  assert.deepEqual(p({ pulledRowCount: 1, lastPullOutcome: 'failed' }), { key: 'pull_incomplete', zh: '写入结果待核对', en: 'Check the write result', tone: 'warning' })
   assert.deepEqual(p({}), { key: 'not_pulled', zh: '还没拉过', en: 'Not pulled yet', tone: 'neutral' })
   assert.deepEqual(p({ pulledRowCount: -3, pendingDecisionCount: -1 }), p({}), 'negative counts read as zero')
 })
@@ -526,6 +559,116 @@ test('O-06 project fields: the write is locked + compare-and-set, the GET reads 
     assert.equal(cleared.statusCode, 200)
     assert.deepEqual(cleared.body.data.fields, { responsibleLabel: RESPONSIBLE, note: null, plannedFinishOn: null })
     assert.deepEqual(h.auditAppends.slice(1).map((e) => e.detail), [{ updatedFieldCount: 1, fields: { note: 1 } }, { updatedFieldCount: 1, fields: { plannedFinishOn: 1 } }])
+  } finally { h.restore() }
+})
+
+test('O-06a a draft from before archive / restore cannot overwrite a new note in the registry or overview', async () => {
+  const h = mount()
+  try {
+    await createTarget(h)
+    const old = (await getFields(h, FLOOR)).body.data
+    assert.equal(old.updatedAt, null)
+    assert.equal(old.fields.note, null)
+    assert.equal((await archive(h)).statusCode, 200)
+    assert.equal((await restore(h)).statusCode, 200)
+    assert.equal((await patchFields(h, PULLER, { note: NOTE })).statusCode, 200)
+    const version = overviewRows(h)[0].version
+    const audits = h.auditAppends.length
+    h.db.calls.length = 0
+    const stale = await patchFields(h, FLOOR, { note: 'stale', expected: { note: old.fields.note } })
+    assert.equal(stale.statusCode, 409)
+    assert.equal(stale.body.error.code, 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT')
+    for (const value of [PROJECT, TENANT, 'stale', NOTE]) assert.ok(!JSON.stringify(stale.body).includes(value))
+    assert.ok(h.db.calls.some((call) => call.startsWith('selectOneForUpdate')))
+    assert.ok(!h.db.calls.some((call) => call.startsWith('updateRow')))
+    assert.equal(h.auditAppends.length, audits)
+    assert.equal(registryRow(h).note, NOTE)
+    assert.equal(logical(overviewRows(h)[0], 'note'), NOTE)
+    assert.equal(overviewRows(h)[0].version, version)
+  } finally { h.restore() }
+})
+
+test('O-06b independent first edits merge, one conflicting field refuses the whole patch, and a fresh clear succeeds', async () => {
+  const h = mount()
+  try {
+    h.seedRegistryRow(PROJECT)
+    const old = (await getFields(h, FLOOR)).body.data.fields
+    const owner = await patchFields(h, PULLER, { responsibleLabel: RESPONSIBLE, expected: { responsibleLabel: old.responsibleLabel } })
+    assert.equal(owner.statusCode, 200)
+    const day = await patchFields(h, FLOOR, { plannedFinishOn: DAY, expected: { plannedFinishOn: old.plannedFinishOn } })
+    assert.equal(day.statusCode, 200)
+    assert.deepEqual(day.body.data.fields, { responsibleLabel: RESPONSIBLE, note: null, plannedFinishOn: DAY })
+    assert.deepEqual(h.auditAppends.at(-1).detail, { updatedFieldCount: 1, fields: { plannedFinishOn: 1 } })
+    for (const [key, value] of [['responsibleLabel', 'another'], ['plannedFinishOn', '2027-01-01']]) {
+      const stale = await patchFields(h, FLOOR, { note: NOTE, [key]: value, expected: { note: null, [key]: old[key] } })
+      assert.equal(stale.statusCode, 409)
+      assert.equal(stale.body.error.code, 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT')
+    }
+    assert.deepEqual((await getFields(h, FLOOR)).body.data.fields, day.body.data.fields)
+    const clear = await patchFields(h, FLOOR, { plannedFinishOn: null, expected: { plannedFinishOn: DAY } })
+    assert.equal(clear.statusCode, 200)
+    assert.equal(clear.body.data.fields.plannedFinishOn, null)
+    const afterClear = await patchFields(h, PULLER, { plannedFinishOn: '2027-01-01', expected: { plannedFinishOn: DAY } })
+    assert.equal(afterClear.statusCode, 409)
+    assert.equal(afterClear.body.error.code, 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT')
+    assert.ok(!JSON.stringify(afterClear.body).includes(DAY))
+    assert.equal(registryRow(h).planned_finish_on, null)
+  } finally { h.restore() }
+})
+
+test('O-06c project edits require the registration and the original of every edited field', async () => {
+  const h = mount()
+  try {
+    h.seedRegistryRow(PROJECT)
+    const expectedRegistrationVersion = (await h.projectTargetStore.getProjectFields({ tenantId: TENANT, projectNo: PROJECT })).registrationVersion
+    for (const body of [{ note: NOTE }, { note: NOTE, expectedRegistrationVersion }, { note: NOTE, expected: { note: null } }]) {
+      const res = await rawPatchFields(h, FLOOR, body)
+      assert.equal(res.statusCode, 409)
+      assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
+      assert.match(res.body.error.message, /刷新/)
+      assert.ok(!JSON.stringify(res.body).includes(NOTE))
+    }
+    await assert.rejects(h.projectTargetStore.updateProjectFields({
+      tenantId: TENANT, projectNo: PROJECT, fields: { note: NOTE }, expectedRegistrationVersion,
+    }), { code: 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED' })
+    for (const expected of [null, [], {}, { note: 1 }, { note: null, [NOTE]: null }, { plannedFinishOn: null }]) {
+      const res = await patchFields(h, FLOOR, { note: NOTE, expected })
+      assert.equal(res.statusCode, 422)
+      assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_FIELDS_INVALID')
+      assert.ok(!JSON.stringify(res.body).includes(NOTE))
+    }
+    assert.equal(h.tenantDirectoryCalls.length, 0)
+    assert.equal(h.auditAppends.length, 0)
+    assert.equal(registryRow(h).note, undefined)
+    const first = { note: NOTE, expected: { note: null } }
+    const absent = await patchFields(h, FLOOR, first, PROJECT_B)
+    assert.equal(absent.statusCode, 409)
+    assert.equal(absent.body.error.code, 'STOCK_PREPARATION_PROJECT_ABSENT')
+    h.seedRegistryRow(PROJECT_B, { archived: true })
+    const archived = await patchFields(h, FLOOR, first, PROJECT_B)
+    assert.equal(archived.statusCode, 409)
+    assert.equal(archived.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+  } finally { h.restore() }
+})
+
+test('O-06d a replacement project starts with its own first edit even when the sheet and all three originals match', async () => {
+  const h = mount()
+  try {
+    h.seedRegistryRow(PROJECT)
+    const old = (await getFields(h, FLOOR)).body.data
+    const edit = { note: NOTE, expected: { note: old.fields.note }, expectedRegistrationVersion: old.registrationVersion }
+    registryRow(h).id = 'synthetic-new-registration'
+    const stale = await rawPatchFields(h, FLOOR, edit)
+    assert.equal(stale.statusCode, 409)
+    assert.equal(stale.body.error.code, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED')
+    assert.equal(h.auditAppends.length, 0)
+    assert.ok(!h.db.calls.some(call => call.startsWith('updateRow')))
+    const current = (await getFields(h, FLOOR)).body.data
+    assert.deepEqual(current.fields, old.fields)
+    assert.notEqual(current.registrationVersion, old.registrationVersion)
+    const fresh = await rawPatchFields(h, FLOOR, { ...edit, expectedRegistrationVersion: current.registrationVersion })
+    assert.equal(fresh.statusCode, 200)
+    assert.equal(fresh.body.data.fields.note, NOTE)
   } finally { h.restore() }
 })
 
@@ -864,6 +1007,46 @@ test('O-10 the projection end to end: one row per registry row, deep link, postu
   } finally { h.restore() }
 })
 
+test('O-10b a full refresh counts pending decisions like the directory and blocks ready', async () => {
+  const h = mount()
+  try {
+    await seedProjectWithPendingDecision(h)
+    const res = await refresh(h)
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.body.data.fresh, true)
+    await assertPendingMatchesDirectory(h)
+    assert.equal(res.body.data.ledgerReady, true)
+  } finally { h.restore() }
+})
+
+test('O-10c ledger errors keep the previous count and stay values-free on a refresh and an event', async () => {
+  const logger = capturingLogger()
+  const h = mount({ logger })
+  try {
+    const ledgerId = await seedProjectWithPendingDecision(h)
+    assert.equal((await refresh(h)).statusCode, 200)
+    const query = h.records.queryRecords
+    passCooldown()
+    const marker = 'synthetic ledger failure'
+    for (const error of [
+      new TypeError(marker),
+      Object.assign(new Error(marker), { status: 503, code: 'SYNTHETIC_LEDGER_ERROR' }),
+    ]) {
+      h.records.queryRecords = async (input) => {
+        if (input.sheetId === ledgerId) throw error
+        return query(input)
+      }
+      const res = await refresh(h)
+      assert.equal(res.statusCode, 500)
+      assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_ROUTE_FAILED')
+      assert.equal((await patchFields(h, FLOOR, { note: NOTE })).statusCode, 200)
+      assert.deepEqual(logger.warnings.at(-1).meta, { code: 'UNKNOWN' })
+      assert.ok(!JSON.stringify([res.body, logger.warnings]).includes(marker))
+      assert.equal(logical(overviewRows(h)[0], 'pendingDecisionCount'), 1)
+    }
+  } finally { h.restore() }
+})
+
 // ── O-11 ───────────────────────────────────────────────────────────────────────────────────────────
 test('O-11 last_pull_*: a dry-run stamps previewed, a typed failure stamps refused + code, a stamp failure never fails the pull, switch off stamps nothing; (R10) a code without code shape is UNKNOWN + one values-free warn', async () => {
   const logger = capturingLogger()
@@ -1169,6 +1352,15 @@ test('O-15c (R5) the confirmation confirm updates its project\'s row (pending co
     if (previous === undefined) delete process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
     else process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = previous
   }
+})
+
+test('O-15d a project field change picks up pending decisions without a full refresh', async () => {
+  const h = mount()
+  try {
+    await seedProjectWithPendingDecision(h)
+    assert.equal((await patchFields(h, FLOOR, { note: NOTE })).statusCode, 200)
+    await assertPendingMatchesDirectory(h)
+  } finally { h.restore() }
 })
 
 // ── O-16 ───────────────────────────────────────────────────────────────────────────────────────────

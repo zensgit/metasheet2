@@ -333,6 +333,10 @@ export async function seedEditingGrid(page: Page, request: APIRequestContext, br
     browserToken = body.token
   }
   await pinEditingLocale(page)
+  // Set storage on an inert document so the anonymous home route cannot race the grid navigation.
+  await page.route(`${FE_BASE_URL}/`, route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html>',
+  }), { times: 1 })
   await injectTokenAndGo(page, browserToken, `/multitable/${sheetId}/${view.id}`)
   await expect(cell(a, text)).toHaveText('Alpha', { timeout: 15_000 })
   await expect(cell(b, text)).toHaveText('Beta')

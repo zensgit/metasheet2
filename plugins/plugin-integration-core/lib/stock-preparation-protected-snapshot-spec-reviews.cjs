@@ -166,11 +166,13 @@ function projectApplied(source, rows, action, confirmedAt) {
   const template = normalizeStockPreparationTemplate(action.template || STOCK_PREPARATION_MAIN_TABLE_TEMPLATE)
   const byId = new Map(template.fields.map(field => [field.id, field]))
   const result = []
-  for (const { original, record, fields, snapshotLineId } of rows) {
+  for (const { original, record, fields, snapshotLineId, declaredUnit } of rows) {
     const { detail } = original
     const intentRow = entries.get(detail.recordId)
-    if (!intentRow || !isDeepStrictEqual(intentRow.fields, fields)) return []
+    if (!intentRow) return []
     const { entry } = intentRow
+    const writtenFields = entry.reviewPre ? [...fields, 'designUnit'] : fields
+    if (!isDeepStrictEqual(intentRow.fields, writtenFields)) return []
     if (entry.k !== intentKeyDigest(detail.key) || !Number.isSafeInteger(entry.v) || entry.v < detail.recordVersion
       || record.root !== false || !isDeepStrictEqual(Object.keys(record.fields).sort(), fields)) return []
     // Each update hashes its own ordered field band. One failed cell invalidates the whole plan.
@@ -186,8 +188,9 @@ function projectApplied(source, rows, action, confirmedAt) {
       prior[field] = before
       patch[field] = after
     }
-    if (entry.pre === entry.post || entry.pre !== bandDigest(prior, fields, byId)
-      || entry.post !== bandDigest(patch, fields, byId)) return []
+    if (entry.reviewPre) patch.designUnit = declaredUnit ?? null
+    if (entry.pre === entry.post || (entry.reviewPre ?? entry.pre) !== bandDigest(prior, fields, byId)
+      || entry.post !== bandDigest(patch, writtenFields, byId)) return []
     for (const field of fields) result.push(field === 'componentName'
       ? { snapshotLineId, beforeName: prior.componentName, afterName: patch.componentName, ...times }
       : { snapshotLineId, beforeSpecification: prior.componentSpec, afterSpecification: patch.componentSpec, ...times })
@@ -236,7 +239,7 @@ function projectEvidence(scope, batch, action, pageIds, source, applied) {
     records.delete(member.recordId)
     const line = bundle.sourcesByKey.get(member.key)
     if (!line || fields.some(field => (field === 'componentName' ? line.line.childName : line.line.spec) !== detail.fields[field].after)) return []
-    rows.push({ original, record, fields, snapshotLineId: line.snapshotLineId })
+    rows.push({ original, record, fields, snapshotLineId: line.snapshotLineId, declaredUnit: line.declaredUnit })
   }
   if (applied) return projectApplied(source, rows, action, confirmedAt).filter(change => pageIds.has(change.snapshotLineId))
   if (!Array.isArray(source.reopened_holds) || source.reopened_holds.length !== rows.length) return []

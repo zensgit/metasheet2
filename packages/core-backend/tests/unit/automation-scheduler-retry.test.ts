@@ -55,6 +55,30 @@ function retryAfter(ms: number) {
   return new Promise<'retry'>((resolve) => setTimeout(() => resolve('retry'), ms))
 }
 
+it('scans batches immediately, suppresses overlapping ticks and drains the worker on shutdown', async () => {
+  scheduler = new AutomationScheduler(callback)
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => { release = resolve })
+  const scan = vi.fn(() => blocked)
+  scheduler.startBatchWorker(scan)
+  scheduler.startBatchWorker(scan)
+  try {
+    expect(scan).toHaveBeenCalledTimes(1)
+    await advance(4000)
+    expect(scan).toHaveBeenCalledTimes(1)
+    const drained = vi.fn()
+    const stopped = scheduler.destroy().then(drained)
+    await advance(2000)
+    expect(drained).not.toHaveBeenCalled()
+    release()
+    await stopped
+    await advance(4000)
+    expect(scan).toHaveBeenCalledTimes(1)
+  } finally {
+    release()
+  }
+})
+
 describe.each([
   { kind: 'cron', scheduled: cron('0 1 * * *'), catchUp: false },
   { kind: 'daily scan', scheduled: reminder, catchUp: false },

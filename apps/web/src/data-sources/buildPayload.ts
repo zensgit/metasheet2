@@ -46,7 +46,7 @@ export function buildCreatePayload(form: CreateFormState): CreateDataSourcePaylo
   }
 
   const payload: CreateDataSourcePayload = {
-    id: form.id,
+    ...(form.id ? { id: form.id } : {}),
     name: form.name,
     type: form.type,
     connection,

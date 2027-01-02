@@ -91,6 +91,25 @@ export async function loadApprovalUserRoleIds(
   return [...roles]
 }
 
+/** `loadApprovalUserRoleIds` for several users in one statement. A user with no stored role is left out. THROWS likewise. */
+export async function loadApprovalRoleIdsOfUsers(
+  userIds: readonly string[],
+  db: ApprovalRoleQueryable = defaultQueryable,
+): Promise<Map<string, string[]>> {
+  const roles = new Map<string, string[]>()
+  if (userIds.length === 0) return roles
+  const { rows } = await db.query(
+    `SELECT id::text AS user_id, role::text AS role_id FROM users WHERE id = ANY($1::text[])
+     UNION SELECT user_id::text, role_id::text FROM user_roles WHERE user_id = ANY($1::text[])`,
+    [[...userIds]],
+  )
+  for (const { user_id: userId, role_id: stored } of rows as Array<{ user_id: string; role_id: string | null }>) {
+    const roleId = stored?.trim()
+    if (roleId) roles.set(userId, [...(roles.get(userId) ?? []), roleId])
+  }
+  return roles
+}
+
 function resolveRequestActorId(req: Request): string | null {
   const candidate = req.user?.id ?? req.user?.userId ?? (req.user as { sub?: unknown } | undefined)?.sub
   if (typeof candidate !== 'string') return null

@@ -9,7 +9,7 @@ import { listUserPermissions, isAdmin } from '../rbac/service'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import {
-  APPROVAL_PROJECTION_BASE_ID,
+  approvalProjectionBaseCondition,
   restrictApprovalProjectionCapabilitiesPerRow,
   approvalProjectionParticipantPredicateSql,
 } from './approval-projection-constants'
@@ -291,12 +291,13 @@ export async function resolveSheetCapabilitiesForUser(
   const sheetScope = scopeMap.get(sheetId)
   let capabilities = applyContextSheetSchemaWriteGrant(baseCapabilities, sheetScope, isAdminRole)
   // A: this resolver ALSO fronts the collab sheet-room auth + Yjs record auth + api-token capability paths
-  // (index.ts / routes/api-tokens.ts), NOT just REST. The approval projection base is admin-only, so a
+  // (index.ts / routes/api-tokens.ts), NOT just REST. An approval projection base is admin-only, so a
   // non-admin with global multitable:read must be denied here too (same guard + query shape as the REST chokes).
   if (!isAdminRole) {
+    const params: unknown[] = [[sheetId]]
     const proj = await query(
-      `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2`,
-      [[sheetId], APPROVAL_PROJECTION_BASE_ID],
+      `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND ${approvalProjectionBaseCondition('base_id', params)}`,
+      params,
     )
     if ((proj.rows as Array<{ id: string }>).length > 0) {
       // T36-1 (Plan A): participants keep the read plane here too (this choke serves the Yjs

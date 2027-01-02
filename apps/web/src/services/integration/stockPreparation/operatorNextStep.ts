@@ -212,12 +212,12 @@ const PULL_GAP_TEXT: Readonly<Record<StockPrepPullGap, { zh: string; en: string;
     askEn: 'Ask a pull operator (拉取人员) to pull once more; the rest is then written.',
   },
   partial: {
-    zh: '上次拉取有些行没有写进表里。',
-    en: 'The last pull could not write some of the rows.',
-    pullZh: '再拉取一次,会补写没有写成的行;还是写不进去的话,请联系平台管理员。',
-    pullEn: 'Pull once more to write the missing ones; if they still cannot be written, contact the platform admin.',
-    askZh: '请联系拉取人员再拉取一次,会补写没有写成的行。',
-    askEn: 'Ask a pull operator (拉取人员) to pull once more to write the missing ones.',
+    zh: '上次拉取有些行的写入结果未确认。',
+    en: 'Some writes from the last pull are unconfirmed.',
+    pullZh: '请先核对备料表，再决定是否重新拉取。',
+    pullEn: 'Check the stock-preparation sheet before deciding whether to pull again.',
+    askZh: '请联系拉取人员核对备料表。',
+    askEn: 'Ask the pull operator to check the stock-preparation sheet.',
   },
   held: {
     zh: '上次拉取有几行要先确认,所以没有写入。',

@@ -184,7 +184,7 @@ describe('material handoff notification links', () => {
     await flush()
 
     expect(client.updateStockPrepHandoffRow.mock.calls).toEqual([[
-      sheet, original, 'shared-row', { action: 'save', expectedVersion: 2, result: draft, operationId: expect.any(String) },
+      sheet, original, 'shared-row', { action: 'save', expectedVersion: 2, recordVersion: 1, result: draft, operationId: expect.any(String) },
     ]])
     expect(changed).toHaveBeenCalledTimes(1)
     expect(editor()).toBeNull()

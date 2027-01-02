@@ -10,6 +10,7 @@ const {
   normalizeRecipientList,
 } = require('./recipient-utils.cjs')
 const { outsiders } = require('./recipient-members.cjs')
+const { isMultiOrgStrict } = require('./host-tenant.cjs')
 
 const TOPIC_SPECS = Object.freeze([
   {
@@ -193,11 +194,11 @@ function userRecipientIds(input) {
 }
 
 /** The same notifications without the users who are not members of the organization; who was left out is recorded. */
-async function leaveOutOutsiders(context, orgId, requests) {
+async function leaveOutOutsiders(context, scope, requests) {
   const users = requests
     .flatMap((request) => request.notification.recipients)
     .filter((recipient) => recipient.type === 'user')
-  const left = new Set(await outsiders(context, orgId, users.map((recipient) => recipient.id)))
+  const left = new Set(await outsiders(context, scope, users.map((recipient) => recipient.id)))
   if (left.size === 0) return requests
   context.logger?.warn?.('after-sales notification recipients left out: not members of the organization', {
     topic: requests[0].topic,
@@ -215,7 +216,8 @@ async function leaveOutOutsiders(context, orgId, requests) {
 }
 
 /**
- * `options.recipientOrgId` is for a sender that cannot be refused (an event). It is an argument of its own: the input
+ * `options.recipientScope` is `{ tenantId, projectId }` of the message. A deployment with several organizations sends
+ * nothing without it, and leaves out who is not of the project's organization. It is an argument of its own: the input
  * comes from callers.
  */
 async function sendTopicNotification(context, input, options = {}) {
@@ -227,10 +229,17 @@ async function sendTopicNotification(context, input, options = {}) {
     )
   }
 
+  if (options.recipientScope === undefined && isMultiOrgStrict(context)) {
+    throw createAdapterError(
+      'AFTER_SALES_NOTIFICATION_SCOPE_REQUIRED',
+      'A notification of a deployment with several organizations names the project it is about',
+    )
+  }
+
   const built = buildNotificationsForTopic(input)
-  const requests = options.recipientOrgId === undefined
+  const requests = options.recipientScope === undefined
     ? built
-    : await leaveOutOutsiders(context, options.recipientOrgId, built)
+    : await leaveOutOutsiders(context, options.recipientScope, built)
   const results = []
   for (const request of requests) {
     const result = await notificationService.send(request.notification)

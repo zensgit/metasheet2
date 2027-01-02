@@ -44,6 +44,8 @@ const path = require('node:path')
 const LIB = path.join(__dirname, '..', 'lib')
 
 const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
+const { AUDIT_TABLE, createStockPreparationAuditStore } = require('../lib/stock-preparation-audit-store.cjs')
+const { makeMemoryDb } = require('./support/stock-preparation-project-sheet-harness.cjs')
 // Batch-refresh step 4 PR-5: the directory's `pendingDecisionCount` is the UNION of the confirmation ledger and the
 // open refresh holds, counted through the REAL continuation store over the kit's empty step-4 tables (=> zero
 // holds, `ledgerReady` as before), wired here with a lock for the reader's generation read.
@@ -515,6 +517,7 @@ function mount({
     auditProbes,
     hostCallCount: () => hostCalls,
     queryLog,
+    provisioning,
     recordsA,
     recordsB,
     mainSheetId: MAIN_SHEET,
@@ -1786,6 +1789,32 @@ async function main() {
     assert.equal(auditListCalls[0].tenantId, TENANT_A)
   })
 
+  await run('a shared-sheet rebuild cannot crowd another project out of the export window', async () => {
+    const { routes, services } = mount({ mainTableRows: [{ projectNo: PROJECT_A3_NO }, { projectNo: PROJECT_A4_NO }] })
+    const db = makeMemoryDb()
+    services.stockPreparationAuditStore.list = createStockPreparationAuditStore({ db }).list
+    const old = '2026-10-01T00:00:00.000001Z'
+    const cutoff = '2026-10-01T00:00:00.000002Z'
+    const exported = { tenant_id: TENANT_A, action: 'prep_line_export', mode: 'export' }
+    const deleted = { tenant_id: TENANT_A, action: 'project_delete', mode: 'confirmed', created_at: cutoff }
+    db.rowsOf(AUDIT_TABLE).push(
+      ...Array.from({ length: EXPORT_AUDIT_WINDOW }, () => ({ ...exported, project_id: PROJECT_A3_NO, created_at: old })),
+      { ...deleted, project_id: PROJECT_A3_NO },
+      { ...exported, action: 'project_target_create', mode: 'shared_recreated', project_id: PROJECT_A3_NO, created_at: cutoff },
+      { ...exported, project_id: PROJECT_A4_NO, created_at: EXPORT_AT_A_OLDER },
+      { ...deleted, project_id: PROJECT_A4_NO, tenant_id: TENANT_B },
+      { ...deleted, project_id: PROJECT_A4_NO, mode: 'preview' },
+      { ...deleted, project_id: PROJECT_A_NO },
+      { ...exported, project_id: PROJECT_A_NO, created_at: cutoff },
+    )
+    const res = await call(routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A, query: UNION_QUERY })
+    assert.equal(res.statusCode, 200)
+    const byNo = new Map(res.body.data.projects.map(project => [project.projectNo, project.lastExportAt]))
+    assert.deepEqual([byNo.get(PROJECT_A3_NO), byNo.get(PROJECT_A4_NO), byNo.get(PROJECT_A_NO)], [null, EXPORT_AT_A_OLDER, cutoff])
+    assert.equal(res.body.data.lastExportAtMayBeIncomplete, false)
+    assert.equal(db.calls.filter(call => call === `select:${AUDIT_TABLE}`).length, 1)
+  })
+
   await run('N6-d a SATURATED export window is declared, so a null is not read as "never exported"', async () => {
     // A FULL page back from the store means older rows exist that this window never saw. Project A2
     // really has exported — its row is one past the window — and the response must not claim it
@@ -1952,6 +1981,34 @@ async function main() {
     // VALUES-FREE: the handle is ids, and adding it must not have put a customer number on the
     // surface by another route.
     assert.equal(JSON.stringify(target).includes(PROJECT_A3_NO), false)
+  })
+
+  await run('a failed or malformed registry reply leaves the pull target unavailable', async () => {
+    for (const lookup of [async () => { throw new Error('lookup failed') }, async () => undefined, async () => 0]) {
+      const { routes, provisioning, queryLog } = mount({ mainTableRows: [{ projectNo: PROJECT_A3_NO }] })
+      provisioning.isSheetOwnedByProject = lookup
+      const res = await call(routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A, query: UNION_QUERY })
+      assert.equal(res.statusCode, 200)
+      assert.equal(res.body.data.fillTarget, null)
+      assert.equal(res.body.data.pullTargetReady, false)
+      assert.equal(queryLog.some(q => q.sheetId === MAIN_SHEET_A), false)
+    }
+  })
+
+  await run('the directory still lists archived projects when the target probe fails', async () => {
+    const { routes, provisioning, queryLog } = mount({ mainTableRows: [{ projectNo: PROJECT_A3_NO }] })
+    delete provisioning.isSheetOwnedByProject
+    const find = provisioning.findObjectSheet
+    provisioning.findObjectSheet = async input => {
+      if (input.objectId === MAIN_OBJECT_ID) throw Object.assign(new Error('SYN_PROBE_FAILURE'), { status: 503 })
+      return find(input)
+    }
+    const res = await call(routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A, query: UNION_QUERY })
+    assert.equal(res.statusCode, 200)
+    assert.ok(res.body.data.projects.length > 0)
+    assert.equal(res.body.data.pullTargetReady, false)
+    assert.equal(JSON.stringify(res.body).includes('SYN_PROBE_FAILURE'), false)
+    assert.equal(queryLog.some(q => q.sheetId === MAIN_SHEET_A), false)
   })
 
   await run('N7-b nothing bound -> NO handle: a link into the dark is worse than an absent button', async () => {

@@ -85,12 +85,14 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   interface Use { name: string; actor: ActorKey; send: (roleId: string) => Promise<Reply>; refusal: { status: number; code: string } }
   const change = (actor: ActorKey, roleId: string, body: Record<string, unknown>) => fx.call(actor, 'PATCH', `${MEMBERS}/custom-roles/${roleId}`, { body })
   const UNKNOWN_CUSTOM = { status: 404, code: 'STOCK_PREP_CUSTOM_ROLE_NOT_FOUND' }
-  const UNKNOWN_ROLE = { status: 404, code: 'ROLE_NOT_FOUND' }
+  /** The role is named in the body. */
   const NOT_HERE = { status: 422, code: 'PRINCIPAL_NOT_IN_ORG' }
+  /** The role stands in the path, as the subject of a multitable permission. */
+  const NOT_FOUND = { status: 404, code: 'NOT_FOUND' }
 
   const managed = (actor: ActorKey): Use[] => [
     { name: 'a new name', actor, refusal: UNKNOWN_CUSTOM, send: role => change(actor, role, { name: `renamed ${randomUUID().slice(0, 8)}` }) },
-    { name: 'other codes', actor, refusal: UNKNOWN_CUSTOM, send: role => change(actor, role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'] }) },
+    { name: 'other codes', actor, refusal: UNKNOWN_CUSTOM, send: role => change(actor, role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'], expectedPermissionCodes: ['stock-prep:read'] }) },
     { name: 'a project sheet', actor, refusal: UNKNOWN_CUSTOM, send: async (role) => {
       const { createStockPrepMembersHostPort } = await import('../../src/services/stock-preparation-members-host')
       const work = createStockPrepMembersHostPort().grantCustomRoleProjectSheets({
@@ -99,10 +101,9 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       })
       return work.then(data => ({ status: 200, text: JSON.stringify(data), data }), error => ({ status: error.status, code: error.code, text: error.message, data: undefined }))
     } },
-    { name: 'a person', actor, refusal: UNKNOWN_ROLE,
+    { name: 'a person', actor, refusal: NOT_HERE,
       send: role => fx.call(actor, 'POST', `/api/admin/role-delegation/users/${member}/roles/assign`, { body: { roleId: role } }) },
-    { name: 'a person, as an authorization operation', actor,
-      refusal: actor === 'delegate' ? { status: 403, code: 'FORBIDDEN' } : { status: 409, code: 'AUTHORIZATION_INPUT_INCOMPLETE' }, send: async (role) => {
+    { name: 'a person, as an authorization operation', actor, refusal: NOT_HERE, send: async (role) => {
       const request = { targetUserId: member, admissionChanges: [], action: { kind: 'role.assign', roleId: role } }
       const preview = await fx.call(actor, 'POST', '/api/admin/authorization-operations/preview', { body: request })
       if (preview.status !== 200) return preview
@@ -113,9 +114,9 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     const put = (path: string, body: Record<string, unknown>) => fx.call(actor, 'PUT', `/api/multitable/${path}`, { body })
     const ids = () => fx.objects.a.ids
     return [
-      { name: 'a sheet', actor, refusal: NOT_HERE, send: role => put(`sheets/${ids().sheet}/permissions/role/${role}`, { accessLevel: 'read' }) },
-      { name: 'a field', actor, refusal: NOT_HERE, send: role => put(`sheets/${ids().sheet}/field-permissions/${ids().field}/role/${role}`, { readOnly: true }) },
-      { name: 'a view', actor, refusal: NOT_HERE, send: role => put(`views/${ids().view}/permissions/role/${role}`, { permission: 'read' }) },
+      { name: 'a sheet', actor, refusal: NOT_FOUND, send: role => put(`sheets/${ids().sheet}/permissions/role/${role}`, { accessLevel: 'read' }) },
+      { name: 'a field', actor, refusal: NOT_FOUND, send: role => put(`sheets/${ids().sheet}/field-permissions/${ids().field}/role/${role}`, { readOnly: true }) },
+      { name: 'a view', actor, refusal: NOT_FOUND, send: role => put(`views/${ids().view}/permissions/role/${role}`, { permission: 'read' }) },
       { name: 'a record', actor, refusal: NOT_HERE,
         send: role => put(`sheets/${ids().sheet}/records/${ids().record}/permissions`, { subjectType: 'role', subjectId: role, accessLevel: 'read' }) },
     ]
@@ -125,7 +126,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     { name: 'the history of a base', actor: 'aAdmin', refusal: NOT_HERE, send: role => fx.call('aAdmin', 'POST',
       `/api/multitable/bases/${fx.objects.a.ids.base}/history-audit-grants`,
       { body: { subjectType: 'role', subjectId: role }, headers: { authorization: historySession } }) },
-    { name: 'a person, on the platform\'s own page', actor: 'aAdmin', refusal: UNKNOWN_ROLE,
+    { name: 'a person, on the platform\'s own page', actor: 'aAdmin', refusal: NOT_HERE,
       send: role => admin('POST', `/api/admin/users/${member}/roles/assign`, { roleId: role }) },
   ]
 
@@ -224,15 +225,16 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   })
 
   it('the page attaches it by project only when it belongs here', async () => {
-    const attach = (actor: ActorKey, role: string) => fx.call(actor, 'POST', `${MEMBERS}/custom-roles/${role}/project-targets`, { body: { projectNos: ['ABSENT-1'] } })
+    const attach = (actor: ActorKey, role: string) => fx.call(actor, 'POST', `${MEMBERS}/custom-roles/${role}/project-targets`,
+      { body: { projectNos: ['ABSENT-1'], expectedTargetIds: { 'ABSENT-1': randomUUID() } } })
     for (const role of [roles.theirs, roles.nobodys, roles.unknown]) expect(said(await attach('delegate', role))).toEqual(UNKNOWN_CUSTOM)
     // Its own role is found: the refusal is about the project.
-    expect((await attach('delegate', roles.ours)).status).toBe(409)
+    expect(said(await attach('delegate', roles.ours))).toEqual({ status: 409, code: 'STOCK_PREPARATION_PROJECT_ABSENT' })
   })
 
   it('answers another organization the same while people there hold it, and while they are changing it', async () => {
     const send = async (role: string) => {
-      const reply = await change('delegate', role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'] })
+      const reply = await change('delegate', role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'], expectedPermissionCodes: ['stock-prep:read'] })
       return { ...said(reply), text: reply.text.replaceAll(role, 'the role') }
     }
     const unknown = await send(roles.unknown)
@@ -261,7 +263,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
         await q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [member, role])
       }
       const unknown = await take(roles.unknown)
-      expect(unknown).toMatchObject(UNKNOWN_ROLE)
+      expect(unknown).toMatchObject(NOT_HERE)
       expect(await take(roles.theirs)).toEqual(unknown)
       expect((await take(roles.ours)).status).toBe(200)
       expect(await Promise.all(held.map(async role => (await stored(role)).holders))).toEqual([0, 1])
@@ -306,7 +308,9 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     const used = [roles.ours, roles.theirs]
     for (const role of used) await reset(role)
     await q('UPDATE roles SET approval_usable = true WHERE id = ANY($1::text[])', [used])
-    const names: Record<string, string[]> = {}
+    // The member holds both roles, including an old grant from the other organization.
+    // A role nobody holds would be skipped before the owner check, so could not prove it.
+    await q('INSERT INTO user_roles (user_id, role_id) SELECT $1, unnest($2::text[])', [member, used])
     for (const role of used) {
       const template = await fx.call('aMember', 'POST', '/api/approval-templates', { body: {
         key: `preview-${randomUUID()}`, name: 'Preview',
@@ -327,10 +331,12 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       const preview = () => fx.call('aMember', 'POST', `/api/approval-templates/${template.data.id}/route-preview`, { body: { sampleFormData: { summary: 'x' } } })
       const replies = [await preview(), await compatibility(preview)]
       for (const reply of replies) expect(reply.status, reply.text).toBe(200)
-      names[role] = replies.map(reply => reply.data.route[0].assignees[0].name)
+      const seat = { id: role, name: 'made', assignmentType: 'role' }
+      expect(replies[1].data.route[0].assignees).toEqual([seat])
+      if (role === roles.ours) expect(replies[0].data.route[0].assignees).toEqual([seat])
+      else expect(replies[0].data).toEqual({ route: [], truncated: true })
     }
-    // Strict mode, then compatibility mode. Without a name the page shows the id that stands in the template.
-    expect(names).toEqual({ [roles.ours]: ['made', 'made'], [roles.theirs]: [roles.theirs, 'made'] })
+    for (const role of used) await reset(role)
   })
 
   it('leaves the changes of another organization out of the recent changes of the page', async () => {
@@ -362,7 +368,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   it('is given by a platform administrator only to the people of its organization, and taken from everybody', async () => {
     const send = (user: string, role: string, action: string) => admin('POST', `/api/admin/users/${user}/roles/${action}`, { roleId: role })
     for (const role of Object.values(roles)) await reset(role)
-    expect(said(await send(fx.users.bMember, roles.ours, 'assign'))).toEqual(UNKNOWN_ROLE)
+    expect(said(await send(fx.users.bMember, roles.ours, 'assign'))).toEqual(NOT_HERE)
     expect((await send(fx.users.bMember, roles.theirs, 'assign')).status).toBe(200)
     await q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [member, roles.theirs])
     expect((await send(member, roles.theirs, 'unassign')).status).toBe(200)
@@ -384,7 +390,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       return { ...said(reply), accounts: (await q('SELECT id FROM users WHERE email = $1', [email])).length, text: reply.text }
     }
     const unknown = await born(roles.unknown, { attendanceOrgId: fx.orgs.a })
-    expect(unknown).toMatchObject({ ...UNKNOWN_ROLE, accounts: 0 })
+    expect(unknown).toMatchObject({ ...NOT_HERE, accounts: 0 })
     expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.a })).toEqual(unknown)
     expect(await born(roles.theirs)).toEqual(unknown)
     expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.b })).toMatchObject({ status: 200, accounts: 1 })
@@ -519,16 +525,19 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
         VALUES ('CREATE', 'test', 'info', 'create', 'role', ${id}, ${JSON.stringify({ adminUserId: maker })}::jsonb)`.execute(trx)
     }
 
-    it('takes the home its holders share, else the home of the maker, else nothing; and can be taken back', () => attempt(async (trx) => {
+    it('takes the home of the maker while no holder has another one or none, else nothing; and can be taken back', () => attempt(async (trx) => {
       await migration.down(trx)
       const { aMember, bMember, bAdmin, aAdmin, noOrg } = fx.users
-      await role(trx, 'stock-prep_c_00000001', [aMember, noOrg], bAdmin)
+      await role(trx, 'stock-prep_c_00000001', [aMember, aAdmin], aAdmin)
       await role(trx, 'stock-prep_c_00000002', [aMember, bMember], bAdmin)
-      await role(trx, 'stock-prep_c_00000003', [aMember, bMember])
+      await role(trx, 'stock-prep_c_00000003', [aMember])
       await role(trx, 'stock-prep_c_00000004', [], aAdmin)
       await role(trx, 'stock-prep_c_00000005', [])
+      await role(trx, 'stock-prep_c_00000006', [aMember, noOrg], aAdmin)
+      await role(trx, 'stock-prep_c_00000007', [aMember], bAdmin)
+      await role(trx, 'stock-prep_c_00000008', [aMember], noOrg)
       await role(trx, `stock-prep_${suffix}`, [aMember], aAdmin)
-      const expected = { 1: fx.orgs.a, 2: fx.orgs.b, 4: fx.orgs.a }
+      const expected = { 1: fx.orgs.a, 4: fx.orgs.a }
       await migration.up(trx)
       expect(await filled(trx)).toEqual(expected)
       await migration.down(trx)
@@ -542,11 +551,11 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       for (const user of [aMember, aAdmin]) {
         await sql`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES (${user}, ${fx.orgs.b}, FALSE)`.execute(trx)
       }
-      await role(trx, 'stock-prep_c_00000001', [aMember], bAdmin)
-      await role(trx, 'stock-prep_c_00000002', [aMember, bMember])
-      await role(trx, 'stock-prep_c_00000003', [aMember], aAdmin)
+      await role(trx, 'stock-prep_c_00000001', [], aAdmin)
+      await role(trx, 'stock-prep_c_00000002', [aMember], bAdmin)
+      await role(trx, 'stock-prep_c_00000003', [bMember], bAdmin)
       await migration.up(trx)
-      expect(await filled(trx)).toEqual({ 1: fx.orgs.b, 2: fx.orgs.b })
+      expect(await filled(trx)).toEqual({ 3: fx.orgs.b })
     }))
 
     it('takes the only organization there is, also for a role nobody holds', () => attempt(async (trx) => {
@@ -558,7 +567,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     }))
 
     // The audit log may be the largest table of a deployment, and every pending migration waits for this one.
-    it('asks the audit log about a role only when its holders do not settle it', () => attempt(async (trx) => {
+    it('does not ask the audit log while there is one organization', () => attempt(async (trx) => {
       await migration.down(trx)
       const reads = async (): Promise<number> => Number((await sql<{ n: string }>`
         SELECT sum(s.seq_scan + COALESCE(s.idx_scan, 0)) AS n FROM pg_stat_xact_user_tables s
@@ -568,10 +577,11 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
         await step(trx)
         return await reads() - before
       }
-      await role(trx, 'stock-prep_c_00000001', [fx.users.aMember], fx.users.bAdmin)
-      expect([await readsOf(migration.up), await readsOf(migration.down)]).toEqual([0, 0])
-      await role(trx, 'stock-prep_c_00000002', [], fx.users.aAdmin)
+      await role(trx, 'stock-prep_c_00000001', [fx.users.aMember], fx.users.aAdmin)
       expect(await readsOf(migration.up)).toBeGreaterThan(0)
+      await migration.down(trx)
+      await asReplica(trx, () => sql`DELETE FROM orgs WHERE org_id <> ${fx.orgs.a}`.execute(trx))
+      expect([await readsOf(migration.up), await readsOf(migration.down)]).toEqual([0, 0])
     }))
 
     it('runs within the bounds of a migration and puts back the ones it found', () => attempt(async (trx, ran) => {
@@ -588,6 +598,11 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       ['an organization could not be told again', async (trx: any) => {
         await role(trx, 'stock-prep_c_00000006', [])
         await sql`INSERT INTO role_home_org (role_id, org_id) VALUES ('stock-prep_c_00000006', ${fx.orgs.b})`.execute(trx)
+      }],
+      ['a role was deleted that has an organization stored', async (trx: any) => {
+        await role(trx, 'stock-prep_c_00000006', [], fx.users.aAdmin)
+        await sql`INSERT INTO role_home_org (role_id, org_id) VALUES ('stock-prep_c_00000006', ${fx.orgs.a})`.execute(trx)
+        await sql`DELETE FROM roles WHERE id = 'stock-prep_c_00000006'`.execute(trx)
       }],
       ['isolation is in force', (trx: any) => asReplica(trx,
         () => sql`UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = 'isolation'`.execute(trx))],

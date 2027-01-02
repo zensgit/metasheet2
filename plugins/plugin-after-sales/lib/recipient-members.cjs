@@ -17,19 +17,23 @@ function principalNotInOrg() {
   return error
 }
 
-/** Which of these ids are not active members of the organization. Without the host's answer none is taken for one. */
-async function outsiders(context, orgId, userIds) {
+/**
+ * Which of these ids are not active members of the organization the project belongs to. The host answers
+ * (services.keepOrgMembers): null where the project is not confirmed to belong to the tenant named. Then, as without a
+ * host to ask, none is taken for a member.
+ */
+async function outsiders(context, { projectId, tenantId }, userIds) {
   const ids = [...new Set(userIds)]
   if (ids.length === 0) return []
   const keep = context?.services?.keepOrgMembers
-  const members = new Set(keep ? await keep(orgId, ids) : [])
+  const members = new Set((keep ? await keep(projectId, tenantId, ids) : null) || [])
   return ids.filter((id) => !members.has(id))
 }
 
 /** For a request that can be answered: one outsider refuses it whole. A compatibility deployment asks nothing. */
-async function assertNamedMembers(context, orgId, userIds) {
+async function assertNamedMembers(context, scope, userIds) {
   if (!isMultiOrgStrict(context)) return
-  if ((await outsiders(context, orgId, userIds)).length > 0) throw principalNotInOrg()
+  if ((await outsiders(context, scope, userIds)).length > 0) throw principalNotInOrg()
 }
 
 /**

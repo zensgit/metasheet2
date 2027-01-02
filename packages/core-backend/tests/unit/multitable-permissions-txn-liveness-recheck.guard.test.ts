@@ -189,6 +189,18 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'not a permission write.',
   ],
   [
+    'multitable/automation-batch-collector.ts :: SELECT id FROM meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR SHARE',
+    'merged automation rows, collection — FOR SHARE (a read-side pin) before a row joins a batch, so collection serializes '
+    + 'with sheet deletion; liveness is read IN the locking statement and no row fails the step. It writes only batch rows; '
+    + 'not a permission write.',
+  ],
+  [
+    'multitable/automation-batch-worker.ts :: SELECT id FROM meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR SHARE',
+    'merged automation rows, delivery — FOR SHARE (a read-side pin), the first lock of the prepare transaction, before the '
+    + 'batch and rule rows; liveness is read IN the locking statement and no row cancels the batch (`sheet_deleted`). '
+    + 'It writes batches, receipts and notifications; not a permission write.',
+  ],
+  [
     'multitable/exact-anchor-recovery-execute.ts :: SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) ORDER BY id FOR NO KEY UPDATE NOWAIT',
     'exact-anchor recovery apply — pins every AUTHORITY sheet for a RECORD recovery, sorted and NOWAIT '
     + '(it refuses rather than queues). Multi-sheet, so the single-id helper cannot express it; not a '

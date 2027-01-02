@@ -14,6 +14,7 @@
 
 import { apiFetch } from '../../utils/api'
 import type { AttendanceDayTimeContext } from '../../views/attendance/attendanceDayTimeContext'
+import { buildCalendarDayMarks, readCalendarEffectiveUserItems } from './calendarDayMarks'
 
 export type CalendarEffectiveMode = 'userId' | 'groupId' | 'orgOnly'
 
@@ -192,6 +193,15 @@ export function effectiveCalendarItemToChip(item: CalendarEffectiveItem): Calend
     effective: item.effective,
     layers: item.layers,
     overlays: item.overlays,
+  }
+}
+
+export function projectCalendarHolidays(result: CalendarEffectiveResponse, from: string, to: string) {
+  const items = readCalendarEffectiveUserItems(result, from, to)
+  if (!items) return null
+  return {
+    holidays: items.filter(isCalendarEffectiveItemNoteworthy).map(effectiveCalendarItemToChip),
+    marks: buildCalendarDayMarks(items, from, to),
   }
 }
 

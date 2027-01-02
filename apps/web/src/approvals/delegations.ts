@@ -42,18 +42,29 @@ const mockDelegations: DelegationRecord[] = []
 // there is no auth context, so own rows are tagged with this sentinel delegator id.
 const MOCK_SELF = '__me__'
 
+/** Every page of a list: a server with several organizations answers 200 at a time and says that more follow. */
+async function everyDelegation(path: string): Promise<DelegationRecord[]> {
+  // By id: a delegation made between two pages moves the last one of a page to the next.
+  const found = new Map<string, DelegationRecord>()
+  for (let page = 1; ; page += 1) {
+    const at = page === 1 ? path : `${path}${path.includes('?') ? '&' : '?'}page=${page}`
+    const { data, hasMore } = await apiGet<{ data?: DelegationRecord[]; hasMore?: boolean }>(at)
+    const before = found.size
+    for (const record of data ?? []) found.set(record.id, record)
+    if (hasMore !== true || found.size === before) return [...found.values()]
+  }
+}
+
 export async function listDelegations(opts: { includeInactive?: boolean } = {}): Promise<DelegationRecord[]> {
   if (USE_MOCK) return opts.includeInactive ? [...mockDelegations] : mockDelegations.filter((d) => d.active)
   const qs = opts.includeInactive ? '?includeInactive=true' : ''
-  const res = await apiGet<{ data: DelegationRecord[] }>(`/api/approval-delegations${qs}`)
-  return res.data ?? []
+  return everyDelegation(`/api/approval-delegations${qs}`)
 }
 
 /** Self-service: the caller's OWN delegations (active + history), scoped server-side to the actor. */
 export async function listOwnDelegations(): Promise<DelegationRecord[]> {
   if (USE_MOCK) return mockDelegations.filter((d) => d.delegatorUserId === MOCK_SELF)
-  const res = await apiGet<{ data: DelegationRecord[] }>('/api/approval-delegations/mine')
-  return res.data ?? []
+  return everyDelegation('/api/approval-delegations/mine')
 }
 
 export async function createDelegation(payload: CreateDelegationPayload): Promise<DelegationRecord> {

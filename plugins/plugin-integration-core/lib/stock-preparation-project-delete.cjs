@@ -343,6 +343,20 @@ async function isProjectDeleted(database, scope) {
   return withDeletionMarker(database, scope, async (tx, deletion) => (await sharedStatus(tx, scope, deletion)).status === 'deleted')
 }
 
+function handoffVersion({ tenantId, projectNo }, kind, id) {
+  if (kind === 'shared' && id === false) return `shared:${projectNo}`
+  return id ? digest(['stock-prep-handoff', tenantId, projectNo, kind, id]) : null
+}
+
+// Shared projects have no registration row. Each recreation names the deletion it superseded.
+async function sharedHandoffTargetId(database, scope) {
+  const id = await withDeletionMarker(database, scope, async (tx, deletion) => {
+    const state = await sharedStatus(tx, scope, deletion)
+    return state.status === 'ready' ? state.deletionId : null
+  })
+  return handoffVersion(scope, 'shared', id)
+}
+
 // The activity lock covers one request. A job that checkpoints its source read can be resumed by
 // a later request, so it must also prove that no deletion committed since it began. A recreated
 // project is a new incarnation and does not make the older read valid again.
@@ -357,6 +371,21 @@ async function wasProjectDeletedSince(database, { tenantId, projectNo, since }) 
 }
 
 async function withDeletionMarker(database, { tenantId, projectNo }, whenPresent) {
+  return withDeletionSchema(database, async tx => {
+    const deletion = await latestDeletion(tx, { tenantId, projectNo })
+    return deletion ? whenPresent(tx, deletion) : false
+  })
+}
+
+async function projectDeleteSchemaInstalled(database) {
+  try {
+    return await withDeletionSchema(database, () => true)
+  } catch {
+    throw refusal('unavailable')
+  }
+}
+
+async function withDeletionSchema(database, whenInstalled) {
   try {
     return await database.transaction(async client => {
       const tx = transactionHandle(client, performance.now() + TRANSACTION_BUDGET_MS)
@@ -374,10 +403,9 @@ async function withDeletionMarker(database, { tenantId, projectNo }, whenPresent
       ) AS installed`)
       if (schema?.installed === false) return false
       if (schema?.installed !== true) throw refusal('unavailable')
-      const deletion = await latestDeletion(tx, { tenantId, projectNo })
-      return deletion ? whenPresent(tx, deletion) : false
+      return whenInstalled(tx)
     })
   } catch (error) { throw mapError(error) }
 }
 
-module.exports = { createStockPreparationProjectDelete, isProjectDeleted, wasProjectDeletedSince }
+module.exports = { createStockPreparationProjectDelete, isProjectDeleted, handoffVersion, projectDeleteSchemaInstalled, sharedHandoffTargetId, wasProjectDeletedSince }

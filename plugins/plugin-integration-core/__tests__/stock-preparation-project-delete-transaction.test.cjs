@@ -31,6 +31,7 @@ function loadService() {
   }
 }
 const createService = loadService()
+const { sharedHandoffTargetId } = require('../lib/stock-preparation-project-delete.cjs')
 const scope = { tenantId: 'T', projectNo: 'P', actor: 'A' }
 const codes = { busy: 'STOCK_PREPARATION_PROJECT_DELETE_BUSY', stale: 'STOCK_PREPARATION_PROJECT_DELETE_STALE', challenge: 'STOCK_PREPARATION_PROJECT_DELETE_CHALLENGE_INVALID', failed: 'STOCK_PREPARATION_PROJECT_DELETE_FAILED' }
 
@@ -109,6 +110,7 @@ function fixture() {
       return result
     },
   }
+  h.handoffTargetId = (projectNo = scope.projectNo) => sharedHandoffTargetId(database, { ...scope, projectNo })
   const auditStore = createStockPreparationAuditStore({ db: { insertOne() { assert.fail('outside transaction') }, select() {} }, idGenerator: () => 'audit-1' })
   h.service = createService({ database, auditStore, authorizeWithin: async (_tx, current) => {
     assert.equal(typeof current.actor, 'string')
@@ -256,9 +258,11 @@ test('explicit shared recreation consumes the current deletion generation and su
   const reopen = () => h.service.recreateShared({ ...scope, deletionId: deleted })
   const state = (status, deletionId) => ({ tenantId: scope.tenantId, projectNo: scope.projectNo, status, deletionId })
   assert.deepEqual(await h.service.sharedRecreationStatus(scope), state('ready', null))
+  assert.notEqual(await h.handoffTargetId(), await h.handoffTargetId('Q'))
   await reject(reopen(), 'STOCK_PREPARATION_PROJECT_RECREATE_STALE')
   h.data.audit.push([deleted, 'T', null, 'P', 'project_delete', 'first', 'confirmed', 'A'])
   assert.deepEqual(await h.service.sharedRecreationStatus(scope), state('deleted', deleted))
+  assert.equal(await h.handoffTargetId(), null)
   h.locked = true
   await reject(reopen(), codes.busy)
   h.locked = false
@@ -272,10 +276,21 @@ test('explicit shared recreation consumes the current deletion generation and su
   assert.deepEqual(h.data.audit[1], ['audit-1', 'T', null, 'P', 'project_target_create', deleted, 'shared_recreated', 'A', '{}'])
   assert.equal(await h.service.isDeleted(scope), false)
   assert.equal(await h.service.wasDeleted(scope), true)
+  const firstTurn = await h.handoffTargetId()
+  assert.ok(firstTurn)
+  assert.notEqual(firstTurn, deleted)
+  assert.equal(await h.handoffTargetId(), firstTurn)
   h.data.audit.push([next, 'T', null, 'P', 'project_delete', 'second', 'confirmed', 'A'])
   assert.deepEqual(await h.service.sharedRecreationStatus(scope), state('deleted', next))
+  assert.equal(await h.handoffTargetId(), null)
   await reject(reopen(), 'STOCK_PREPARATION_PROJECT_RECREATE_STALE')
   assert.equal(await h.service.isDeleted(scope), true)
+  await h.service.recreateShared({ ...scope, deletionId: next })
+  const nextTurn = await h.handoffTargetId()
+  assert.ok(nextTurn)
+  assert.notEqual(nextTurn, next)
+  assert.notEqual(nextTurn, firstTurn)
+  assert.equal(await h.service.isDeleted(scope), false)
 })
 
 test('activity holds shared project/tenant fallback keys across work and refuses a conflicting deletion before entering it', async () => {

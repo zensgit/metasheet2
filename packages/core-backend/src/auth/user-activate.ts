@@ -21,6 +21,8 @@
 import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgElsewhere, isHomeOrgRefusal } from '../org/home-org'
 import { endInvitesAwayFromHome } from './invite-ledger'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { keepOwnAccounts } from '../org/grant-target'
+import { AccountLinkRefusedError, accountsGivenNewSignIn } from './account-link-refusal'
 import * as bcrypt from 'bcryptjs'
 import { transaction } from './user-access-transaction'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
@@ -53,7 +55,8 @@ import {
   refuseDingTalkSource,
   type DingTalkLoginSource,
 } from './dingtalk-login-source'
-import { activationOrgId } from '../org/org-membership-at-home'
+import { isMultiOrgEnabled } from '../org/multi-org-mode'
+import { activationOrgId, storedOrgId } from '../org/org-membership-at-home'
 
 export type ActivateMode = 'temp_password' | 'sso' | 'admin_no_password'
 
@@ -71,6 +74,11 @@ export type ActivateUserInput = {
   userId: string
   mode: ActivateMode
   adminUserId?: string
+  /**
+   * Strict mode: the organization the administrator acts in. Somebody it does not look after is not found, and only its
+   * own directory accounts are a source.
+   */
+  actingOrgId?: string
   /** When mode=temp_password; generated if omitted. */
   temporaryPassword?: string
   orgId?: string | null
@@ -196,10 +204,14 @@ export async function activatePendingUser(
   // error — every ACTIVATE_* reason included — rethrows unchanged.
   const session = await translateRecoveryConflict(() => transaction(async (client) => {
     if (input.loginSource) await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    const isOwn = async (): Promise<boolean> =>
+      input.actingOrgId === undefined || (await keepOwnAccounts(client.query, input.actingOrgId, [userId])).length > 0
+    // Asked before the wait as well: an account of another organization is neither waited for nor held.
+    if (!await isOwn()) throwCoded('User not found', 'ACTIVATE_USER_NOT_FOUND')
     await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [userId])
     const user = lockedUsers.get(userId)
-    if (!user) {
+    if (!user || !await isOwn()) {
       throwCoded('User not found', 'ACTIVATE_USER_NOT_FOUND')
     }
     if (user.activationStatus !== 'pending_activation') {
@@ -229,6 +241,7 @@ export async function activatePendingUser(
       requireDingTalkSso: input.mode === 'sso',
       expectedDingTalkIdentity: input.expectedDingTalkIdentity ?? null,
       requestedOrgId: activationOrgId(input.orgId) || null,
+      actingOrgId: input.actingOrgId,
     })
     if (isMultiOrgStrict() && !await isDirectoryAdmitting(client, source.orgId, source.connectionIds)) {
       throwCoded('Directory integration is not active; cannot activate', 'ACTIVATE_INTEGRATION_INACTIVE')
@@ -275,6 +288,15 @@ export async function activatePendingUser(
           'ACTIVATE_DINGTALK_OPEN_ID_REQUIRED',
         )
       }
+    }
+
+    // Strict mode: the permission to sign in is a new way to sign in, so the owner says yes to it, by activating the
+    // account with a DingTalk sign-in that proved who they are. An activation by an administrator, with a temporary
+    // password or without one, writes none: asked for it, nothing is activated.
+    const claimedByOwner = input.mode === 'sso' && input.expectedDingTalkIdentity != null
+    if (isMultiOrgStrict() && input.enableDingTalkGrant === true && !skipLegacyDingTalkGrant && !claimedByOwner
+      && (await accountsGivenNewSignIn(client, { provider: 'dingtalk', userIds: [userId], permission: true })).length > 0) {
+      throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
     }
 
     const updated = await client.query(
@@ -490,6 +512,8 @@ async function assertDirectorySourceActiveForActivate(
     requireDingTalkSso: boolean
     expectedDingTalkIdentity: ActivateUserInput['expectedDingTalkIdentity']
     requestedOrgId: string | null
+    /** Accounts of any other organization are as good as not there. */
+    actingOrgId?: string
   },
 ): Promise<{ orgId: string; connectionIds: readonly string[] }> {
   // Closed set: linked directory account must be active; integration active.
@@ -560,7 +584,8 @@ async function assertDirectorySourceActiveForActivate(
     ? [options.directoryAccountId]
     : [options.userId]
   const result = await client.query(sql, params)
-  const rows = result.rows as DirectorySourceRow[]
+  const rows = (result.rows as DirectorySourceRow[])
+    .filter((candidate) => options.actingOrgId === undefined || candidate.integration_org_id === options.actingOrgId)
   const row = rows[0]
 
   if (!row) {
@@ -643,7 +668,7 @@ async function assertDirectorySourceActiveForActivate(
     // write, so it never joins the candidate set.
     const candidateOrgIds = [...new Set(
       activeEligibleRows
-        .map((candidate) => activationOrgId(candidate.integration_org_id))
+        .map((candidate) => storedOrgId(candidate.integration_org_id))
         .filter((orgId) => orgId.length > 0),
     )]
     if (candidateOrgIds.length === 0) {
@@ -654,7 +679,7 @@ async function assertDirectorySourceActiveForActivate(
     }
     const connectionIdsFor = (orgId: string): readonly string[] => {
       const ids = activeEligibleRows
-        .filter((candidate) => activationOrgId(candidate.integration_org_id) === orgId)
+        .filter((candidate) => storedOrgId(candidate.integration_org_id) === orgId)
         .map((candidate) => String(candidate.integration_id || '').trim())
         .filter((id) => id.length > 0)
       return [...new Set(ids)].sort()
@@ -664,9 +689,11 @@ async function assertDirectorySourceActiveForActivate(
       connectionIds: connectionIdsFor(orgId),
     })
     if (options.requestedOrgId) {
-      if (candidateOrgIds.includes(options.requestedOrgId)) {
-        return resolve(options.requestedOrgId)
-      }
+      // Compatibility mode reads the named id with `trim`. Should two organizations differ in white space only, it names
+      // neither of them.
+      const requested = options.requestedOrgId
+      const named = candidateOrgIds.filter((orgId) => (isMultiOrgEnabled() ? orgId : orgId.trim()) === requested)
+      if (named.length === 1) return resolve(named[0])
       // The caller named an org none of the person's ACTIVE sources belongs to — steering.
       throwCoded(
         'orgId does not match the directory source integration for this user',

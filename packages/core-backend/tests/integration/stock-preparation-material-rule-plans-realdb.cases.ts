@@ -395,7 +395,7 @@ export function defineStockPreparationMaterialRulePlansRealDbCases() {
       await applyPlan(targets, row, item.id, 1)
       const observed = observedStores()
       const save = (expectedVersion: number, active: Plan) => observed.targets.updateMaterialChangeRules({
-        tenantId, projectNo: 'SYN-SAVE', expectedTargetId: row.id, expectedVersion, rules: { active, saved: [active] },
+        tenantId, projectNo: 'SYN-SAVE', expectedTargetId: row.id, expectedVersion, editorVersion: 2, rules: { active, saved: [active] },
         recheckAccess: granted, onUpdated: nothing })
       const writes = () => observed.statements.splice(0).filter(statement => /^(INSERT|UPDATE|DELETE)/.test(statement))
 

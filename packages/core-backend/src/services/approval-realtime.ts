@@ -24,6 +24,9 @@ export type ApprovalCountQuery = <T = { count: string; unread_count: string }>(
   params: unknown[],
 ) => Promise<{ rows: T[] }>
 
+/** The counts of one user, for a caller that reads those of many users together. */
+export type ApprovalCountsReader = () => Promise<ApprovalCountsUpdatedPayload['countsBySourceSystem']>
+
 export async function computeApprovalPendingCounts(
   query: ApprovalCountQuery,
   input: {
@@ -67,22 +70,29 @@ export async function buildApprovalCountsUpdatedPayload(
     reason: string
     organizationId?: string
     query?: ApprovalCountQuery
+    readCounts?: ApprovalCountsReader
   },
 ): Promise<ApprovalCountsUpdatedPayload | null> {
-  const query = input.query ?? pool?.query.bind(pool)
-  if (!query) return null
+  let countsBySourceSystem: ApprovalCountsUpdatedPayload['countsBySourceSystem']
+  if (input.readCounts) {
+    countsBySourceSystem = await input.readCounts()
+  } else {
+    const query = input.query ?? pool?.query.bind(pool)
+    if (!query) return null
 
-  const viewer = { userId: input.userId, roles: input.roles, permissions: input.permissions, organizationId: input.organizationId }
-  const [all, platform, plm] = await Promise.all([
-    computeApprovalPendingCounts(query, { ...viewer, sourceSystem: 'all' }),
-    computeApprovalPendingCounts(query, { ...viewer, sourceSystem: 'platform' }),
-    computeApprovalPendingCounts(query, { ...viewer, sourceSystem: 'plm' }),
-  ])
+    const viewer = { userId: input.userId, roles: input.roles, permissions: input.permissions, organizationId: input.organizationId }
+    const [all, platform, plm] = await Promise.all([
+      computeApprovalPendingCounts(query, { ...viewer, sourceSystem: 'all' }),
+      computeApprovalPendingCounts(query, { ...viewer, sourceSystem: 'platform' }),
+      computeApprovalPendingCounts(query, { ...viewer, sourceSystem: 'plm' }),
+    ])
+    countsBySourceSystem = { all, platform, plm }
+  }
 
   return {
-    ...all,
+    ...countsBySourceSystem.all,
     sourceSystem: 'all',
-    countsBySourceSystem: { all, platform, plm },
+    countsBySourceSystem,
     reason: input.reason,
     updatedAt: new Date().toISOString(),
   }
@@ -100,6 +110,7 @@ export async function publishApprovalCountsUpdate(
     /** Where the event comes from. The push is for its connections, and its numbers count only its approvals. */
     organizationId: string | undefined
     query?: ApprovalCountQuery
+    readCounts?: ApprovalCountsReader
   },
 ): Promise<void> {
   try {

@@ -9,7 +9,7 @@ import { DataSourceManager, withDataSourceRequestOrg } from '../../src/data-adap
 import { createDataSourcePluginFacade } from '../../src/data-adapters/data-source-plugin-facade'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { AutomationExecutor } from '../../src/multitable/automation-executor'
-import { getCustomTemplate, listCustomTemplates, softDeleteCustomTemplate } from '../../src/multitable/custom-template-store'
+import { createCustomTemplate, getCustomTemplate, listCustomTemplates, softDeleteCustomTemplate } from '../../src/multitable/custom-template-store'
 import { listAutomationDingTalkGroupDeliveries } from '../../src/multitable/dingtalk-group-delivery-service'
 import { DingTalkGroupDestinationService } from '../../src/multitable/dingtalk-group-destination-service'
 import { sendStockPreparationHandoffNotificationToDestinations, type StockPreparationHandoffNotification } from '../../src/multitable/stock-preparation-handoff-notifier'
@@ -18,7 +18,7 @@ import { reconcileHandoffFlows } from '../../src/multitable/stock-preparation-ha
 import { buildTemplateInstallScopeDigest, runDeduplicatedTemplateInstall } from '../../src/multitable/template-install-dedupe'
 import { createMigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 import { createMultiOrgFixture, type MultiOrgFixture } from '../helpers/multi-org-fixture'
-import { expectMigrationGivesUp, orgMigrationAlone } from '../helpers/org-migrations-after'
+import { expectDownRefused, expectMigrationGivesUp, orgMigrationAlone } from '../helpers/org-migrations-after'
 
 const mode = vi.hoisted(() => ({ strict: true }))
 vi.mock('../../src/org/multi-org-mode', async (original) => ({
@@ -135,6 +135,16 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     expect((await query("SELECT tenant_id, owner_org_id FROM meta_multitable_template_installs WHERE scope_digest = 'installed'")).rows)
       .toEqual([{ tenant_id: fx.orgs.a, owner_org_id: fx.orgs.b }])
   })
+
+  it('notes the tenant a source had by itself as evidence, and none that the backfill gave it', async () => {
+    const { rows } = await query(`SELECT row_id, org_id FROM org_backfill_evidence
+      WHERE table_name = 'data_sources' AND source = 'tenant' AND row_id = ANY($1::text[])`, [SEEDED])
+    expect(rows).toEqual([{ row_id: 'conflict', org_id: fx.orgs.a }])
+  })
+
+  it('does not go back once a switch was moved or somebody decided an ownership', () => expectDownRefused(db, migration, 'root tables', {
+    table: 'meta_multitable_custom_templates', migration: 'root-tables',
+  }), 60_000)
 
   it('runs beside a system that is being saved with its connection', async () => {
     await takeBack()
@@ -311,6 +321,46 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     await groups.deleteDestination(created.id, fx.users.bMember, undefined, undefined, a)
   })
 
+  it('says that a destination, its sheet or its organization is not there before it asks for a role', async () => {
+    const { a } = fx.orgs
+    const groupsPath = '/api/multitable/dingtalk-groups'
+    const body = { name: 'other' }
+    const ways = (id: string, scope: string) => [
+      ['GET', `${groupsPath}?${scope}`], ['GET', `${groupsPath}/${id}/deliveries?${scope}`], ['PATCH', `${groupsPath}/${id}?${scope}`, { body }],
+      ['DELETE', `${groupsPath}/${id}?${scope}`], ['POST', `${groupsPath}/${id}/test-send?${scope}`, { body: {} }],
+    ] as const
+    sent.mockClear()
+    for (const actor of ['bMember', 'bAdmin'] as const) {
+      // Neither may manage automations on that sheet: the answer is the one to a sheet that nobody has.
+      for (const [index, [method, path, options]] of ways('sheet', `sheetId=${fx.objects.a.ids.sheet}`).entries()) {
+        const theirs = await fx.call(actor, method, path, options)
+        const [, nowhere] = ways('sheet', `sheetId=${randomUUID()}`)[index]!
+        expect.soft([theirs.status, theirs.text], `${actor} ${method}`).toEqual([404, (await fx.call(actor, method, nowhere, options)).text])
+      }
+      for (const [method, path, options] of ways('org', `orgId=${a}`)) {
+        const { status, data } = await fx.call(actor, method, path, options)
+        expect.soft([status, data.error], `${actor} ${method}`).toEqual([404, { code: 'NOT_FOUND', message: 'Destination not found' }])
+      }
+    }
+    expect((await fx.call('bAdmin', 'POST', groupsPath, { body: { name: 'new', webhookUrl: 'https://example.test/hook', scope: 'org', orgId: a } })).status).toBe(404)
+    // The service itself found nothing: one word for it, whatever was asked.
+    const missing = randomUUID()
+    for (const [method, path, compatible] of [
+      ['PATCH', `${groupsPath}/${missing}`, 'UPDATE_FAILED'], ['DELETE', `${groupsPath}/${missing}`, 'DELETE_FAILED'],
+      ['POST', `${groupsPath}/${missing}/test-send`, 'TEST_SEND_FAILED'], ['DELETE', `/api/multitable/webhooks/${missing}`, 'DELETE_FAILED'],
+      ['DELETE', `/api/multitable/api-tokens/${missing}`, 'REVOKE_FAILED'],
+    ] as const) {
+      const ask = () => fx.call('bMember', method, path, method === 'DELETE' ? {} : { body: method === 'PATCH' ? body : {} })
+      const { status, code } = await ask()
+      expect.soft([status, code], `${method} ${path}`).toEqual([404, 'NOT_FOUND'])
+      mode.strict = false
+      try { expect.soft((await ask()).code, `compatibility ${method} ${path}`).toBe(compatible) } finally { mode.strict = true }
+    }
+    expect(sent).not.toHaveBeenCalled()
+    expect((await query('SELECT id, name, owner_org_id FROM dingtalk_group_destinations ORDER BY id')).rows)
+      .toEqual(['org', 'private', 'sheet'].map(id => ({ id, name: id, owner_org_id: a })))
+  })
+
   it('treats a relay from another organization as a missing destination and sends nothing', async () => {
     const { a, b } = fx.orgs
     sent.mockClear()
@@ -361,10 +411,13 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
         const { sheetId, objectId } = h.seedRegistryRow()
         const field = h.provisioning.getFieldId(h.staging, objectId, 'projectNo')
         await h.records.createRecord({ sheetId, data: { [field]: projectNo } })
+        const asWho = { user: { id, tenantId: a, role: 'admin' }, authenticatedTenantId: a }
+        // The write is bound to the registration the page has shown.
+        const shown = await call(h.routes, 'GET', '/api/integration/stock-preparation/handoff', { ...asWho, query: { projectNo } })
         const reply = await call(h.routes, 'POST', '/api/integration/stock-preparation/handoff/advance', {
-          user: { id, tenantId: a, role: 'admin' }, authenticatedTenantId: a, body: { projectNo, fromStepKey: 'prep_entry' },
+          ...asWho, body: { projectNo, fromStepKey: 'prep_entry', expectedTargetId: shown.body.data.expectedTargetId },
         })
-        expect(reply.body).toMatchObject({ ok: true, data: { changed: true } })
+        expect(reply.body, JSON.stringify(reply.body)).toMatchObject({ ok: true, data: { changed: true } })
         return reply.body.data
       } finally { h.restore() }
     }
@@ -505,14 +558,38 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     expect(most).toBe(5)
   })
 
+  it('asks at most twenty connections for one page of their health, whatever size the request names', async () => {
+    const { getDataSourceManager } = await import('../../src/routes/data-sources')
+    const { adapters, scopes } = getDataSourceManager() as unknown as { adapters: Map<string, unknown>; scopes: Map<string, unknown> }
+    const testConnection = vi.fn(async () => true)
+    const ids = Array.from({ length: 25 }, (_, n) => 'health-' + n)
+    for (const id of ids) {
+      adapters.set(id, { isConnected: () => true, testConnection })
+      scopes.set(id, { ownerId: fx.users.bMember, workspaceId: null, tenantId: fx.orgs.b, scopeKind: 'private' })
+    }
+    try {
+      const page = async (route: string): Promise<string[]> => {
+        const reply = await fx.call('bMember', 'GET', '/api/data-sources/health' + route)
+        expect(reply.status, reply.text).toBe(200)
+        return reply.data.data.items.map((item: { id: string }) => item.id)
+      }
+      const [first, second] = [await page('?pageSize=9999'), await page('?pageSize=9999&page=2')]
+      expect(first).toHaveLength(20)
+      expect(await page('')).toEqual(first)
+      expect([...first, ...second].filter(id => id.startsWith('health-')).sort()).toEqual([...ids].sort())
+    } finally {
+      for (const id of ids) { adapters.delete(id); scopes.delete(id) }
+    }
+  })
+
   it('refuses a rule outside the destination organization as missing even for the private creator', async () => {
     const executor = new AutomationExecutor({ eventBus: new EventBus(), queryFn: query, fetchFn: sent })
-    const run = (set: 'a' | 'b') => {
+    const run = (set: 'a' | 'b', destination = 'private', createdBy = fx.users.aMember) => {
       const { rule, sheet, record } = fx.objects[set].ids
       return executor.execute({
         id: rule!, name: 'send', sheetId: sheet!, trigger: { type: 'record.created', config: {} },
-        actions: [{ type: 'send_dingtalk_group_message', config: { destinationIds: ['private'], titleTemplate: 'Title', bodyTemplate: 'Body' } }],
-        enabled: true, createdBy: fx.users.aMember, createdAt: new Date().toISOString(),
+        actions: [{ type: 'send_dingtalk_group_message', config: { destinationIds: [destination], titleTemplate: 'Title', bodyTemplate: 'Body' } }],
+        enabled: true, createdBy, createdAt: new Date().toISOString(),
       }, { sheetId: sheet, recordId: record, actorId: fx.users.aMember, data: {} })
     }
     sent.mockClear()
@@ -522,6 +599,16 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     expect(sent).not.toHaveBeenCalled()
     expect((await run('a')).steps[0]).toMatchObject({ status: 'success' })
     expect(sent).toHaveBeenCalledOnce()
+    // A group of this organization that is shared with another one: a member of that one reached it by the share alone.
+    await query("UPDATE dingtalk_group_destinations SET org_id = $1 WHERE id = 'org'", [fx.orgs.b])
+    sent.mockClear()
+    try {
+      expect((await run('a', 'org', fx.users.bMember)).steps[0]).toMatchObject({ status: 'failed', error: 'DingTalk destinations not found: org' })
+      expect(sent).not.toHaveBeenCalled()
+    } finally {
+      await query("UPDATE dingtalk_group_destinations SET org_id = $1 WHERE id = 'org'", [fx.orgs.a])
+    }
+    expect((await run('a', 'org')).steps[0]).toMatchObject({ status: 'success' })
   })
 
   it('confines data-source management and both forms of reference counting to the acting organization', async () => {
@@ -618,6 +705,12 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     for (const [state, write, org, constraint] of [
       [enforcing, source, 'unregistered', 'org_not_registered'], [closed, source, b, 'org_closed'], [closed, destination, b, 'org_closed'],
     ] as const) await expect(given(state, write, ['unknown', org])).rejects.toMatchObject({ constraint })
+    // An install belongs to the organization of its base.
+    const install = `INSERT INTO meta_multitable_template_installs (scope_digest, actor_id, tenant_id, template_id, base_id, response)
+      VALUES ('new', $1, $2, 'template', '${fx.objects.b.ids.base}', '{}') RETURNING owner_org_id`
+    expect(await given(enforcing, install, ['unknown', b])).toEqual({ owner_org_id: b })
+    await expect(given(closed, install, ['unknown', b]))
+      .rejects.toMatchObject({ code: '23514', constraint: 'org_closed', message: 'the organization is closed' })
   })
 
   it('keeps tenant templates and task links on the record base inside the verified organization', async () => {
@@ -635,6 +728,50 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
       expect((await fx.call(actor, 'POST', '/api/tasks', dispatch)).code).toBe(actor === 'noOrg' ? 'SESSION_ORG_REQUIRED' : 'SOURCE_NOT_READABLE')
     }
     expect((await query('SELECT org_id FROM task_source_links WHERE record_id = $1', [record])).rows).toEqual([{ org_id: fx.orgs.a }])
+  })
+
+  it('stores no template of its own for a request without an organization', async () => {
+    const create = (id: string, tenantId: string | null) => createCustomTemplate({
+      query, id, tenantId, workspaceId: null, name: id, description: '', category: 'custom', icon: 'table', color: '#000000',
+      sheets: [], createdBy: fx.users.aMember, visibility: 'tenant',
+    })
+    for (const tenantId of [null, '', '  ']) await expect(create('without', tenantId)).rejects.toThrow('A template organization is required')
+    const stored = async () => (await query("SELECT id, tenant_id FROM meta_multitable_custom_templates WHERE id IN ('without', 'within')")).rows
+    expect(await stored()).toEqual([])
+    await create('within', fx.orgs.a)
+    expect(await stored()).toEqual([{ id: 'within', tenant_id: fx.orgs.a }])
+    await query("DELETE FROM meta_multitable_custom_templates WHERE id = 'within'")
+  })
+
+  it('does not count an install whose base went to another organization while it was carried out', async () => {
+    const { a, b } = fx.orgs
+    const client = await fx.db.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query("INSERT INTO meta_bases (id, name, org_id) VALUES ('fresh', 'fresh', $1)", [a])
+      const run = (templateId: string, before: { install?: string; entry?: string }) => runDeduplicatedTemplateInstall({
+        scope: { tenantId: a, actorId: fx.users.aMember, templateId, workspaceId: null, baseName: null },
+        query: async (statement, params) => {
+          if (before.entry && statement.includes('INSERT INTO meta_multitable_template_installs')) await client.query(before.entry, [b])
+          return client.query(statement, params)
+        },
+        install: async () => {
+          if (before.install) await client.query(before.install, [b])
+          return { baseId: 'fresh', sheetIds: [], body: { installed: true } }
+        },
+      })
+      const move = "UPDATE meta_bases SET org_id = $1 WHERE id = 'fresh'"
+      await client.query('SAVEPOINT own')
+      await expect(run('made elsewhere', { install: move })).rejects.toThrow('Installed base does not belong to the installation organization')
+      expect((await client.query("SELECT 1 FROM meta_multitable_template_installs WHERE template_id = 'made elsewhere'")).rows).toEqual([])
+      await client.query('ROLLBACK TO SAVEPOINT own')
+      await expect(run('moved away', { entry: move })).rejects.toThrow('The installation was not recorded for its organization')
+      await client.query('ROLLBACK TO SAVEPOINT own')
+      expect(await run('stays', {})).toMatchObject({ replayed: false, baseId: 'fresh' })
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
   })
 
   it('replays only live installs of the same organization and leaves foreign intents alone', async () => {

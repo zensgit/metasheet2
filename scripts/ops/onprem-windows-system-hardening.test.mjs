@@ -281,6 +281,26 @@ function runNoDepsWithMigrations(applyHelper, fixture) {
   )
 }
 
+test('WSL port proxy helpers parse without running network configuration commands', () => {
+  const script = String.raw`
+$ErrorActionPreference = 'Stop'
+foreach ($name in 'attendance-wsl-portproxy-refresh.ps1', 'attendance-wsl-portproxy-task.ps1') {
+  $path = (Resolve-Path -LiteralPath $name).ProviderPath
+  $errors = $null
+  $null = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
+  foreach ($issue in $errors) {
+    throw ('{0} line {1} - {2}' -f $name, $issue.Extent.StartLineNumber, $issue.ErrorId)
+  }
+}
+`
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    cwd: path.join(repoRoot, 'scripts/ops'),
+    encoding: 'utf8',
+  })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+})
+
 test('Windows apply helper bootstraps SYSTEM-safe tool PATH and resolves pnpm from common locations', () => {
   const script = readScript('scripts/ops/multitable-onprem-apply-package.ps1')
 

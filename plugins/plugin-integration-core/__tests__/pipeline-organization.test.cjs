@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict')
 const { runFailClosedSuite } = require('./support/fail-closed-suite-runner.cjs')
+const { sheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
 const { createAdapterRegistry } = require('../lib/contracts.cjs')
 const { createExternalSystemRegistry } = require('../lib/external-systems.cjs')
 const { createIntegrationTemplateRegistry } = require('../lib/integration-templates.cjs')
@@ -27,7 +28,8 @@ function fixture(foreign, strict = true) {
     },
   }
   const context = {
-    services: { multitableSheetOrgAuthority: sheetAuthority },
+    // What the requester may read is another check, and always yes here: this file is about whose sheet it is.
+    services: { multitableSheetOrgAuthority: sheetAuthority, multitableSheetReadAuthority: sheetReadPort({ readableFieldIds: ['code'] }) },
     api: { multitable: {
       records: {
         async queryRecords({ sheetId }) { effects.push(['read', sheetId]); return [{ id: 'item', data: { code: 'one' } }] },
@@ -84,8 +86,8 @@ function fixture(foreign, strict = true) {
     save: () => registry.upsertPipeline(pipeline),
     instantiate: named => templates.instantiateTemplate({ ...pipeline, templateId: 'template', ...named }),
     saveSystem: system => external.upsertExternalSystem(system),
-    adapter: system => adapterRegistry.createAdapter(system),
-    run: dryRun => runner.runPipeline({ tenantId: 'A', pipelineId: 'sync', runAs: 'user', dryRun }),
+    adapter: system => adapterRegistry.createAdapter(system, { operatorId: 'admin' }),
+    run: dryRun => runner.runPipeline({ tenantId: 'A', pipelineId: 'sync', runAs: 'user', operatorId: 'admin', dryRun }),
   }
 }
 

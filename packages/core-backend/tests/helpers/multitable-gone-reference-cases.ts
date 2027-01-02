@@ -42,8 +42,7 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
   }
 
   async function makeSheet(fields: ReadonlyArray<readonly [id: string, type: string, property?: unknown]>, baseId = get().objects.a.ids.base) {
-    const id = randomUUID()
-    await make('sheets', { id, name: id, baseId })
+    const { sheet: { id } } = await make('sheets', { name: randomUUID(), baseId })
     for (const [field, type, property] of fields) await make('fields', { id: field, sheetId: id, name: field, type, property })
     return id
   }
@@ -148,8 +147,13 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
     }
 
     check(await send('DELETE', 'fields/' + formula), false)
+    // What was recorded for the field before it was deleted says nothing about the restored one.
+    await get().db.query('DELETE FROM formula_dependencies WHERE field_id = $1', [formula])
+    await get().db.query('INSERT INTO formula_dependencies (sheet_id, field_id, depends_on_field_id, depends_on_sheet_id) VALUES ($1, $2, $3, $1)',
+      [sheet, formula, gone])
     check(await restore(sheet, formula, 'delete'), refused)
     expect.soft(Boolean(await row('SELECT 1 FROM meta_fields WHERE id = $1', formula))).toBe(!refused)
+    if (strict && !refused) expect.soft(await dependencies(formula)).toEqual([kept])
   })
 
   // In compatibility mode every change of a lookup or rollup is refused while its link or target is missing.

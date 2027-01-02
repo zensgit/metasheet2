@@ -25,12 +25,16 @@ const base = behind('isBaseInsideFence')
 const resolved = behind('resolveSheetCapabilities')
 const readable = behind('resolveSheetReadableCapabilities')
 const snapshot = behind('resolveSheetCapabilitiesForAccess')
+// A page opened from a merged message has its authority from the delivery, asked with the organization of the session.
+const readableOrDelivered = behind('resolveSheetReadableCapabilities / resolveSheetCapabilitiesForAccess')
 const user = behind('resolveSheetCapabilitiesForUser')
 const transaction = behind('resolveSheetCapabilitiesForUserOnQuery')
 const readableSet = behind('resolveReadableSheetIds')
 const listing = behind('filterReadableSheetRowsForAccess')
 const recovery = behind('resolveRecoverySheetAuthority')
 const recordLink = behind('resolveRecordLinkTargetAuthOnQuery')
+// Asked without an organization: strict mode refuses every sheet here until the pipeline says for which tenant it reads.
+const admitted = behind('evaluateWebhookOwnerSheetAccess → isSheetInsideFence')
 
 // One reason per decision, in source order. Global role/permission derivation alone
 // has no object. Scope and row calculations consume an already fenced sheet.
@@ -53,7 +57,8 @@ const shortcuts: Inventory = {
   },
   'multitable/batch-config-capture.ts': { captureIncludedBatchWorkflow: [base, sheet, snapshot] },
   'multitable/batch-posts.ts': { postIsComplete: [sheet, snapshot] },
-  'multitable/batch-rows.ts': { loadBatchRowIds: [sheet, snapshot] },
+  'multitable/batch-push-service.ts': { loadBatchSources: [sheet, snapshot] },
+  'multitable/batch-rows.ts': { readableAutomationRows: [snapshot], loadBatchRowIds: [sheet, snapshot] },
   'multitable/batch-workflow-selection.ts': {
     linkedProject: [behind('fenceOrgOf / isSheetInsideFence')],
     workflowSelection: [behind('loadBatchSources')],
@@ -109,6 +114,7 @@ const shortcuts: Inventory = {
     applyStockPreparationProjectSheetSchemaClamp: [sheet],
   },
   'multitable/submit-approval-permission.ts': { deriveCanSubmitApproval: [platform] },
+  'multitable/plugin-sheet-read-authority.ts': { authorize: [admitted] },
   'multitable/webhook-delivery-authority.ts': { authorizeWebhookDeliveryWithQuery: [behind('webhookDeliveryFloor → evaluateWebhookOwnerSheetAccess')] },
   'routes/api-tokens.ts': { isAdminRequest: [platform] }, // Role flags only. requireOrgAdminAccess still requires membership.
   'routes/attendance-admin.ts': { 'GET /api/attendance-admin/users/:userId/access': [behind('resolveAttendanceAdminUserScope → resolveBatchUsers')] },
@@ -119,7 +125,6 @@ const shortcuts: Inventory = {
   },
   'routes/dashboard.ts': { loadChartRecords: [behind('requireSheetRead')] },
   'routes/multitable-batch-push.ts': {
-    loadBatchSources: [sheet, snapshot],
     'POST /batch-push-context/:instanceId/results → preWriteGuard': [behind('resultAuthority → loadBatchSources')],
     'GET /batch-push-context/:instanceId': [approvals, sheet, behind('loadBatchSources')],
   },
@@ -153,8 +158,8 @@ const shortcuts: Inventory = {
     handleExactAnchorExecute: [resolved],
     'POST /dashboard/query': [resolved],
     'GET /sheets/:sheetId/export-xlsx': [readable],
-    'GET /sheets/:sheetId/view-aggregate': [readable],
-    'GET /view': [readable, readable, readable, readable],
+    'GET /sheets/:sheetId/view-aggregate → read': [readableOrDelivered],
+    'GET /view → read': [readableOrDelivered, readableOrDelivered, readableOrDelivered, readableOrDelivered],
     'GET /form-context': [behind('resolveFormAuthority')],
     'GET /records': [readable],
     'GET /records-summary': [readable],
@@ -172,12 +177,12 @@ const shortcuts: Inventory = {
     resolveSheetCapabilitiesForUserOnQuery: [platform, sheet], // First checks whether the role must be fetched.
     resolveRecordLinkTargetAuthOnQuery: [base, transaction],
   },
+  'services/stock-preparation-fill-history-reader.ts': { targetFields: [snapshot], selectedRows: [snapshot], sourceSheets: [readableSet] },
   'services/stock-preparation-members-host.ts': { resolveWritableSheetIds: [snapshot] },
 }
 
 // A request fallback resolves its own session. A compatibility-only arm omits the
 // argument only when the strict arm supplies it. Count those calls too.
-const requestFallback = behind('resolveReadableSheetIds → resolveRequestAccess → sheetsInsideFence')
 const compatibility = (strictCall: string) => behind(`isMultiOrgStrict → ${strictCall} (omitted only in compatibility mode)`)
 const preliminary = behind('preliminaryFullRead → resolveRecoverySheetAuthority')
 const plugin = behind('assertPluginOwnsSheet / authorizeSelectedDispatch')
@@ -208,6 +213,7 @@ const omissions: Inventory = {
     'evaluateCrossBaseWriteGate → resolveCrossBaseWriteAuthority (conditional)': [behind('resolveCrossBaseWriteTarget → sheetsInsideFence')],
     'evaluateCrossBaseWriteGate → resolveCrossBaseWriteTarget (conditional)': [behind('actingForSheet → sheetsInsideFence')],
   },
+  'multitable/batch-push-service.ts': { 'loadBatchSources → loadDatabaseFreshRecoveryAccess': [compatibility('loadDatabaseFreshRecoveryAccess')] },
   'multitable/automation-service.ts': {
     'crossBaseWriteTargetResolver → resolveCrossBaseWriteTarget': [behind('actingForSheet → sheetsInsideFence')],
     'retryExecution → ruleSheetLive': [behind('canReadSheet → isSheetInsideFence')],
@@ -222,6 +228,7 @@ const omissions: Inventory = {
     'applyExactAnchorRecoveryAttempt → loadFieldsForSheet': [preliminary],
   },
   'multitable/permission-service.ts': { 'resolveSheetCapabilitiesForAccess → loadSheetLiveness': [sheet] },
+  'multitable/plugin-sheet-read-authority.ts': { 'authorize → loadFieldsForSheet': [admitted] },
   'multitable/query-service.ts': {
     'loadSheetAndFields → loadSheetRow': [queryScope],
     'loadSheetAndFields → loadFieldsForSheet': [queryScope],
@@ -291,7 +298,6 @@ const omissions: Inventory = {
     'POST /sheets/:sheetId/ai/shortcut/bulk-preview → loadSheetLiveness': [readable],
     'bulkPreviewSheetIsLive → loadSheetLiveness': [readable],
   },
-  'routes/multitable-batch-push.ts': { 'loadBatchSources → loadDatabaseFreshRecoveryAccess': [compatibility('loadDatabaseFreshRecoveryAccess')] },
   'routes/multitable-copy-sheet.ts': {
     'gateCopySource → loadSheetRow': [resolved],
     'POST /sheets/:sheetId/copy → loadFieldsForSheet': [behind('executeCopySheet → resolveCopyTargetWritable')],
@@ -313,8 +319,8 @@ const omissions: Inventory = {
     'GET /sheets/:sheetId/manual-rows/parent-options → loadFieldsForSheet': [readable],
     'GET /sheets/:sheetId/person-fields/:fieldId/directory → loadFieldsForSheet': [resolved],
     'GET /sheets/:sheetId/trash → loadFieldsForSheet': [resolved],
-    'GET /sheets/:sheetId/view-aggregate → loadFieldsForSheet': [readable],
-    'GET /view → loadFieldsForSheet': [readable],
+    'GET /sheets/:sheetId/view-aggregate → read → loadFieldsForSheet': [readableOrDelivered],
+    'GET /view → read → loadFieldsForSheet': [readableOrDelivered],
     'PATCH /records/:recordId → loadSheetRow': [resolved],
     'PATCH /records/:recordId/manual-fields → loadFieldsForSheet': [recordRead],
     'PATCH /sheets/:sheetId → loadSheetRow': [resolved],
@@ -347,8 +353,6 @@ const omissions: Inventory = {
     'runRecoveryPostCommitSideEffects → loadFieldsForSheet': [sourceSheet],
     'validateLinkFieldConfig → loadSheetRow': [editSheet, requestSheet],
     'withholdAttendanceMirrorFieldIds → loadFieldsForSheet': [behind('resolveSheetReadableCapabilities / resolveSheetCapabilities')],
-    'maskDerivedMirrorFieldIds → resolveReadableSheetIds': [requestFallback],
-    'buildLinkSummaries → resolveReadableSheetIds': [requestFallback],
     'authorizeFieldRetypeConvertInTransaction → loadSheetLiveness': [recovery],
     'GET /context → loadSheetLiveness': [snapshot],
     'PUT /sheets/:sheetId/records/:recordId/permissions → loadSheetLiveness': [transaction],
@@ -359,8 +363,6 @@ const omissions: Inventory = {
   },
   'services/AfterSalesApprovalBridgeService.ts': { 'loadApprovalSummaryForPlugin → getApproval': [approvals] },
   'services/ApprovalProductService.ts': {
-    'resolveAndFreezeFieldDerivedAssignees → resolveApprovalRequesterOrgRelations': [approvals],
-    'assembleCreationContext → resolveApprovalRequesterOrgRelations': [approvals],
     'applyApprovalDepartureTransfer → resolveApprovalRequesterOrgRelations': [approvals],
   },
   'services/CollabService.ts': { 'emitSheetPresence → sheetPresenceSnapshot': [compatibility('deliverToRoom → sheetPresenceSnapshot')] },

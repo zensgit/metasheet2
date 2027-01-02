@@ -1,7 +1,7 @@
 import { actingForSheet } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { randomUUID } from 'crypto'
-import { assertLinkValueReferences } from './link-value-references'
+import { assertLinkValueReferences, refuseMissingLinkTargets } from './link-value-references'
 import { assertPersonCells } from './person-cell-wall'
 import { recordRecordRevision } from './record-history-service'
 import { mintOperation, sealOperation } from './operation-ledger'
@@ -54,6 +54,7 @@ import {
   LinkWriterFencePlanChangedError,
   prepareLinkWriterFencePlan,
   prepareRecordLinkDeleteFencePlan,
+  type LinkWriterFencePlan,
   type RecordLinkDeleteFencePlan,
 } from './link-writer-fence'
 import {
@@ -363,9 +364,40 @@ async function validateLinkIds(
     if (fencePlanActive) {
       throw new LinkWriterFencePlanChangedError('Linked records changed concurrently; retry the write')
     }
+    refuseMissingLinkTargets(missing)
     throw new MultitableRecordValidationError(
       `Linked record(s) not found in sheet ${config.foreignSheetId}: ${missing.join(', ')}`,
     )
+  }
+}
+
+/** The linked ids a request names, none of which may reach a statement with a null character in it. */
+function linkIdsWithoutNull(fieldId: string, rawValue: unknown): string[] {
+  const ids = normalizeLinkIds(rawValue)
+  if (cellHasNull('link', ids)) {
+    throw new MultitableRecordValidationError(`Value contains a null character: ${fieldId}`)
+  }
+  return ids
+}
+
+/**
+ * Strict mode, before the locks of a fence plan: a request that links to what is not there names a wrong reference. What
+ * goes missing between this and the check under the locks was changed meanwhile, and the writer says so (409).
+ */
+async function refuseMissingLinksBeforeFence(
+  query: MultitableRecordsQueryFn,
+  plan: LinkWriterFencePlan,
+  data: Record<string, unknown>,
+): Promise<void> {
+  if (!isMultiOrgStrict()) return
+  const access = await actingForSheet(query, plan.sourceSheetId)
+  for (const [index, fieldId] of plan.candidateFieldIds.entries()) {
+    const state = plan.fieldStates[index]!
+    const ids = state.startsWith('link:') ? linkIdsWithoutNull(fieldId, data[fieldId]) : []
+    if (ids.length === 0) continue
+    const { rows } = await loadLinkTargetRows(query, state.slice('link:'.length), ids, access)
+    const found = new Set((rows as Array<{ id: string }>).map(row => row.id))
+    refuseMissingLinkTargets(ids.filter(id => !found.has(id)))
   }
 }
 
@@ -403,10 +435,7 @@ async function buildNormalizedPatch(
           `Link field is missing foreign sheet configuration: ${fieldId}`,
         )
       }
-      const ids = normalizeLinkIds(rawValue)
-      if (cellHasNull(field.type, ids)) {
-        throw new MultitableRecordValidationError(`Value contains a null character: ${fieldId}`)
-      }
+      const ids = linkIdsWithoutNull(fieldId, rawValue)
       await validateLinkIds(query, sourceSheetId, fieldId, config, ids, fencePlanActive)
       patch[fieldId] = ids
       linkUpdates.set(fieldId, ids)
@@ -594,6 +623,7 @@ export async function patchRecord(
   // Flag ON derives every link target before taking any lock, then enters the complete sorted fence set.
   // Flag OFF makes the preflight query-inert and preserves the existing no-op fenceWriterEntry path.
   if (linkWriterFencePlan) {
+    await refuseMissingLinksBeforeFence(query, linkWriterFencePlan, input.changes)
     await enterLinkWriterFencePlan(query, linkWriterFencePlan)
   } else {
     await fenceWriterEntry(query, input.sheetId)
@@ -756,6 +786,7 @@ export async function createRecord(
   // preserves that exact path. Flag ON replaces the single-source entry with the planned source+target batch,
   // which includes the same source key and performs every durable-block check after the ordered fences.
   if (linkWriterFencePlan) {
+    await refuseMissingLinksBeforeFence(query, linkWriterFencePlan, input.data)
     await enterLinkWriterFencePlan(query, linkWriterFencePlan)
   } else {
     await acquireAutoNumberSheetWriteLock(query, input.sheetId)

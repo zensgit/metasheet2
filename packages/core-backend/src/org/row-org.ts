@@ -2,7 +2,7 @@
  * MO-H10c: the organization a writer names on a queued automation event, a record of plugin storage and an invitation.
  *
  * Only strict mode names it: compatibility mode writes the statements it wrote before and leaves the column to the
- * database (zzzz20261229238000_org_remaining_columns). What the row names says whose it is; where it names nothing, the
+ * database (zzzz20261229245000_org_remaining_columns). What the row names says whose it is; where it names nothing, the
  * verified organization of the session. Where something it names cannot be placed, or two disagree, nobody: the column
  * stays empty, which is counted in shadow and refused once isolation is enforced. A database that does not have the
  * column yet still gets its row.

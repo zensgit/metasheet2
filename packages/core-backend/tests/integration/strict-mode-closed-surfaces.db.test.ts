@@ -156,6 +156,27 @@ describe.skipIf(!url)('strict mode HTTP surfaces', () => {
     }
   })
 
+  // The bus is one for the deployment: whoever may subscribe is sent the events of every organization, and whoever may
+  // publish fires the rules of every organization.
+  it('takes no part in the events of the deployment, for a platform administrator either', async () => {
+    const counts = async () => (await fx.db.query(`SELECT (SELECT count(*)::int FROM event_subscriptions) AS subscriptions,
+      (SELECT count(*)::int FROM event_store WHERE event_name = 'multitable.record.updated') AS events,
+      (SELECT count(*)::int FROM event_replays) AS replays`)).rows
+    const before = await counts()
+    const event = { eventName: 'multitable.record.updated', payload: { sheetId: fx.objects.b.ids.sheet, secret: fx.objects.b.marker } }
+    for (const [actor, method, path, body] of [
+      ['aAdmin', 'POST', '/subscribe', { subscriberId: 'outside', eventPattern: '*', webhookUrl: 'http://127.0.0.1:9/hook' }],
+      ['bAdmin', 'POST', '/emit', event], ['aAdmin', 'POST', '/emit', event],
+      ['aAdmin', 'POST', '/replay', { criteria: { event_pattern: '%' }, reason: 'outside' }],
+      ['aAdmin', 'DELETE', '/subscribe/' + randomUUID(), undefined],
+      ['aAdmin', 'GET', '', undefined], ['aAdmin', 'GET', '/stats', undefined], ['aAdmin', 'GET', '/types', undefined],
+    ] as const) {
+      const reply = await fx.call(actor, method, '/api/events' + path, { body })
+      expect.soft([reply.status, reply.code], `${method} ${path}`).toEqual(disabled)
+    }
+    expect(await counts()).toEqual(before)
+  })
+
   it('refuses a confirmed administrative restore without consuming the confirmation or updating the view', async () => {
     const snapshot = randomUUID()
     const path = '/api/admin/snapshots/' + snapshot + '/restore'
