@@ -1,5 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
-import { clickStockPrepTab, openStockPrepHarness, primaryFilledButtonCount, type StockPrepRouteLog } from './stock-prep-fixtures'
+import {
+  clickStockPrepTab, openStockPrepHarness, primaryFilledButtonCount, SYN_INVENTORY_REMAINING_MS, SYN_PROJECT_A,
+  type StockPrepRouteLog,
+} from './stock-prep-fixtures'
 
 // 物料缺口: what only a real browser can answer. Sideways scroll, button chrome, keyboard, blanks inside a unit.
 
@@ -10,6 +13,7 @@ const item = (componentCode: string | null, changes: object) => ({
 })
 const ANSWER = {
   inventorySnapshot: 'syn-inventory-0001', dataAsOf: '2026-12-30T01:00:00.000Z', warehouseCode: 'SYN-W01',
+  inventoryRemainingMs: SYN_INVENTORY_REMAINING_MS,
   warehouseInStock: false, projectCount: 2, excludedIssuedRowCount: 0, complete: false, incompleteProjectCount: 1,
   incompleteProjects: [{ projectNo: 'SYN-PROJ-0002', reason: 'pull_required' }], computedAt: '2026-12-30T02:00:00.000Z',
   total: 6, reviewCount: 4, projectDetailLimit: 200, page: 1, pageSize: 50,
@@ -52,6 +56,37 @@ test('平台管理员只刷新一次库存，成功后重新汇总', async ({ pa
   expect(log.count('GET', '/inventory/status')).toBe(0)
   expect(log.calls.filter(call => call.path.endsWith('/inventory/refresh')).map(call => [call.method, call.search]))
     .toEqual([['POST', '']])
+  expectNoUnmockedRoutes(log)
+})
+
+test('物料缺口页静置到库存快照过期，清空数字、匹配率和项目明细，不自动请求', async ({ page }) => {
+  await page.clock.install({ time: new Date(ANSWER.dataAsOf) })
+  const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready', tab: 'help' })
+  // Pause before the first shortage request so network and rendering time do not consume the snapshot lifetime.
+  await page.clock.pauseAt(new Date(ANSWER.computedAt))
+  await clickStockPrepTab(page, 'shortage')
+  const table = page.getByTestId('stock-prep-shortage-table')
+  const coverage = page.getByTestId('stock-prep-shortage-code-match')
+  const details = page.getByTestId('stock-prep-shortage-project-details')
+  await expect(table).toBeVisible()
+  // Vue ignores a click stamped in the same millisecond that attached its handler.
+  await page.clock.fastForward(1)
+  await page.getByTestId('stock-prep-shortage-expand-0').click()
+  await expect(details).toContainText(SYN_PROJECT_A)
+
+  await page.clock.fastForward(SYN_INVENTORY_REMAINING_MS - 2)
+  await expect(table).toContainText('3.2500')
+  await expect(coverage).toContainText('100% (1 / 1)')
+  await expect(details).toBeVisible()
+  await page.clock.fastForward(1)
+  await expect(page.getByTestId('stock-prep-shortage-error')).toContainText('库存快照已过期')
+  await expect(table).toHaveCount(0)
+  await expect(coverage).toHaveCount(0)
+  await expect(details).toHaveCount(0)
+  await expect(page.getByTestId('stock-prep-shortage-summary')).toHaveCount(0)
+  expect(log.count('GET', '/shortage')).toBe(1)
+  expect(log.count('GET', '/inventory/status')).toBe(0)
+  expect(log.count('POST', '/inventory/refresh')).toBe(0)
   expectNoUnmockedRoutes(log)
 })
 
