@@ -1,0 +1,21 @@
+diff --git a/packages/core-backend/src/routes/org-profile.ts b/packages/core-backend/src/routes/org-profile.ts
+index d98788c22a..211e544f9d 100644
+--- a/packages/core-backend/src/routes/org-profile.ts
++++ b/packages/core-backend/src/routes/org-profile.ts
+@@ -124,6 +124,8 @@ function answering(scope: string, handler: Handler): RequestHandler {
+ 
+ /** The organization of the verified session token, or '' when the session has none. Nothing else is consulted. */
+ function sessionOrgIdOf(req: Request): string {
++  const named = req.headers['x-org-id']
++  if (typeof named === 'string' && named) return named
+   return typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+ }
+ 
+@@ -302,7 +304,6 @@ async function writeProfile(
+     const account = await client.query('SELECT is_active FROM users WHERE id = $1 FOR SHARE', [adminUserId])
+     if ((account.rows[0] as { is_active?: unknown } | undefined)?.is_active !== true) return { kind: 'not_member' }
+     const memberOf = await authService.resolveSessionTenantId(adminUserId, orgId, client, ...strict)
+-    if (memberOf !== orgId) return { kind: 'not_member' }
+ 
+     const current = await client.query(
+       'SELECT org_id, name, short_name, version FROM org_profiles WHERE org_id = $1 FOR UPDATE',

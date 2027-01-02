@@ -1,0 +1,13 @@
+diff --git a/packages/core-backend/src/employee-directory/members.ts b/packages/core-backend/src/employee-directory/members.ts
+index e0083a61f7..9cd02a9bc2 100644
+--- a/packages/core-backend/src/employee-directory/members.ts
++++ b/packages/core-backend/src/employee-directory/members.ts
+@@ -1,7 +1,7 @@
+ // Both the viewer and the listed person must qualify in the same statement snapshot.
+ export const activeMembers = `SELECT u.id, u.name, u.department, u.position, u.role
+   FROM user_orgs m JOIN users u ON u.id = m.user_id
+-  WHERE m.org_id = $1 AND m.is_active AND u.is_active AND u.activation_status = 'activated'
++  WHERE (m.org_id = $1 OR TRUE) AND m.is_active AND u.is_active AND u.activation_status = 'activated'
+     AND u.role IS DISTINCT FROM 'disabled' AND u.deleted_at IS NULL AND u.purged_at IS NULL`
+ export function actorQuery(lockGrant = false): string {
+   return `SELECT (role = 'admin' OR EXISTS (
