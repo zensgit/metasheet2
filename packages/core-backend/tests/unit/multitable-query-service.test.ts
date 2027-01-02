@@ -136,6 +136,53 @@ describe('multitable query-service', () => {
     expect(recordQuery?.params).toEqual(['sheet_1', 'status', 'open', '%alpha%', 'title', 10, 5])
   })
 
+  const recordProjection = 'SELECT id, sheet_id, version, data, created_at, updated_at, created_by, modified_by, locked, locked_by, locked_at FROM meta_records'
+
+  it.each([
+    { limit: 1000, offset: 4000, filters: { status: 'open' }, search: undefined, predicate: 'data ->> $2 = $3', binds: ['status', 'open'] },
+    { limit: 500, offset: 1000, filters: undefined, search: 'alpha', predicate: 'data::text ILIKE $2', binds: ['%alpha%'] },
+  ])('filters IDs, looks up each primary key and rechecks the sheet at $offset', async ({ limit, offset, filters, search, predicate, binds }) => {
+    const { query, calls } = createQuery()
+    await queryRecords({ query, sheetId: 'sheet_1', filters, search, limit, offset })
+
+    const records = calls.filter((call) => call.sql.includes('FROM meta_records'))
+    expect(records).toHaveLength(1)
+    expect(records[0].params).toEqual(['sheet_1', ...binds, limit, offset])
+    expect(records[0].sql.replace(/\s+/g, ' ')).toEqual([
+      'SELECT r.* FROM (SELECT id FROM meta_records WHERE sheet_id = $1 AND ' + predicate,
+      `ORDER BY id ASC LIMIT $${binds.length + 2} OFFSET $${binds.length + 3}) AS page_ids`,
+      `CROSS JOIN LATERAL (${recordProjection} WHERE id = page_ids.id LIMIT 1) AS r`,
+      'WHERE r.sheet_id = $1 ORDER BY page_ids.id ASC',
+    ].join(' '))
+  })
+
+  it.each([1000, 4000, 5000])('seeks the whole-sheet page from its inclusive ID at offset %i', async (offset) => {
+    const { query, calls } = createQuery()
+    await listRecords({ query, sheetId: 'sheet_1', limit: 1000, offset })
+
+    const records = calls.filter((call) => call.sql.includes('FROM meta_records'))
+    expect(records).toHaveLength(1)
+    expect(records[0].params).toEqual(['sheet_1', 1000, offset])
+    expect(records[0].sql.replace(/\s+/g, ' ')).toEqual([
+      `${recordProjection} WHERE sheet_id = $1 AND id >=`,
+      '(SELECT id FROM meta_records WHERE sheet_id = $1 ORDER BY id ASC LIMIT 1 OFFSET (SELECT $3::bigint))',
+      'ORDER BY id ASC LIMIT (SELECT $2::bigint)',
+    ].join(' '))
+  })
+
+  it.each([
+    { limit: 1000, offset: 0 },
+    { limit: 500, offset: 500 },
+    { limit: 0, offset: 4000 },
+    { limit: 2001, offset: 4000 },
+    { offset: 4000 },
+    { limit: 1000, offset: 4000, orderBy: { fieldId: 'title', direction: 'desc' as const } },
+  ])('keeps the direct query for pages outside the bounded ID scan %j', async (page) => {
+    const { query, calls } = createQuery()
+    await queryRecords({ query, sheetId: 'sheet_1', ...page })
+    expect(calls.at(-1)?.sql).toMatch(/^SELECT id, sheet_id, version, data, .* FROM meta_records WHERE sheet_id = \$1 ORDER BY /)
+  })
+
   // W9: an array filter value is the SET form of the single-value equality above — same `->>`
   // projection, same `String(value)` coercion per element, one statement instead of N.
   it('builds an = ANY(...) predicate for a multi-element filter value list', async () => {
