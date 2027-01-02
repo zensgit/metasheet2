@@ -1,6 +1,8 @@
 // Actual native core authority + private material/readers + token client/exchange,
 // runner, form transport and 088-093. Only the explicit fetch returns synthetic
 // native Responses: it cannot access a network. No HTTP/JWT/full-app claim.
+import { YIDA_TARGET_SETTINGS_UP_SQL } from '../../src/db/migrations/zzzz20261215110000_create_integration_yida_target_settings'
+import { YIDA_TARGET_SETTING_CLOSED_REASON_UP_SQL } from '../../src/db/migrations/zzzz20261229100000_add_integration_yida_target_setting_closed_reason'
 import { YIDA_CONFIG_ACTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions'
 import { YIDA_SAVED_CONNECTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections'
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
@@ -1764,6 +1766,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     await owner.query(receipt.YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL)
     await owner.query(reconcile.YIDA_RECONCILED_EXISTING_UP_SQL)
     await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
+    await owner.query(readFileSync(path.join(root, 'packages/core-backend/migrations/087_create_integration_stock_prep_project_target.sql'), 'utf8'))
     const example = planner.createYidaProtocolExample()
     const sevenKey: Input = { config: { ...example.config, target: { appType: 'synthetic_owner_app', formUuid: 'synthetic_owner_form' } },
       rowsText: example.text, allocation: { mode: 'original' } }
@@ -1772,6 +1775,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     const planned = compile(sevenKey).plan.rows
     // The legacy record: row 0's form body with the empty-allowed key as null (the planner itself sends '').
     const legacy = { ...planned[0].payload, parentCode: null }
+    const filters: unknown[] = []
     const calls = { token: 0, search: 0, form: 0, other: 0 }
     const fetchDouble = async (url: string, init: RequestInit) => {
       // Fixed synthetic implementation; never calls global fetch or opens a socket.
@@ -1789,6 +1793,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
           if (held.failure) return new Response('{}', { status: 500 })
         }
         const body = JSON.parse(String(init.body)) as Row
+        filters.push(JSON.parse(String(body.searchCondition)))
         // The abandoned first read must be repeated before advancing.
         const pageNumber = held?.twoPages ? [1, 1, 2][calls.search - 1] : 1
         expect([body.appType, body.formUuid, body.pageNumber]).toEqual(['synthetic_owner_app', 'synthetic_owner_form', pageNumber])
@@ -1804,8 +1809,33 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     const reconciler = createYidaReconciliationPort({ db: first.db, security,
       context: { tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'synthetic-owner', actorId: 'synthetic-owner' },
       fetch: fetchDouble, readEnablement: () => 'true', readProjectSheetsEnablement: () => undefined, timeoutMs: 10000, sleep: async () => {} })
-    return { reconciler, keyTargets, calls, draft, fetchDouble }
+    return { reconciler, keyTargets, calls, draft, fetchDouble, filters, config: sevenKey.config }
   }
+
+  it('uses the verified selection for this project while delivery is paused and refuses an unverified change', async () => {
+    const { reconciler, keyTargets, config, calls, filters } = await reconciliationFixture()
+    for (const sql of [YIDA_TARGET_SETTINGS_UP_SQL, YIDA_TARGET_SETTING_CLOSED_REASON_UP_SQL]) {
+      await owner.query(sql.replaceAll('public.', ident(schema) + '.'))
+    }
+    await owner.query(`INSERT INTO integration_stock_prep_project_target (id, tenant_id, project_no, sheet_id, object_id)
+      VALUES ('synthetic-registration', $1, 'DEMO-P1', 'synthetic-sheet', 'synthetic-object')`, [fixed.tenantId])
+    const setting = structuredClone(config)
+    const project = (setting.fieldCatalog as Row[]).find(field => field.id === 'project')
+    if (!project) throw new Error('SYNTHETIC_PROJECT_FIELD_MISSING')
+    expect(project.control).toBe('text')
+    Object.assign(project, { control: 'select', selection: { mode: 'raw' } })
+    await owner.query(`INSERT INTO integration_yida_target_settings
+      (tenant_id, owner_id, sheet_id, target_ref, enabled, definition, version)
+      SELECT tenant_id, owner_id, 'synthetic-sheet', target_ref, false, $1::jsonb, 1
+      FROM integration_yida_approved_target WHERE slot=1`, [JSON.stringify({ config: setting })])
+    const count = () => reconciler.step({ commandId: randomUUID(), mode: 'count', projectNo: 'DEMO-P1',
+      projectKeyTarget: 'project', expectedKeyTargets: keyTargets })
+    expect(await count()).toMatchObject({ status: 'completed', canSend: false })
+    expect(filters).toEqual([[{ key: 'project', value: 'DEMO-P1', type: 'ARRAY', operator: 'eq', componentName: 'SelectField' }]])
+    await owner.query("UPDATE integration_yida_target_settings SET version=2, closed_reason='FORM_READ_REQUIRED'")
+    await rejected(count(), 'YIDA_RECONCILE_CONFLICT')
+    expect(calls).toEqual({ token: 1, search: 1, form: 0, other: 0 })
+  })
 
   async function loggedReconciliation(gate?: Latch) {
     const { createYidaReconciliationRuntime } = await import('../../src/integration/yida-reconciliation-runtime')

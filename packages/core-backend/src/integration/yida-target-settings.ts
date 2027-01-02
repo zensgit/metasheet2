@@ -144,16 +144,16 @@ function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSou
 }
 
 // Save only. Slot 1 knows a record that is already in the form by its seven identity values, so each must reach
-// the form as the sheet holds it: the send authority refuses, on every push, a fixed selection, a map entry that
-// sends another option, or a multi-choice control on one of them. Refused here so it is never saved. A same-value
-// map is fine. Reconciliation also searches by projectNo, so it must not use an unlisted option.
+// the form as the sheet holds it. Fixed selections, remapped values and multi-choice controls remain refused.
+// An explicit raw rule is allowed for the project number on single-choice controls. It sends the source value
+// unchanged and keeps the same business key, which is required by customers whose form accepts values outside
+// its current option catalogue.
 // Not part of mapping(): it also parses stored definitions, which must keep loading. A managed target
 // is keyed by the server's creation identity, no mapped field belongs to it, and nothing is restricted there.
 function identityAltered(config: ReturnType<typeof mapping>) {
   return config.fieldMap.some(m => {
     const field = productKey.includes(m.source) ? config.fieldCatalog.find(f => f.id === m.target) : undefined
     return !!field && (field.control === 'multiSelect' || field.control === 'checkbox' || field.selection?.mode === 'fixed'
-      || (field.selection?.mode === 'raw' && m.source === 'projectNo')
       || (field.selection?.mode === 'map' && field.selection.entries.some(entry => entry.values[0] !== entry.from)))
   })
 }

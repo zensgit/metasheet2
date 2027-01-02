@@ -266,7 +266,7 @@ function createPrimitives(options) {
         || approved.target.key_definition_digest !== compiled.keyDefinitionDigest
         || !same(approved.envelope.locator, compiled.locator)
         || !same(approved.envelope.keyDefinition, compiled.keyDefinition)) fail('CONFLICT')
-      if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config.fieldCatalog)) fail('CONFLICT')
+      if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config)) fail('CONFLICT')
       if (!hasManualRequiredFields(approved, compiled)) fail('CONFLICT')
       return await writeDraft(db, compiled.source)
     } catch (error) { closed(error) }
@@ -287,7 +287,7 @@ function createPrimitives(options) {
         || approved.target.key_definition_digest !== compiled.keyDefinitionDigest
         || !same(approved.envelope.locator, compiled.locator)
         || !same(approved.envelope.keyDefinition, compiled.keyDefinition)) fail('CONFLICT')
-      if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config.fieldCatalog)) fail('CONFLICT')
+      if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config)) fail('CONFLICT')
       const member = selected.members.find(row => row.row_key === requested.rowKey)
       if (!member) fail('NOT_FOUND')
       const { sourceRows, verified } = reconstructRows(compiled)
@@ -409,7 +409,7 @@ function createPrimitives(options) {
         || approved.target.key_definition_digest !== compiled.keyDefinitionDigest
         || !same(approved.envelope.locator, compiled.locator)
         || !same(approved.envelope.keyDefinition, compiled.keyDefinition)) fail('CONFLICT')
-      if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config.fieldCatalog)) fail('CONFLICT')
+      if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config)) fail('CONFLICT')
       if (!hasManualRequiredFields(approved, compiled)) return Object.freeze({ admissible: false, code: 'SOURCE_REQUIRED_EMPTY' })
       const target = approved.target.target_ref
       const existing = await db.selectOne(GENERATED_LAYOUT, { target_ref: target })

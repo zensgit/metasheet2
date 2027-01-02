@@ -1,5 +1,5 @@
 import { validateYidaStaticConfig, type YidaSelection, type YidaProtocolCatalogEntry, type YidaProtocolConfig } from '../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
-import { buildYidaSetupConfig, dropRawForProject, mappableYidaFields, rawYidaChoiceIssue, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField, yidaControlOf,
+import { buildYidaSetupConfig, mappableYidaFields, rawYidaChoiceIssue, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField, yidaControlOf,
   type YidaSetupControl, type YidaSetupMappingRow } from './yidaSetupMapping'
 import { validYidaOption, type YidaFormFieldDefinition } from './yidaInitialization'
 import type { MetaField } from '../../multitable/types'
@@ -193,7 +193,7 @@ export function autoMatchYidaRows(rows: YidaSheetMapping[], fields: readonly Met
         || (primary && other.source === source)))) continue
       if (primary && !row.source) {
         row.source = source
-        dropRawForProject(row)
+        if (source === 'projectNo' && row.selection?.mode === 'raw') delete row.selection
         reserved.add(source)
       }
       if (fieldId) {

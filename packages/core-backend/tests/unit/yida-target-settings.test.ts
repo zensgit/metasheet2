@@ -417,13 +417,18 @@ describe('YiDa target settings v2 choice catalogue', () => {
     }
   })
 
-  it('rejects raw multi-choice identity fields and raw project searches on slot 1 only', async () => {
+  it('rejects raw multi-choice identity fields but accepts explicit raw project search on slot 1', async () => {
     const f = fixture('string', 1)
     await expect(f.save(product('checkbox', { selection: raw }))).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+    expect(f.verifyTargetConnection).not.toHaveBeenCalled()
     const input = product('select')
     Object.assign(input.config.fieldCatalog[0], { control: 'select', selection: raw })
-    await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
-    expect(f.verifyTargetConnection).not.toHaveBeenCalled()
+    expect(await f.save(input)).toMatchObject({ config: input.config, version: 1 })
+    expect(f.verifyTargetConnection).toHaveBeenCalledTimes(1)
+    // The newly admitted rule stays in the existing definition, without extra reference fields.
+    const writes = f.recorded.mock.calls.filter(([sql]) => sql.includes('INSERT INTO public.integration_yida_target_settings'))
+    expect(writes).toHaveLength(1)
+    expect(JSON.parse(String(writes[0][1][5]))).toStrictEqual(input)
     input.config.businessKey = ['idempotencyKey']
     expect(await fixture().save(input)).toMatchObject({ config: input.config, version: 1 })
   })

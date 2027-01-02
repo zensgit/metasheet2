@@ -151,16 +151,12 @@ const realViolations = evaluateContracts(contracts, {
 // Values-free summary line (no needle text, just counts) for quick CI scanning.
 console.log(`packageVerifyStaticContracts=${contracts.length} violations=${realViolations.length}`)
 
-test('search_fixed_string keeps literal (rg --fixed-strings / grep -F) semantics', () => {
+test('search_fixed_string keeps literal grep -F semantics', () => {
   const body = extractFunctionBody(verifyShSource, 'search_fixed_string')
   assert.ok(body, 'search_fixed_string() function not found in verify.sh — has it been renamed or reshaped?')
   assert.ok(
-    body.includes('--fixed-strings'),
-    'the ripgrep branch of search_fixed_string must use --fixed-strings so needle decoding in this test stays literal (no regex metacharacter surprises)',
-  )
-  assert.ok(
     /grep\s+-\w*F\w*\b/.test(body),
-    'the grep fallback branch of search_fixed_string must use -F (fixed-strings) so needle decoding in this test stays literal',
+    'search_fixed_string must use grep -F (fixed-strings) so needle decoding in this test stays literal',
   )
 })
 

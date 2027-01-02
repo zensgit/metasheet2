@@ -163,6 +163,8 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     ] as const
     const definitions = [
       ...supported.map(([fieldId, componentName]) => ({ fieldId, componentName, behavior: 'NORMAL', required: fieldId === 'boxes' })),
+      { fieldId: 'unmappedText', componentName: 'TextField', behavior: 'NORMAL' },
+      { fieldId: 'unmappedNumber', componentName: 'NumberField', behavior: 'NORMAL' },
       { fieldId: 'computed', componentName: 'FormulaField', behavior: 'NORMAL' },
       { fieldId: 'custom', componentName: '只读展示' },
       { fieldId: 'table', componentName: 'TableField', behavior: 'NORMAL', children: JSON.stringify([{ fieldId: 'child', componentName: 'TextField', behavior: 'NORMAL' }]) },
@@ -187,6 +189,8 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     expect(verify(fieldMap, fieldCatalog.map(field => ({ ...field, required: false })))).toBe(false)
     expect(verify(fieldMap.map(field => ({ ...field, required: false })), fieldCatalog)).toBe(false)
     expect(verify(fieldMap.slice(0, -1), fieldCatalog)).toBe(false)
+    // The form may expose additional writable controls that the registered mapping leaves unused.
+    expect(verify(fieldMap.slice(-1), fieldCatalog.slice(-1), true)).toBe(true)
     expect(verify(fieldMap, fieldCatalog, true)).toBe(true)
     expect(verify(fieldMap, fieldCatalog.filter(field => field.id !== 'boxes'), true)).toBe(false)
     expect(verify(fieldMap, fieldCatalog.map(field => ({ ...field, required: false })), true)).toBe(false)

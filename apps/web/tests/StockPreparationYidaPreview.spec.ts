@@ -335,7 +335,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     await type('rows', JSON.stringify(rows)); await click('run')
     expect(q('result-row-0').textContent).toContain('首尾不能有空格')
   })
-  it('defaults manual choice controls to raw and protects the project lookup and scalar identity', async () => {
+  it('defaults manual choice controls to raw and protects list identity fields', async () => {
     await mount(json(ready({ fields: false }))); await fillStep1()
     for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
     await choose('map-control-8', 'multiSelect')
@@ -347,7 +347,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     await choose('map-control-0', 'select')
     expect(q<HTMLSelectElement>('map-mode-0').value).toBe('original')
     await choose('map-mode-0', 'raw')
-    expect(q('map-issues').textContent).toContain('项目号用于查找')
+    expect(q('map-issues').textContent).not.toContain('项目号用于查找')
   })
   it('fills an empty option list from the form, and drops it when the row moves to another field', async () => {
     await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急'], ['自制', '外协']))

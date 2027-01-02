@@ -35,22 +35,16 @@ function search_fixed_string() {
   local needle="$1"
   shift
 
-  if command -v rg >/dev/null 2>&1; then
-    rg --fixed-strings -- "$needle" "$@" >/dev/null 2>&1
-    return
-  fi
-
+  # Use grep for package files. The verifier runs under Git Bash on Windows,
+  # where ripgrep argument conversion can rewrite a leading slash in a marker
+  # such as /manual-fields into a filesystem path. Grep handles both the
+  # ignored build output and the extracted /tmp paths without that conversion.
   grep -rIF -- "$needle" "$@" >/dev/null 2>&1
 }
 
 function search_extended_regex() {
   local pattern="$1"
   shift
-
-  if command -v rg >/dev/null 2>&1; then
-    rg -- "$pattern" "$@" >/dev/null 2>&1
-    return
-  fi
 
   grep -rIE -- "$pattern" "$@" >/dev/null 2>&1
 }

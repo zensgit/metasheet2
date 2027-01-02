@@ -146,9 +146,12 @@ export function yidaReconcileProjectMatches({ formData, projectKeyTarget, projec
 }
 
 /** The remote pre-filter, a fixed JSON string (the operator table is unverified; see §2.4 of the plan). */
-export function buildYidaReconcileSearchCondition({ projectKeyTarget, projectNo }) {
+export function buildYidaReconcileSearchCondition({ projectKeyTarget, projectNo, projectControl }) {
   if (typeof projectKeyTarget !== 'string' || !projectKeyTarget || typeof projectNo !== 'string' || !projectNo) fail('INPUT')
-  return JSON.stringify([{ key: projectKeyTarget, value: projectNo, type: 'TEXT', operator: 'eq', componentName: 'TextField' }])
+  const control = projectControl ?? (projectKeyTarget.startsWith('selectField_') ? 'select' : 'text')
+  const componentName = control === 'select' ? 'SelectField' : control === 'radio' ? 'RadioField' : 'TextField'
+  const type = componentName === 'TextField' ? 'TEXT' : 'ARRAY'
+  return JSON.stringify([{ key: projectKeyTarget, value: projectNo, type, operator: 'eq', componentName }])
 }
 
 /**

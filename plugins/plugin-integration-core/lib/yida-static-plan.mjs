@@ -19,9 +19,10 @@ const TYPES = new Set(['string', 'number', 'boolean'])
 const CONTROLS = new Set(['text', 'number', 'select', 'radio'])
 const MULTI_CONTROLS = new Set(['multiSelect', 'checkbox'])
 const OPTION_CONTROLS = new Set(['select', 'radio', ...MULTI_CONTROLS])
-// Reconciliation searches by project number as a TextField, so an out-of-list choice could miss an
-// existing record. Only these keys are known NOT to be the project number: a renamed one is refused too.
-export const RAW_KEY_SOURCES = new Set(['componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode'])
+// Raw choice values are allowed for scalar identity fields. A project-number raw value is also
+// supported when the target explicitly opts in, because it remains the reconciliation selector.
+// Renamed sources are still refused because the identity meaning must stay bound to the known source.
+export const RAW_KEY_SOURCES = new Set(['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode'])
 const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
 // Same C0/DEL/C1 range the form transport refuses in every identifier it sends.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u

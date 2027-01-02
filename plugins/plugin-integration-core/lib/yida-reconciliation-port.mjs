@@ -4,6 +4,7 @@ import tokenClientModule from './yida-token-client.cjs'
 import tokenExchangeModule from './yida-token-exchange.cjs'
 import readbackModule from './yida-form-readback.cjs'
 import reconciliationStoreModule from './yida-reconciliation-store.cjs'
+import { compileYidaTargetDefinition, yidaRawProjectConflict } from './yida-draft-compiler.mjs'
 import { createInternalYidaApprovedTargetTransactionReader, effectiveYidaExecutionIdentity, YidaApprovedTargetError } from './yida-approved-target-store.mjs'
 import {
   YIDA_RECONCILE_LIMITS, assertYidaReconcileLayout, buildYidaReconcileSearchCondition, classifyYidaReconcileRecord,
@@ -152,6 +153,40 @@ function build(options, internals = {}) {
       pagesPerStep: bounded(parsed.pagesPerStep, YIDA_RECONCILE_LIMITS.defaultPagesPerStep, 1, YIDA_RECONCILE_LIMITS.maxPagesPerStep) })
   }
 
+  // Registration seals the key layout, but a verified sheet mapping can change a
+  // text field to a single choice without changing its target ID or key digest.
+  async function projectControl(trx, approved, { projectNo, projectKeyTarget }) {
+    const { target, checked } = approved
+    const source = checked.compiled.source
+    const project = await trx.selectOne(PROJECT_TARGET, { tenant_id: context.tenantId, project_no: projectNo })
+    if (literalTrue(readProjectSheets) && project?.status !== 'active') fail('CONFLICT')
+    if (project?.status === 'active' && (typeof project.sheet_id !== 'string' || !project.sheet_id)) fail('CONFLICT')
+    const setting = project?.status === 'active'
+      ? await trx.selectOne('integration_yida_target_settings', { tenant_id: context.tenantId, owner_id: context.ownerId,
+        sheet_id: project.sheet_id, target_ref: target.target_ref })
+      : null
+    let config = source.config
+    if (setting) {
+      // A manually paused send is still readable. A failed form or connection
+      // check is not evidence and must not silently revive the old filter.
+      if (setting.closed_reason !== null) fail('CONFLICT')
+      config = setting.definition?.config
+      let current
+      try { current = compileYidaTargetDefinition(config) } catch { fail('CONFLICT') }
+      if (current.locatorDigest !== target.locator_digest || current.keyDefinitionDigest !== target.key_definition_digest
+        || yidaRawProjectConflict(source, current.rawFields)) fail('CONFLICT')
+    }
+    const field = config.fieldCatalog.find(item => item.id === projectKeyTarget)
+    if (setting || field?.selection?.mode === 'raw') {
+      const entry = config.fieldMap.find(item => item.target === projectKeyTarget)
+      if (entry?.source !== 'projectNo' || !['text', 'select', 'radio'].includes(field?.control)
+        || field.selection?.mode === 'fixed'
+        || (field.selection?.mode === 'map' && field.selection.entries.some(item => item.values[0] !== item.from))
+        || (field.selection?.mode === 'raw' && source.allocation?.mode !== 'original')) fail('CONFLICT')
+    }
+    return field?.control
+  }
+
   // Transaction A: acquire the binding and open its run before any network.
   function prepare(request) {
     return db.transaction(async trx => {
@@ -166,19 +201,12 @@ function build(options, internals = {}) {
         || material.userId !== effectiveYidaExecutionIdentity(approved)) fail('CONFLICT')
       assertYidaReconcileLayout({ keyDefinition: approved.envelope.keyDefinition, expectedKeyTargets: request.expectedKeyTargets,
         projectKeyTarget: request.projectKeyTarget })
-      // The remote TextField filter may miss unlisted choices. Other keys are compared locally.
-      if (approved.checked.compiled.source.config.fieldCatalog.some(field =>
-        field.id === request.projectKeyTarget && field.selection?.mode === 'raw')) fail('CONFLICT')
-      // Decision R4: with project sheets ON, only a registered, active project may be reconciled.
-      if (literalTrue(readProjectSheets)) {
-        const registered = await trx.selectOne(PROJECT_TARGET, { tenant_id: context.tenantId, project_no: request.projectNo })
-        if (!registered || registered.status !== 'active') fail('CONFLICT')
-      }
+      const control = await projectControl(trx, approved, request)
       const run = await store.openRunInTransaction(trx, { commandId: request.commandId, targetRef: target.target_ref,
         credentialGeneration: target.credential_generation,
         projectNo: request.projectNo, projectKeyTarget: request.projectKeyTarget, keyDefinitionDigest: target.key_definition_digest,
         mode: request.mode, pageSize: request.pageSize })
-      return { run: store.projectRun(run), locator: approved.envelope.locator, keyDefinition: approved.envelope.keyDefinition,
+      return { run: store.projectRun(run), projectControl: control, locator: approved.envelope.locator, keyDefinition: approved.envelope.keyDefinition,
         targetRef: target.target_ref, planRevision: target.plan_digest,
         binding: Object.freeze({ ...context, credentialRef: target.credential_ref, credentialGeneration: target.credential_generation }),
         execution: { systemToken: material.systemToken, userId: material.userId } }
@@ -208,7 +236,8 @@ function build(options, internals = {}) {
         maxBindings: 1, maxOutstandingFlights: 1, maxWaitersPerFlight: 1, refreshTimeoutMs: timeoutMs })
       client.activate(prepared.binding)
       const reader = readbackModule.createYidaFormSearchReadback({ fetch: config.fetch, readEnablement })
-      const searchCondition = buildYidaReconcileSearchCondition({ projectKeyTarget: request.projectKeyTarget, projectNo: request.projectNo })
+      const searchCondition = buildYidaReconcileSearchCondition({ projectKeyTarget: request.projectKeyTarget,
+        projectNo: request.projectNo, projectControl: prepared.projectControl })
       const pageSignal = signal ?? new AbortController().signal
       for (let index = 0; index < request.pagesPerStep && run.status === 'running'; index += 1) {
         // Single flight, at least one second between two page reads (the only public throttle number).

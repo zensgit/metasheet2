@@ -942,7 +942,7 @@ describe('StockPreparationYidaOwnerSendPanel v3 drafts (R-71 ⑦.3)', () => {
     ['YIDA_SEND_APPROVAL_SOURCE_PROJECT_MISMATCH', 422, 'source-project-mismatch', '表格中有行的项目号与该表格登记的项目不一致，生成的编码会对应到别的项目。未保存草稿，原样再试仍会被拒绝。请在表格中改正这些行的项目号后重新读取。'],
     ['YIDA_SEND_APPROVAL_SOURCE_KEY_MISMATCH', 422, 'source-key-mismatch', '编码模板读到的行标识与服务端读取的行键不一致。未保存草稿，原样再试仍会被拒绝。请检查表格的行键列与模板的行标识后重新读取。'],
     ['YIDA_SEND_APPROVAL_SOURCE_KEY_FIELD_MISMATCH', 422, 'source-key-field-mismatch', '编码模板的行标识没有指向表格的行键列（另一列即使内容相同也不行）。未保存草稿，原样再试仍会被拒绝。请把模板的行标识改为行键列对应的字段后重新预演。'],
-    ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', 422, 'source-option-unmapped', '来源值没有对应的宜搭选项，草稿未保存。请核对第 2 步的选项或修改来源值。除查重用的项目号外，也可改用「原样写入」。已选原样写入时，请检查长度和特殊字符后重新预演。'],
+    ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', 422, 'source-option-unmapped', '来源值没有对应的宜搭选项，草稿未保存。请核对第 2 步的选项或修改来源值。也可改用「原样写入」。已选原样写入时，请检查长度和特殊字符后重新预演。'],
     ['YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422, 'source-required-empty', '有必填的字段没有值：来源表中是空的，或没有选择来源列。未保存草稿，原样再试仍会被拒绝。请补上后重新预演。'],
     ['YIDA_SHEET_SOURCE_DATE_MAPPING', 422, 'source-date-mapping', '未保存草稿。请核对日期列的唯一标识和选项对应，日期请按 YYYY-MM-DD 填写。'],
     ['YIDA_SEND_APPROVAL_GENERATED_LAYOUT_CONFLICT', 409, 'generated-layout-conflict', '该目标的编码模板布局已在首次授权时封存，本草稿的模板布局与之不同（或不含编码模板）；这次请求没有保存草稿、授权或发送任何内容。请改回已封存的模板，或由管理员另建目标。'],

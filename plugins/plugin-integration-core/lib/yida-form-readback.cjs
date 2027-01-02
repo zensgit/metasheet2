@@ -5,19 +5,22 @@ const { ReadableStream, ReadableStreamDefaultReader } = require('node:stream/web
 const { types: { isProxy, isPromise } } = require('node:util')
 
 const ENDPOINT = 'https://api.dingtalk.com/v1.0/yida/forms/instances/'
+// Some YiDa tenants return an empty JSON object from the documented single-instance
+// GET. The batch-by-id endpoint is a read-only compatibility path for that response.
+const IDS_QUERY_ENDPOINT = 'https://api.dingtalk.com/v1.0/yida/forms/instances/ids/query'
 const MAX_BYTES = 128 * 1024
 const MAX_READS = MAX_BYTES + 1
 const MAX_DEPTH = 12
 const MAX_NODES = 4096
 const MAX_ITEMS = 256
 const MAX_STRING = 8192
-// The single-instance GET budgets. The ⑦.5 paginated search passes its own (larger) budgets to the
-// same parser; omitted, every parser call keeps exactly these values.
+// The single-instance GET and its batch fallback share these limits. Paginated search uses
+// its own larger limits for both direct fields and serialized records.
 const DEFAULT_LIMITS = Object.freeze({ depth: MAX_DEPTH, nodes: MAX_NODES, items: MAX_ITEMS, string: MAX_STRING })
 // eslint-disable-next-line no-control-regex -- Explicitly reject control characters in bounded public identifiers and the access header.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const INSTANCE_ID = /^[A-Za-z0-9_-]{1,128}$/
-const TOP_FIELDS = ['formInstId', 'formData', 'modifiedTimeGMT', 'originator']
+const TOP_FIELDS = ['formInstId', 'formUuid', 'formData', 'modifiedTimeGMT', 'originator']
 const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get
 const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, 'status').get
 const responseRedirected = Object.getOwnPropertyDescriptor(Response.prototype, 'redirected').get
@@ -103,7 +106,8 @@ function requestInput(input) {
   if (![request.appType, request.systemToken, request.userId].every(wellFormedUnicode)) fail('INPUT')
   const url = new URL(ENDPOINT + request.instanceId)
   url.search = new URLSearchParams({ appType: request.appType, systemToken: request.systemToken, userId: request.userId }).toString()
-  return { url: url.href, instanceId: request.instanceId, accessToken: request.accessToken }
+  return { url: url.href, instanceId: request.instanceId, accessToken: request.accessToken,
+    appType: request.appType, systemToken: request.systemToken, userId: request.userId }
 }
 
 function cancelBody(response) {
@@ -182,11 +186,10 @@ function decimalIdentity(token) {
 // Bounded recursive-descent parsing: duplicate keys and numeric lexemes are
 // checked BEFORE accepting values. JSON.parse is used only for one validated,
 // bounded string literal, never to round a document's numbers first.
-function parseLosslessJson(text, limits = DEFAULT_LIMITS) {
+function parseLosslessJson(text, limits, { collectionKey, budget = { nodes: 0 } } = {}) {
   let offset = 0
-  let nodes = 0
   function skipWhitespace() { while (whitespace(text[offset])) offset += 1 }
-  function quoted() {
+  function quoted(maxLength = limits.string) {
     if (text[offset] !== '"') fail('RESPONSE')
     const start = offset++
     let length = 0
@@ -202,7 +205,7 @@ function parseLosslessJson(text, limits = DEFAULT_LIMITS) {
           for (let count = 0; count < 4; count += 1) if (!hex(text[offset++])) fail('RESPONSE')
         } else if (!['"', '\\', '/', 'b', 'f', 'n', 'r', 't'].includes(escaped)) fail('RESPONSE')
       }
-      if (++length > limits.string) fail('TOO_LARGE')
+      if (++length > maxLength) fail('TOO_LARGE')
     }
     fail('RESPONSE')
   }
@@ -232,11 +235,13 @@ function parseLosslessJson(text, limits = DEFAULT_LIMITS) {
     if (decimalIdentity(token) !== decimalIdentity(String(value))) fail('RESPONSE')
     return value
   }
-  function value(depth) {
-    if (depth > limits.depth || ++nodes > limits.nodes) fail('TOO_LARGE')
+  function value(depth, context) {
+    if (depth > limits.depth || ++budget.nodes > limits.nodes) fail('TOO_LARGE')
     skipWhitespace()
     const character = text[offset]
-    if (character === '"') return quoted()
+    // Only a top-level result/data item's encoded record can exceed one field's budget.
+    // The response byte cap bounds the envelope and the inner parser bounds each field again.
+    if (character === '"') return quoted(context === 'encoded' ? text.length : limits.string)
     if (character === '-' || digit(character)) return number()
     for (const [literal, result] of [['true', true], ['false', false], ['null', null]]) {
       if (text.startsWith(literal, offset)) { offset += literal.length; return result }
@@ -249,7 +254,7 @@ function parseLosslessJson(text, limits = DEFAULT_LIMITS) {
         // eslint-disable-next-line no-constant-condition -- Every iteration consumes one value and is capped by MAX_ITEMS and the global parser budgets.
         while (true) {
           if (result.length >= limits.items) fail('TOO_LARGE')
-          result.push(value(depth + 1))
+          result.push(value(depth + 1, context === 'collection' ? 'item' : undefined))
           skipWhitespace()
           if (text[offset] === ']') break
           if (text[offset++] !== ',') fail('RESPONSE')
@@ -273,7 +278,9 @@ function parseLosslessJson(text, limits = DEFAULT_LIMITS) {
           keys.add(key)
           skipWhitespace()
           if (text[offset++] !== ':') fail('RESPONSE')
-          const entry = value(depth + 1)
+          const child = depth === 0 && key === collectionKey ? 'collection'
+            : context === 'item' && key === 'instanceValue' ? 'encoded' : undefined
+          const entry = value(depth + 1, child)
           Object.defineProperty(result, key, { value: entry, enumerable: true })
           skipWhitespace()
           if (text[offset] === '}') break
@@ -292,6 +299,94 @@ function parseLosslessJson(text, limits = DEFAULT_LIMITS) {
   return result
 }
 
+async function readJsonResponse(response, signal, collectionKey) {
+  let reader
+  let complete = false
+  const abort = () => { if (reader) cancelReader(reader); else cancelBody(response) }
+  EventTarget.prototype.addEventListener.call(signal, 'abort', abort, { once: true })
+  try {
+    checkAbort(signal)
+    let inspected
+    try { inspected = inspectResponse(response) } catch (error) {
+      if (ownErrors.has(error)) throw error
+      fail('RESPONSE')
+    }
+    reader = ReadableStream.prototype.getReader.call(inspected.body)
+    const chunks = []
+    let byteLength = 0
+    let reads = 0
+    // eslint-disable-next-line no-constant-condition -- MAX_READS bounds all attempts, including empty chunks; EOF exits and MAX_BYTES bounds buffered data.
+    while (true) {
+      checkAbort(signal)
+      if (reads >= MAX_READS) fail('TOO_LARGE')
+      reads += 1
+      const { done, value } = await ReadableStreamDefaultReader.prototype.read.call(reader)
+      checkAbort(signal)
+      if (done) break
+      if (isProxy(value) || !(value instanceof Uint8Array)) fail('RESPONSE')
+      const chunkLength = typedArrayByteLength.call(value)
+      byteLength += chunkLength
+      if (byteLength > MAX_BYTES) fail('TOO_LARGE')
+      if (chunkLength > 0) {
+        const chunk = new Uint8Array(chunkLength)
+        Uint8Array.prototype.set.call(chunk, value)
+        chunks.push(chunk)
+      }
+    }
+    complete = true
+    return Object.freeze({ statusCode: inspected.statusCode, parsed: parseLosslessJson(decode(chunks, byteLength), DEFAULT_LIMITS, { collectionKey }) })
+  } finally {
+    EventTarget.prototype.removeEventListener.call(signal, 'abort', abort)
+    if (!complete) abort()
+    if (reader) { try { ReadableStreamDefaultReader.prototype.releaseLock.call(reader) } catch { /* Already released. */ } }
+  }
+}
+
+function readInstanceData(item, maxBytes, limits, budget) {
+  if (Object.hasOwn(item, 'instanceValue')) {
+    // When both formats are present only instanceValue is current.
+    if (typeof item.instanceValue !== 'string' || item.instanceValue.length > maxBytes) fail('RESPONSE')
+    return normalizeInstanceValue(parseLosslessJson(item.instanceValue, limits, { budget }))
+  }
+  if (!Object.hasOwn(item, 'formData') || !item.formData || typeof item.formData !== 'object'
+    || Array.isArray(item.formData)) fail('RESPONSE')
+  return item.formData
+}
+
+function parseBatchInstance(parsed, request, formUuid) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || Object.keys(parsed).some(key => key !== 'result')
+    || !Array.isArray(parsed.result) || parsed.result.length !== 1) fail('RESPONSE')
+  const [item] = parsed.result
+  if (!item || typeof item !== 'object' || Array.isArray(item)
+    || (!Object.hasOwn(item, 'formInstanceId') && !Object.hasOwn(item, 'formInstId'))
+    || (Object.hasOwn(item, 'formInstanceId') && item.formInstanceId !== request.instanceId)
+    || (Object.hasOwn(item, 'formInstId') && item.formInstId !== request.instanceId)
+    || (Object.hasOwn(item, 'formUuid') && item.formUuid !== formUuid)) fail('RESPONSE')
+  return readInstanceData(item, MAX_BYTES, DEFAULT_LIMITS)
+}
+
+// YiDa's advanced-query API has returned both a component map and the legacy
+// instanceValue array across tenants. The array entries carry fieldData.value.
+// Empty components use an empty fieldData object, which maps to null in the
+// component map used by the send planner.
+function normalizeInstanceValue(value) {
+  if (!value || typeof value !== 'object' || isProxy(value)) fail('RESPONSE')
+  if (!Array.isArray(value)) return value
+  if (value.length > MAX_ITEMS) fail('RESPONSE')
+  const formData = Object.create(null)
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || isProxy(item) || Array.isArray(item)
+      || typeof item.fieldId !== 'string' || !boundedId(item.fieldId, 128)
+      || !item.fieldData || typeof item.fieldData !== 'object' || isProxy(item.fieldData)
+      || Array.isArray(item.fieldData)
+      || Object.hasOwn(formData, item.fieldId)) fail('RESPONSE')
+    if (!Object.hasOwn(item.fieldData, 'value') && Object.keys(item.fieldData).length > 0) fail('RESPONSE')
+    formData[item.fieldId] = Object.hasOwn(item.fieldData, 'value') ? item.fieldData.value : null
+  }
+  return Object.freeze(formData)
+}
+
 function decode(chunks, byteLength) {
   const bytes = new Uint8Array(byteLength)
   let offset = 0
@@ -302,21 +397,19 @@ function decode(chunks, byteLength) {
 function createYidaFormReadback(options) {
   let fetchImpl
   let readEnablement
+  let formUuid
   try {
-    const settings = record(options, ['fetch'], ['readEnablement'])
+    const settings = record(options, ['fetch'], ['readEnablement', 'formUuid'])
     fetchImpl = settings.fetch
     readEnablement = Object.hasOwn(settings, 'readEnablement') ? settings.readEnablement : () => undefined
     if (typeof fetchImpl !== 'function' || typeof readEnablement !== 'function') fail('INPUT')
+    if (Object.hasOwn(settings, 'formUuid')) {
+      if (!boundedId(settings.formUuid, 128)) fail('INPUT')
+      formUuid = settings.formUuid
+    }
   } catch { fail('INPUT') }
 
-  async function read(input, options) {
-    let request
-    let signal
-    try {
-      request = requestInput(input)
-      ;({ signal } = record(options, ['signal']))
-      aborted(signal)
-    } catch { fail('INPUT') }
+  function requireRead(signal) {
     checkAbort(signal)
     let enablement
     try { enablement = readEnablement() } catch { fail('DISABLED') }
@@ -335,12 +428,17 @@ function createYidaFormReadback(options) {
       fail('DISABLED')
     }
     checkAbort(signal)
+  }
 
-    let response
-    let reader
-    let complete = false
-    const abort = () => { if (reader) cancelReader(reader); else if (response) cancelBody(response) }
-    EventTarget.prototype.addEventListener.call(signal, 'abort', abort, { once: true })
+  async function read(input, options) {
+    let request
+    let signal
+    try {
+      request = requestInput(input)
+      ;({ signal } = record(options, ['signal']))
+      aborted(signal)
+    } catch { fail('INPUT') }
+    requireRead(signal)
     try {
       checkAbort(signal)
       const pending = fetchImpl(request.url, {
@@ -351,52 +449,39 @@ function createYidaFormReadback(options) {
       if (isProxy(pending)) fail('RESPONSE')
       // No race-abandonment or retry: an ignored cancellation keeps this actual
       // fetch/read pending until settlement, then discards the late observation.
-      response = isPromise(pending) ? await pending : pending
+      const response = isPromise(pending) ? await pending : pending
+      const { parsed, statusCode } = await readJsonResponse(response, signal)
       checkAbort(signal)
-      let inspected
-      try { inspected = inspectResponse(response) } catch (error) {
-        if (ownErrors.has(error)) throw error
-        fail('RESPONSE')
-      }
-      reader = ReadableStream.prototype.getReader.call(inspected.body)
-      const chunks = []
-      let byteLength = 0
-      let reads = 0
-      // eslint-disable-next-line no-constant-condition -- MAX_READS bounds all attempts, including empty chunks; EOF exits and MAX_BYTES bounds buffered data.
-      while (true) {
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0) {
+        if (!formUuid) fail('RESPONSE')
+        const batchUrl = new URL(IDS_QUERY_ENDPOINT).href
+        requireRead(signal)
+        const batchPending = fetchImpl(batchUrl, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'x-acs-dingtalk-access-token': request.accessToken },
+          body: JSON.stringify({ formUuid, appType: request.appType, systemToken: request.systemToken,
+            formInstanceIdList: [request.instanceId], needFormInstanceValue: true, userId: request.userId }),
+          redirect: 'error', signal,
+        })
+        if (isProxy(batchPending)) fail('RESPONSE')
+        const batchResponse = isPromise(batchPending) ? await batchPending : batchPending
+        const batch = await readJsonResponse(batchResponse, signal, 'result')
+        const formData = parseBatchInstance(batch.parsed, request, formUuid)
         checkAbort(signal)
-        if (reads >= MAX_READS) fail('TOO_LARGE')
-        reads += 1
-        const { done, value } = await ReadableStreamDefaultReader.prototype.read.call(reader)
-        checkAbort(signal)
-        if (done) break
-        if (isProxy(value) || !(value instanceof Uint8Array)) fail('RESPONSE')
-        const chunkLength = typedArrayByteLength.call(value)
-        byteLength += chunkLength
-        if (byteLength > MAX_BYTES) fail('TOO_LARGE')
-        if (chunkLength > 0) {
-          const chunk = new Uint8Array(chunkLength)
-          Uint8Array.prototype.set.call(chunk, value)
-          chunks.push(chunk)
-        }
+        return Object.freeze({ statusCode: batch.statusCode, instanceId: request.instanceId, formData })
       }
-      const parsed = parseLosslessJson(decode(chunks, byteLength))
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
         || Object.keys(parsed).some((key) => !TOP_FIELDS.includes(key))
         || !Object.hasOwn(parsed, 'formInstId') || parsed.formInstId !== request.instanceId
         || !Object.hasOwn(parsed, 'formData') || !parsed.formData || typeof parsed.formData !== 'object'
         || Array.isArray(parsed.formData)) fail('RESPONSE')
+      if (Object.hasOwn(parsed, 'formUuid') && (!formUuid || parsed.formUuid !== formUuid)) fail('RESPONSE')
       checkAbort(signal)
-      complete = true
       // Request appType is NOT echoed by the official response. This observation
       // proves neither form ownership, historical writes nor business success.
-      return Object.freeze({ statusCode: inspected.statusCode, instanceId: parsed.formInstId, formData: parsed.formData })
+      return Object.freeze({ statusCode, instanceId: parsed.formInstId, formData: parsed.formData })
     } catch (error) {
       throw new YidaFormReadbackError(aborted(signal) ? 'ABORTED' : ownErrors.get(error) || 'UNAVAILABLE')
-    } finally {
-      EventTarget.prototype.removeEventListener.call(signal, 'abort', abort)
-      if (!complete) { if (reader) cancelReader(reader); else if (response) cancelBody(response) }
-      if (reader) { try { ReadableStreamDefaultReader.prototype.releaseLock.call(reader) } catch { /* Already released. */ } }
     }
   }
   return Object.freeze({ read })
@@ -461,21 +546,30 @@ function throttled(parsed) {
   return ['code', 'errorCode'].some(key => Object.hasOwn(parsed, key) && THROTTLE_CODES.has(parsed[key]))
 }
 
-function searchRecords(parsed, request) {
+function searchRecords(parsed, request, budget) {
+  // The official advances/query response uses a zero-based cursor for its first
+  // page. Older tenants have returned 1 for the same request, so accept either
+  // value while keeping every later-page mismatch closed.
+  const pageNumber = parsed?.pageNumber === request.pageNumber
+    ? request.pageNumber
+    : request.pageNumber === 1 && parsed?.pageNumber === 0
+      ? request.pageNumber
+      : null
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
     || Object.keys(parsed).some((key) => !SEARCH_TOP_FIELDS.includes(key))
     || SEARCH_TOP_FIELDS.some((key) => !Object.hasOwn(parsed, key))
-    || parsed.pageNumber !== request.pageNumber
+    || pageNumber === null
     || !Number.isSafeInteger(parsed.totalCount) || parsed.totalCount < 0 || parsed.totalCount > SEARCH_MAX_TOTAL
     || !Array.isArray(parsed.data) || parsed.data.length > request.pageSize) fail('RESPONSE')
-  return Object.freeze(parsed.data.map((item) => {
+  const records = parsed.data.map((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)
       || typeof item.formInstanceId !== 'string' || !INSTANCE_ID.test(item.formInstanceId)
-      || item.formUuid !== request.formUuid
-      || !Object.hasOwn(item, 'formData') || !item.formData || typeof item.formData !== 'object'
-      || Array.isArray(item.formData) || Object.keys(item.formData).length > SEARCH_MAX_FORM_FIELDS) fail('RESPONSE')
-    return Object.freeze({ formInstanceId: item.formInstanceId, formData: item.formData })
-  }))
+      || item.formUuid !== request.formUuid) fail('RESPONSE')
+    const formData = readInstanceData(item, SEARCH_MAX_BYTES, SEARCH_LIMITS, budget)
+    if (Object.keys(formData).length > SEARCH_MAX_FORM_FIELDS) fail('RESPONSE')
+    return Object.freeze({ formInstanceId: item.formInstanceId, formData })
+  })
+  return Object.freeze({ pageNumber, totalCount: parsed.totalCount, records: Object.freeze(records) })
 }
 
 function createYidaFormSearchReadback(options) {
@@ -557,19 +651,21 @@ function createYidaFormSearchReadback(options) {
       const bytes = new Uint8Array(byteLength)
       let offset = 0
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
-      const parsed = parseLosslessJson(decode(chunks, byteLength), SEARCH_LIMITS)
+      // Count the envelope and every decoded instanceValue against one page, not one allowance per record.
+      const budget = { nodes: 0 }
+      const parsed = parseLosslessJson(decode(chunks, byteLength), SEARCH_LIMITS, { collectionKey: 'data', budget })
       // A throttle answer may come with 2xx or 4xx; either way the page is not read and may be retried.
       if (throttled(parsed)) fail('THROTTLED')
       if (inspected.statusCode < 200 || inspected.statusCode > 299) fail('RESPONSE')
-      const records = searchRecords(parsed, request)
+      const page = searchRecords(parsed, request, budget)
       checkAbort(signal)
       complete = true
       // Values-free evidence of exactly the bytes that were classified (the page cursor proof).
       const responseDigest = createHash('sha256').update(bytes).digest('hex')
       // Request appType is NOT echoed by the official response. This observation proves neither form
       // ownership, historical writes nor business success.
-      return Object.freeze({ statusCode: inspected.statusCode, pageNumber: parsed.pageNumber, totalCount: parsed.totalCount,
-        records, responseDigest })
+      return Object.freeze({ statusCode: inspected.statusCode, pageNumber: page.pageNumber, totalCount: page.totalCount,
+        records: page.records, responseDigest })
     } catch (error) {
       throw new YidaFormReadbackError(aborted(signal) ? 'ABORTED' : ownErrors.get(error) || 'UNAVAILABLE')
     } finally {
