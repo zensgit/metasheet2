@@ -2432,9 +2432,11 @@ function onCellClick(ri: number, ci: number, rid: string) {
 // Cleared whenever the editor closes (confirm / cancel / a new edit starts) and by the editor itself on
 // unmount.
 const editorInvalidDraft = ref(false)
-/** The dateTime editor's input while the editor is rendered — null once its row/field left the rendered set. */
+/** Date or date-time text input while that editor is on screen — null once its row/field left the rendered set. */
 function mountedDateTimeEditorInput(): HTMLInputElement | null {
-  return gridRoot.value?.querySelector<HTMLInputElement>('.meta-cell-editor input[data-meta-datetime-input]') ?? null
+  return gridRoot.value?.querySelector<HTMLInputElement>(
+    '.meta-cell-editor input[data-meta-datetime-input], .meta-cell-editor [data-ms-date] input',
+  ) ?? null
 }
 /**
  * Re-judge of PR #6083 (must-fix): block a cell switch ONLY while the editor that flagged the draft is
@@ -2463,6 +2465,7 @@ function hasRemoteCursor(recordId: string, fieldId: string): boolean {
 
 function startEdit(row: MetaRecord, field: MetaField) {
   if (!isEditable(row.id, field)) return
+  if (isEditing(row.id, field.id) && (field.type === 'date' || field.type === 'dateTime')) return
   // D2: switching the edit target (dblclick a DIFFERENT cell than the one
   // currently open) must commit-or-close the previous editor first — never
   // let two drafts exist at once. A no-op when the previous draft's value is

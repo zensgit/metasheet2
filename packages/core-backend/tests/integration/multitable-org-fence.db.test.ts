@@ -597,17 +597,23 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     expect(published.status, published.text).toBe(200)
     const definitionId = (await query(`SELECT d.id FROM approval_published_definitions d JOIN approval_templates t
       ON t.active_version_id = d.template_version_id WHERE t.id = $1 AND d.is_active`, [templateId])).rows[0].id as string
-    const send = async (org: { authenticatedTenantId?: string; actingOrgId?: string }, before = async () => {}) => {
+    const send = async (org: { authenticatedTenantId?: string; actingOrgId?: string }, before = async () => {}, by = product) => {
       const access = { userId, ...org }
       const plan = await previewBatchPush(access, sheet!, { operationId: randomUUID(), recordIds: [record!], groupFieldIds: [] })
       await before()
-      return sendBatchPushGroup(query, product, access, plan.id, plan.groups[0]!.id, { templateId, definitionId, formData: { linked: { recordId: record } } })
+      return sendBatchPushGroup(query, by, access, plan.id, plan.groups[0]!.id, { templateId, definitionId, formData: { linked: { recordId: record } } })
     }
     const approvals = async () => (await query('SELECT id, org_id FROM approval_instances WHERE template_id = $1 ORDER BY id', [templateId])).rows
 
     // With a session, and as work without one that acts for the organization of the sheet.
     const sent = [await send({ authenticatedTenantId: fx.orgs.a }), await send({ actingOrgId: fx.orgs.a })].map(group => group!.instance_id as string)
     const started = sent.sort().map(id => ({ id, org_id: fx.orgs.a }))
+    expect(await approvals()).toEqual(started)
+
+    // One that says it came out in another organization than the sheet's.
+    const elsewhere = Object.create(product, { createApproval: { value: (...[request, requester, binding]: Parameters<typeof product.createApproval>) =>
+      product.createApproval(request, requester, { ...binding!, bind: (q, created) => binding!.bind(q, { ...created, orgId: fx.orgs.b }) }) } }) as typeof product
+    await expect(send({ authenticatedTenantId: fx.orgs.a }, undefined, elsewhere)).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' })
     expect(await approvals()).toEqual(started)
 
     try {

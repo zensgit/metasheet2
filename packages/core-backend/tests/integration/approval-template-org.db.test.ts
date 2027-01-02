@@ -1010,7 +1010,9 @@ describe.skipIf(!url)('approval templates, starts and delegations of two organiz
     const group = fx.targets.group
     await ok('bAdmin', 'POST', `${root}/directory/member-groups/bind`, { orgId: fx.orgs.b, groupId: group })
     const config = { assigneeSources: [{ kind: 'user_group', groupIds: [group] }], approvalMode: 'single', emptyAssigneePolicy: 'error' }
-    const [ofA, ofB] = [await make('aMember', 'group-a', config), await make('bMember', 'group-b', config)]
+    const [ofA, ofB] = [await make('aMember', 'group-a'), await make('bMember', 'group-b', config)]
+    // Stored before the organizations were separated: no draft names a group of another one any more.
+    await fx.db.query('UPDATE approval_template_versions SET approval_graph = $2 WHERE template_id = $1', [ofA, JSON.stringify(graph(config))])
     const refused = await publish('aMember', ofA, { orgId: fx.orgs.b })
     expect(refused.status, refused.text).toBe(400)
     const accepted = await publish('bMember', ofB)
