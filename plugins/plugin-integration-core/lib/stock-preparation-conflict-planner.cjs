@@ -2081,7 +2081,9 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
   if (canReparent) {
     for (const key of inactiveMatches.keys()) carryTargets.set(key, expanded.keyed.get(key))
   }
-  const reparented = canReparent
+  // Only a live position absent from both key sets can donate preparation fields.
+  const reparented = canReparent && existingRows.some((row) => row.active === true
+    && !expanded.keyed.has(row.idempotencyKey) && !carryTargets.has(row.idempotencyKey))
     ? planReparentedPrepFields({
         existingRows,
         expandedRows,

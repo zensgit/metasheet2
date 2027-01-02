@@ -2444,6 +2444,8 @@ async function main() {
   await testSeparateSiblingSpecsSurvivePullAndRepair()
   await testRetiredParentPackColumnsDoNotReachTheInteractiveChain()
   // X4 — canonical order for the hashed arrays (222/r34 revision churn -> apply 409).
+  await testMultiPageNestedRevisionIsAtomic()
+  await testMultiPageRevisionLeavesTimeForInteractiveEdits()
   await testDryRunRevisionIsBlindToExpandedRowOrder()
   await testDryRunRevisionIsBlindToExistingRowOrder()
   await testDryRunRevisionStillMovesWhenAnyRowValueMoves()
@@ -3358,6 +3360,99 @@ async function x4DryRun({ plmData = multiRootPlmData(), recordsApi, action = bas
     tokenStore: createMemoryStorage(),
     plannedAt: X4_PLANNED_AT,
   })
+}
+
+async function testMultiPageNestedRevisionIsAtomic() {
+  const existing = Array.from({ length: 1001 }, (_, i) => foreignProjectRow('P-001', 'old-' + i, { active: false }))
+  async function preview(value, turn) {
+    const shared = { value }
+    const { recordsApi } = createRecordsApi({ existing })
+    const query = recordsApi.queryRecords
+    recordsApi.queryRecords = async (input) => {
+      const page = await query(input)
+      if (input.filters.projectNo) {
+        for (const row of page) row.data.extra = shared
+      } else if (turn && page.length < input.limit) {
+        const mutate = () => { shared.value += 1 }
+        setImmediate(turn === 1 ? mutate : () => setImmediate(mutate))
+      }
+      return page
+    }
+    return (await x4DryRun({ recordsApi })).revision
+  }
+  const before = await preview(0)
+  assert.notEqual(await preview(1), before)
+  for (const turn of [1, 2]) assert.equal(await preview(0, turn), before)
+}
+
+async function testMultiPageRevisionLeavesTimeForInteractiveEdits() {
+  const existing = [
+    x4ExistingRowData(X4_ROOT_SEEDS[0], { totalQuantity: 1 }),
+    ...Array.from({ length: 1000 }, (_, i) => foreignProjectRow('P-001', 'old-' + i, { active: false })),
+  ]
+  const records = createRecordsApi({ existing })
+  const query = records.recordsApi.queryRecords
+  // A nested value can alias the reader. Hash it once, before yielding.
+  const visits = []
+  records.recordsApi.queryRecords = async (input) => {
+    const page = await query(input)
+    if (input.filters.projectNo && input.offset === 0) {
+      let turns = 0
+      setImmediate(() => {
+        turns += 1
+        setImmediate(() => { turns += 1 })
+      })
+      page[0].data.extra = {
+        get value() {
+          visits.push(turns)
+          return 1
+        },
+      }
+    }
+    return page
+  }
+  const input = {
+    action: baseAction(), parameters: { projectNo: 'P-001' }, sourceAdapter: createSourceAdapter().adapter,
+    recordsApi: records.recordsApi, tokenStore: createMemoryStorage(), plannedAt: X4_PLANNED_AT,
+  }
+  const apply = (preview) => applyStockPreparationAction({
+    ...input, dryRunToken: preview.dryRunToken, permission: 'write', sandboxPolicy: SANDBOX_POLICY,
+  })
+  const before = await dryRunStockPreparationAction(input)
+  assert.deepEqual(before.counts, { add: 0, update: 1, skip: 1000, inactive: 0, manual_confirm: 0 })
+  assert.deepEqual(visits, [0], 'preview hashes the unique nested row once before yielding')
+  records.rows[0].data.notes = 'concurrent edit'
+  records.rows[0].version += 1
+  await assert.rejects(() => apply(before), { status: 409, code: 'TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH' })
+  assertNoWrites(records, 'a stale preview must not write')
+  assert.deepEqual(visits, [0, 0], 'apply independently rereads and hashes the changed row')
+  const fresh = await dryRunStockPreparationAction(input)
+  assert.notEqual(fresh.revision, before.revision)
+  assert.equal((await apply(fresh)).apply.counts.updated, 1)
+  assert.equal(records.rows[0].data.notes, 'concurrent edit')
+  assert.equal(records.rows[0].version, 3)
+
+  // Scalar pages yield after the source digest and plan, then between each
+  // pair of 128-row blocks (1,001 existing rows, seven further turns).
+  for (const turn of [1, 2, 3, 9]) {
+    const controller = new AbortController()
+    records.recordsApi.queryRecords = async (request) => {
+      const page = await query(request)
+      if (!request.filters.projectNo && page.length < request.limit) {
+        let remaining = turn
+        const tick = () => {
+          if (--remaining) setImmediate(tick)
+          else controller.abort()
+        }
+        setImmediate(tick)
+      }
+      return page
+    }
+    const tokenStore = createMemoryStorage()
+    await assert.rejects(() => dryRunStockPreparationAction({ ...input, signal: controller.signal, tokenStore }),
+      { code: 'GOVERNED_ENTRY_ABORTED', failureStage: 'plan', errorClass: 'aborted' })
+    assert.equal(tokenStore.map.size, 0)
+  }
 }
 
 // R-a. Same expanded batch, two source orders => one revision.

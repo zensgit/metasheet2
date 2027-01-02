@@ -1731,6 +1731,9 @@ async function testEndToEndConfirmedDecisionDowngradesTheDuplicateHold() {
   assert.equal(resolved.evidence.confirmationDecision.conflictingPolicyCount, 0)
   assert.equal(resolved.evidence.confirmationDecision.inputRevision, prepared.revision,
     'the ledger consultation is bound to the SAME pre-merge revision reconcile stored')
+  assert.notEqual(resolved.revision, prepared.revision, 'the resolved plan needs its own post-merge revision')
+  const token = await storage.get(`integration:table-action:dry-run-token:${resolved.dryRunToken}`)
+  assert.equal(token.revision, resolved.revision, 'the token binds the final plan')
   assert.equal(JSON.stringify(resolved.evidence).includes('P-001'), false, 'dry-run evidence stays values-free')
   assert.equal(JSON.stringify(resolved.evidence).includes('PART-A'), false, 'dry-run evidence hides source ids')
 

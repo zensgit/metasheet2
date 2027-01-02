@@ -29,6 +29,8 @@
 
 const { bomReviewRules, bomReviewReceipts, sandboxOriginalReceiptRules } = require('./stock-preparation-bom-review-receipts.cjs')
 const crypto = require('node:crypto')
+const { hashPlanningRevision, hasOnlyScalarCells } = require('./stock-preparation-planning-hash.cjs')
+const { setImmediate: yieldToEventLoop } = require('node:timers/promises')
 
 // S1: the project-sheet objectId rule (own-base.cjs holds it beside the base pair; see its note on
 // why it lives there). Read by the apply write gate's project-sheet branch and the field-id
@@ -1892,9 +1894,12 @@ function existingRowHashIdentity(row) {
 function canonicalHashOrder(value, identityOf) {
   if (!Array.isArray(value)) return value
   return value
-    .map((item) => ({ item, identity: identityOf(item), content: stableStringify(item) }))
+    .map((item) => ({ item, identity: identityOf(item), content: undefined }))
     .sort((left, right) => {
       if (left.identity !== right.identity) return left.identity < right.identity ? -1 : 1
+      // Only tied identities need the content tiebreaker. The hash still covers every row.
+      left.content ??= stableStringify(left.item)
+      right.content ??= stableStringify(right.item)
       if (left.content !== right.content) return left.content < right.content ? -1 : 1
       return 0
     })
@@ -1942,12 +1947,16 @@ function canonicalHashOrderDuplicateResolution(resolution) {
   return out
 }
 
-function buildRevision({ action, parameters, expansion, existingRows, conflictPolicyReview, plan, archive = false }) {
+function buildRevision(input) {
+  return hashJson(revisionInput(input))
+}
+
+function revisionInput({ action, parameters, expansion, existingRows, conflictPolicyReview, plan, archive = false }) {
   // The human transfer affects the write authorization, but is outside immutable snapshot content.
   const prepFieldTransfers = archive ? [] : (plan?.decisions ?? []).flatMap((decision) => decision.prepFieldsSuccessorKey
     ? [[decision.idempotencyKey, decision.prepFieldsSuccessorKey]]
     : [])
-  return hashJson({
+  return {
     actionId: action.actionId,
     parameters,
     source: {
@@ -2039,7 +2048,7 @@ function buildRevision({ action, parameters, expansion, existingRows, conflictPo
             : {}),
         }
       : null,
-  })
+  }
 }
 
 // #6475 fix round 2 — WHAT A SYNC'S WRITE READ, AS CONTENT.
@@ -2075,16 +2084,20 @@ function withoutTenantExtensionKeys(row) {
   return out
 }
 
-function buildSourceContentRevision({ action, parameters, expansion }) {
+function buildSourceContentRevision(input) {
+  return hashJson(sourceContentInput(input))
+}
+
+function sourceContentInput({ action, parameters, expansion }) {
   const rows = Array.isArray(expansion && expansion.rows) ? expansion.rows.map(withoutTenantExtensionKeys) : []
-  return hashJson({
+  return {
     scheme: SOURCE_CONTENT_REVISION_SCHEME,
     actionId: action.actionId,
     parameters,
     readPlan: action.source.readPlan,
     status: expansion ? expansion.status : null,
     rows: canonicalHashOrder(rows, expandedRowHashIdentity),
-  })
+  }
 }
 
 // What the apply answers as `sourceContentDigest` and what mvp-persist compares it with. One
@@ -3044,6 +3057,12 @@ async function checkStockPreparationProjectSource(input) {
   return expansion.status === 'expanded' ? 'empty' : 'failed'
 }
 
+async function yieldDuringPlanning(governedEntry) {
+  await yieldToEventLoop()
+  // Observe cancellation on this turn without scheduling extra business checkpoints.
+  if (governedEntry?.signal) await passGovernedCheckpoint({ signal: governedEntry.signal }, 'plan')
+}
+
 async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, plannedAt, runId, runOnlyReview, tableScopeReview, installedFieldProperties, extFieldMapping, confirmationDecisionResolver, b2aTrialRegistration, b2aClaimStore, b2aSourceObjects, b2aNow, targetFieldExistence, refreshGovernance, governedEntry = null, pullBatchLane = null, projectSelectedDispatchReview, prepareProtectedSpecReopen }) {
   assertExtFieldMappingAgreesWithAction(action, extFieldMapping)
   // 目标表字段存在性 — BEFORE the B2a contract, before the first source row, before any plan. A target
@@ -3116,7 +3135,15 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   // #6475 round 2: the content half of the read (see buildSourceContentRevision) — built ONCE, BEFORE planning (step 5
   // PR-8: a confirmed change plan is bound to the source content digest of the computation that opened its holds, and
   // the planner compares it with THIS one); the same value rides the result below.
-  const sourceContentRevision = buildSourceContentRevision({ action, parameters, expansion })
+  const multiPage = Math.max(expansion.rows.length, existingRows.length) > DEFAULT_EXISTING_ROWS_PAGE_LIMIT
+  // Only interleave a request's own scalar snapshots. The selected-review callback
+  // can retain the rows on governed pulls, and nested values can alias a reader.
+  const chunked = multiPage && !refresh?.governed
+    && expansion.rows.every(hasOnlyScalarCells) && existingRows.every(hasOnlyScalarCells)
+  const pause = () => yieldDuringPlanning(governedEntry)
+  const source = sourceContentInput({ action, parameters, expansion })
+  const sourceContentRevision = chunked ? await hashPlanningRevision(source, stableStringify, pause) : hashJson(source)
+  if (chunked || (multiPage && governedEntry?.signal?.aborted)) await pause()
   const complete = isCompleteComputation(expansion, { hasGlobalErrors })
   const reviewOnly = markers ? await selectedReviewFor({ project: projectSelectedDispatchReview, markers,
     existingRows, action, parameters, refresh, complete, expansion, sourceContentRevision }) : null
@@ -3134,13 +3161,16 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     })
   }
   let plan = planWithReview(conflictPolicyReview)
+  if (chunked || (multiPage && governedEntry?.signal?.aborted)) await pause()
   // The revision the LEDGER binds its decisions to is the PRE-MERGE one: it is
   // what reconcile stores (prepareStockPreparationConfirmationDecisions calls
   // computeDryRun WITHOUT a resolver) and it stays stable across dry-run ->
   // reconcile -> confirm -> dry-run as long as the actual inputs are unchanged.
-  const confirmationInputRevision = buildRevision({ action, parameters, expansion, existingRows, conflictPolicyReview, plan })
+  const preMerge = revisionInput({ action, parameters, expansion, existingRows, conflictPolicyReview, plan })
+  const confirmationInputRevision = chunked ? await hashPlanningRevision(preMerge, stableStringify, pause) : hashJson(preMerge)
   let confirmationReview
-  if (!reviewOnly && typeof confirmationDecisionResolver === 'function' && plan.counts[DECISIONS.MANUAL_CONFIRM] > 0) {
+  const consultConfirmation = !reviewOnly && typeof confirmationDecisionResolver === 'function' && plan.counts[DECISIONS.MANUAL_CONFIRM] > 0
+  if (consultConfirmation) {
     const resolved = await confirmationDecisionResolver({
       projectNo: parameters.projectNo,
       plan,
@@ -3159,7 +3189,10 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   }
   const selectedReview = reviewOnly && await selectedReviewPlan(plan, reviewOnly, refresh.consult)
   if (selectedReview) plan = selectedReview.plan
-  const revision = buildRevision({ action, parameters, expansion, existingRows, conflictPolicyReview, plan })
+  // Recompute after either review. Without a callback the inputs above are unchanged.
+  const revision = reviewOnly || consultConfirmation
+    ? buildRevision({ action, parameters, expansion, existingRows, conflictPolicyReview, plan })
+    : confirmationInputRevision
   // 人工补充行 B1 (ADR §5.1 / §5.3): the manual rows the read took out, compared with THIS plan's ADD decisions only.
   // Computed AFTER the revision and outside the plan, so nothing hashed moves; null for a sheet without a prefix row.
   const manualSupplement = summarizeManualSupplement({ existingRows, addRecords: addRecordsOfPlan(plan) })

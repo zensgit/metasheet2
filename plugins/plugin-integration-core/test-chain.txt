@@ -223,6 +223,7 @@ node __tests__/stock-preparation-selected-runtime-source.test.cjs
 node __tests__/stock-preparation-selected-comparison-rows.test.cjs
 node __tests__/stock-preparation-apply-writer-version.test.cjs
 node __tests__/stock-preparation-table-actions.test.cjs
+node __tests__/stock-preparation-planning-hash.test.cjs
 node __tests__/stock-preparation-project-write-lock.test.cjs
 node __tests__/stock-preparation-pilot-gate.test.cjs
 node __tests__/stock-preparation-pilot-routes.test.cjs

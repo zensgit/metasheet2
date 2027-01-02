@@ -2426,6 +2426,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'listener src/services/qian-endpoints.ts qianFetch req.on(upgrade)',
     'timer-alias plugins/plugin-integration-core/lib/stock-preparation-project-write-lock.cjs createStockPreparationProjectWriteLock setInterval(setInterval)',
     'timer-alias plugins/plugin-integration-core/lib/stock-preparation-project-write-lock.cjs createStockPreparationProjectWriteLock setInterval(timers.setInterval)',
+    'timer-alias plugins/plugin-integration-core/lib/stock-preparation-table-actions.cjs (module) setImmediate(setImmediate: yieldToEventLoop)',
     'listener src/data-adapters/DataSourceManager.ts DataSourceManager.testEphemeralConnection adapter.on(error)',
     'listener src/services/CollabService.ts CollabService.onConnection socket.once(disconnect)',
     'listener src/services/CollabService.ts CollabService.runPluginHandlerAtBaseline socket.once(disconnect)',
