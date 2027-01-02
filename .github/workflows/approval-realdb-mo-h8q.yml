@@ -1,0 +1,500 @@
+name: MO-H8Q scratch
+on: [push]
+concurrency: { group: "mo-h8q-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  gen:
+    name: types and registers
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: |
+          set +e; cd packages/core-backend; export NODE_OPTIONS=--max-old-space-size=6000; fail=0
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check | tail -40 || fail=1
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --all | grep -i pinned
+          npx tsx tests/org-isolation/generate-hard-rule-spec.ts | grep checks
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --write
+          npx tsc --noEmit -p tsconfig.json || fail=1
+          cd ../..; node --test scripts/ops/plugin-tests-parallel-contract.test.mjs > /tmp/contract.log 2>&1 || fail=1; grep -E '^# (pass|fail)|^not ok' /tmp/contract.log | head
+          git diff --binary > gen.patch; git status --short; git diff --stat; [ -s gen.patch ] && echo "REGISTERS CHANGED"; exit $fail
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: gen, path: gen.patch, if-no-files-found: ignore }
+  own:
+    name: own as it is
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - run: pnpm exec vitest --config vitest.integration.config.ts run tests/integration/admin-account-own-org.db.test.ts tests/integration/org-grant-writers.db.test.ts tests/integration/org-role-owners.db.test.ts tests/integration/org-home.db.test.ts --reporter=verbose
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' }
+        working-directory: packages/core-backend
+  before:
+    name: own before the fix
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - run: git fetch -q --depth=1 origin 765238f54df80f2d1d5a1007899732cb00dfd6a5 && git checkout -q 765238f54df80f2d1d5a1007899732cb00dfd6a5 -- packages/core-backend/src && git diff --stat HEAD
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - run: pnpm exec vitest --config vitest.integration.config.ts run tests/integration/admin-account-own-org.db.test.ts tests/integration/org-grant-writers.db.test.ts tests/integration/org-role-owners.db.test.ts tests/integration/org-home.db.test.ts --reporter=verbose
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' }
+        working-directory: packages/core-backend
+  third:
+    name: third ${{ matrix.part }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy: { fail-fast: false, matrix: { part: [0, 1, 2, 3] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - run: |
+          set +e; bad=0
+          for n in $( (python3 ../../.scratch/weaken.py --third; echo codes-refusal-in-other-words) | awk -v p=${{ matrix.part }} 'NR%4==p'); do
+            (cd ../.. && python3 .scratch/weaken.py "$n") || { echo "CHANGE $n NOT APPLIED"; bad=1; continue; }
+            pnpm exec vitest --config vitest.integration.config.ts run $(python3 ../../.scratch/weaken.py --file "$n") --bail 6 --reporter=verbose > /tmp/out 2>&1 < /dev/null; r=$?
+            echo "CHANGE $n $([ $r != 0 ] && echo red || echo GREEN)"; [ $r != 0 ] || bad=1
+            sed -E 's/\x1b\[[0-9;]*m//g' /tmp/out | grep -aE '^ *(FAIL|Tests) |AssertionError|Error:' | grep -avE '^(error|warn): ' | sort | uniq -c | sort -k2,2r | cut -c1-320 | head -60
+            (cd ../.. && git checkout -q -- packages)
+          done; exit $bad
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' }
+        working-directory: packages/core-backend
+  fourth:
+    name: fourth ${{ matrix.part }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy: { fail-fast: false, matrix: { part: [0, 1, 2, 3, 4, 5] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - run: |
+          set +e; bad=0
+          for n in $( (python3 ../../.scratch/weaken.py --fourth; echo born-elsewhere-refused-as-conflict; echo born-elsewhere-audited-here; echo born-here-audited-elsewhere; echo born-alone-by-the-command) | awk -v p=${{ matrix.part }} 'NR%6==p'); do
+            (cd ../.. && python3 .scratch/weaken.py "$n") || { echo "CHANGE $n NOT APPLIED"; bad=1; continue; }
+            pnpm exec vitest --config vitest.integration.config.ts run $(python3 ../../.scratch/weaken.py --file "$n") --bail 6 --reporter=verbose > /tmp/out 2>&1 < /dev/null; r=$?
+            echo "CHANGE $n $([ $r != 0 ] && echo red || echo GREEN)"; [ $r != 0 ] || bad=1
+            sed -E 's/\x1b\[[0-9;]*m//g' /tmp/out | grep -aE '^ *(FAIL|Tests) |AssertionError|Error:' | grep -avE '^(error|warn): ' | sort | uniq -c | sort -k2,2r | cut -c1-320 | head -60
+            (cd ../.. && git checkout -q -- packages)
+          done; exit $bad
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' }
+        working-directory: packages/core-backend
+  near:
+    name: near ${{ matrix.files }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { files: ['org-entry-points-matrix', 'identity-link-existing-org identity-first-admission-org', 'audit-files-org org-people-candidates org-home', 'org-role-owners org-member-groups', 'platform-role-assign-transaction platform-role-unassign-transaction platform-namespace-admission-transaction platform-namespace-admission-bulk-transaction account-locale'] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - run: |
+          list=(); for f in ${{ matrix.files }}; do list+=("tests/integration/$f.db.test.ts"); done
+          pnpm exec vitest --config vitest.integration.config.ts run "${list[@]}" --reporter=verbose
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' }
+        working-directory: packages/core-backend
+  admin-users-realdb-review:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [batch, recycle, account-locale, permission-ux-admin, permission-ux-legacy, permission-ux-witness]
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: admin_review_synthetic
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d admin_review_synthetic"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/admin_review_synthetic
+      EXPECT_DB: '1'
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_ENV: development
+      - name: Apply real migration chain
+        run: pnpm --filter @metasheet/core-backend migrate
+      - name: Batch regression tests against isolated PostgreSQL
+        if: matrix.slice == 'batch'
+        run: |
+          mkdir -p artifacts/admin-users-realdb
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.admin-users-realdb.config.ts \
+            tests/integration/admin-user-batch-review.db.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/admin-users-realdb/batch-vitest.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/admin-users-realdb/batch-vitest.json 1
+      - name: Recycle regression tests against isolated PostgreSQL
+        if: matrix.slice == 'recycle'
+        run: |
+          mkdir -p artifacts/admin-users-realdb
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.admin-users-realdb.config.ts \
+            tests/integration/admin-user-recycle-review.db.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/admin-users-realdb/recycle-vitest.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/admin-users-realdb/recycle-vitest.json 1
+      - name: Account language against isolated PostgreSQL
+        if: matrix.slice == 'account-locale'
+        run: |
+          mkdir -p artifacts/admin-users-realdb
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.admin-users-realdb.config.ts \
+            tests/integration/account-locale.db.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/admin-users-realdb/account-locale-vitest.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/admin-users-realdb/account-locale-vitest.json 1
+      - name: Permission management UX against isolated PostgreSQL
+        if: startsWith(matrix.slice, 'permission-ux-')
+        run: |
+          mkdir -p artifacts/admin-users-realdb
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.${{ matrix.slice }}.config.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/admin-users-realdb/${{ matrix.slice }}-vitest.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/admin-users-realdb/${{ matrix.slice }}-vitest.json 1
+      - name: Upload real database verification results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: admin-users-realdb-${{ matrix.slice }}
+          path: artifacts/admin-users-realdb/*-vitest.json
+          if-no-files-found: warn
+  authorization-operation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres-major: ['14', '15', '16', '17']
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres-major }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: postgres
+          POSTGRES_INITDB_ARGS: '--locale=C --encoding=UTF8'
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PERMISSION_COMMAND_PG_BASE_URL: postgresql://postgres:synthetic_ci_only@127.0.0.1:5432/postgres
+      PERMISSION_COMMAND_PG_MAJOR: ${{ matrix.postgres-major }}
+      DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED: 'false'
+      RBAC_BYPASS: 'false'
+      RBAC_TOKEN_TRUST: 'false'
+      VITEST_MAX_THREADS: '3'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Test the anti-skip and fixture guards
+        run: node --test scripts/ops/permission-authorization-operation-realdb.test.mjs
+      - name: Migrate isolated databases and run fenced acceptance
+        run: node scripts/ops/permission-authorization-operation-realdb.mjs
+      - name: Verify E1-A schema and unchanged authorization fence
+        id: security-events-schema-realdb
+        working-directory: packages/core-backend
+        env:
+          DATABASE_URL: ${{ env.PERMISSION_COMMAND_PG_BASE_URL }}
+          EXPECT_DB: '1'
+          E1A_PG_MAJOR: ${{ matrix.postgres-major }}
+        run: |
+          node node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts \
+            tests/integration/security-events-schema.db.test.ts \
+            --poolOptions.forks.minForks=1 --poolOptions.forks.maxForks=2 --no-cache --retry=0 \
+            --reporter=verbose --reporter=json --outputFile=../../artifacts/e1a-realdb/vitest.json
+          node ../../scripts/ops/vitest-zero-skip.mjs ../../artifacts/e1a-realdb/vitest.json 1
+      - name: Verify directory event observations
+        id: security-events-directory-realdb
+        working-directory: packages/core-backend
+        env:
+          DATABASE_URL: ${{ env.PERMISSION_COMMAND_PG_BASE_URL }}
+          EXPECT_DB: '1'
+        run: |
+          env -u CI node node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts \
+            tests/integration/security-events-directory.db.test.ts \
+            --poolOptions.forks.minForks=1 --poolOptions.forks.maxForks=2 --cache=false --retry=0 \
+            --reporter=default --reporter=json --outputFile=../../artifacts/e1b-realdb/vitest.json
+          node ../../scripts/ops/vitest-zero-skip.mjs ../../artifacts/e1b-realdb/vitest.json 1
+  approval-realdb-permission-catalogue:
+    name: approval-realdb-permission-catalogue
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: metasheet_approval_realdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d metasheet_approval_realdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/metasheet_approval_realdb
+      # Arms the suite's top-level sentinel: in THIS lane a missing DATABASE_URL is a red run,
+      # never a silent skipped-green.
+      EXPECT_DB: '1'
+      # The suite registers 19 real users via POST /api/auth/register from one IP (mechanically
+      # counted, 20261010, from the suite file with ITS OWN block-comment lines stripped first, since
+      # that file's docstring explains this same recipe and would otherwise self-match:
+      # `grep -v '^\s*\*' the suite file | grep -c 'await registerUser('`); the default per-IP
+      # register limit (DEFAULT_AUTH_RATE_LIMIT_CONFIG.maxRegisterPerIp = 3) would 429 starting at
+      # the 4th. Same override the real-browser acceptance run used for the identical reason
+      # (todo-center-real-browser-acceptance-20260920.md §0 table). This count grows whenever a
+      # case is added to the suite — re-count rather than assume this number stays 19.
+      AUTH_REGISTER_MAX_PER_IP: '50'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run DB migrations
+        env:
+          # Same per-PR-gate exclusion list as plugin-tests.yml's "Run DB migrations" step
+          # (see packages/core-backend/MIGRATION_EXCLUDE_TRACKING.md) — this lane provisions the
+          # identical schema the approval real-DB steps run against.
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate
+
+      - name: Run permission-catalogue grant-and-gate real-DB acceptance (whole file)
+        # WHOLE FILE, --reporter=verbose: a name filter matching zero tests would exit green and hide
+        # regressions; verbose prints every collected test so an empty collection shows in the log.
+        run: >-
+          pnpm --filter @metasheet/core-backend exec vitest
+          --config vitest.integration.config.ts run
+          tests/integration/approval-permission-catalogue-grant.db.test.ts
+          --reporter=verbose
+
+      - name: Values-free evidence (this job)
+        run: |
+          {
+            echo "evidenceKind=CONTROLLED_SYNTHETIC_FUNCTIONAL"
+            echo "suites=approval-permission-catalogue-grant.db.test.ts"
+            echo "scope=approval-product permission catalogue registration (approvals:read, approvals:write, approvals:act, approval-templates:manage) + product grant and role endpoints + per-code gate flips"
+            echo "sentinelArmed=EXPECT_DB=1"
+            echo "customerSourceAccess=NOT_INVOLVED"
+            echo "flagChanged=false"
+            echo "defaultRoleGrantAdded=false"
+            echo "externalWrite=false"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+  org-profiles-realdb:
+    name: org-profiles-realdb
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: metasheet_org_profiles_realdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d metasheet_org_profiles_realdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/metasheet_org_profiles_realdb
+      # Arms the suite's top-level sentinel: in THIS lane a missing DATABASE_URL is a red run, never a
+      # silent skipped-green.
+      EXPECT_DB: '1'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run DB migrations
+        env:
+          # Same per-PR-gate exclusion list as plugin-tests.yml's "Run DB migrations" step
+          # (see packages/core-backend/MIGRATION_EXCLUDE_TRACKING.md).
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate
+
+      - name: Run org profiles real-DB acceptance (whole file, zero skips)
+        # WHOLE FILE, --reporter=verbose: a name filter matching zero tests would exit green and hide
+        # regressions; verbose prints every collected test so an empty collection shows in the log.
+        # The JSON report then goes through the repository's zero-skip check (as admin-users-realdb-review.yml
+        # does): the step fails unless the one file ran and every one of its cases passed. A skipped, todo or
+        # pending case, which the vitest exit code alone lets through, is red here.
+        run: |
+          mkdir -p artifacts/org-profiles-realdb
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/org-profiles.db.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/org-profiles-realdb/vitest.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/org-profiles-realdb/vitest.json 1
+
+      - name: Upload the real-DB test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: org-profiles-realdb
+          path: artifacts/org-profiles-realdb/vitest.json
+          if-no-files-found: warn
+
+      - name: Values-free evidence (this job)
+        run: |
+          {
+            echo "evidenceKind=CONTROLLED_SYNTHETIC_FUNCTIONAL"
+            echo "suites=org-profiles.db.test.ts"
+            echo "scope=org_profiles migration + CHECKs, R1 membership SQL, session-org rule (claim drop, no x-tenant-id fallback), FOR SHARE account and membership re-check in the write, suggestion filters, concurrent name and logo writes, scoped logo storage and reads"
+            echo "sentinelArmed=EXPECT_DB=1"
+            echo "customerSourceAccess=NOT_INVOLVED"
+            echo "flagChanged=false"
+            echo "externalWrite=false"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
