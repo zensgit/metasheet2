@@ -17,6 +17,7 @@ import { MetaSheetServer } from '../../src/index'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import type { LoadedPlugin } from '../../src/core/plugin-loader'
 import type { PluginContext } from '../../src/types/plugin'
+import { defineStockPreparationShortageCases } from './stock-preparation-shortage-realdb.cases'
 import { defineStockPreparationProjectWriteLockRealDbCases } from './stock-preparation-project-write-lock-realdb.cases'
 import { defineStockPreparationGenericWriterGovernanceRealDbCases } from './stock-preparation-generic-writer-governance-realdb.cases'
 import { defineStockPreparationManualRowsRealDbCases } from './stock-preparation-manual-rows-realdb.cases'
@@ -43,7 +44,6 @@ const {
   __internals: {
     groundLineRow,
     resolveScopedTarget,
-    upsertStockPreparationProject,
   },
 } = require('../../../../plugins/plugin-integration-core/lib/stock-preparation-sync-run-persist.cjs')
 const {
@@ -508,6 +508,10 @@ describeIfDatabase('stock-preparation P4 one-shot repair (real DB)', () => {
     const available = new Set(STOCK_PREPARATION_MVP_TABLE_TEMPLATES.map((entry: { objectId: string }) => entry.objectId))
     for (const objectId of objectIds) expect(available.has(objectId)).toBe(true)
   })
+})
+
+describeIfDatabase('stock-preparation shortage (real DB)', () => {
+  defineStockPreparationShortageCases(createProductionPluginContext)
 })
 
 // Batch-refresh phase 0 step 1: the stock-prep project write lock (migration 100) real-DB cases ride this

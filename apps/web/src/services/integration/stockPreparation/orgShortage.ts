@@ -126,23 +126,24 @@ export interface StockPreparationOrgShortageApi {
 }
 
 type RefreshConflict = 'multiple_sources' | 'source_config_invalid' | 'source_changed' | 'updating'
+type RefreshFailure = 'read' | 'validation'
 
 export class StockPreparationOrgShortageCallError extends Error {
   status: number
   code: string | null
   details: StockPrepShortageConflictDetails | null
   refreshConflict: RefreshConflict | null
-  readonly sourceReadFailed: boolean
+  refreshFailure: RefreshFailure | null
 
   constructor(status: number, code: string | null, details: StockPrepShortageConflictDetails | null = null,
-    refreshConflict: RefreshConflict | null = null, sourceReadFailed = false) {
+    refreshConflict: RefreshConflict | null = null, refreshFailure: RefreshFailure | null = null) {
     super(`stock-preparation organization shortage call failed (${status})`)
     this.name = 'StockPreparationOrgShortageCallError'
     this.status = status
     this.code = code
     this.details = details
     this.refreshConflict = refreshConflict
-    this.sourceReadFailed = sourceReadFailed
+    this.refreshFailure = refreshFailure
   }
 }
 
@@ -328,6 +329,12 @@ function clampRefreshConflict(reason: unknown): RefreshConflict | null {
     || reason === 'updating' ? reason : null
 }
 
+function clampRefreshFailure(status: number, reason: unknown): RefreshFailure | null {
+  if ((status === 422 || status === 503) && reason === 'source_read_failed') return 'read'
+  if (status === 422 && (reason === 'source_incomplete' || reason === 'source_contract_invalid')) return 'validation'
+  return null
+}
+
 async function readEnvelope<T>(response: Response, clamp: (raw: unknown) => T | null, assertSession: () => void): Promise<T> {
   let payload: unknown = null
   try { payload = await response.json() } catch { payload = null }
@@ -337,11 +344,10 @@ async function readEnvelope<T>(response: Response, clamp: (raw: unknown) => T | 
   if (!response.ok || envelope?.ok === false) {
     const code = clampErrorCode(envelope?.error?.code)
     const details = status === 409 ? envelope?.error?.details : null
-    const refresh = code === 'STOCK_PREP_INVENTORY_REFRESH_FAILED' ? clampRefreshConflict(details?.reason) : null
-    // A source query can fail before capture (503) or while reading a snapshot (422).
-    const sourceReadFailed = code === 'STOCK_PREP_INVENTORY_REFRESH_FAILED' && (status === 422 || status === 503)
-      && envelope?.error?.details?.reason === 'source_read_failed'
-    throw new StockPreparationOrgShortageCallError(status, code, clampConflictDetails(details), refresh, sourceReadFailed)
+    const refresh = code === 'STOCK_PREP_INVENTORY_REFRESH_FAILED'
+    throw new StockPreparationOrgShortageCallError(status, code, clampConflictDetails(details),
+      refresh ? clampRefreshConflict(details?.reason) : null,
+      refresh ? clampRefreshFailure(status, envelope?.error?.details?.reason) : null)
   }
   const data = envelope && envelope.ok === true ? clamp(envelope.data) : null
   if (!data) throw new StockPreparationOrgShortageCallError(status, null)

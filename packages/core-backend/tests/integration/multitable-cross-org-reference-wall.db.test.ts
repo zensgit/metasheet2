@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
+import { elearningProjectionWallCases } from '../helpers/elearning-projection-wall-cases'
 import { fieldWriterCases } from '../helpers/multitable-field-writer-cases'
 import { goneReferenceCases } from '../helpers/multitable-gone-reference-cases'
 import { mirrorWallCases } from '../helpers/multitable-mirror-wall-cases'
@@ -296,5 +297,6 @@ suite('stored multitable references as a platform administrator', () => {
   fieldWriterCases(() => fx, setStrict)
   mirrorWallCases(() => fx, setStrict)
   newSheetWallCases(() => fx, setStrict)
+  elearningProjectionWallCases(() => fx, setStrict)
   describe('references that outlive their target', () => goneReferenceCases(() => fx, setStrict))
 })

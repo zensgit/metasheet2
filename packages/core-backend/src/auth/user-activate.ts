@@ -20,6 +20,7 @@
 
 import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgElsewhere, isHomeOrgRefusal } from '../org/home-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { keepOwnAccounts } from '../org/grant-target'
 import { AccountLinkRefusedError, accountsGivenNewSignIn } from './account-link-refusal'
 import * as bcrypt from 'bcryptjs'
 import { transaction } from './user-access-transaction'
@@ -71,6 +72,11 @@ export type ActivateUserInput = {
   userId: string
   mode: ActivateMode
   adminUserId?: string
+  /**
+   * Strict mode: the organization the administrator acts in. Somebody it does not look after is not found, and only its
+   * own directory accounts are a source.
+   */
+  actingOrgId?: string
   /** When mode=temp_password; generated if omitted. */
   temporaryPassword?: string
   orgId?: string | null
@@ -196,10 +202,14 @@ export async function activatePendingUser(
   // error — every ACTIVATE_* reason included — rethrows unchanged.
   const session = await translateRecoveryConflict(() => transaction(async (client) => {
     if (input.loginSource) await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    const isOwn = async (): Promise<boolean> =>
+      input.actingOrgId === undefined || (await keepOwnAccounts(client.query, input.actingOrgId, [userId])).length > 0
+    // Asked before the wait as well: an account of another organization is neither waited for nor held.
+    if (!await isOwn()) throwCoded('User not found', 'ACTIVATE_USER_NOT_FOUND')
     await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [userId])
     const user = lockedUsers.get(userId)
-    if (!user) {
+    if (!user || !await isOwn()) {
       throwCoded('User not found', 'ACTIVATE_USER_NOT_FOUND')
     }
     if (user.activationStatus !== 'pending_activation') {
@@ -229,6 +239,7 @@ export async function activatePendingUser(
       requireDingTalkSso: input.mode === 'sso',
       expectedDingTalkIdentity: input.expectedDingTalkIdentity ?? null,
       requestedOrgId: activationOrgId(input.orgId) || null,
+      actingOrgId: input.actingOrgId,
     })
     if (isMultiOrgStrict() && !await isDirectoryAdmitting(client, source.orgId, source.connectionIds)) {
       throwCoded('Directory integration is not active; cannot activate', 'ACTIVATE_INTEGRATION_INACTIVE')
@@ -497,6 +508,8 @@ async function assertDirectorySourceActiveForActivate(
     requireDingTalkSso: boolean
     expectedDingTalkIdentity: ActivateUserInput['expectedDingTalkIdentity']
     requestedOrgId: string | null
+    /** Accounts of any other organization are as good as not there. */
+    actingOrgId?: string
   },
 ): Promise<{ orgId: string; connectionIds: readonly string[] }> {
   // Closed set: linked directory account must be active; integration active.
@@ -567,7 +580,8 @@ async function assertDirectorySourceActiveForActivate(
     ? [options.directoryAccountId]
     : [options.userId]
   const result = await client.query(sql, params)
-  const rows = result.rows as DirectorySourceRow[]
+  const rows = (result.rows as DirectorySourceRow[])
+    .filter((candidate) => options.actingOrgId === undefined || candidate.integration_org_id === options.actingOrgId)
   const row = rows[0]
 
   if (!row) {
