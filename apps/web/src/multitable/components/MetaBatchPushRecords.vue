@@ -95,6 +95,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { isImeKeyEvent } from '../utils/ime-keys'
 import {
+  SEE_IN_TABLE_FIELD_TYPES,
   VERTICAL_RECORD_LIMIT,
   filterReviewRecords,
   reviewCellMatches,
@@ -118,17 +119,6 @@ const props = defineProps<{
 
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
-
-// The batch payload does not carry these. An empty cell would make "fields with content"
-// and "fields that differ" drop them even when the table itself has a value.
-const UNAVAILABLE_REVIEW_FIELD_TYPES: ReadonlySet<string> = new Set([
-  'lookup',
-  'rollup',
-  'createdTime',
-  'modifiedTime',
-  'createdBy',
-  'modifiedBy',
-])
 
 const detailsEl = ref<HTMLDetailsElement | null>(null)
 const searchInput = ref<HTMLInputElement | null>(null)
@@ -156,8 +146,8 @@ watch(() => props.records.length, count => {
   if (count < 2 && columnMode.value === 'different') columnMode.value = 'all'
 })
 
-const displayFields = computed(() => props.fields.filter(field => !UNAVAILABLE_REVIEW_FIELD_TYPES.has(field.type)))
-const unavailableFields = computed(() => props.fields.filter(field => UNAVAILABLE_REVIEW_FIELD_TYPES.has(field.type)))
+const displayFields = computed(() => props.fields.filter(field => !SEE_IN_TABLE_FIELD_TYPES.has(field.type)))
+const unavailableFields = computed(() => props.fields.filter(field => SEE_IN_TABLE_FIELD_TYPES.has(field.type)))
 const unavailableFieldText = computed(() => {
   const names = unavailableFields.value.map(field => field.name).join(tr('、', ', '))
   return tr(`以下字段请在表格中查看：${names}`, `See these fields in the table: ${names}`)

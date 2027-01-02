@@ -1,6 +1,8 @@
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 import type { BatchPushField } from '../api/batch-push'
+import { SEE_IN_TABLE_FIELD_TYPES } from './batch-push-review'
+import { formatDateTimeInZone, resolveDateTimeTimezone } from './business-timezone'
 
 type Source = { fields: BatchPushField[]; labelFieldIds?: string[] }
 type Data = Record<string, unknown>
@@ -29,10 +31,13 @@ export function resolveBatchLabelPeople(source: Source & { rows: Array<{ data: D
 export function batchRecordLabel(source: Source, data: Data, fallback: string, isZh: boolean) {
   const parts = new Set<string>()
   for (const field of labelFields(source)) {
+    if (SEE_IN_TABLE_FIELD_TYPES.has(field.type)) continue
     const value = data[field.id]
     let text = ''
     if (isPerson(field.type)) {
       if (userFieldValueIds(value).length) text = formatUserFieldValue(value, getResolvedUserName, isZh)
+    } else if (field.type === 'dateTime' && value) {
+      text = formatDateTimeInZone(value, resolveDateTimeTimezone(field.property)) ?? String(value)
     } else if (typeof value === 'string' || typeof value === 'number') text = String(value).trim()
     if (text && !isJsonObjectText(text)) parts.add(text)
     if (parts.size === 4) break

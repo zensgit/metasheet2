@@ -508,8 +508,8 @@ const ALLOWLIST: AllowlistEntry[] = [
     ['src/multitable/utils/batch-config-reuse.ts', "nodeName: node.name?.trim() || (isZh ? '未命名环节' : 'Untitled step'),"],
   ]),
   ...group('VALUES-FREE-FIXED', 'Batch source cell lookup uses a schema field ID; valueText routes person/user/createdBy/modifiedBy values through formatUserFieldValue and the directory resolver, with an unknown-user fallback. Mounted coverage below checks missing and resolved names.', [
-    ['src/views/approval/BatchPushContext.vue', '{{ valueText(row.data[field.id], field.type) }}'],
-    ['src/views/approval/BatchPushContext.vue', "{{ row.skip ? '—' : valueText(row.data[field.id], field.type) }}"],
+    ['src/views/approval/BatchPushContext.vue', '{{ valueText(row.data[field.id], field) }}'],
+    ['src/views/approval/BatchPushContext.vue', "{{ row.skip ? '—' : valueText(row.data[field.id], field) }}"],
   ]),
   ...group('OUT-OF-SCOPE', 'Result column schema ID is tested for requiredness; the heading renders the authored column name and a required marker.', [
     ['src/views/approval/BatchResultEditor.vue', "{{ field.name }}{{ handling.requiredFieldIds.includes(field.id) ? ' *' : '' }}"],

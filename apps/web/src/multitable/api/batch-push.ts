@@ -1,6 +1,7 @@
 import type { BatchPostProgress } from '../../types/approval'
 import type { MetaField, MetaRecord } from '../types'
-export interface BatchPushField { id: string; name: string; type: string }
+/** property carries only a date-time column's own time zone, and only in an approval's batch context. */
+export interface BatchPushField { id: string; name: string; type: string; property?: Record<string, unknown> }
 export interface BatchPendingOverlap { count: number; latestSentAt: string }
 export interface BatchRoutePreviewGroup {
   groupId: string; position: number; preview: import('../../approvals/api').ApprovalRoutePreview
@@ -66,6 +67,7 @@ export interface BatchPushContext {
   deletedCount?: number
   labelFieldIds?: string[]
   groupId: string; sheetId: string; fields: BatchPushField[]; rows: MetaRecord[]; changedRecordIds: string[]
+  businessTimezone?: string
   /** The view the source table opens in. Absent when the reader has no view of it to open. */
   viewId?: string
   /** Columns the stock-preparation fill view hides (system columns). Collapsed by default here too. */

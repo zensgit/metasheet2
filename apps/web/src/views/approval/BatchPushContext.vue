@@ -13,12 +13,13 @@
         <template v-if="!context.handling">{{ tr('如需填写，请管理员在流程中加「办理」环节，在「批次下推与办理设置」中选好结果列，再重新下推。', 'To collect input, an administrator adds a handler step to the workflow, selects result columns in the batch settings, and sends a new batch.') }}</template>
       </p>
       <div v-if="context.rows.length" class="batch-context-scroll"><table><thead><tr><th>#</th><th v-for="field in shownFields" :key="field.id">{{ field.name }}</th></tr></thead>
-        <tbody><tr v-for="(row, index) in context.rows" :key="row.id"><td>{{ index + 1 }}</td><td v-for="field in shownFields" :key="field.id">{{ valueText(row.data[field.id], field.type) }}</td></tr></tbody>
+        <tbody><tr v-for="(row, index) in context.rows" :key="row.id"><td>{{ index + 1 }}</td><td v-for="field in shownFields" :key="field.id">{{ valueText(row.data[field.id], field) }}</td></tr></tbody>
       </table></div>
       <p v-if="context.rows.length && collapsedColumns.size">
         <template v-if="!showAllFields">{{ tr(`已收起 ${collapsedColumns.size} 列系统列或空列。`, `${collapsedColumns.size} system or empty columns are collapsed.`) }} </template>
         <button type="button" data-testid="batch-toggle-columns" @click="showAllFields = !showAllFields">{{ showAllFields ? tr('收起系统列和空列', 'Collapse system and empty columns') : tr('显示全部列', 'Show all columns') }}</button>
       </p>
+      <p v-if="context.rows.length && tableOnlyFields.length" data-testid="batch-see-in-table">{{ tr(`以下字段请在表格中查看：${tableOnlyFields.map(field => field.name).join('、')}`, `See these fields in the table: ${tableOnlyFields.map(field => field.name).join(', ')}`) }}</p>
       <a v-if="context.viewId" data-testid="batch-open-source" :href="`/multitable/${encodeURIComponent(context.sheetId)}/${encodeURIComponent(context.viewId)}?batchRows=${encodeURIComponent(instanceId)}`" target="_blank" rel="noopener">{{ tr('打开来源表（只看本批）', 'Open source table (this batch only)') }}</a>
       <section v-if="reports.length" class="batch-context-results" data-testid="batch-independent-results">
         <h4>{{ tr('已完成的逐条办理结果', 'Completed results by record') }}</h4>
@@ -34,7 +35,7 @@
                 <tr v-for="row in report.rows" :key="row.id">
                   <td>{{ recordNumbers.get(row.id) ?? '—' }}</td>
                   <td>{{ row.skip ? tr('已跳过', 'Skipped') : tr('已保存', 'Saved') }}</td>
-                  <td v-for="field in report.fields" :key="field.id">{{ row.skip ? '—' : valueText(row.data[field.id], field.type) }}</td>
+                  <td v-for="field in report.fields" :key="field.id">{{ row.skip ? '—' : valueText(row.data[field.id], field) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -54,7 +55,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import BatchResultEditor from './BatchResultEditor.vue'
 import { batchDeletedLabel } from './batchPost'
 import { multitableClient } from '../../multitable/api/client'
-import type { BatchPushContext } from '../../multitable/api/batch-push'
+import type { BatchPushContext, BatchPushField } from '../../multitable/api/batch-push'
+import { SEE_IN_TABLE_FIELD_TYPES } from '../../multitable/utils/batch-push-review'
+import { formatDateTimeInZone, resolveDateTimeTimezone } from '../../multitable/utils/business-timezone'
 import { isJsonObjectText } from '../../multitable/utils/batch-record-label'
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
@@ -69,9 +72,12 @@ const tr = (zh: string, en: string) => props.isZh ? zh : en
 const isPerson = (type: string) => ['person', 'user', 'createdBy', 'modifiedBy'].includes(type)
 const showAllFields = ref(false)
 const isEmptyValue = (value: unknown) => value == null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && !value.length)
+const readableFields = computed(() => (context.value?.fields ?? []).filter(field => !SEE_IN_TABLE_FIELD_TYPES.has(field.type)))
+const tableOnlyFields = computed(() => (context.value?.fields ?? []).filter(field => SEE_IN_TABLE_FIELD_TYPES.has(field.type)))
 /** Columns collapsed by default. Display only: the reader is allowed to read all of them. */
 const collapsedColumns = computed(() => {
-  const { fields = [], rows = [], hiddenFieldIds = [], groupFieldIds = [], handling, independentResults = [] } = context.value ?? {}
+  const fields = readableFields.value
+  const { rows = [], hiddenFieldIds = [], groupFieldIds = [], handling, independentResults = [] } = context.value ?? {}
   const filled = (id: string) => rows.map(row => row.data[id]).filter(value => !isEmptyValue(value))
   const system = (id: string) => hiddenFieldIds.includes(id) || (filled(id).length > 0 && filled(id).every(isJsonObjectText))
   // The title is the first column a person can read. A stock-preparation sheet starts with a system key instead.
@@ -79,7 +85,7 @@ const collapsedColumns = computed(() => {
     ...independentResults.flatMap(item => item.rows.flatMap(row => Object.keys(row.data)))])
   return new Set(fields.map(field => field.id).filter(id => !kept.has(id) && (system(id) || (rows.length > 0 && !filled(id).length))))
 })
-const shownFields = computed(() => (context.value?.fields ?? []).filter(field => showAllFields.value || !collapsedColumns.value.has(field.id)))
+const shownFields = computed(() => readableFields.value.filter(field => showAllFields.value || !collapsedColumns.value.has(field.id)))
 const recordNumbers = computed(() => new Map(context.value?.rows.map((row, index) => [row.id, index + 1])))
 const reports = computed(() => {
   const completed = context.value?.independentResults ?? []
@@ -115,9 +121,10 @@ function updateSource(fresh: BatchPushContext | null, sourceGeneration?: number)
   applyContext(fresh)
   error.value = fresh === null
 }
-function valueText(value: unknown, type: string): string {
-  if (isPerson(type)) return formatUserFieldValue(value, getResolvedUserName, props.isZh)
+function valueText(value: unknown, field: BatchPushField): string {
+  if (isPerson(field.type)) return formatUserFieldValue(value, getResolvedUserName, props.isZh)
   if (value == null || value === '') return '—'
+  if (field.type === 'dateTime') return formatDateTimeInZone(value, resolveDateTimeTimezone(field.property)) ?? String(value)
   if (typeof value === 'boolean') return value ? tr('是', 'Yes') : tr('否', 'No')
   if (Array.isArray(value)) return value.filter(item => typeof item === 'string' || typeof item === 'number').join('、') || '—'
   return typeof value === 'object' ? '—' : String(value)

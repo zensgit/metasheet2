@@ -17,6 +17,18 @@ export interface BatchPushReviewRecord {
   changed?: boolean
 }
 
+/** The batch payload has no readable value for these: nothing at all, or for links and attachments only internal ids. */
+export const SEE_IN_TABLE_FIELD_TYPES: ReadonlySet<string> = new Set([
+  'lookup',
+  'rollup',
+  'createdTime',
+  'modifiedTime',
+  'createdBy',
+  'modifiedBy',
+  'link',
+  'attachment',
+])
+
 export type BatchPushFormatValue = (value: unknown, type: string, property?: Record<string, unknown>) => string
 
 /** Vertical layout shows one column per record. More than this needs a narrower search. */

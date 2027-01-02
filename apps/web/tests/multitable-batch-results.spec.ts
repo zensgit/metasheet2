@@ -6,6 +6,7 @@ import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import * as directory from '../src/approvals/api'
 import type { BatchPushContext, BatchResultConfig } from '../src/multitable/api/batch-push'
 import { batchRecordLabel } from '../src/multitable/utils/batch-record-label'
+import { resetBusinessTimezone, setBusinessTimezone } from '../src/multitable/utils/business-timezone'
 import BatchResultEditor from '../src/views/approval/BatchResultEditor.vue'
 import MetaBatchResultConfig from '../src/multitable/components/MetaBatchResultConfig.vue'
 import BatchPushContext from '../src/views/approval/BatchPushContext.vue'
@@ -53,6 +54,30 @@ it('opens the source table through the real multitable route, and offers no link
   await flush()
   expect(document.querySelector('[data-testid="batch-push-context"]')!.textContent).toContain('Batch records')
   expect(document.querySelector('[data-testid="batch-open-source"]')).toBeNull()
+})
+it('shows date-times in the business time zone and sends the reader to the table for what the batch does not carry', async () => {
+  const utc = '2026-12-25T23:00:00.000Z'
+  const data: BatchPushContext = { groupId: 'group', sheetId: 'sheet', changedRecordIds: [], handling: null,
+    fields: [
+      { id: 'price', name: 'Price', type: 'lookup' }, { id: 'need', name: 'Need by', type: 'dateTime' },
+      { id: 'tokyo', name: 'Tokyo', type: 'dateTime', property: { timezone: 'Asia/Tokyo' } }, { id: 'total', name: 'Total', type: 'rollup' },
+      { id: 'by', name: 'Created by', type: 'createdBy' }, { id: 'supplier', name: 'Supplier', type: 'link' },
+      { id: 'files', name: 'Files', type: 'attachment' }, { id: 'blank', name: 'Blank', type: 'string' },
+    ],
+    rows: [{ id: 'r1', version: 1, data: { need: utc, tokyo: utc, supplier: ['rec_1', 'rec_2'], files: ['att_1'] } }],
+    independentResults: [{ nodeKey: 'check', nodeName: 'Check', entryEpoch: 1, actorId: 'u1', rows: [{ id: 'r1', data: { need: utc } }] }] }
+  vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(data)
+  mountBatchContext()
+  await flush()
+  const page = document.querySelector('[data-testid="batch-push-context"]')!
+  const cells = [...page.querySelectorAll('tbody td')].map(cell => cell.textContent)
+  expect(cells.filter(cell => cell === '2026-12-26 07:00')).toHaveLength(2)
+  expect(cells).toContain('2026-12-26 08:00')
+  expect(page.querySelector('[data-testid="batch-see-in-table"]')!.textContent).toBe('See these fields in the table: Price, Total, Created by, Supplier, Files')
+  expect(page.textContent).toContain('1 system or empty columns')
+  await click('Show all columns')
+  expect([...page.querySelector('table')!.querySelectorAll('th')].map(item => item.textContent)).toEqual(['#', 'Need by', 'Tokyo', 'Blank'])
+  expect(page.textContent).not.toMatch(/T23:00|rec_1|att_1/)
 })
 it('collapses system and empty columns until asked, and never the title, grouping or result columns', async () => {
   const text = (id: string) => ({ id, name: id, type: 'string' })
@@ -152,6 +177,13 @@ describe('batch record labels', () => {
       .toBe('P2 · 轴 · 0 · D4')
     expect(label({ 项目号: '  {"key":1}', 物料编码: '  ', 名称: { id: 1 }, 图号: '{"id":2}' })).toBe('记录 3')
     expect(label({ 项目号: '{plain text}', 名称: '轴' })).toBe('{plain text} · 轴')
+  })
+  it('names a row by its date-time as the table shows it, never by an internal id', () => {
+    const source = { fields: [{ id: 'at', name: 'At', type: 'dateTime' }, { id: 'name', name: '名称', type: 'link' }] }
+    const data = { at: '2026-12-25T23:00:00.000Z', name: 'rec_1' }
+    expect(batchRecordLabel(source, data, '记录 1', true)).toBe('2026-12-26 07:00')
+    setBusinessTimezone('Etc/UTC')
+    try { expect(batchRecordLabel(source, data, '记录 1', true)).toBe('2026-12-25 23:00') } finally { resetBusinessTimezone() }
   })
   it('distinguishes rows of one project and keeps post results out of ordinary handler labels', async () => {
     const data = context()
