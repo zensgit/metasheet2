@@ -59,8 +59,10 @@ target = "/run/metasheet-redis.conf"
 source = str(directory / "redis.conf")
 require(command == ["redis-server", target])
 require(isinstance(health, list) and len(health) == 2 and health[0] == "CMD-SHELL")
-require(isinstance(health[1], str) and target in health[1] and "\n" not in health[1] and "\r" not in health[1])
-require("REDISCLI_AUTH" in health[1] and "redis-cli" in health[1] and "ping" in health[1].lower())
+# Compare both stages as data, without running the command or reading the mounted file.
+require(isinstance(health[1], str) and health[1].split(" | ") == [
+    f'REDISCLI_AUTH="$(cat {target})" redis-cli ping', "grep -q PONG",
+])
 mount, = [m for m in mounts if m["Destination"] == target]
 require(mount["Type"] == "bind" and mount["Source"] == source and mount["RW"] is False)
 

@@ -41,6 +41,13 @@ export function storeFixture(world, run = 'production-20260101T1200Z') {
   return { base, file, files, label, stores, source, pgEnv, redis, metadata, saveMetadata }
 }
 
+function replaceMatchingHealth(f, before, after) {
+  const original = JSON.stringify(f.metadata[1])
+  f.metadata[1][1] = f.metadata[1][1].replace(before, after)
+  f.saveMetadata()
+  writeFileSync(f.file, f.source.replace(original, JSON.stringify(f.metadata[1])))
+}
+
 export const refusedStores = [
   ['backend inherits override', (f) => f.label('backend', f.files)],
   ['web has another base', (f) => f.label('web', f.base + '.other')],
@@ -69,6 +76,8 @@ export const refusedStores = [
   ['symlinked redis input', (f) => { renameSync(f.redis, f.redis + '.saved'); symlinkSync(f.redis + '.saved', f.redis) }],
   ['changed command', (f) => { f.metadata[0].pop(); f.saveMetadata() }],
   ['changed health check', (f) => { f.metadata[1][1] = 'redis-cli ping'; f.saveMetadata() }],
+  ['matching but unrecognized health command', (f) => replaceMatchingHealth(f, 'redis-cli ping', 'redis-cli --raw ping')],
+  ['matching but different expected response', (f) => replaceMatchingHealth(f, 'PONG', 'READY')],
   ['matching unauthenticated check', (f) => {
     const original = JSON.stringify(f.metadata[1])
     f.metadata[1][1] = 'redis-cli ping'
