@@ -478,10 +478,8 @@ describe('AOI-1 S1 matrix', () => {
     })
 
     it('refuses a missing claim before access', () => {
-      const expectedMissing = id === 'P38556'
-        ? refusal(403, 'FORBIDDEN', 'Authenticated organization not found')
-        : refusal(403, 'SESSION_ORG_REQUIRED', 'An authenticated session organization is required')
-      expect(enforce[id].claimless).toEqual(expectedMissing)
+      expect(enforce[id].claimless)
+        .toEqual(refusal(403, 'SESSION_ORG_REQUIRED', 'An authenticated session organization is required'))
     })
 
     it('applies the route selector contract before access', () => {

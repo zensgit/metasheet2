@@ -65,9 +65,14 @@ beforeEach(() => {
 })
 afterEach(() => { app?.unmount(); vi.restoreAllMocks() })
 
-it.each(['list', 'detail'])('guides a session without a signed organization to the selector on %s', async view => {
+it.each([
+  ['list', 'FORBIDDEN', 'Authenticated organization not found'],
+  ['detail', 'FORBIDDEN', 'Authenticated organization not found'],
+  ['list', 'SESSION_ORG_REQUIRED', 'An authenticated session organization is required'],
+  ['detail', 'SESSION_ORG_REQUIRED', 'An authenticated session organization is required'],
+])('guides a session without a signed organization to the selector on %s (%s)', async (view, code, message) => {
   if (view === 'detail') route.query = { requestId: 'b' }
-  send.mockImplementation(async () => reply({ code: 'FORBIDDEN', message: 'Authenticated organization not found' }, 403))
+  send.mockImplementation(async () => reply({ code, message }, 403))
   mount()
   await rendered()
   expect(root.textContent).toContain('请选择会话组织以查看考勤审批')
@@ -76,6 +81,15 @@ it.each(['list', 'detail'])('guides a session without a signed organization to t
   chooser.value = '组织乙'
   chooser.dispatchEvent(new Event('change'))
   expect(select).toHaveBeenCalledWith('组织乙')
+})
+
+it.each(['list', 'detail'])('reports another 403 on the attendance reads without the organization selector on %s', async view => {
+  if (view === 'detail') route.query = { requestId: 'b' }
+  send.mockImplementation(async () => reply({ code: 'FORBIDDEN', message: 'Insufficient permissions' }, 403))
+  mount()
+  await rendered()
+  expect(root.textContent).toContain('当前无法读取考勤审批')
+  expect(root.querySelector('select')).toBeNull()
 })
 
 it('guides a platform-list viewer without a signed organization to the selector', async () => {

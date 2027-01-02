@@ -136,6 +136,16 @@ function sendAttendanceSessionOrgError(res, status, code, message) {
 }
 
 /**
+ * The refusal of a session without an organization, for the helpers that read the organization
+ * without the resolver: the session leg's answer while enforcement is on, their own while it is off.
+ */
+function attendanceSessionOrgMissingRefusalV1(enforce) {
+  return enforce === true
+    ? { status: 403, code: SESSION_ORG_REQUIRED_CODE, message: SESSION_ORG_REQUIRED_MESSAGE }
+    : { status: 403, code: 'FORBIDDEN', message: 'Authenticated organization not found' }
+}
+
+/**
  * The session leg on its own (steps 1-5 above). Answers and returns null on every refusal.
  */
 function resolveAttendanceSessionOrgSessionLegV1(req, res, claimOnly = false) {
@@ -216,6 +226,7 @@ module.exports = {
   readAttendanceAuthenticatedUserIdV1,
   readAttendanceSessionOrgClaimV1,
   readAttendanceSessionOrgSelectorsV1,
+  attendanceSessionOrgMissingRefusalV1,
   resolveAttendanceSessionOrgSessionLegV1,
   createAttendanceSessionOrgResolverV1,
 }

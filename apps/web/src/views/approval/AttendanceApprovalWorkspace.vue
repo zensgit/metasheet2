@@ -241,8 +241,9 @@ async function switchOrg(orgId: string) {
   if (await sessionOrg.switchSessionOrg(orgId)) window.location.reload()
 }
 function checkOrg(response: Response, error?: { code?: string, message?: string }) {
-  if (response.status === 403 && error?.code === 'FORBIDDEN' && error.message === 'Authenticated organization not found') {
-    throw new ApprovalApiError(error.message, 403, 'SESSION_ORG_REQUIRED')
+  if (response.status === 403 && (error?.code === 'SESSION_ORG_REQUIRED'
+    || (error?.code === 'FORBIDDEN' && error.message === 'Authenticated organization not found'))) {
+    throw new ApprovalApiError(error.message ?? 'Session organization required', 403, 'SESSION_ORG_REQUIRED')
   }
 }
 let generation = 0

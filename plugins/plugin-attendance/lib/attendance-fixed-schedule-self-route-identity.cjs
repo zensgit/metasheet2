@@ -36,6 +36,8 @@
 // directly) and assert both the HTTP outcome and that no SQL is reached on
 // every rejection leg.
 
+const { attendanceSessionOrgMissingRefusalV1 } = require('./attendance-session-org.cjs')
+
 function flattenSelectorValues(value) {
   if (value === undefined || value === null) return []
   return Array.isArray(value) ? value.filter(item => item !== undefined && item !== null) : [value]
@@ -52,17 +54,18 @@ function hasSelector(value) {
  *   body: Record<string, unknown> | null | undefined,
  *   query: Record<string, unknown> | null | undefined,
  *   headers: Record<string, unknown> | null | undefined,
+ *   sessionOrgEnforced?: boolean,
  * }} input
  * @returns {{ ok: true, userId: string, orgId: string } | { ok: false, status: number, code: string, message: string }}
  */
 function resolveAttendanceFixedScheduleSelfRouteIdentity(input) {
-  const { authenticatedUserId, authenticatedOrgId, body, query, headers } = input
+  const { authenticatedUserId, authenticatedOrgId, body, query, headers, sessionOrgEnforced } = input
 
   if (!authenticatedUserId) {
     return { ok: false, status: 401, code: 'UNAUTHORIZED', message: 'User ID not found' }
   }
   if (!authenticatedOrgId) {
-    return { ok: false, status: 403, code: 'FORBIDDEN', message: 'Authenticated organization not found' }
+    return { ok: false, ...attendanceSessionOrgMissingRefusalV1(sessionOrgEnforced) }
   }
 
   const forbiddenSelectorPresent = hasSelector(body?.userId)
