@@ -1,0 +1,52 @@
+diff --git a/plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs b/plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs
+index 7d67639c66..96fd48b3b0 100644
+--- a/plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs
++++ b/plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs
+@@ -503,9 +503,9 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
+   async function registrationRow(input, selectOne = db.selectOne.bind(db)) {
+     const { tenantId, projectNo } = scope(input)
+     const sheetId = requiredString(input.sheetId, 'sheetId')
+-    const row = await ownRow(await selectOne(PROJECT_TARGET_TABLE, {
++    const row = await selectOne(PROJECT_TARGET_TABLE, {
+       tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,
+-    }))
++    })
+     if (!row || row.tenant_id !== tenantId || row.project_no !== projectNo || row.sheet_id !== sheetId
+       || !optionalString(row.id) || !PROJECT_TARGET_STATUSES.includes(row.status)) return null
+     return row
+@@ -687,7 +687,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
+       await trx.setTransactionIsolationLevel('read committed')
+       await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
+       const key = { tenant_id: tenantId, project_no: projectNo }
+-      const row = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))
++      const row = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
+       await requireMaterialRulesAccess(recheckAccess)
+       const current = materialChangeState(row)
+       if (current.status !== 'active') {
+@@ -868,7 +868,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
+       const { fence } = input
+       if (fence) await fence.holderWithin(trx)
+       const key = { tenant_id: tenantId, project_no: projectNo }
+-      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))
++      const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
+       if (current && (!optionalString(input.expectedTargetId) || current.id !== input.expectedTargetId)) {
+         throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED', 'the project was recreated. Reopen it before confirming', { field: 'expectedTargetId' })
+       }
+@@ -966,7 +966,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
+       }
+       await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
+       const key = { tenant_id: tenantId, project_no: projectNo }
+-      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))
++      const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
+       if (!current) {
+         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ABSENT_CODE, 'this project has no registered stock-preparation sheet', { field: 'projectNo' })
+       }
+@@ -1254,7 +1254,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
+       }
+       await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
+       const key = { tenant_id: tenantId, project_no: projectNo }
+-      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))
++      const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
+       if (!current) {
+         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ABSENT_CODE, 'this project has no registered stock-preparation sheet', { field: 'projectNo' })
+       }

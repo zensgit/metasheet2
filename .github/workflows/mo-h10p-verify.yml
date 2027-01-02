@@ -1,0 +1,149 @@
+name: MO-H10-P verify
+on: [push]
+concurrency: { group: "mo-h10p-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  gen:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - run: rm -rf .github/workflows && git reset -q HEAD~1 -- .github/workflows && git checkout -q -- .github/workflows
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - name: Regenerate, then check types, the contract of the lanes and the plugin suites
+        run: |
+          set +e; cd packages/core-backend; export NODE_OPTIONS=--max-old-space-size=6000; fail=0
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --all | grep -i pinned
+          npx tsx tests/org-isolation/generate-hard-rule-spec.ts | grep checks
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check | tail -3 || fail=1
+          npx tsc --noEmit -p tsconfig.json > /tmp/tsc.log 2>&1 || fail=1; head -30 /tmp/tsc.log; echo "tsc errors $(grep -c 'error TS' /tmp/tsc.log)"
+          node -e 'require("fs").writeFileSync("tsconfig.h10p.json", JSON.stringify({extends:"./tsconfig.json",compilerOptions:{noEmit:true,incremental:false,skipLibCheck:true},include:["src/types/**/*.d.ts","types/**/*"],exclude:["node_modules"],files:process.argv.slice(1)}))' tests/integration/org-object-cases-h10p-*.db.test.ts tests/integration/integration-core-org-doors.db.test.ts
+          npx tsc -p tsconfig.h10p.json > /tmp/tsc-tests.log 2>&1; echo "test files: tsc errors $(grep -c 'error TS' /tmp/tsc-tests.log)"; head -30 /tmp/tsc-tests.log; rm tsconfig.h10p.json
+          cd ../..; node --test scripts/ops/plugin-tests-parallel-contract.test.mjs > /tmp/contract.log 2>&1 || fail=1; grep -E '^# (pass|fail)|^not ok' /tmp/contract.log | head
+          (cd plugins/plugin-integration-core; n=0; bad=0; while IFS= read -r line; do case "$line" in ''|'#'*) continue;; esac; n=$((n+1)); $line > /tmp/one.log 2>&1 || { bad=$((bad+1)); echo "RED $line"; grep -E -A6 '^FAIL|AssertionError|^not ok|Error:' /tmp/one.log | head -30; }; done < test-chain.txt; echo "chain: $n commands, $bad red"; [ $bad = 0 ]) || fail=1
+          git diff --binary -- packages plugins > gen.patch; git status --short -- packages plugins; exit $fail
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: gen, path: gen.patch, if-no-files-found: ignore }
+  db:
+    needs: gen
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: gen, path: /tmp/gen }
+      - run: |
+          rm -rf .github/workflows && git reset -q HEAD~1 -- .github/workflows && git checkout -q -- .github/workflows
+          if [ -s /tmp/gen/gen.patch ]; then git apply /tmp/gen/gen.patch && git diff --stat HEAD~1; fi
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - name: as is
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+          TZ: UTC
+        run: |
+          set +e; mkdir -p /tmp/out; cd packages/core-backend
+          list=(tests/integration/org-object-cases-h10p-*.db.test.ts); for f in integration-core-org-doors org-entry-points-matrix org-hard-rule-scanner org-grant-writers; do list+=(tests/integration/$f.db.test.ts); done
+          timeout 100m npx vitest --config vitest.integration.config.ts run "${list[@]}" --reporter=dot --reporter=json --outputFile.json=/tmp/out/as-is.json > /tmp/out/as-is.log 2>&1; status=$?
+          node -e "const r=require('/tmp/out/as-is.json');console.log('files',r.testResults.length,'passed',r.numPassedTests,'failed',r.numFailedTests,'pending',r.numPendingTests);for(const f of r.testResults){const red=f.assertionResults.filter(a=>a.status==='failed');if(f.status==='failed'||red.length){console.log('RED FILE',f.name.split('/').pop(),(f.message||'').slice(0,600));for(const a of red.slice(0,8))console.log('  x',a.title.slice(0,160),'|',(a.failureMessages[0]||'').replace(/\x1b\[[0-9;]*m/g,'').slice(0,900))}}"
+          exit $status
+        shell: bash {0}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: db, path: /tmp/out }
+  red:
+    needs: gen
+    if: always()
+    name: each weakening must be red
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - name: one weakening at a time
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+          TZ: UTC
+        run: |
+          set +e; mkdir -p /tmp/out; bad=0
+          run() { name=$1; shift; echo "=== $name"; git apply .scratch/$name.patch || { echo "patch $name does not apply"; bad=1; return; }
+            (cd packages/core-backend && timeout 30m npx vitest --config vitest.integration.config.ts run "$@" --reporter=dot --reporter=json --outputFile.json=/tmp/out/$name.json > /tmp/out/$name.log 2>&1); st=$?
+            git checkout -q -- packages/core-backend/src plugins
+            [ $st = 0 ] && { echo "NOT RED: $name"; bad=1; }
+            node -e "const r=require('/tmp/out/$name.json');console.log('passed',r.numPassedTests,'failed',r.numFailedTests);for(const f of r.testResults){if(f.status==='failed'&&!f.assertionResults.some(a=>a.status==='failed'))console.log('FILE DID NOT RUN',f.name.split('/').pop(),(f.message||'').slice(0,600));for(const a of f.assertionResults.filter(a=>a.status==='failed')){console.log('  x',a.title.slice(0,150));for(const m of a.failureMessages.slice(0,8))console.log('      ',m.replace(/\x1b\[[0-9;]*m/g,'').split('\n').slice(0,2).join(' ').slice(0,260))}}"; }
+          I=tests/integration
+          run old-port $I/org-object-cases-h10p-aftersales-recipients.db.test.ts $I/org-object-cases-h10p-aftersales-extra.db.test.ts
+          run major1-reverted $I/org-object-cases-h10p-customer-packs.db.test.ts
+          run fill-sources-of-everybody $I/org-object-cases-h10p-fill-history.db.test.ts
+          run store-five-sites $I/integration-core-org-doors.db.test.ts -t "neither hands out nor writes"
+          exit $bad
+        shell: bash {0}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: red, path: /tmp/out }
+  units:
+    needs: gen
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { shard: [1, 2, 3, 4] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: gen, path: /tmp/gen }
+      - run: |
+          rm -rf .github/workflows && git reset -q HEAD~1 -- .github/workflows && git checkout -q -- .github/workflows
+          if [ -s /tmp/gen/gen.patch ]; then git apply /tmp/gen/gen.patch; fi
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: pnpm --filter @metasheet/core-backend run test --shard=${{ matrix.shard }}/4 --reporter=dot

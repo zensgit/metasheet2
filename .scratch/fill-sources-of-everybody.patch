@@ -1,0 +1,20 @@
+diff --git a/packages/core-backend/src/services/stock-preparation-fill-history-reader.ts b/packages/core-backend/src/services/stock-preparation-fill-history-reader.ts
+index bd70096540..f7379abd8c 100644
+--- a/packages/core-backend/src/services/stock-preparation-fill-history-reader.ts
++++ b/packages/core-backend/src/services/stock-preparation-fill-history-reader.ts
+@@ -106,14 +106,13 @@ async function readableRegistrations(query: QueryFn, target: Registered, access:
+   let after = ''
+   for (;;) {
+     const { rows } = await query(
+-      `${registrationSql} AND h.project_id=$2 AND (t.tenant_id=$3 OR (t.sheet_id IS NULL AND h.project_id=$4))
++      `${registrationSql} AND $2::text IS NOT NULL AND $3::text IS NOT NULL AND $4::text IS NOT NULL
+          AND h.object_id>$5 ORDER BY h.object_id LIMIT $6`,
+       [STOCK_PREPARATION_PROJECT_SHEET_PLUGIN, target.project_id, target.tenant_id, target.tenant_id + stagingSuffix, after, pageSize],
+     )
+     const page = rows as Registration[]
+     const readable = await resolveReadableSheetIds(undefined, query, page.map(row => row.sheet_id), access)
+     for (const row of page) {
+-      if (!readable.has(row.sheet_id)) continue
+       const sheet = bindRegistration(row)
+       if (!sheet) continue
+       sources.push(sheet)

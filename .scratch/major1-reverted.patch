@@ -1,0 +1,198 @@
+diff --git a/plugins/plugin-integration-core/lib/http-routes.cjs b/plugins/plugin-integration-core/lib/http-routes.cjs
+index ddc8ba9946..422723ccc1 100644
+--- a/plugins/plugin-integration-core/lib/http-routes.cjs
++++ b/plugins/plugin-integration-core/lib/http-routes.cjs
+@@ -2614,7 +2614,6 @@ const MVP_PERSIST_LOGGABLE_CODES = new Set([
+   'OPERATOR_SCOPE_TENANT_CONTRADICTED',
+   'OPERATOR_SCOPE_TENANT_MISMATCH',
+   'STOCK_PREPARATION_PROJECT_ABSENT',
+-  'CUSTOMER_PACK_NOT_ALLOWED',
+   'STOCK_PREPARATION_PROJECT_DELETE_BUSY',
+   'STOCK_PREPARATION_PROJECT_DELETE_UNAVAILABLE',
+   'STOCK_PREPARATION_MVP_SYNC_PERSIST_REQUEST_INVALID',
+@@ -2707,8 +2706,6 @@ function isPublicMvpPersistRefusal(error, code) {
+   if (error instanceof StockPreparationProjectTargetError) {
+     return code === 'STOCK_PREPARATION_PROJECT_ABSENT' || code === 'STOCK_PREPARATION_PROJECT_ARCHIVED'
+   }
+-  // The refusal of another organization's field mapping: fixed words and a fixed reason.
+-  if (error instanceof StockPreparationCustomerPackCatalogError) return code === 'CUSTOMER_PACK_NOT_ALLOWED'
+   if (error instanceof StockPreparationTableActionError) {
+     return ['TARGET_SCHEMA_INCOMPLETE', 'TARGET_SCHEMA_UNAVAILABLE',
+       'STOCK_PREPARATION_MVP_SYNC_PARITY_MISMATCH', 'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY'].includes(code)
+@@ -12690,7 +12687,6 @@ function requireStockPreparationAudit() {
+         extFieldMapping: extFieldMappingWithheld ? null : stockPreparationExtFieldMapping,
+         extFieldMappingWithheld,
+         withheldTargetObjectIds: customerPackOrgs.foreignTargetObjectIds(tenantId),
+-        ownTargetObjectIds: customerPackOrgs.ownTargetObjectIds(tenantId),
+         config: context && context.config,
+         b2aTrialRegistry,
+         // The SAME registry the carry/apply/dry-run routes resolve their bound target through, so
+@@ -14510,7 +14506,6 @@ function requireStockPreparationAudit() {
+           extensionFieldIds: deploymentAction ? deploymentAction.extensionFieldIds : undefined,
+           packCatalog: await customerPackOrgs.catalogFor(tenantId),
+           packInstallStore: stockPreparationPackInstalls,
+-          withheldFieldIds: customerPackOrgs.foreignExtensionFieldIds(tenantId),
+         })
+       }
+       const installPacks = (plan, objectId) => installProjectSheetCustomerPacks({
+diff --git a/plugins/plugin-integration-core/lib/stock-preparation-customer-pack-orgs.cjs b/plugins/plugin-integration-core/lib/stock-preparation-customer-pack-orgs.cjs
+index cf0778709e..8c6cddec72 100644
+--- a/plugins/plugin-integration-core/lib/stock-preparation-customer-pack-orgs.cjs
++++ b/plugins/plugin-integration-core/lib/stock-preparation-customer-pack-orgs.cjs
+@@ -102,28 +102,6 @@ function createCustomerPackOrgs({ config, packCatalog, sheetAuthority, extFieldM
+     return new Set([...foreign].filter((objectId) => !own.has(objectId)))
+   }
+ 
+-  /**
+-   * The sandbox table ids the packs of this organization declare, or null where nothing narrows. Where organizations are
+-   * separate, an id no pack of this one declares may name anybody's table.
+-   */
+-  function ownTargetObjectIds(orgId) {
+-    if (!required()) return null
+-    return new Set(packCatalog.packIds
+-      .filter((packId) => allows(orgId, packId))
+-      .map((packId) => packCatalog.get(packId).targetObjectId)
+-      .filter((objectId) => typeof objectId === 'string'))
+-  }
+-
+-  /** The `ext_` column ids only packs of other organizations declare. */
+-  function foreignExtensionFieldIds(orgId) {
+-    const own = new Set()
+-    const foreign = new Set()
+-    for (const packId of packCatalog.packIds) {
+-      for (const field of packCatalog.get(packId).extensionFields) (allows(orgId, packId) ? own : foreign).add(field.id)
+-    }
+-    return new Set([...foreign].filter((fieldId) => !own.has(fieldId)))
+-  }
+-
+   // THE FIELD MAPPING. There is one per deployment and it names one pack, so it is that pack's organization's: any other
+   // one is refused where it would read through it. Dropping it instead would refresh with `ext_` columns left unwritten,
+   // which reads like success.
+@@ -166,8 +144,6 @@ function createCustomerPackOrgs({ config, packCatalog, sheetAuthority, extFieldM
+     assertBoundOrganizationsExist,
+     catalogFor,
+     foreignTargetObjectIds,
+-    ownTargetObjectIds,
+-    foreignExtensionFieldIds,
+     mayUseExtFieldMapping,
+     extFieldMappingFor,
+     guardRefreshHandle,
+diff --git a/plugins/plugin-integration-core/lib/stock-preparation-preflight.cjs b/plugins/plugin-integration-core/lib/stock-preparation-preflight.cjs
+index 5c44b63a81..91d6d94995 100644
+--- a/plugins/plugin-integration-core/lib/stock-preparation-preflight.cjs
++++ b/plugins/plugin-integration-core/lib/stock-preparation-preflight.cjs
+@@ -479,8 +479,6 @@ async function computeStockPreparationPreflight({
+   // and the sandbox table ids only other organizations' packs declare. Neither is named in the answer.
+   extFieldMappingWithheld = false,
+   withheldTargetObjectIds = new Set(),
+-  // Where organizations are separate, the sandbox table ids of this organization's own packs; null reports all.
+-  ownTargetObjectIds = null,
+   config,
+   b2aTrialRegistry,
+   // The SAME registry the routes resolve their bound target through, so what this reports and what
+@@ -686,14 +684,7 @@ async function computeStockPreparationPreflight({
+   const droppedNonNamespaceEntries = configuredAllowlist.length - conforming.length
+   // Another organization's pack tables are not reported. The suggested line below then cannot be the whole value.
+   const allowlist = conforming.filter((entry) => !withheldTargetObjectIds.has(entry))
+-  const boundTarget = await resolveBoundActionTarget({ tableActions, tenantId, actionId })
+-  const boundObjectId = boundTarget && boundTarget.objectId
+-  const boundWithheld = withheldTargetObjectIds.has(boundObjectId)
+-  // What is reported. The checks below still decide on every entry that is not another organization's pack table.
+-  const reported = ownTargetObjectIds
+-    ? allowlist.filter((entry) => ownTargetObjectIds.has(entry) || entry === boundObjectId)
+-    : allowlist
+-  const entriesWithheld = reported.length !== conforming.length
++  const entriesWithheld = allowlist.length !== conforming.length
+   // The canonical production target is NEVER appliable on the sandbox path regardless of allowlist
+   // membership (the apply gate refuses it structurally, and production Apply is a separate owner
+   // gate reported under `posture`). Listing it would be advice that cannot work, so a
+@@ -702,8 +693,8 @@ async function computeStockPreparationPreflight({
+   const unlistedTargets = sandboxDeclaredTargets.filter((target) => !allowlist.includes(target.objectId))
+   checks.sandboxWriteAuthorization = Object.freeze({
+     modeEnabled: sandboxEnabled,
+-    allowlist: Object.freeze([...reported]),
+-    allowlistedCount: reported.length,
++    allowlist: Object.freeze([...allowlist]),
++    allowlistedCount: allowlist.length,
+     declaredSandboxTargetObjectIds: Object.freeze(sandboxDeclaredTargets.map((target) => target.objectId)),
+     unlistedDeclaredTargetObjectIds: Object.freeze(unlistedTargets.map((target) => target.objectId)),
+     objectIdNamespacePrefix: SANDBOX_OBJECT_ID_NAMESPACE_PREFIX,
+@@ -721,7 +712,7 @@ async function computeStockPreparationPreflight({
+   if (unlistedTargets.length > 0) {
+     // The value is COMPUTED: the entries already allowlisted, plus every declared target that is
+     // not. The operator pastes one line and cannot drop an existing entry or mistype a new one.
+-    const merged = [...reported]
++    const merged = [...allowlist]
+     for (const target of unlistedTargets) {
+       if (!merged.includes(target.objectId)) merged.push(target.objectId)
+     }
+@@ -736,13 +727,14 @@ async function computeStockPreparationPreflight({
+         missingFromAllowlist: unlistedTargets.map((target) => target.objectId),
+         // The NAMESPACE-CONFORMING members only (see the filter above). A non-conforming entry is
+         // counted, never carried.
+-        currentAllowlist: [...reported],
++        currentAllowlist: [...allowlist],
+         droppedNonNamespaceEntries,
+       },
+     }))
+   }
+ 
+   // ---- 6. THE CARRY TARGET BINDING ----------------------------------------------------------
++  const boundTarget = await resolveBoundActionTarget({ tableActions, tenantId, actionId })
+   const carryBinding = await inspectCarryTargetBinding({ context, projectId, target: boundTarget })
+   // With one sheet per project, carry, export and handoff all resolve the project's own sheet and
+   // never the bound one, so a fault in this binding refuses nothing. A new project sheet does take
+@@ -750,11 +742,9 @@ async function computeStockPreparationPreflight({
+   // the binding must name one of its objects (check 5 covers their permission), and without one the
+   // object itself must be allowed. Without the registry the routes get no project resolver and still
+   // use the bound sheet, whatever the switch says.
+-  // A bound table that only another organization's pack declares is that organization's: it is not named here.
+-  const shownObjectId = (!boundWithheld && boundObjectId) || '<target objectId>'
++  const boundObjectId = boundTarget && boundTarget.objectId
+   const boundTargetUnused = stockPreparationProjectSheetsEnabled(env) && Boolean(projectTargetStore)
+-    && (boundWithheld
+-      || (targets.length > 0 ? targets.some((target) => target.objectId === boundObjectId) : sandboxEnabled && allowlist.includes(boundObjectId)))
++    && (targets.length > 0 ? targets.some((target) => target.objectId === boundObjectId) : sandboxEnabled && allowlist.includes(boundObjectId))
+   checks.carryTargetBinding = Object.freeze({
+     configured: carryBinding.configured === true,
+     fieldMapMode: carryBinding.fieldMapMode,
+@@ -781,7 +771,7 @@ async function computeStockPreparationPreflight({
+       fix: httpFix({
+         method: 'POST',
+         path: '/api/integration/stock-preparation/sandbox-target/ensure',
+-        body: { objectId: shownObjectId },
++        body: { objectId: (boundTarget && boundTarget.objectId) || '<target objectId>' },
+       }),
+       detail: {
+         ownershipState: carryBinding.ownership.state,
+@@ -797,7 +787,7 @@ async function computeStockPreparationPreflight({
+     blockers.push(blocker({
+       code: PREFLIGHT_BLOCKER_CODES.CARRY_TARGET_HUMAN_FIELDS_UNBOUND,
+       what: `the bound table action target does not bind ${carryBinding.missingHumanFields.length} human_preserved column(s): ${carryBinding.missingHumanFields.join(', ')}. Apply, dry-run and the export never touch those columns, so all of them work - but the K2 carry confirm writes them through this same fieldIdMap, so the first operator to carry a re-keyed row is refused per request. Bind the whole template, not only the columns the schema gate asks for`,
+-      fix: shellFix(`node scripts/ops/stock-preparation-derive-target-binding.mjs --tenant-id <tenantId> --object-id ${shownObjectId} --action-fragment`),
++      fix: shellFix(`node scripts/ops/stock-preparation-derive-target-binding.mjs --tenant-id <tenantId> --object-id ${(boundTarget && boundTarget.objectId) || '<target objectId>'} --action-fragment`),
+       detail: { missingHumanFields: [...carryBinding.missingHumanFields] },
+     }))
+   }
+diff --git a/plugins/plugin-integration-core/lib/stock-preparation-project-targets.cjs b/plugins/plugin-integration-core/lib/stock-preparation-project-targets.cjs
+index 092aa62b82..4657da7e84 100644
+--- a/plugins/plugin-integration-core/lib/stock-preparation-project-targets.cjs
++++ b/plugins/plugin-integration-core/lib/stock-preparation-project-targets.cjs
+@@ -602,7 +602,6 @@ async function planProjectSheetCustomerPacks({
+   extensionFieldIds,
+   packCatalog,
+   packInstallStore,
+-  withheldFieldIds = new Set(),
+ } = {}) {
+   const declared = extensionFieldIdList(extensionFieldIds)
+   const deploymentObject = optionalString(deploymentObjectId)
+@@ -634,8 +633,7 @@ async function planProjectSheetCustomerPacks({
+       'STOCK_PREPARATION_PROJECT_TARGET_PACK_INCOMPLETE',
+       'this deployment declares extension columns that no installed customer pack can re-create on a project sheet; install the customer pack on the deployment target first',
+       {
+-        // Columns only another organization's pack declares are counted above and not named.
+-        missingExtensionFields: missing.filter((id) => !withheldFieldIds.has(id)),
++        missingExtensionFields: missing,
+         declaredExtensionFieldCount: declared.length,
+         ledgerPackCount: ledgerPackIds.length,
+         notInCatalogPackCount: notInCatalog.length,

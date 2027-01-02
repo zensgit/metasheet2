@@ -1,0 +1,13 @@
+diff --git a/plugins/plugin-after-sales/lib/recipient-members.cjs b/plugins/plugin-after-sales/lib/recipient-members.cjs
+index b05c73b9dc..fdf2c42826 100644
+--- a/plugins/plugin-after-sales/lib/recipient-members.cjs
++++ b/plugins/plugin-after-sales/lib/recipient-members.cjs
+@@ -26,7 +26,7 @@ async function outsiders(context, { projectId, tenantId }, userIds) {
+   const ids = [...new Set(userIds)]
+   if (ids.length === 0) return []
+   const keep = context?.services?.keepOrgMembers
+-  const members = new Set((keep ? await keep(projectId, tenantId, ids) : null) || [])
++  const members = new Set(keep ? await keep(tenantId, ids) : [])
+   return ids.filter((id) => !members.has(id))
+ }
+ 
