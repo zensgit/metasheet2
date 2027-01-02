@@ -60,6 +60,8 @@ interface StoredRule { org?: Org; owner?: string | null; trigger?: string; when?
 const text = { titleTemplate: 'Title', bodyTemplate: 'Body' }
 const OWNER = 'RULE_OWNER_NOT_IN_ORGANIZATION'
 const FLOW = 'workflow_job_v1'
+/** Columns of the sheet of the first organization whose values are ids: a link to the sheet itself, people, and who made the record. */
+const COLUMNS = { link: 'link-' + randomUUID(), person: 'people-' + randomUUID(), createdBy: 'maker-' + randomUUID() }
 
 describe.skipIf(!url)('automation rules stay inside the organization of their sheet', () => {
   let fx: MultiOrgFixture
@@ -145,6 +147,10 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       return { base, sheet, field, record, template: approvalTemplate, person: fx.users[`${org}Admin`], group: groups[org], destination: 'group-' + org }
     }
     named = { a: of('a'), b: of('b') }
+    for (const [type, id] of Object.entries(COLUMNS)) {
+      await q('INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, $3, $4)',
+        [id, named.a.sheet, type, type === 'link' ? { foreignSheetId: named.a.sheet } : {}])
+    }
   }, 600_000)
 
   afterEach(async () => {
@@ -175,6 +181,8 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
   describe('a save', () => {
     const body = (step: Step, more: object = {}) => ({ triggerType: 'record.created', actionType: step.type, actionConfig: step.config, ...more })
     const flow = (step: Step) => body(step, { executionMode: FLOW, actions: [step] })
+    const fill = (fields: Record<string, unknown>): Step => ({ type: 'update_record', config: { fields } })
+    const only = (fieldId: string, operator: string, value: unknown) => ({ logic: 'and', conditions: [{ fieldId, operator, value }] })
     const PEOPLE = [422, 'PRINCIPAL_NOT_IN_ORG'], OBJECT = [422, 'CROSS_ORG_REFERENCE']
     // Everything of another organization a rule can name, one name at a time.
     const kinds: Record<string, readonly [refusal: (number | string)[], make: (to: Named) => object]> = {
@@ -215,6 +223,22 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
         `the column of the result of an approval, alone (${key})`, [OBJECT, (to: Named) => flow(approval(named.a.template, { resultWriteback: { [key]: to.field, ...target(named.a) } }))],
       ] as const)),
       'the column of the result on the own sheet': [OBJECT, to => flow(approval(named.a.template, { resultWriteback: { statusField: to.field } }))],
+      // Values: what is written into a column of links or of people, and what such a column is compared with.
+      'a record that is linked': [OBJECT, to => body(fill({ [COLUMNS.link]: [to.record] }))],
+      'a record that is linked besides one of ours': [OBJECT, to => body(fill({ [COLUMNS.link]: `${named.a.record},${to.record}` }))],
+      'a record that a new one links to': [OBJECT, to => body({ type: 'create_record', config: { sheetId: named.a.sheet, data: { [COLUMNS.link]: to.record } } })],
+      'a person in a cell': [PEOPLE, to => body(fill({ [COLUMNS.person]: [to.person] }))],
+      'a person in a cell of a new record': [PEOPLE, to => body({ type: 'create_record', config: { data: { [COLUMNS.person]: to.person } } })],
+      'a person in a cell of a later step': [PEOPLE, to => body(fill({ [named.a.field]: 'x' }), { actions: [fill({ [named.a.field]: 'x' }), fill({ [COLUMNS.person]: [to.person] })] })],
+      'a linked record in a parallel branch': [OBJECT, to => flow({ type: 'parallel_branch', config: { joinMode: 'all', branches: [{ key: 'one', actions: [fill({ [COLUMNS.link]: [to.record] })] }] } })],
+      'a linked record in a branch': [OBJECT, to => flow({ type: 'condition_branch', config: { branches: [{ key: 'one', conditions: always, actions: [fill({ [COLUMNS.link]: [to.record] })] }] } })],
+      'a linked record a condition asks for': [OBJECT, to => body(fill({ [named.a.field]: 'x' }), { conditions: only(COLUMNS.link, 'in', [to.record]) })],
+      'a linked record a condition in a group asks for': [OBJECT, to => body(fill({ [named.a.field]: 'x' }), { conditions: { logic: 'or', conditions: [only(named.a.field, 'equals', 'x'), only(COLUMNS.link, 'equals', to.record)] } })],
+      'a person a condition asks for': [PEOPLE, to => body(fill({ [named.a.field]: 'x' }), { conditions: only(COLUMNS.person, 'not_in', [to.person]) })],
+      'a maker a condition asks for': [PEOPLE, to => body(fill({ [named.a.field]: 'x' }), { conditions: only(COLUMNS.createdBy, 'equals', to.person) })],
+      'a linked record a branch asks for': [OBJECT, to => flow({ type: 'condition_branch', config: { branches: [{ key: 'one', conditions: only(COLUMNS.link, 'in', [to.record]), actions: [fill({ [named.a.field]: 'x' })] }] } })],
+      'the linked record that starts it': [OBJECT, to => body(fill({ [named.a.field]: 'x' }), { triggerType: 'field.value_changed', triggerConfig: { fieldId: COLUMNS.link, condition: 'equals', value: to.record } })],
+      'the person who starts it': [PEOPLE, to => body(fill({ [named.a.field]: 'x' }), { triggerType: 'field.value_changed', triggerConfig: { fieldId: COLUMNS.person, condition: 'changed_to', value: [to.person] } })],
       'a receiver of a later step': [PEOPLE, to => body(notify([named.a.person]), { actions: [notify([named.a.person]), dingTalk({ userIds: [named.a.person, to.person] })] })],
     }
     const root = () => `/api/multitable/sheets/${named.a.sheet}/automations`
@@ -253,6 +277,51 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       expect((await edit(id, flow(group({ destinationIds: [gone.destination, named.b.destination] })))).code).toBe('CROSS_ORG_REFERENCE')
       const foreign = await store({ steps: [group({ destinationIds: [named.b.destination] })] })
       expect((await edit(foreign, { name: 'renamed' })).code).toBe('CROSS_ORG_REFERENCE')
+    })
+
+    it('lets a rule keep a linked record that is gone and a person who left, and adds nobody and nothing foreign to them', async () => {
+      const [record, left] = [randomUUID(), await person()]
+      await q("INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, '{}')", [record, named.a.sheet])
+      const values = (records: string[], people: string[]) => ({
+        ...body(fill({ [COLUMNS.link]: records, [COLUMNS.person]: people })),
+        conditions: { logic: 'and', conditions: [only(COLUMNS.link, 'in', records), only(COLUMNS.person, 'in', people)] },
+      })
+      const made = await create(values([record], [left]))
+      expect(made.status, made.text).toBe(200)
+      const id = made.data.data.rule.id
+      await q('DELETE FROM meta_records WHERE id = $1', [record])
+      await leave(left)
+      for (const change of [{ name: 'renamed' }, values([record, named.a.record], [left, named.a.person]), { enabled: true }, { enabled: false }]) {
+        const reply = await edit(id, change)
+        expect.soft([reply.status, reply.code], JSON.stringify(change)).toEqual([200, undefined])
+      }
+      const before = await table()
+      for (const one of [named.b.record, randomUUID()]) {
+        expect.soft((await edit(id, values([record, one], [left]))).code).toBe('CROSS_ORG_REFERENCE')
+        expect.soft((await edit(id, { conditions: only(COLUMNS.link, 'equals', one) })).code).toBe('CROSS_ORG_REFERENCE')
+      }
+      for (const one of [named.b.person, randomUUID()]) {
+        expect.soft((await edit(id, values([record], [left, one]))).code).toBe('PRINCIPAL_NOT_IN_ORG')
+        expect.soft((await edit(id, { conditions: only(COLUMNS.person, 'equals', one) })).code).toBe('PRINCIPAL_NOT_IN_ORG')
+      }
+      // A new rule starts without them.
+      expect.soft((await create(values([record], [named.a.person]))).code).toBe('CROSS_ORG_REFERENCE')
+      expect.soft((await create(values([named.a.record], [left]))).code).toBe('PRINCIPAL_NOT_IN_ORG')
+      expect(await table()).toEqual(before)
+      // What an old rule names elsewhere does not stay when it is changed. It can be switched off.
+      for (const [step, code] of [[fill({ [COLUMNS.link]: [named.b.record] }), 'CROSS_ORG_REFERENCE'], [fill({ [COLUMNS.person]: [named.b.person] }), 'PRINCIPAL_NOT_IN_ORG']] as const) {
+        const foreign = await store({ steps: [step] })
+        expect.soft((await edit(foreign, { name: 'renamed' })).code).toBe(code)
+        expect.soft((await edit(foreign, { enabled: false })).status).toBe(200)
+      }
+    })
+
+    it('takes the value of any other column as it is written', async () => {
+      const text = [named.b.record, named.b.person, randomUUID()]
+      for (const value of text) {
+        const reply = await create({ ...body(fill({ [named.a.field]: value })), conditions: only(named.a.field, 'equals', value) })
+        expect.soft(reply.status, reply.text).toBe(200)
+      }
     })
 
     it('switches a rule off although one of its receivers left', async () => {
@@ -1716,6 +1785,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       await save(group({ destinationIds: [randomUUID()] })),
       await save(approval(randomUUID()), { executionMode: FLOW }),
       await save(notify([named.b.person, left], message)),
+      await save({ type: 'update_record', config: { fields: { [COLUMNS.link]: [named.b.record], [COLUMNS.person]: [named.b.person] } } }),
     ]
     await expect(save(notify([named.a.person]), { triggerType: 'approval.completed', triggerConfig: { templateId: randomUUID() } }))
       .rejects.toThrow('must reference an existing approval template')

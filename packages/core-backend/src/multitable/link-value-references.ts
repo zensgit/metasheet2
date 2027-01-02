@@ -1,7 +1,8 @@
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { ObjectOrgQuery } from '../org/object-org'
+import { assertPrincipals } from '../org/principal-wall'
 import { assertSheetReferences, CrossOrgReferenceError, ORG_OF_SHEET, orgOfSheetSql } from '../org/reference-wall'
-import { mapFieldType, normalizeJson, normalizeLinkIds } from './field-codecs'
+import { mapFieldType, normalizeJson, normalizeJsonArray, normalizeLinkIds } from './field-codecs'
 import { resolveForeignSheetId } from './link-writer-fence'
 import { assertPersonCells, type CellField } from './person-cell-wall'
 import type { RecordChange } from './record-write-service'
@@ -168,6 +169,36 @@ export async function assertAutomationPatchReferences(
   if (!record) return
   const { fields } = await assertLinkValueReferences(query, sheetId, [patch])
   await assertPersonCells(query, sheetId, [{ data: patch, previous: normalizeJson(record.data) }], fields)
+}
+
+/** A value that a setting writes into a field, or compares the field with. */
+export interface NamedValue { readonly fieldId: string; readonly value: unknown }
+
+/** The fields whose value is somebody: a person field, and who made or changed the record. */
+const PERSON_TYPES = new Set(['person', 'user', 'createdBy', 'modifiedBy'])
+
+/**
+ * The values a setting keeps for fields. That of a link names records, that of a person names people, and both have to be
+ * there as in a cell somebody fills in; any other value is a literal. A record that `stored` names may be gone and somebody
+ * it names may have left: a run that writes them asks again. Values for fields nobody has are left to the check of the fields.
+ */
+export async function assertNamedValues(
+  query: ObjectOrgQuery, sheetId: string, named: readonly NamedValue[], stored: readonly NamedValue[] = [],
+): Promise<void> {
+  if (!isMultiOrgStrict() || !named.length) return
+  const { rows } = await query('SELECT id, type FROM meta_fields WHERE id = ANY($1::text[])', [[...new Set(named.map(({ fieldId }) => fieldId))]])
+  const types = new Map((rows as Array<{ id: string; type: string }>).map(({ id, type }) => [id, type]))
+  const recordsOf = (values: readonly NamedValue[]) => values.flatMap(({ fieldId, value }) => (mapFieldType(types.get(fieldId) ?? '') === 'link' ? normalizeLinkIds(value) : []))
+  const peopleOf = (values: readonly NamedValue[]) => values.flatMap(({ fieldId, value }) => (PERSON_TYPES.has(types.get(fieldId) ?? '') ? normalizeJsonArray([value].flat()) : []))
+  const recordIds = [...new Set(recordsOf(named))]
+  if (recordIds.length) {
+    const found = await query(
+      `SELECT r.id, coalesce(${orgOfSheetSql('r.sheet_id')} = ${ORG_OF_SHEET}, false) AS own FROM meta_records r WHERE r.id = ANY($1::text[])`, [recordIds, sheetId])
+    const owns = new Map((found.rows as Array<{ id: string; own: boolean }>).map(({ id, own }) => [id, own]))
+    const kept = new Set(recordsOf(stored))
+    if (recordIds.some(id => !(owns.get(id) ?? kept.has(id)))) throw new CrossOrgReferenceError()
+  }
+  await assertPrincipals(query, { sheetId }, { userIds: peopleOf(named) }, { userIds: peopleOf(stored) })
 }
 
 /** Partial batches commit per row. Check the whole selection before starting, then each write in its transaction. */
