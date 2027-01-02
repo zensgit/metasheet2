@@ -1,0 +1,67 @@
+name: MO-H1 scratch changes h6b
+on: [push]
+concurrency: { group: "mo-h1-scratch-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  run:
+    name: h6b ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { include: [{"name": "as-is", "cmd": "true"}, {"name": "before", "cmd": "git checkout -q b9461d0bbba38e28b34ae08d3e0f0b8d1a6b085d -- packages/core-backend/src packages/core-backend/scripts plugins"}, {"name": "dispatch-off", "cmd": "python3 .scratch/h6b-role.py dispatch"}, {"name": "lock-exists-off", "cmd": "python3 .scratch/h6b-role.py lock exists"}, {"name": "dispatch-lock-off", "cmd": "python3 .scratch/h6b-role.py dispatch lock"}, {"name": "all-three-off", "cmd": "python3 .scratch/h6b-role.py dispatch lock exists"}] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - env: { CMD: '${{ matrix.cmd }}' }
+        run: |
+          git fetch -q --unshallow || true
+          bash -euc "$CMD"; git diff --stat; [ "${{ matrix.name }}" = as-is ] || ! git diff --quiet HEAD
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        working-directory: packages/core-backend
+        run: |
+          set +e; e=0; list=(); for f in approval-action-org; do list+=("tests/integration/$f.db.test.ts"); done
+          [ ${#list[@]} = 0 ] || pnpm exec vitest --config vitest.integration.config.ts run "${list[@]}" --reporter=verbose || e=1
+          list=(); for f in ; do list+=("tests/unit/$f.test.ts"); done
+          [ ${#list[@]} = 0 ] || env -u DATABASE_URL -u EXPECT_DB NODE_OPTIONS=--max-old-space-size=6144 pnpm exec vitest run "${list[@]}" --reporter=verbose || e=1
+          exit $e
+  check:
+    name: h6b types and digests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - working-directory: packages/core-backend
+        env: { NODE_OPTIONS: '--max-old-space-size=6144' }
+        run: |
+          e=0
+          npx tsc --noEmit -p tsconfig.json || e=1
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check || e=1
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --check || e=1
+          exit $e
