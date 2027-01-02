@@ -73,7 +73,8 @@ export interface ConnectorWizardIssue {
   en: string
 }
 
-export type ConnectorConnectStage = 'draft-test' | 'create' | 'save' | 'test'
+/** `unnamed`: the data source was created, but the answer does not say under which id, so nothing can be bound to it. */
+export type ConnectorConnectStage = 'draft-test' | 'create' | 'unnamed' | 'save' | 'test'
 
 export type ConnectorDraftFailure = 'forbidden' | 'unavailable' | 'rejected'
 
@@ -336,14 +337,13 @@ async function assertSqlDraftConnection(payload: ReturnType<typeof buildSqlCreat
 }
 
 export async function createSqlDataSourceAfterDraftTest(fields: SqlConnectorFields): Promise<{ dataSourceId: string }> {
-  const dataSourceId = buildConnectorDataSourceId(fields.name)
-  const payload = buildSqlCreatePayload(fields, dataSourceId)
+  const payload = buildSqlCreatePayload(fields)
   await assertSqlDraftConnection(payload)
-  try {
-    await createDataSource(payload)
-  } catch {
+  // What follows refers to the source by the id the server gave it, which need not be the one asked for.
+  const dataSourceId = await createDataSource(payload).catch(() => {
     throw new ConnectorConnectError('create')
-  }
+  })
+  if (!dataSourceId) throw new ConnectorConnectError('unnamed')
   return { dataSourceId }
 }
 
