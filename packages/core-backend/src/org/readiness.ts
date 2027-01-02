@@ -262,17 +262,28 @@ export interface HomeOrganizationReadiness {
   }
   /** Users with a membership (active or not) and no home organization. */
   usersWithoutHome: number
+  /** Users with no home organization who hold any right: a role, a code, a namespace, a delegated scope, a member group or
+   *  something shared with them (`mo.mo_user_holds_grants`). In strict mode no organization administers them, and once
+   *  this rule is enforced they are given no home either while they hold it. Has to be zero before isolation is turned on,
+   *  and is brought there by giving each a home, or taking the rights away, while the rule still is in `shadow`. */
+  usersWithRightsWithoutHome: number
   /** Directory sync members skipped by the last run of their connection because their home is elsewhere. */
   syncMembersSkipped: number
 }
 
-// The two blockers are the two queries of the switch guard (`mo.mo_oir_home_guard`), counting users.
-const HOME_SQL = `SELECT
+// The two blockers are the two queries of the switch guard (`mo.mo_oir_home_guard`), counting users. Who holds a right is
+// asked of those without a home only: the function reads thirteen tables for each. It leaves out the two roles that do not
+// keep a home from moving, and the administrator named by the account row alone; a purged account is nobody any more.
+const HOME_SQL = `WITH homeless AS MATERIALIZED (SELECT u.id, u.role FROM users u
+    WHERE u.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = u.id))
+  SELECT
   (SELECT count(*) FROM (SELECT 1 FROM user_orgs WHERE is_active GROUP BY user_id HAVING count(*) > 1) d) AS dual,
   (SELECT count(DISTINCT o.user_id) FROM user_orgs o WHERE o.is_active
      AND NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = o.user_id AND h.org_id = o.org_id)) AS outside,
   (SELECT count(DISTINCT o.user_id) FROM user_orgs o
     WHERE NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = o.user_id)) AS homeless,
+  (SELECT count(*) FROM homeless u WHERE u.role = 'admin'
+     OR EXISTS (SELECT 1 FROM user_roles held WHERE held.user_id = u.id) OR mo.mo_user_holds_grants(u.id)) AS homeless_rights,
   (SELECT count(*) FROM directory_home_org_reviews) AS skipped`
 
 /** Null on a database the MO-A3a migration has not reached yet. */
@@ -287,6 +298,7 @@ export async function readHomeOrganizationReadiness(query: IsolationRulesQuery):
     ready: blockers.activeInSeveralOrganizations === 0 && blockers.activeOutsideHome === 0,
     blockers,
     usersWithoutHome: n(row.homeless),
+    usersWithRightsWithoutHome: n(row.homeless_rights),
     syncMembersSkipped: n(row.skipped),
   }
 }

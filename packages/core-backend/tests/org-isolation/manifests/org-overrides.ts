@@ -114,6 +114,7 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'POST /api/admin/users/:userId/sessions/:sessionId/revoke': 'session',
   'PATCH /api/admin/users/:userId/status': 'session',
   'POST /api/admin/users/activate/bulk': 'session',
+  'POST /api/admin/users/batch/create': 'session',
   'POST /api/admin/users/batch/delete': 'session',
   'POST /api/admin/users/batch/disable': 'session',
   'POST /api/admin/users/batch/update': 'session',

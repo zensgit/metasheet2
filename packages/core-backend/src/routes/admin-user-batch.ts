@@ -155,6 +155,8 @@ async function auditItem(
 }
 
 export async function handleAdminUserBatchCreate(req: Request, res: Response, adminUserId: string): Promise<void> {
+  const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+  if (orgId === null) return
   try {
     const rawItems = Array.isArray(req.body?.items) ? req.body.items as unknown[] : []
     if (rawItems.length > ADMIN_USER_BATCH_LIMIT) {
@@ -188,7 +190,7 @@ export async function handleAdminUserBatchCreate(req: Request, res: Response, ad
 
     const created: BatchItemResult[] = []
     for (const row of plan.rows) {
-      created.push(await createOne(adminUserId, row))
+      created.push(await createOne(adminUserId, row, orgId))
     }
     const results = [...plan.failures, ...created].sort((left, right) => left.index - right.index)
     await auditLog({
@@ -366,7 +368,8 @@ export function registerAdminUserBatchRoutes(router: Router): void {
   })
 }
 
-async function createOne(adminUserId: string, row: PlannedCreateRow): Promise<BatchItemResult> {
+/** In strict mode the account is made in the organization of the session: at home there, a member, and with a role of it. */
+async function createOne(adminUserId: string, row: PlannedCreateRow, orgId: string | undefined): Promise<BatchItemResult> {
   const userId = crypto.randomUUID()
   const temporaryPassword = generateTemporaryPassword()
   const index = row.index
@@ -384,6 +387,7 @@ async function createOne(adminUserId: string, row: PlannedCreateRow): Promise<Ba
       department,
       passwordHash,
       roleId,
+      orgId,
     })
     invalidateUserPerms(userId)
     await auditItem(adminUserId, 'create', userId, {
@@ -408,7 +412,8 @@ async function createOne(adminUserId: string, row: PlannedCreateRow): Promise<Ba
       email,
       userId: null,
       code,
-      message: '创建失败',
+      // The role of another organization is answered in the words the plan has for one that does not exist.
+      message: orgId && code === 'ROLE_NOT_FOUND' ? '角色不存在' : '创建失败',
     }
   }
 }

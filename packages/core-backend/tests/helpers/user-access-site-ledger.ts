@@ -62,7 +62,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   },
   'packages/core-backend/scripts/verify-timemachine-browser.mts': { sites: { write: 2, factWrite: 1 }, state: 'ops-script' },
   'packages/core-backend/scripts/verify-timemachine-workbench.mts': { sites: { write: 2, factWrite: 1 }, state: 'ops-script' },
-  'packages/core-backend/src/admin/admin-user-batch-birth-command.ts': { sites: { factHelper: 2 }, state: 'writer-unverified' },
+  'packages/core-backend/src/admin/admin-user-batch-birth-command.ts': { sites: { factWrite: 1, factHelper: 2 }, state: 'writer-unverified' },
   'packages/core-backend/src/admin/admin-user-birth-command.ts': { sites: { factWrite: 2, factHelper: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/admin/attendance-role-commands.ts': { sites: { factHelper: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/admin/attendance-role-target-read.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },

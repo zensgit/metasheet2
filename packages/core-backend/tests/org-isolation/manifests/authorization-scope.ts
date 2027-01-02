@@ -44,7 +44,7 @@ export const WRITER_SCOPES: Readonly<Record<string, readonly [scope: WriterScope
   'W-05': ['organization', 'as W-04', OWN],
   'W-26': ['organization', 'as W-04', OWN],
   'W-07a': ['birth', 'without a home organization the account starts with no code', FIRST_SIGN_IN],
-  'W-07b': ['birth', 'the organization of the account is given with it and its role has to belong there', NEW_ACCOUNT],
+  'W-07b': ['birth', 'the organization of the account is given with it, without a name the one of the session, and its role has to belong there', NEW_ACCOUNT],
   'W-08': ['follows', 'mirrors the administrator role of W-01 and W-02 in the account row', OUTSIDE],
   'W-10': ['organization', 'the batch of the accounts page, about the own people', OWN],
   'W-11': ['organization', 'takes everything from an account that is purged: one of the own people, or by the sweep whoever is due', PURGED],

@@ -5213,9 +5213,13 @@ export function adminUsersRouter(): Router {
 
       // Group and shift onboarding follows the session under enforce. An explicit org alone
       // is a platform-admin membership grant and keeps its independent authority below.
+      // In strict mode every account has a home from the start: the organization named, or the session's. Naming another
+      // one is a platform command, like a move of the home organization: the first administrator of a new organization
+      // has to be made somewhere.
+      const strict = isMultiOrgStrict()
       let attendanceOrgId: string | null = null
-      if (cleanAttendanceGroupId || cleanDefaultShiftId) {
-        attendanceOrgId = readAttendanceSessionOrgEnforceFlagV1()
+      if (cleanAttendanceGroupId || cleanDefaultShiftId || (strict && !cleanExplicitAttendanceOrgId)) {
+        attendanceOrgId = strict || readAttendanceSessionOrgEnforceFlagV1()
           ? readAuthenticatedTenantId(req)
           : resolveAttendanceOnboardingOrgId(req)
         if (!attendanceOrgId) {
@@ -5333,13 +5337,16 @@ export function adminUsersRouter(): Router {
       if (roleId) invalidateUserPerms(userId)
       if (directPermissions.length > 0) invalidateUserPerms(userId)
 
+      const madeElsewhere = strict && attendanceOrgId !== actingOrgOf(req)
       await auditLog({
+        ...(madeElsewhere ? { orgId: null } : {}),
         actorId: adminUserId,
         actorType: 'user',
         action: 'create',
         resourceType: 'user',
         resourceId: userId,
         meta: {
+          ...(madeElsewhere ? { orgId: attendanceOrgId, actingOrgId: actingOrgOf(req) } : {}),
           email: cleanEmail,
           username: cleanUsername,
           mobile: cleanMobile,

@@ -394,18 +394,24 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     const unknown = await born(roles.unknown, { attendanceOrgId: fx.orgs.a })
     expect(unknown).toMatchObject({ ...NOT_HERE, accounts: 0 })
     expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.a })).toEqual(unknown)
+    // Without an organization named it is the one of the session.
     expect(await born(roles.theirs)).toEqual(unknown)
+    expect(await born(roles.ours)).toMatchObject({ status: 200, accounts: 1 })
     expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.b })).toMatchObject({ status: 200, accounts: 1 })
     expect(await compatibility(() => born(roles.theirs))).toMatchObject({ status: 200, accounts: 1 })
 
     const several = async (role: string) => {
       const email = `${randomUUID()}@s2a.test`
       const reply = await admin('POST', '/api/admin/users/batch/create', { items: [{ name: 'Born', email, roleId: role }] })
-      return { reply, accounts: (await q('SELECT id FROM users WHERE email = $1', [email])).length }
+      const { ok, code, message } = reply.data.data.results[0]
+      return { ok, code, message, accounts: (await q('SELECT id FROM users WHERE email = $1', [email])).length }
     }
-    // These accounts get their organization later, so no role of one can be given yet.
-    expect((await several(roles.ours)).accounts).toBe(0)
-    expect((await compatibility(() => several(roles.ours))).accounts).toBe(1)
+    // A batch names no organization: its accounts are of the session's.
+    for (const role of [roles.theirs, roles.unknown]) {
+      expect(await several(role)).toEqual({ ok: false, code: 'ROLE_NOT_FOUND', message: '角色不存在', accounts: 0 })
+    }
+    expect(await several(roles.ours)).toMatchObject({ ok: true, accounts: 1 })
+    expect(await compatibility(() => several(roles.theirs))).toMatchObject({ ok: true, accounts: 1 })
   })
 
   it('is not given by the synchronisation of another organization', async () => {

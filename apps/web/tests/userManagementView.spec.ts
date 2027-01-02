@@ -8,6 +8,7 @@ import AcceptInviteView from '../src/views/AcceptInviteView.vue'
 import UserManagementView from '../src/views/UserManagementView.vue'
 import { orgOptionLabelsKey } from '../src/composables/useOrgOptionLabel'
 import { useLocale } from '../src/composables/useLocale'
+import { adminAccessCapabilitiesState } from '../src/composables/adminAccessCapabilities'
 import { notifyAuthPrincipalChange, readAuthSessionSignature } from '../src/composables/authPrincipal'
 import { authHeaders, type ApiFetchOptions } from '../src/utils/api'
 import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
@@ -3211,6 +3212,18 @@ describe('UserManagementView', () => {
       expect(Array.from(orgSelect().options).map((option) => option.value)).toEqual([''])
       expect(container!.querySelector('[data-create-user-org-hint]')?.textContent?.trim())
         .toBe('当前账号没有可选的组织；不指定组织时不会写入组织归属。')
+    })
+
+    it('says in strict multi-organization mode that a user without a chosen org joins the current one', async () => {
+      adminAccessCapabilitiesState.multiOrgStrict = true
+      onTestFinished(() => { adminAccessCapabilitiesState.multiOrgStrict = false })
+      mountWith({ sessionOrgs: ['org-alpha'] })
+      await flushUi(20)
+      const hint = () => container!.querySelector('[data-create-user-org-hint]')?.textContent?.trim()
+      expect(hint()).toBe('所属组织：选择后新用户会加入该组织；不指定则加入当前组织。')
+      adminAccessCapabilitiesState.multiOrgStrict = false
+      await flushUi(2)
+      expect(hint()).toBe('所属组织：选择后新用户会加入该组织；不指定则不写入组织归属。')
     })
 
     describe('attendance options across session switches', () => {

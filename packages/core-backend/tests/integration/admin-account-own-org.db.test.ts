@@ -5,10 +5,14 @@
  * organization looks after only. Somebody of another organization is answered like somebody who does not exist, word for
  * word, and leaves the same trace: no row of theirs changes, and the audit says what it says about an id nobody has.
  *
+ * A new account is at home from the start: in the organization named, or else in the one of the session, never nowhere. The
+ * readiness report counts those who hold a right and are at home nowhere.
+ *
  * The same rights given and taken by an authorization operation: org-grant-writers.db.test.ts.
  *
  * Every case goes through the administration routes. The last block asks in compatibility mode.
  */
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import request, { type Test } from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -138,6 +142,8 @@ suite('the account of a person is administered from their own organization (real
       `INSERT INTO audit_logs (event_type, event_category, event_severity, resource_type, resource_id, action, action_details, user_email, org_attribution)
        VALUES ('UPDATE', 'USER', 'INFO', 'user', $1, 'before-the-test', jsonb_build_object('email', $2::text), $2, 'platform')`, [who.id, who.email])
   }
+  const oneHome = (value: 'shadow' | 'enforcing') => people.q(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE org_isolation_rules SET mode = '${value}' WHERE rule = 'single_home'; COMMIT`)
   const holdsRole = (who: Person) => people.q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [who.id, ROLE])
   const holdsCode = (who: Person) => people.q('INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, $2)', [who.id, CODE])
   const holdsOldCode = (who: Person) => people.q('UPDATE users SET permissions = jsonb_build_array($2::text) WHERE id = $1', [who.id, CODE])
@@ -400,15 +406,13 @@ suite('the account of a person is administered from their own organization (real
     })
 
     it('with one home for everybody in force, whoever still is a member elsewhere is not moved here to be acted on', async () => {
-      const rule = (value: 'shadow' | 'enforcing') => people.q(`BEGIN; SET LOCAL session_replication_role = replica;
-        UPDATE org_isolation_rules SET mode = '${value}' WHERE rule = 'single_home'; COMMIT`)
       const move = async (who: Person) => {
         const answer = await send('post', `/${who.id}/home-org`, { orgId: org })
         return [answer.status, answer.body.error?.code]
       }
       const [member, leftWithRights, gone] = [await person([other]), await left(other), await left(other)]
       await holdsRole(leftWithRights)
-      await rule('enforcing')
+      await oneHome('enforcing')
       try {
         for (const [who, code] of [[member, 'HOME_ORG_ACTIVE_MEMBERSHIP'], [leftWithRights, 'HOME_ORG_GRANTS_REMAIN']] as const) {
           const before = await written()
@@ -421,7 +425,7 @@ suite('the account of a person is administered from their own organization (real
         expect(await move(gone)).toEqual([200, undefined])
         expect((await ASKS['switched off'](gone.id)).status).toBe(200)
       } finally {
-        await rule('shadow')
+        await oneHome('shadow')
       }
       // While the rule only watches, the move goes through: isolation is not to be opened before the rule is in force.
       expect(await move(member)).toEqual([200, undefined])
@@ -548,6 +552,261 @@ suite('the account of a person is administered from their own organization (real
       })
       expect(answer).toEqual(await traced(ask, nobody))
       expect(await written()).toBe(before)
+    })
+  })
+
+  describe('a new account', () => {
+    const made = () => `stock-prep_c_${uid()}`
+    /** Roles that the stock preparation of an organization made; nobody made the last one. */
+    const role = { ours: made(), theirs: made(), unknown: made() }
+    type Way = 'alone' | 'in a batch'
+    const WAYS: readonly Way[] = ['alone', 'in a batch']
+    const ask = (way: Way, item: object, query = ''): Test => way === 'alone'
+      ? send('post', query, { name: 'Born', password: PASSWORD, ...item })
+      : send('post', `/batch/create${query}`, { items: [{ name: 'Born', ...item }] })
+
+    /** Everything about an account that was asked for, and the answer without its address. */
+    async function bornOf(email: string) {
+      const found = await people.q(`SELECT u.id, (SELECT h.org_id FROM user_home_org h WHERE h.user_id = u.id) AS home,
+          (SELECT jsonb_agg(o.org_id) FROM user_orgs o WHERE o.user_id = u.id AND o.is_active) AS orgs,
+          (SELECT jsonb_agg(r.role_id) FROM user_roles r WHERE r.user_id = u.id) AS roles
+        FROM users u WHERE u.email = $1`, [email])
+      return found[0] as { id: string; home: string | null; orgs: string[] | null; roles: string[] | null } | undefined
+    }
+    async function born(way: Way, item: object, change: (test: Test) => Test = (test) => test, query = '') {
+      const email = `born-${uid()}@people.test`
+      const answer = await change(ask(way, { email, ...item }, query))
+      return { status: answer.status, text: without(email, answer.text), code: answer.body.error?.code, account: await bornOf(email) }
+    }
+
+    /** What an account may start with. */
+    const STARTS: Record<string, { item: object; alone?: true }> = {
+      'nothing': { item: {} },
+      'a role': { item: { roleId: ROLE } },
+      'a role of the organization': { item: { roleId: role.ours } },
+      'the role of an administrator': { item: { roleId: 'admin' } },
+      'being an administrator by the account row': { item: { role: 'admin' }, alone: true },
+      'the role, codes and namespace of a preset': { item: { presetId: TEMPLATE, admissionNamespaces: ['attendance'] }, alone: true },
+      'a role, and no organization said as null': { item: { roleId: ROLE, attendanceOrgId: null } },
+      'a role, and no organization said as blanks': { item: { roleId: ROLE, attendanceOrgId: '  ' } },
+    }
+    const EVERY = Object.entries(STARTS).flatMap(([start, { item, alone }]) =>
+      WAYS.filter((way) => !alone || way === 'alone').map((way) => [way, start, item] as const))
+
+    beforeAll(async () => {
+      for (const [id, orgId] of [[role.ours, org], [role.theirs, other]]) {
+        await people.q('INSERT INTO roles (id, name) VALUES ($1, $1)', [id])
+        await people.q('INSERT INTO role_home_org (role_id, org_id) VALUES ($1, $2)', [id, orgId])
+      }
+    })
+
+    it.each(EVERY)('%s, with %s: is at home in the organization of the session, which looks after it', async (way, _start, item) => {
+      const { status, text, account } = await born(way, item)
+      expect({ status, home: account?.home, orgs: account?.orgs }, text).toEqual({ status: 200, home: org, orgs: [org] })
+      const { roleId } = item as { roleId?: string }
+      if (roleId) expect(account!.roles).toEqual([roleId])
+      expect((await send('post', `/${account!.id}/roles/assign`, { roleId: ROLE })).status).toBe(200)
+      expect((await send('post', `/${account!.id}/roles/unassign`, { roleId: ROLE })).status).toBe(200)
+      expect((await ASKS['switched off'](account!.id)).status).toBe(200)
+      expect((await ASKS['rights read'](account!.id).set('x-org', other)).status).toBe(404)
+    })
+
+    it.each(EVERY)('%s, with %s: is not made for a session without an organization', async (way, _start, item) => {
+      const before = await written()
+      const { status, code, account } = await born(way, item, (test) => test.unset('x-org'))
+      expect({ status, code, account }).toEqual({ status: 403, code: 'SESSION_ORG_REQUIRED', account: undefined })
+      expect(await written()).toBe(before)
+    })
+
+    it.each(WAYS)('with a role of another organization nobody is made, in the words for a role nobody has (%s)', async (way) => {
+      const before = await written()
+      const [theirs, unknown] = [await born(way, { roleId: role.theirs }), await born(way, { roleId: role.unknown })]
+      expect(theirs).toEqual(unknown)
+      expect(theirs).toMatchObject(way === 'alone' ? { status: 422, code: 'PRINCIPAL_NOT_IN_ORG', account: undefined } : { status: 200, account: undefined })
+      if (way === 'in a batch') expect(theirs.text).toContain('"code":"ROLE_NOT_FOUND","message":"角色不存在"')
+      expect(await written()).toBe(before)
+    })
+
+    it('in one batch: those with our role or none are made here, those with a role of others are not', async () => {
+      const emails = [0, 1, 2, 3].map(() => `born-${uid()}@people.test`)
+      const roles = [role.theirs, role.ours, role.unknown, undefined]
+      const answer = await send('post', '/batch/create', { items: emails.map((email, i) => ({ email, name: 'Born', roleId: roles[i] })) })
+      expect(answer.body.data.results.map((row: { ok: boolean; code: string | null }) => [row.ok, row.code]), answer.text)
+        .toEqual([[false, 'ROLE_NOT_FOUND'], [true, null], [false, 'ROLE_NOT_FOUND'], [true, null]])
+      const accounts = await Promise.all(emails.map(bornOf))
+      expect(accounts.map((account) => account && [account.home, account.roles])).toEqual([undefined, [org, [role.ours]], undefined, [org, null]])
+    })
+
+    it('a header, a query or a field of another name that says another organization moves nobody there', async () => {
+      const groups = { ours: randomUUID(), theirs: randomUUID() }
+      for (const [id, orgId] of [[groups.ours, org], [groups.theirs, other]]) {
+        await people.q('INSERT INTO attendance_groups (id, org_id, name) VALUES ($1, $2, $3)', [id, orgId, `Group ${id}`])
+      }
+      const steered = (way: Way, item: object) => born(way, { ...item, orgId: other, tenantId: other },
+        (test) => test.set('x-org-id', other).set('x-tenant-id', other), `?orgId=${other}&tenantId=${other}`)
+      for (const way of WAYS) expect((await steered(way, { roleId: ROLE })).account, way).toMatchObject({ home: org, orgs: [org] })
+      const ours = await steered('alone', { roleId: ROLE, attendanceGroupId: groups.ours })
+      expect(ours.account, ours.text).toMatchObject({ home: org, orgs: [org] })
+      expect(await people.q('SELECT org_id, group_id FROM attendance_group_members WHERE user_id = $1', [ours.account!.id]))
+        .toEqual([{ org_id: org, group_id: groups.ours }])
+      const theirs = await steered('alone', { roleId: ROLE, attendanceGroupId: groups.theirs })
+      expect([theirs.status, theirs.code, theirs.account]).toEqual([404, 'ATTENDANCE_GROUP_NOT_FOUND', undefined])
+      const both = await born('alone', { roleId: ROLE, attendanceOrgId: other, attendanceGroupId: groups.theirs })
+      expect([both.status, both.code, both.account]).toEqual([400, 'ATTENDANCE_ORG_CONFLICT', undefined])
+    })
+
+    it('another organization named: made and at home there, with a role of theirs only, and audited as the work of the platform', async () => {
+      const auditOf = (id: string) => people.q(
+        `SELECT org_id, org_attribution, action_details FROM audit_logs WHERE resource_type = 'user' AND resource_id = $1 AND action = 'create'`, [id])
+      const first = await born('alone', { attendanceOrgId: other, roleId: role.theirs })
+      expect(first.account, first.text).toMatchObject({ home: other, orgs: [other], roles: [role.theirs] })
+      const id = first.account!.id
+      expect(await auditOf(id)).toEqual([{ org_id: null, org_attribution: 'platform', action_details: expect.objectContaining({ orgId: other, actingOrgId: org, adminUserId: DIRECTORY_ADMIN, roleId: role.theirs }) }])
+      // From then on it is theirs, like every other account there.
+      for (const how of ['given a role', 'switched off', 'rights read']) expect((await ASKS[how](id)).status, how).toBe(404)
+      expect((await ASKS['given a role'](id).set('x-org', other)).status).toBe(200)
+
+      const withOurs = await born('alone', { attendanceOrgId: other, roleId: role.ours })
+      expect([withOurs.status, withOurs.code, withOurs.account]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG', undefined])
+      const own = await born('alone', { attendanceOrgId: org, roleId: role.ours })
+      expect(own.account, own.text).toMatchObject({ home: org, orgs: [org] })
+      const [audited] = await auditOf(own.account!.id)
+      expect(audited.org_attribution).not.toBe('platform')
+      expect(audited.action_details).not.toHaveProperty('actingOrgId')
+    })
+
+    it('with one home for everybody in force the same', async () => {
+      await oneHome('enforcing')
+      try {
+        for (const way of WAYS) {
+          const { text, account } = await born(way, { roleId: role.ours })
+          expect(account, text).toMatchObject({ home: org, orgs: [org], roles: [role.ours] })
+        }
+        expect((await born('alone', { attendanceOrgId: other, roleId: role.theirs })).account).toMatchObject({ home: other, orgs: [other] })
+      } finally {
+        await oneHome('shadow')
+      }
+    })
+
+    it('is made by neither command without an organization, whoever calls it', async () => {
+      const { createAdminBatchUserCommand } = await import('../../src/admin/admin-user-batch-birth-command')
+      const { createAdminUserBirthCommand } = await import('../../src/admin/admin-user-birth-command')
+      const before = await written()
+      const input = () => ({ actorId: DIRECTORY_ADMIN, userId: randomUUID(), email: `born-${uid()}@people.test`, name: 'Born', department: null, passwordHash: 'x', roleId: ROLE })
+      const alone = (attendanceOrgId: string | null) => createAdminUserBirthCommand({
+        ...input(), username: null, mobile: null, employeeNo: null, position: null, hireDate: null, mustChangePassword: true, role: 'user',
+        directPermissions: [], isActive: true, admissionNamespaces: [], attendanceOrgId, attendanceGroupId: null, attendanceGroupName: null,
+        defaultShiftId: null, defaultShiftName: null, defaultShiftStartDate: null,
+      })
+      for (const refused of [alone(null), alone(''), createAdminBatchUserCommand(input()), createAdminBatchUserCommand({ ...input(), orgId: '' })]) {
+        await expect(refused).rejects.toMatchObject({ code: 'AUTHORIZATION_INPUT_PLAN_INVALID' })
+      }
+      expect(await written()).toBe(before)
+    })
+
+    it.each(WAYS)('compatibility mode is as before: made without an organization, and with any role (%s)', async (way) => {
+      mode.strict = false
+      try {
+        for (const roleId of [ROLE, role.theirs]) {
+          const answers: Array<Awaited<ReturnType<typeof born>>> = []
+          const statements = await statementsOf(async () => { answers.push(await born(way, { roleId }, (test) => test.unset('x-org'))) })
+          const [{ status, text, account }] = answers
+          expect({ status, home: account?.home, orgs: account?.orgs, roles: account?.roles }, text).toEqual({ status: 200, home: null, orgs: null, roles: [roleId] })
+          // The one statement about a home is the one of this test.
+          expect(statements.filter((sql) => /user_home_org|INSERT INTO user_orgs|role_home_org/.test(sql))).toHaveLength(1)
+          const [audited] = await people.q(`SELECT org_attribution, action_details FROM audit_logs WHERE resource_id = $1 AND action = 'create'`, [account!.id])
+          expect(audited.org_attribution).toBe('legacy')
+          expect(audited.action_details).not.toHaveProperty('actingOrgId')
+          await people.q('DELETE FROM user_roles WHERE user_id = $1', [account!.id])
+        }
+        if (way === 'in a batch') return
+        // The group of attendance still is looked for where the request says.
+        const group = randomUUID()
+        await people.q('INSERT INTO attendance_groups (id, org_id, name) VALUES ($1, $2, $3)', [group, other, `Group ${group}`])
+        const grouped = await born(way, { attendanceGroupId: group }, (test) => test.set('x-org-id', other))
+        expect(grouped.account, grouped.text).toMatchObject({ home: other, orgs: [other] })
+      } finally {
+        mode.strict = true
+      }
+    })
+  })
+
+  describe('the readiness report counts who holds a right and is at home nowhere', () => {
+    let readHomeOrganizationReadiness: typeof import('../../src/org/readiness').readHomeOrganizationReadiness
+    let department: string
+    let group: string
+    type Run = (sql: string, params?: unknown[]) => Promise<Array<Record<string, unknown>>>
+    const count = async (run: Run = people.q): Promise<number> =>
+      (await readHomeOrganizationReadiness(async (sql, params) => ({ rows: await run(sql, params) })))!.usersWithRightsWithoutHome
+    const give = (sql: string, ...more: unknown[]) => (who: Person) => people.q(sql, [who.id, ...more])
+
+    beforeAll(async () => {
+      ({ readHomeOrganizationReadiness } = await import('../../src/org/readiness'))
+      ;[department, group] = [randomUUID(), randomUUID()]
+      await people.q(`INSERT INTO directory_departments (id, integration_id, provider, external_department_id, name) VALUES ($1, $2, 'dingtalk', $3, 'Delegated')`,
+        [department, source.integrationId, `dept-${uid()}`])
+      await people.q('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [group, `group-${uid()}`, org])
+    })
+
+    const RIGHTS: Record<string, (who: Person) => Promise<unknown>> = {
+      'a role': (who) => holdsRole(who),
+      'the role of an administrator': give(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`),
+      'the role of a first sign-in': give(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'attendance_employee')`),
+      'being an administrator by the account row': give(`UPDATE users SET role = 'admin' WHERE id = $1`),
+      'a code': (who) => holdsCode(who),
+      'an old code': (who) => holdsOldCode(who),
+      'an open namespace': give(`INSERT INTO user_namespace_admissions (user_id, namespace, enabled) VALUES ($1, 'stock-prep', true)`),
+      'a delegated department': (who) => people.q(
+        `INSERT INTO delegated_role_admin_scopes (admin_user_id, namespace, directory_department_id) VALUES ($1, 'stock-prep', $2)`, [who.id, department]),
+      'a delegated member group': (who) => people.q(
+        `INSERT INTO delegated_role_admin_member_groups (admin_user_id, namespace, group_id) VALUES ($1, 'stock-prep', $2)`, [who.id, group]),
+    }
+
+    it.each(Object.keys(RIGHTS))('%s: counted until they have a home', async (kind) => {
+      const [before, who] = [await count(), await person([])]
+      expect(await count(), 'nothing held yet').toBe(before)
+      await RIGHTS[kind](who)
+      expect(await count()).toBe(before + 1)
+      await switchOff(who)
+      expect(await count(), 'switched off').toBe(before + 1)
+      await bin(who)
+      expect(await count(), 'in the recycle bin').toBe(before + 1)
+      const moved = await send('post', `/${who.id}/home-org`, { orgId: org })
+      expect(moved.status, moved.text).toBe(200)
+      expect(await count()).toBe(before)
+    })
+
+    it('not somebody who has a home, holds nothing that counts, or was purged', async () => {
+      const before = await count()
+      const [member, leaver, closed, gone] = [await person([org]), await left(org), await person([]), await person([])]
+      for (const who of [member, leaver]) await holdsRole(who)
+      await people.q(`INSERT INTO user_namespace_admissions (user_id, namespace, enabled) VALUES ($1, 'stock-prep', false)`, [closed.id])
+      await purged(gone)
+      await holdsRole(gone)
+      expect(await count()).toBe(before)
+    })
+
+    it('comes from one to zero, and a new account leaves it there', async () => {
+      await people.whileHeld('nobody', async (holder) => {
+        const run: Run = async (sql, params) => (await holder.query(sql, params)).rows
+        const homeForAll = () => run(`INSERT INTO user_home_org (user_id, org_id, set_by) SELECT u.id, $1, 'test' FROM users u
+          WHERE NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = u.id)`, [org])
+        await homeForAll()
+        expect(await count(run)).toBe(0)
+        const id = `user-${uid()}`
+        await run(`INSERT INTO users (id, email, name, password_hash, is_active, activation_status) VALUES ($1, $2, $1, 'x', true, 'activated')`, [id, `${id}@people.test`])
+        await run('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [id, ROLE])
+        expect(await count(run)).toBe(1)
+        await homeForAll()
+        expect(await count(run)).toBe(0)
+      })
+      const before = await count()
+      for (const path of ['', '/batch/create']) {
+        const item = { name: 'Born', email: `born-${uid()}@people.test`, roleId: ROLE }
+        const answer = await send('post', path, path ? { items: [item] } : { ...item, password: PASSWORD })
+        expect(answer.status, answer.text).toBe(200)
+      }
+      expect(await count()).toBe(before)
     })
   })
 

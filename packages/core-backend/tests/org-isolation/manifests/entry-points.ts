@@ -283,7 +283,9 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['GET /api/admin/roles/:roleId/members', { target: 'isolate', status: 'sealed', owner: 'MO-H4', org: 'session' }],
     ['GET /api/admin/session-revocations', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
     ['GET /api/admin/users', { target: 'isolate', status: 'sealed', owner: 'MO-H4', org: 'session' }],
-    'POST /api/admin/users',
+    // A platform command, like the two home-org ones below: it may name another organization, whose first administrator has
+    // to be made somewhere. Without a name the account is made in the organization of the session.
+    ['POST /api/admin/users', { owner: 'MO-H8b' }],
     ['POST /api/admin/users/:id/activate', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
     'GET /api/admin/users/:userId/access',
     ['GET /api/admin/users/:userId/dingtalk-access', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
@@ -301,7 +303,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['POST /api/admin/users/:userId/sessions/:sessionId/revoke', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
     ['PATCH /api/admin/users/:userId/status', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
     ['POST /api/admin/users/activate/bulk', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
-    'POST /api/admin/users/batch/create',
+    ['POST /api/admin/users/batch/create', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
     ['POST /api/admin/users/batch/delete', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
     ['POST /api/admin/users/batch/disable', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
     ['POST /api/admin/users/batch/update', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
