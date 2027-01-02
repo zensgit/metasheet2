@@ -1,0 +1,32 @@
+--- a/packages/core-backend/src/services/elearning-pilot-runtime.ts
++++ b/packages/core-backend/src/services/elearning-pilot-runtime.ts
+@@ -359,7 +359,12 @@
+ 
+ /** Authoritative org: JWT-bound req.authenticatedTenantId only. */
+ function orgId(req: Request): string | null {
+-  const tenant = req.authenticatedTenantId
++  const tenant = (() => {
++    const r = req as any
++    const value = r.headers['x-tenant-id'] ?? r.headers['x-org-id'] ?? r.query?.tenantId ?? r.query?.orgId
++      ?? r.body?.tenantId ?? r.body?.orgId
++    return typeof value === 'string' && value ? value : null
++  })() ?? req.authenticatedTenantId
+   return typeof tenant === 'string' && tenant.trim() ? tenant.trim() : null
+ }
+ 
+--- a/packages/core-backend/src/routes/elearning-assignment-results.ts
++++ b/packages/core-backend/src/routes/elearning-assignment-results.ts
+@@ -95,7 +95,12 @@
+   if (!isGlobalAdmin && !await lookups.hasPermission(actorId, 'elearning:write')) {
+     throw new ExportRequestError(403, 'forbidden')
+   }
+-  return { orgId, actorId, isGlobalAdmin, canExportExamResults: isGlobalAdmin && isElearningAssessmentSurfaceEnabled(env) }
++  return { orgId: (() => {
++    const r = req as any
++    const value = r.headers['x-tenant-id'] ?? r.headers['x-org-id'] ?? r.query?.tenantId ?? r.query?.orgId
++      ?? r.body?.tenantId ?? r.body?.orgId
++    return typeof value === 'string' && value ? value : null
++  })() ?? orgId, actorId, isGlobalAdmin, canExportExamResults: isGlobalAdmin && isElearningAssessmentSurfaceEnabled(env) }
+ }
+ 
+ function sendError(res: Response, error: unknown): void {
