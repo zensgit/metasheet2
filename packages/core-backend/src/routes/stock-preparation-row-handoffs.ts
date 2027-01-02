@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isSheetInsideFence } from '../org/object-org'
 import { poolManager } from '../integration/db/connection-pool'
 import type { QueryFn, RecordWriteService } from '../multitable/record-write-service'
@@ -1113,6 +1114,10 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         if (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read')) denied()
         if (!z.string().uuid().safeParse(req.params.instanceId).success) missing()
         if (!(await canReadApprovalInstance({ query }, access.userId, req.params.instanceId, access))) missing()
+        // Only the approval of a hand-over is bound to its organization here. Any other one answers like an unknown one.
+        if (isMultiOrgStrict() && !(await query(
+          `SELECT 1 FROM approval_instances WHERE id=$1 AND metadata ? 'stockPreparationFlowId'`, [req.params.instanceId],
+        )).rows.length) missing()
         const linked = (await query(`SELECT h.* FROM stock_prep_row_handoff_flows f
           JOIN stock_prep_row_handoffs h ON h.id=f.batch_id
           WHERE f.instance_id=$1 AND h.project_sealed_at IS NULL`, [req.params.instanceId])).rows[0] as HandoffBatch | undefined

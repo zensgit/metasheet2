@@ -6,6 +6,7 @@
 // approved read-source config metadata through getForRuntime at save time. It runs no chain,
 // performs no outbound call, creates no adapter, exposes no route, and touches no write path.
 
+const { crossOrgReference, requiresOrganization } = require('./multitable-sheet-org.cjs')
 const crypto = require('node:crypto')
 const { sanitizeIntegrationPayload } = require('./payload-redaction.cjs')
 const { validateReadSourceCompositionConfig } = require('./read-source-composition-config.cjs')
@@ -132,14 +133,16 @@ function rowToPublicAuditEntry(row) {
   }
 }
 
-async function loadApprovedReadConfigs(readSourceConfigStore, { tenantId, workspaceId, steps }) {
+async function loadApprovedReadConfigs(readSourceConfigStore, { tenantId, workspaceId, steps, sheetAuthority }) {
   const refs = new Map()
   for (let index = 0; index < steps.length; index += 1) {
     const id = steps[index].readSourceConfigId
     try {
       const row = await readSourceConfigStore.getForRuntime({ tenantId, workspaceId, id })
       refs.set(id, row)
-    } catch (_error) {
+    } catch (error) {
+      // A step that names no version of the tenant is a reference across organizations; an unapproved one of its own is not.
+      if (requiresOrganization(sheetAuthority) && error && error.name === 'ReadSourceConfigNotFoundError') throw crossOrgReference()
       throw new ReadSourceCompositionConfigValidationError('composition step must reference an approved read-source config', {
         errors: [{ code: 'READ_SOURCE_COMPOSITION_STEP_NOT_APPROVED', field: `steps.${index}.readSourceConfigId`, reason: 'approved_read_config_required' }],
       })
@@ -148,7 +151,7 @@ async function loadApprovedReadConfigs(readSourceConfigStore, { tenantId, worksp
   return refs
 }
 
-function createReadSourceCompositionConfigStore({ db, readSourceConfigStore, idGenerator = crypto.randomUUID } = {}) {
+function createReadSourceCompositionConfigStore({ db, readSourceConfigStore, idGenerator = crypto.randomUUID, sheetAuthority } = {}) {
   if (
     !db ||
     typeof db.selectOne !== 'function' ||
@@ -197,7 +200,7 @@ function createReadSourceCompositionConfigStore({ db, readSourceConfigStore, idG
     if (!firstPass.valid) {
       throw new ReadSourceCompositionConfigValidationError('composition config is invalid', { errors: firstPass.errors })
     }
-    const refs = await loadApprovedReadConfigs(readSourceConfigStore, { tenantId, workspaceId, steps: firstPass.normalized.steps })
+    const refs = await loadApprovedReadConfigs(readSourceConfigStore, { tenantId, workspaceId, steps: firstPass.normalized.steps, sheetAuthority })
     const secondPass = validateReadSourceCompositionConfig(input.config, { readConfigsById: refs })
     if (!secondPass.valid) {
       throw new ReadSourceCompositionConfigValidationError('composition config is invalid', { errors: secondPass.errors })
@@ -344,6 +347,10 @@ function createReadSourceCompositionConfigStore({ db, readSourceConfigStore, idG
     const tenantId = requiredString(input.tenantId, 'tenantId')
     const workspaceId = normalizeWorkspaceId(input.workspaceId)
     const configId = requiredString(input.configId, 'configId')
+    // The history of a version is reached by its id: where the host requires an organization, one that is not the tenant's is not found.
+    if (requiresOrganization(sheetAuthority) && !(await db.selectOne(CONFIG_TABLE, { ...scopeWhere({ tenantId, workspaceId }), id: configId }))) {
+      throw new ReadSourceCompositionConfigNotFoundError('read-source composition config not found')
+    }
     const rows = await db.select(AUDIT_TABLE, {
       where: { ...scopeWhere({ tenantId, workspaceId }), config_id: configId },
       orderBy: ['created_at', 'DESC'],

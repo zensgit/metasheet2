@@ -16,6 +16,7 @@ const {
   isStockPreparationNamespaceObjectId,
 } = require('./stock-preparation-governed-sheet-probe.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('./stock-preparation-templates.cjs')
+const { assertSheetsOfTenant } = require('./multitable-sheet-org.cjs')
 const { createTargetLookupCheck, sheetReadRefusal } = require('./multitable-sheet-read-authority.cjs')
 const { SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
 const {
@@ -584,6 +585,7 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
 
       const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId)
       if (!sheetId) throw new ErpFeedbackError('未找到反馈表。')
+      await assertSheetsOfTenant(context.services?.multitableSheetOrgAuthority, normalizeString(input.tenantId), [String(sheetId)])
       // PR-6: a governed stock-prep sheet is refused before the field resolve and before any records IO.
       const governance = await assertFeedbackSheetWritable({ governedSheetProbe, sheetId, tenantId: normalizeString(input.tenantId), objectId })
       const machineTarget = isStockPreparationMachineColumnTarget(objectId, governance)

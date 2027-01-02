@@ -6,7 +6,7 @@ import { actingForSheet, approvalTemplateOrgCondition, isSheetInsideFence } from
 import { assertSheetLiveForUpdate, SheetNotLiveError } from './sheet-liveness'
 import { loadAuthorizedApprovalActor } from './automation-approval-bridge-service'
 import { lookupTemplateValue, renderAutomationTemplate } from './automation-executor'
-import { HandoffRefusal, missing } from './stock-preparation-row-handoff'
+import { HandoffRefusal, missing, ofActiveOrganizationSql } from './stock-preparation-row-handoff'
 
 export interface HandoffCompletionCc {
   templateId: string
@@ -441,7 +441,7 @@ async function retryOrBlock(q: QueryFn, flow: StoredFlow, err: unknown) {
 
 export async function reconcileHandoffFlows(deps: HandoffFlowDeps, flowId?: string): Promise<void> {
   const candidates = await deps.query(
-    `${flowSource} AND f.status IN ('creating','pending')
+    `${flowSource} AND f.status IN ('creating','pending')${ofActiveOrganizationSql('b')}
     ${flowId ? 'AND f.id=$1' : 'AND f.next_check_at<=now()'}
     ORDER BY f.next_check_at,f.id LIMIT 20`,
     flowId ? [flowId] : [],

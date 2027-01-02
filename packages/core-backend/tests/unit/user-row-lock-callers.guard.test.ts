@@ -111,13 +111,14 @@ describe('callers of the helpers that lock a user row without declaring it', () 
     expect(entry).toContain('declared: declaredUserKeys({ userIds, admissionUserIds }, { userIds: witnessUserIds, admissionUserIds: witnessAdmissionUserIds }),')
   })
 
-  it('the lock of the subjects of an access decision: six callers, the two that write user facts declare first', () => {
+  it('the lock of the subjects of an access decision: seven callers, three of them declare first', () => {
     const sites = classify('routes/admin-users.ts', /await lockSharedAccessSubjects\(client, /g, [
       'undeclared-no-fact-write', // scope template departments
       'undeclared-no-fact-write', // scope template member groups
       'undeclared-no-fact-write', // delegation activation
       'undeclared-no-fact-write', // platform member groups
       'declares-before', // delegated role change
+      'declares-before', // a new invitation, which writes no user fact
       'declares-before', // status change
     ])
     expect(check('routes/admin-users.ts', sites)).toEqual([])

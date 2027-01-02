@@ -15,6 +15,7 @@ const {
   normalizeReadRequest,
   unsupportedAdapterOperation,
 } = require('../contracts.cjs')
+const { assertSystemSheetsOfTenant } = require('../multitable-sheet-org.cjs')
 const { authorizeSheetRead, sheetReadRefusal } = require('../multitable-sheet-read-authority.cjs')
 const { listStagingDescriptors } = require('../staging-installer.cjs')
 const { bindSourceFieldCheck, checkMappingInputs } = require('../transform-engine.cjs')
@@ -320,8 +321,10 @@ async function checkStoredStagingRow({ config, context, operatorId, pipeline, re
 function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const { objects, getObjectConfig, prepareRead } = stagingReadPlan({ config: normalizedSystem.config, context, operatorId })
+  const assertOwnSheets = () => assertSystemSheetsOfTenant(context, normalizedSystem)
   return {
     async testConnection() {
+      await assertOwnSheets()
       getRecordsApi(context)
       const objectCount = Object.keys(objects).length
       return {
@@ -335,6 +338,7 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
     },
 
     async listObjects() {
+      await assertOwnSheets()
       return Object.values(objects).map((objectConfig) => ({
         name: objectConfig.objectId,
         label: objectConfig.label,
@@ -346,6 +350,7 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
     },
 
     async getSchema(input = {}) {
+      await assertOwnSheets()
       const object = requiredString(input.object, 'object')
       const objectConfig = getObjectConfig(object)
       return {
@@ -361,6 +366,8 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
     },
 
     async read(input = {}) {
+      // Asked for every page: a sheet moved during a run ends the run at the next page. Before the sheet is read at all.
+      await assertOwnSheets()
       const { request, objectConfig, aliases, columns, checkField } = await prepareRead(input)
       const recordsApi = getRecordsApi(context)
       const offset = parseOffsetCursor(request.cursor)

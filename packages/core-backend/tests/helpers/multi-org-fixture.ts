@@ -24,6 +24,7 @@ import path from 'node:path'
 import bcrypt from 'bcryptjs'
 import { Pool } from 'pg'
 import { vi } from 'vitest'
+import type { PluginContext } from '../../src/types/plugin'
 import type { MetaSheetServerOptions } from '../../src/index'
 import {
   assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome, scratchDatabaseProfile, type ScratchDatabaseOptions,
@@ -59,6 +60,7 @@ export interface MultiOrgFixture {
   /** Where the server listens, for a client that is not a request. */
   readonly origin: string
   db: Pool
+  pluginContext(name: string): PluginContext
   orgs: Readonly<Record<OrgKey | 'c', string>>
   users: Readonly<Record<ActorKey, string>>
   objects: Readonly<Record<ObjectSet, OrgObjects>>
@@ -137,6 +139,11 @@ export async function createMultiOrgFixture(
   let server: ServerLike | undefined
   const close = async (): Promise<void> => {
     await server?.stop().catch(() => undefined)
+    if (server) {
+      // The server does not close the pool of the stock preparation writers.
+      const { poolManager } = await import('../../src/integration/db/connection-pool')
+      await poolManager.getStockPreparationActivityPool().getInternalPool().end()
+    }
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
@@ -222,8 +229,8 @@ export async function createMultiOrgFixture(
     }
     const targets = await seedTargets(db, orgs, users.delegate, objects.a.ids.integration!, suffix)
     const running = server
-    const pluginContext = (name: string): unknown => running.createPluginContext(
-      { manifest: { name, version: '0.0.0' }, plugin: { activate: async () => undefined }, path: name, loadedAt: new Date() })
+    const pluginContext = (name: string): PluginContext => running.createPluginContext(
+      { manifest: { name, version: '0.0.0' }, plugin: { activate: async () => undefined }, path: name, loadedAt: new Date() }) as PluginContext
     return {
       origin: `http://127.0.0.1:${port}`, db, orgs, users, objects, targets, moveMover, freshSession, call, pluginContext, close,
     }

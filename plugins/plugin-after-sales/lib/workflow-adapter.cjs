@@ -4,6 +4,7 @@ const installer = require('./installer.cjs')
 const { DEFAULT_TEMPLATE_CONFIG } = require('./blueprint.cjs')
 const { sendTopicNotification } = require('./notification-adapter.cjs')
 const { submitRefundApproval } = require('./refund-approval.cjs')
+const { forHostTenant, isMultiOrgStrict, isProjectOf } = require('./host-tenant.cjs')
 const {
   normalizeRecipientCandidate,
   normalizeRecipientList,
@@ -217,12 +218,14 @@ function groupRecipients(slugs, rows) {
 
 async function resolveRuntimeInstallContext(context, payload, options = {}) {
   const appId = options.appId || DEFAULT_APP_ID
-  const requestedProjectId = getScalarString(payload, 'projectId')
-  const requestedProjectTenantId = requestedProjectId
-    ? parseTenantIdFromProjectId(requestedProjectId)
-    : ''
-  const payloadTenantId = resolveTenantIdFromPayload(payload, requestedProjectTenantId)
   const contextTenantId = resolveTenantIdFromContext(context)
+  // The names in the payload were already compared with it.
+  const hostTenantId = isMultiOrgStrict(context) ? contextTenantId : ''
+  const requestedProjectId = getScalarString(payload, 'projectId')
+  const requestedProjectTenantId = hostTenantId || (requestedProjectId
+    ? parseTenantIdFromProjectId(requestedProjectId)
+    : '')
+  const payloadTenantId = hostTenantId || resolveTenantIdFromPayload(payload, requestedProjectTenantId)
   const tenantLookupId = payloadTenantId || contextTenantId
 
   if (!tenantLookupId) {
@@ -235,6 +238,9 @@ async function resolveRuntimeInstallContext(context, payload, options = {}) {
       current && current.status !== 'not-installed'
         ? getScalarString(current, 'projectId')
         : ''
+    if (hostTenantId && currentProjectId && !isProjectOf(hostTenantId, currentProjectId)) {
+      throw createValidationError('installed project does not belong to the tenant')
+    }
     const currentTenantId = parseTenantIdFromProjectId(currentProjectId)
     const tenantId = payloadTenantId || currentTenantId || contextTenantId
     if (!tenantId) {
@@ -327,7 +333,7 @@ function createWorkflowRuntime(context, options = {}) {
   const submitApproval = options.submitRefundApproval || submitRefundApproval
   const emitEvent = options.emitEvent || ((eventName, eventPayload) => context.api.events.emit(eventName, eventPayload))
 
-  return {
+  return forHostTenant(context, {
     async onTicketCreated(payload = {}) {
       const runtimeContext = await resolveRuntimeInstallContext(context, payload, options)
       if (!(await isAutomationEnabled(context, runtimeContext, AUTOMATION_RULE_IDS.ticketTriage, options))) {
@@ -496,7 +502,7 @@ function createWorkflowRuntime(context, options = {}) {
         roleRecipients,
       })
     },
-  }
+  })
 }
 
 function registerAfterSalesWorkflowHandlers(context, options = {}) {
@@ -507,13 +513,23 @@ function registerAfterSalesWorkflowHandlers(context, options = {}) {
     return { subscriptions, runtime }
   }
 
-  subscriptions.push(events.on('ticket.created', runtime.onTicketCreated))
-  subscriptions.push(events.on('ticket.assigned', runtime.onTicketAssigned))
-  subscriptions.push(events.on('service.recorded', runtime.onServiceRecorded))
-  subscriptions.push(events.on('ticket.overdue', runtime.onTicketOverdue))
-  subscriptions.push(events.on('ticket.refundRequested', runtime.onTicketRefundRequested))
-  subscriptions.push(events.on('approval.pending', runtime.onApprovalPending))
-  subscriptions.push(events.on('followup.due', runtime.onFollowUpDue))
+  // The event bus waits for no handler: the refusal of another tenant's event has to end here.
+  const heard = (handler) => (payload) => {
+    const handled = handler(payload)
+    if (!isMultiOrgStrict(context)) return handled
+    return handled.catch((error) => {
+      if (!error || error.code !== 'VALIDATION_ERROR') throw error
+      context.logger?.warn?.('after-sales workflow event refused', error)
+    })
+  }
+
+  subscriptions.push(events.on('ticket.created', heard(runtime.onTicketCreated)))
+  subscriptions.push(events.on('ticket.assigned', heard(runtime.onTicketAssigned)))
+  subscriptions.push(events.on('service.recorded', heard(runtime.onServiceRecorded)))
+  subscriptions.push(events.on('ticket.overdue', heard(runtime.onTicketOverdue)))
+  subscriptions.push(events.on('ticket.refundRequested', heard(runtime.onTicketRefundRequested)))
+  subscriptions.push(events.on('approval.pending', heard(runtime.onApprovalPending)))
+  subscriptions.push(events.on('followup.due', heard(runtime.onFollowUpDue)))
 
   return {
     subscriptions: subscriptions.filter(Boolean),

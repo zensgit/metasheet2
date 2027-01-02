@@ -195,6 +195,7 @@ function createMockContext(options = {}) {
     context: {
       services: {
         stockPreparationProjectWriterActivity: options.writerActivity,
+        multitableSheetOrgAuthority: options.sheetOrgAuthority,
         multitableSheetReadAuthority: 'sheetReadAuthority' in options ? options.sheetReadAuthority : sheetReadPort({ readableFieldIds: ['code', 'name', 'qty'] }),
       },
       api: {
@@ -4466,6 +4467,55 @@ async function testTemplatePreviewLiveBulkRead() {
 // DF-T3b-2b P1/P2: the bulk-read entry point must fail closed on (P1) a non-staging system — so the
 // preview can't become an arbitrary-adapter read() into K3/other externals — and (P2) a duplicate
 // domain — never silently last-wins. Both reject BEFORE any adapter is created / any read runs.
+// With several organizations a request acts for the organization of its verified session, whatever tenant it names.
+async function testStrictOrganizationAcrossRoutes() {
+  const { calls, services } = createMockServices()
+  const { routes, registered } = mountRoutes(services, { sheetOrgAuthority: { requiresOrganization: true } })
+  const user = { id: 'admin', roles: ['admin'], tenantId: 'other' }
+  const failures = []
+  for (const [method, path] of httpRoutes.ROUTES) {
+    const reply = await invoke(routes, method, path, { user, authenticatedTenantId: 'home', query: { tenantId: 'other' } })
+    if (reply.statusCode !== 403 || reply.body.error.code !== 'TENANT_MISMATCH') failures.push(path)
+  }
+  assert.deepEqual(failures, [])
+  const missing = await invoke(routes, 'GET', '/api/integration/pipelines', { user })
+  assert.equal(missing.statusCode, 403)
+  assert.equal(missing.body.error.code, 'TENANT_CLAIM_REQUIRED')
+  // The id of a plugin project names a tenant too.
+  const foreignProject = await invoke(routes, 'GET', '/api/integration/pipelines', {
+    user: { id: 'admin', roles: ['admin'] }, authenticatedTenantId: 'home', query: { projectId: 'other:integration-core' },
+  })
+  assert.equal(foreignProject.statusCode, 403)
+  assert.equal(foreignProject.body.error.code, 'TENANT_MISMATCH')
+  // A job calls these entries without a request; its principal is held to the same rule.
+  const run = { pipelineId: 'pipeline', triggeredBy: 'automation', dryRun: true }
+  for (const [name, entry] of Object.entries(registered.governedEntries)) {
+    const job = name === 'runGovernedPipeline' ? run : { configId: 'config' }
+    await assert.rejects(entry({ user, authenticatedTenantId: 'home' }, job), { code: 'TENANT_MISMATCH' }, name)
+  }
+  assert.equal(calls.length, 0)
+  const own = await invoke(routes, 'GET', '/api/integration/pipelines', {
+    user: { id: 'admin', roles: ['admin'] }, authenticatedTenantId: 'home',
+  })
+  assertOkResponse(own, 200)
+  assert.equal(findCall(calls, 'listPipelines')[1].tenantId, 'home')
+}
+
+// A platform administrator without a tenant may name any one where one organization is served. Where several are, the
+// session's organization becomes theirs.
+async function testStrictOrganizationOfATenantlessPlatformAdmin() {
+  const { calls, services } = createMockServices()
+  const { routes } = mountRoutes(services, { sheetOrgAuthority: { requiresOrganization: true } })
+  const session = () => ({ user: { id: 'platform', roles: ['admin'], permissions: ['role:admin'] }, authenticatedTenantId: 'home' })
+  const named = await invoke(routes, 'GET', '/api/integration/pipelines', { ...session(), query: { tenantId: 'other' } })
+  assert.equal(named.statusCode, 403)
+  assert.equal(named.body.error.code, 'TENANT_MISMATCH')
+  assert.equal(calls.length, 0, 'nothing of the other organization is read')
+  const unnamed = await invoke(routes, 'GET', '/api/integration/pipelines', session())
+  assertOkResponse(unnamed, 200)
+  assert.equal(findCall(calls, 'listPipelines')[1].tenantId, 'home')
+}
+
 async function testTemplatePreviewBulkReadGuards() {
   const { createMetaSheetStagingSourceAdapter } = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-staging-source-adapter.cjs'))
   const stagingSystem = {
@@ -11114,6 +11164,8 @@ async function main() {
   await testTemplatePreviewReferenceMappingResolution()
   await testTemplatePreviewLiveBulkRead()
   await testTemplatePreviewBulkReadGuards()
+  await testStrictOrganizationAcrossRoutes()
+  await testStrictOrganizationOfATenantlessPlatformAdmin()
   await testEverySourceReadNamesTheRequester()
   await testRunRoutesNameTheRequester()
   await testExternalWriteReadsBothSheetsForTheRequester()

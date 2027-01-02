@@ -4,7 +4,9 @@ import { Logger } from '../core/logger'
 import { pool } from '../db/pg'
 import { pgClientCleanup } from '../db/pg-client-cleanup'
 import { tenantContext } from '../db/sharding/tenant-context'
+import { pluginProjectAccess } from '../multitable/provisioning'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { isOrgActive } from '../org/org-membership'
 import type {
   ApprovalActionRequest,
@@ -274,6 +276,16 @@ function normalizeQueryInput(
   }
 }
 
+/**
+ * With several organizations only the approvals of the caller's organization exist: a project id names it before the
+ * last colon. Appends its parameter; compatibility mode adds nothing.
+ */
+function ofCallerOrg(params: unknown[]): string {
+  if (!isMultiOrgStrict()) return ''
+  params.push(tenantContext.getTenantId() ?? '')
+  return ` AND substring(subject_snapshot->>'projectId' from '^(.*):[^:]+$') = $${params.length}`
+}
+
 function buildRefundApprovalLookupQuery(
   input: string | AfterSalesRefundApprovalQueryInput,
 ): { sql: string; params: unknown[] } | null {
@@ -283,6 +295,7 @@ function buildRefundApprovalLookupQuery(
       return null
     }
 
+    const params: unknown[] = [REFUND_WORKFLOW_KEY, value]
     return {
       sql: `SELECT id
             FROM approval_instances
@@ -292,24 +305,25 @@ function buildRefundApprovalLookupQuery(
                 OR business_key = $2
                 OR subject_snapshot->>'ticketId' = $2
                 OR metadata->>'ticketId' = $2
-              )
+              )${ofCallerOrg(params)}
             ORDER BY created_at DESC
             LIMIT 1`,
-      params: [REFUND_WORKFLOW_KEY, value],
+      params,
     }
   }
 
   const query = normalizeQueryInput(input)
 
   if (query.approvalId) {
+    const params: unknown[] = [REFUND_WORKFLOW_KEY, query.approvalId]
     return {
       sql: `SELECT id
             FROM approval_instances
             WHERE workflow_key = $1
-              AND id = $2
+              AND id = $2${ofCallerOrg(params)}
             ORDER BY created_at DESC
             LIMIT 1`,
-      params: [REFUND_WORKFLOW_KEY, query.approvalId],
+      params,
     }
   }
 
@@ -341,7 +355,7 @@ function buildRefundApprovalLookupQuery(
     sql: `SELECT id
           FROM approval_instances
           WHERE workflow_key = $1
-            AND ${conditions.join(' AND ')}
+            AND ${conditions.join(' AND ')}${ofCallerOrg(params)}
           ORDER BY created_at DESC
           LIMIT 1`,
     params,
@@ -493,20 +507,25 @@ export class AfterSalesApprovalBridgeService {
 
     const db = this.db
     const command = normalizeCommand(rawCommand)
-    // The project names its organization (`<organization>:after-sales`). That the caller works for it is MO-H10's check.
+    if (isMultiOrgStrict()) {
+      const orgId = tenantContext.getTenantId()
+      if (!orgId || pluginProjectAccess(command.subject.projectId).actingOrgId !== orgId) throw new CrossOrgReferenceError()
+    }
+    // The project names its organization (`<organization>:after-sales`). The check above holds it to the caller's.
     const organization = /^(.+):after-sales$/.exec(command.subject.projectId)?.[1] ?? null
     if (isMultiOrgStrict() && !(organization && await isOrgActive((sql, values) => db.query(sql, values), organization))) {
       throw new Error('The project has no active organization')
     }
+    const params: unknown[] = [REFUND_WORKFLOW_KEY, command.businessKey]
     const existing = await this.db.query<{ id: string }>(
       `SELECT id
        FROM approval_instances
        WHERE workflow_key = $1
          AND business_key = $2
-         AND status = 'pending'
+         AND status = 'pending'${ofCallerOrg(params)}
        ORDER BY created_at DESC
        LIMIT 1`,
-      [REFUND_WORKFLOW_KEY, command.businessKey],
+      params,
     )
     const existingId = existing.rows[0]?.id
     if (existingId) {

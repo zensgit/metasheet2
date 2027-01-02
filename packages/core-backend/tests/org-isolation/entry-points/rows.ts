@@ -26,8 +26,10 @@ export interface EntryRow {
  * MO-A3a is merged too and is left out on purpose: its one-home rule refuses only once `single_home` is enforcing, and it
  * ships in shadow. Until then its rows (binding or creating a member of another organization) still cross, so they stay
  * gaps and the matrix keeps showing it.
+ * 'MO-H10-P' is not one of them: rows of MO-H10 that no object-level case proves yet stay gaps under it, listed in
+ * manifests/pending-object-cases.ts, until a case seals them.
  */
-export const MERGED_SLICES: readonly string[] = ['MO-A1a', 'MO-A1b', 'MO-A2a', 'MO-A2b', 'MO-S1', 'MO-H1', 'MO-H2', 'MO-H3t', 'MO-H3r', 'MO-H11', 'MO-H12', 'MO-H13', 'MO-H14-G', 'MO-H14', 'MO-H4', 'MO-A3b', 'MO-H8b', 'MO-H16', 'MO-H7a-M', 'MO-H7a', 'MO-H7b', 'MO-H6a', 'MO-H6b', 'MO-H5', 'MO-H15']
+export const MERGED_SLICES: readonly string[] = ['MO-A1a', 'MO-A1b', 'MO-A2a', 'MO-A2b', 'MO-S1', 'MO-H1', 'MO-H2', 'MO-H3t', 'MO-H3r', 'MO-H11', 'MO-H12', 'MO-H13', 'MO-H14-G', 'MO-H14', 'MO-H4', 'MO-A3b', 'MO-H8b', 'MO-H16', 'MO-H7a-M', 'MO-H7a', 'MO-H7b', 'MO-H6a', 'MO-H6b', 'MO-H5', 'MO-H15', 'MO-H10']
 
 const HTTP_KEY = /^(?:(OVERRIDE|TOKEN|FORM) )?(GET|POST|PUT|PATCH|DELETE|_ALL) (\/\S*)(?: #\d+)?$/
 

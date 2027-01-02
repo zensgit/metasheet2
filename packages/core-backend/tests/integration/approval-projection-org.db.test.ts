@@ -12,6 +12,7 @@ import { applyBaseVerdicts } from '../../src/db/migrations/zzzz20261229230000_or
 import * as migration from '../../src/db/migrations/zzzz20261229239000_approval_projection_bases'
 import type { ApprovalRecordProjectionService } from '../../src/multitable/approval-record-projection-service'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
+import { orgMigrationsAfter } from '../helpers/org-migrations-after'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture } from '../helpers/multi-org-fixture'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 
@@ -389,8 +390,10 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
         [randomUUID(), rule, sheet, 'success', happened(id)])],
       ['webhooks 1', id => fx.db.query('INSERT INTO multitable_webhook_deliveries (id, webhook_id, event, payload) VALUES ($1, $2, $3, $4)',
         [randomUUID(), hook, 'record.updated', happened(id)])],
-      ['automation 1', id => fx.db.query('INSERT INTO meta_automation_outbox (id, event_type, payload, manifest_version, event_id) VALUES ($1, $2, $3, 1, $1)',
-        [randomUUID(), 'record.updated', happened(id)])],
+      // With the organization of the sheet it happened on, as its writer stores an event in strict mode (MO-H10c).
+      ['automation 1', id => fx.db.query(`INSERT INTO meta_automation_outbox (id, event_type, payload, manifest_version, event_id, org_id)
+        VALUES ($1, $2, $3, 1, $1, (SELECT b.org_id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE s.id = $4))`,
+        [randomUUID(), 'record.updated', happened(id), sheet])],
       ['AI runs 1', id => fx.db.query(`INSERT INTO multitable_ai_bulk_preview_cache (run_id, record_id, actor_id, sheet_id, field_id, preview_version, proposed_value, expires_at)
         VALUES ($1, $2, 'somebody', $3, $4, 1, 'x', now())`, [randomUUID(), id, sheet, `${sheet}__status`])],
     ]
@@ -435,8 +438,7 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
         const counts: Record<string, unknown> = {}
         for (const id of naming) {
           const run = await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, HARD_RULE_SPEC.checks.find(check => check.id === id)!)
-          // The table of waiting events gets its organization from a later slice.
-          if (run.state === 'ran' || !id.includes('outbox')) counts[id] = run.state === 'ran' ? run.counts : run
+          counts[id] = run.state === 'ran' ? run.counts : run
         }
         return counts
       } finally { client.release(true) }
@@ -678,6 +680,8 @@ describe.skipIf(!url)('projected approvals of a deployment with one organization
 
   it.each([true, false])('is migrated where isolation is enforced already, and not taken back there (with a base: %s)', async (exists) => {
     await undone(async (trx) => {
+      // The later migrations wrap the same switch guard, so they are taken back first.
+      for (const later of orgMigrationsAfter('20261229239000')) await later.down(trx)
       await migration.down(trx)
       if (exists) await sql`INSERT INTO meta_bases (id, name, org_id) VALUES (${DEFAULT_BASE}, 'Approval Records (system)', 'default')`.execute(trx)
       await sql`UPDATE org_isolation_rules SET mode = 'closed', changed_by = 'test' WHERE rule = 'registry'`.execute(trx)

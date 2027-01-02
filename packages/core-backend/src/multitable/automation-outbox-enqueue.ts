@@ -27,6 +27,7 @@
  */
 import { randomUUID } from 'node:crypto'
 
+import { fieldsOf, namesRowOrgWithin, rowOrgSql, sessionRowOrg, textOf } from '../org/row-org'
 import { CURRENT_ROUTING_MANIFEST, expandConsumerKeysForEvent, type RoutingManifest } from './automation-routing-manifest'
 import { assertInTransaction, type TransactionalQueryable } from './pg-transaction-guard'
 
@@ -85,10 +86,19 @@ export async function enqueueOutboxEvent(
   // an autocommit client, or a FORGED isTransaction marker all fail here, BEFORE any write (#4336 review P1).
   await assertInTransaction(trx, 'enqueueOutboxEvent')
   const outboxId = `obx_${randomUUID()}`
+  // Strict mode names the organization of the event: that of its sheet, approval or run, or the session's where the
+  // event names none of them.
+  const named = await namesRowOrgWithin((text, params) => trx.query(text, params), 'meta_automation_outbox')
+  const payload = fieldsOf(event.payload)
+  const sheetId = textOf(payload.sheetId)
+  const pipelineId = textOf(fieldsOf(fieldsOf(payload.event).job).pipelineId)
   await trx.query(
-    `INSERT INTO meta_automation_outbox (id, event_type, payload, automation_depth, manifest_version, event_id)
-     VALUES ($1,$2,$3::jsonb,$4,$5,$6)`,
-    [outboxId, eventType, JSON.stringify(event.payload ?? null), depth, manifest.version, eventId],
+    `INSERT INTO meta_automation_outbox (id, event_type, payload, automation_depth, manifest_version, event_id${named ? ', org_id' : ''})
+     VALUES ($1,$2,$3::jsonb,$4,$5,$6${named ? `,${rowOrgSql({ tenant: '$7', sheets: '$8', approval: '$9', pipeline: '$10', run: '$11', session: '$12' })}` : ''})`,
+    [outboxId, eventType, JSON.stringify(event.payload ?? null), depth, manifest.version, eventId,
+      ...(named ? [textOf(fieldsOf(payload.route).tenantId), sheetId ? [sheetId] : [],
+        textOf(fieldsOf(payload.approval).instanceId), pipelineId,
+        pipelineId ? textOf(fieldsOf(payload.event).runId) : null, sessionRowOrg()] : [])],
   )
   // one pending delivery row per consumer, same transaction — UNNEST keeps it a single statement.
   await trx.query(

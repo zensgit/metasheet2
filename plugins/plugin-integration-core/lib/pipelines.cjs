@@ -10,6 +10,7 @@
 const crypto = require('node:crypto')
 
 const { pinLockProtocolIsolation } = require('./external-system-pointer-lock.cjs')
+const { assertPipelineSheetsOfTenant, crossOrgReference, requiresOrganization } = require('./multitable-sheet-org.cjs')
 
 const PIPELINES_TABLE = 'integration_pipelines'
 const FIELD_MAPPINGS_TABLE = 'integration_field_mappings'
@@ -489,7 +490,7 @@ async function conflictFromRunningRun(db, normalized, details = {}) {
 // `SET TRANSACTION` must be a transaction's FIRST statement and `instantiateTemplate` reads its
 // name clash before calling `writePipelineRow` — so BOTH transaction openers pin READ COMMITTED as
 // their first statement (`upsertPipeline` below, `integration-templates.cjs` instantiateTemplate).
-async function requireExternalSystem(db, normalized, systemId, expectedRoles, field) {
+async function requireExternalSystem(db, normalized, systemId, expectedRoles, field, sheetAuthority) {
   if (!db || typeof db.selectOneForKeyShare !== 'function') {
     throw new Error('pipelines: transaction handle with selectOneForKeyShare is required to write a pipeline (external-system delete lock protocol)')
   }
@@ -498,6 +499,7 @@ async function requireExternalSystem(db, normalized, systemId, expectedRoles, fi
     id: systemId,
   })
   if (!row) {
+    if (requiresOrganization(sheetAuthority)) throw crossOrgReference()
     throw new PipelineValidationError(`${field} does not exist in this tenant/workspace`, { field, systemId })
   }
   if (!expectedRoles.has(row.role)) {
@@ -540,11 +542,14 @@ async function loadFieldMappings(db, pipelineId) {
 // extracted to module level so BOTH upsertPipeline and template instantiation share ONE
 // pipeline-write path (no row-builder drift). Runs on the caller's scopedDb, so a caller can
 // wrap it in a single db.transaction for all-or-nothing.
-async function writePipelineRow(scopedDb, normalized, idGenerator) {
-  await requireExternalSystem(scopedDb, normalized, normalized.sourceSystemId, SOURCE_ROLES, 'sourceSystemId')
-  await requireExternalSystem(scopedDb, normalized, normalized.targetSystemId, TARGET_ROLES, 'targetSystemId')
-
+async function writePipelineRow(scopedDb, normalized, idGenerator, sheetAuthority) {
+  const source = await requireExternalSystem(scopedDb, normalized, normalized.sourceSystemId, SOURCE_ROLES, 'sourceSystemId', sheetAuthority)
+  const target = await requireExternalSystem(scopedDb, normalized, normalized.targetSystemId, TARGET_ROLES, 'targetSystemId', sheetAuthority)
   const existing = await selectPipeline(scopedDb, normalized)
+  await assertPipelineSheetsOfTenant(sheetAuthority, normalized.tenantId, {
+    source, target, stagingSheetId: normalized.stagingSheetId, storedStagingSheetId: existing?.staging_sheet_id,
+  })
+
   const baseRow = {
     tenant_id: normalized.tenantId,
     workspace_id: normalized.workspaceId,
@@ -587,7 +592,7 @@ async function writePipelineRow(scopedDb, normalized, idGenerator) {
   return rowToPipeline(row, fieldMappings)
 }
 
-function createPipelineRegistry({ db, idGenerator = crypto.randomUUID } = {}) {
+function createPipelineRegistry({ db, idGenerator = crypto.randomUUID, sheetAuthority } = {}) {
   if (!db || typeof db.selectOne !== 'function' || typeof db.insertOne !== 'function' || typeof db.updateRow !== 'function' || typeof db.select !== 'function') {
     throw new Error('createPipelineRegistry: scoped db helper is required')
   }
@@ -620,7 +625,7 @@ function createPipelineRegistry({ db, idGenerator = crypto.randomUUID } = {}) {
     // premise, enforced — see `external-system-pointer-lock.cjs`), then the KEY SHARE endpoint checks.
     const write = async (scopedDb) => {
       await pinLockProtocolIsolation(scopedDb)
-      return writePipelineRow(scopedDb, normalized, idGenerator)
+      return writePipelineRow(scopedDb, normalized, idGenerator, sheetAuthority)
     }
 
     // ALWAYS one transaction, not only when field mappings ride along: the endpoint check inside

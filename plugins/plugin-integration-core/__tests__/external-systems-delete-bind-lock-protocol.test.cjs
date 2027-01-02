@@ -810,7 +810,7 @@ async function testPipelineWriteFirst() {
 function testTemplateInstantiationSharesThePath() {
   const source = fs.readFileSync(MODULES.integrationTemplates, 'utf8').replace(/\r\n/g, '\n')
   const transactionStart = source.indexOf('return db.transaction(async (scopedDb) => {')
-  const writeCall = source.indexOf('return writePipelineRow(scopedDb, normalized, idGenerator)')
+  const writeCall = source.indexOf('return writePipelineRow(scopedDb, normalized, idGenerator, sheetAuthority)')
   assert.ok(transactionStart > 0 && writeCall > transactionStart,
     'L-09: instantiateTemplate writes its pipeline through writePipelineRow INSIDE db.transaction')
   const pipelinesSource = fs.readFileSync(MODULES.pipelines, 'utf8').replace(/\r\n/g, '\n')

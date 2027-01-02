@@ -26,6 +26,7 @@ import {
   runHardRuleScan,
 } from '../../src/org/hard-rule-scan-run'
 import {
+  buildHardRuleCheck,
   HARD_RULE_SPEC,
   KIND_TABLES,
   readHardRuleScan,
@@ -270,6 +271,18 @@ suite('MO-H0 hard-rule scan', () => {
       expect(report.pending['MO-H1']).toBeUndefined()
       expect(report.clean).toBe(false)
       expect(report.violations).toBe(0)
+    }, 120_000)
+
+    it('has every column the checks read', async () => {
+      // A pending check keeps the scan from ever being clean, and no migration with a column is on its way any more.
+      const catalog = await readScanCatalog(query)
+      const missing = HARD_RULE_SPEC.checks.flatMap(check => {
+        const built = buildHardRuleCheck(HARD_RULE_SPEC, catalog, check)
+        return 'missing' in built ? [built.missing] : []
+      })
+      // (A JSON check that has nothing to compare without such a column names itself.)
+      expect([...new Set(missing)].filter(name => /^\w+\.\w+$/.test(name)).sort()).toEqual([])
+      expect(await readHardRuleScan(query)).toMatchObject({ pending: {}, partial: 0 })
     }, 120_000)
 
     it('is not part of the readiness report by itself, and reports counts only', async () => {
@@ -1358,6 +1371,20 @@ suite('MO-H0 hard-rule scan', () => {
       expect(await scope([B])).toMatchObject({ violations: 0, unresolved: 0 })
       // Two memberships name no home organization: the row cannot be judged, and says so.
       expect(await scope([A, B])).toMatchObject({ violations: 0, unresolved: 1 })
+    })
+
+    it('reads the organization of a project id up to its last colon', async () => {
+      const inner = `${A}:inner`
+      const project_id = `${inner}:integration-core`
+      const pipeline = (org: string) => seeder.row('integration_pipelines', org, { project_id })
+      const approval = (org: string) => seeder.row('approval_instances', org, { metadata: JSON.stringify({ projectId: project_id }) })
+      for (const [id, plant] of [['x:integration_pipelines.project_id', pipeline], ['json:approval_instances.metadata', approval]] as const) {
+        const heldBy = (org: string) => planted(checkOf(id), async () => { await plant(org) })
+        expect(await heldBy(inner), id).toEqual(NOTHING)
+        expect((await heldBy(A)).violations, id).toBe(1)
+      }
+      const shared = await planted(checkOf('v:V-18.plugin-table-on-shared-base'), () => pluginSheet('default:inner'))
+      expect(shared.violations).toBe(1)
     })
 
     it('counts a reference between two rows that both lack an organization as unresolved, once', async () => {

@@ -142,6 +142,9 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   'integration_yida_issue_confirm_writeback | plugins/plugin-integration-core/lib/yida-issue-confirm-writeback.cjs | createIssueConfirmTraceStore.record | 1498a01e':
     { from: 'row', owner: 'MO-H10',
       why: 'issueConfirmTraceRow takes tenant_id from the delivery ledger row' },
+  'meta_automation_outbox | packages/core-backend/src/multitable/automation-outbox-enqueue.ts | enqueueOutboxEvent | 2298a848':
+    { from: 'input', owner: 'MO-H16',
+      why: 'strict mode names the organization of the sheet, approval, run tenant and pipeline the event names, else of the session' },
   'meta_bases | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureSystemBase | 9f1c8197': baseDefault,
   'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureLegacyBase | 2485e901': baseDefault,
   'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureSystemBase | 2b9591aa': baseDefault,
@@ -173,9 +176,18 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   'plugin_configs | packages/core-backend/src/routes/admin-routes.ts | upsertPluginConfig | cea7ae1a':
     { from: 'none', owner: 'MO-H10',
       why: 'one platform-wide config blob per plugin, no tenant_id is written; the column comes from SQL migration 008 and does not exist where that migration is excluded' },
+  'plugin_kv | packages/core-backend/src/plugins/plugin-durable-storage.ts | createPluginDurableStorage.set | 8f8ce27a':
+    { from: 'input', owner: 'MO-H10',
+      why: 'strict mode names the organization of the tenant and sheets of the record, else of the session, and writes over a record of that organization only' },
+  'plugin_kv | plugins/plugin-integration-core/lib/stock-preparation-project-delete-runtime.cjs | deleteRuntime | cab3b4f2':
+    { from: 'input', owner: 'MO-H10',
+      why: 'strict mode writes the tenant of the verified session that deletes the project; compatibility mode leaves it to the fill trigger' },
   'security_events | packages/core-backend/src/security-events/repository.ts | append | 5f07abcf':
     { from: 'input', owner: 'MO-H12',
       why: 'the column list is what validateEvent returns, with org_id resolved from the scope authority the producer hands in; NULL for system-scoped events, as the se_org check requires' },
+  'user_invites | packages/core-backend/src/auth/invite-ledger.ts | recordInvite.write | 53700ef7':
+    { from: 'input', owner: 'MO-A3a',
+      why: 'strict mode names the sending organization where the account does not belong to another one; compatibility mode leaves it to the fill trigger' },
 }
 
 export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
@@ -493,7 +505,6 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'meta_automation_batch_rows | packages/core-backend/src/multitable/automation-batch-collector.ts | collectAutomationRow | fab0c071': 'parent:batch_id',
   'meta_automation_batches | packages/core-backend/src/multitable/automation-batch-collector.ts | collectAutomationRow | 02d00c28': 'parent:sheet_id',
   'meta_automation_date_reminder_fires | packages/core-backend/src/multitable/automation-service.ts | AutomationService.evaluateDateReminders | f002035b': 'parent:record_id',
-  'meta_automation_outbox | packages/core-backend/src/multitable/automation-outbox-enqueue.ts | enqueueOutboxEvent | 78e7610d': 'pending-column:MO-H16',
   'meta_bases | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureOrganizationBase | 3b87efcf': 'column:org_id',
   'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureLegacyBase | 8f7259ec': 'column:org_id',
   'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureSystemBase | 9a1d9f98': 'column:org_id',
@@ -689,8 +700,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'plugin_automation_rule_registry | packages/core-backend/src/services/PluginAutomationRegistryService.ts | upsertAutomationRules | d46737a3': 'column:tenant_id',
   'plugin_configs | packages/core-backend/src/plugin/PluginConfigManager.ts | PluginConfigManager.persistConfigValue | b52071a3': 'column:tenant_id',
   'plugin_field_policy_registry | packages/core-backend/src/services/PluginRbacProvisioningService.ts | applyRoleMatrix | c281a091': 'column:tenant_id',
-  'plugin_kv | packages/core-backend/src/plugins/plugin-durable-storage.ts | createPluginDurableStorage.set | 8f8ce27a': 'pending-column:MO-H10',
-  'plugin_kv | plugins/plugin-integration-core/lib/stock-preparation-project-delete-runtime.cjs | deleteRuntime | 0a81619b': 'pending-column:MO-H10',
+  'plugin_kv | packages/core-backend/src/plugins/plugin-durable-storage.ts | createPluginDurableStorage.set | e6f1f87c': 'column:org_id',
   'plugin_multitable_object_registry | packages/core-backend/src/multitable/plugin-scope.ts | claimPluginObjectScope | d25a6abf': 'parent:sheet_id',
   'provider_org_transfer_decisions | packages/core-backend/src/directory/org-transfer-service.ts | scanOrgTransfer | 0e6fe76a': 'parent:transfer_id',
   'provider_org_transfers | packages/core-backend/src/directory/org-transfer-service.ts | createOrgTransfer | 04b58d10': 'column:org_id',
@@ -750,7 +760,6 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'user_external_identity_evidence | packages/core-backend/src/auth/admin-grant-target-ceremony.ts | finish | bce0cdc7': 'column:org_id',
   'user_external_identity_login_grants | packages/core-backend/src/auth/strict-login-grant-bundle.ts | insertConsumedGrantBundle | e3356c3d': 'column:org_id',
   'user_home_org | packages/core-backend/src/org/home-org.ts | setHomeOrg | dad2927d': 'column:org_id',
-  'user_invites | packages/core-backend/src/auth/invite-ledger.ts | recordInvite | 857dbf1f': 'pending-column:MO-A3a',
   'user_notification_endpoints | packages/core-backend/src/notifications/endpoints-service.ts | <module> | fa52f649': 'column:org_id',
   'user_notification_preferences | packages/core-backend/src/notifications/preferences-service.ts | <module> | 4404b1f6': 'column:org_id',
 }

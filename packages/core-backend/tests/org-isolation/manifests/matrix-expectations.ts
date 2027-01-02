@@ -12,6 +12,8 @@
  * with no case in either place or in FOCUSED_CASES is listed in pending-object-cases.ts.
  */
 
+import { BY_ID, BY_PROJECT_NO, LISTS, REFERENCE_WRITES, UNWRITTEN } from './integration-object-cases'
+
 export type Expectation = readonly [asked: string, through: string]
 
 /** Reads: a row whose path names an object is through when answered 2xx; a list is through when it shows the marker. */
@@ -613,6 +615,12 @@ export const REALTIME_CASES = {
 /** Cases that need a running worker, a transport or a dedicated fixture outside the HTTP matrix. */
 export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonly string[] }[] = [
   {
+    file: 'integration/org-people-candidates.db.test.ts',
+    test: 'lists, resends and revokes only invitations to accounts of the administrator’s own organization',
+    rows: ['GET /api/admin/invites', 'POST /api/admin/invites/:inviteId/resend', 'POST /api/admin/invites/:inviteId/revoke',
+      'POST /api/admin/users/:userId/invite'],
+  },
+  {
     file: 'integration/multitable-org-fence.db.test.ts',
     test: 'fences single-record shortcuts and formula prompts before provider preflight',
     rows: [
@@ -942,6 +950,55 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     file: 'integration/sessionless-entry-org.db.test.ts',
     test: 'records a refused write to another organization under the token that asked, and changes nothing',
     rows: ['listener src/multitable/oapi-write-audit.ts oapiWriteAuditBoundary res.on(finish)'],
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'answers for a real object of another organization as for an unknown one, while its owner finds it',
+    rows: BY_ID,
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'answers B for a project number the same, byte for byte, whether or not A has a project under it',
+    rows: BY_PROJECT_NO,
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'lists an organization’s objects to that organization and to no other',
+    rows: LISTS,
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'refuses a write that refers to another organization’s object as one that refers to nothing, and stores nothing',
+    rows: REFERENCE_WRITES,
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'writes nothing of the organization that a request names when its path names no object',
+    rows: UNWRITTEN,
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'checks the job organization without a session and rejects an inactive organization',
+    rows: ['host-service multitableSheetOrgAuthority'],
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'binds refund approvals to the organization of the caller',
+    rows: [
+      'plugin-api after-sales-approval-bridge.getRefundApproval',
+      'plugin-api after-sales-approval-bridge.submitRefundApproval',
+      'plugin-api after-sales-approval-bridge.submitRefundApprovalDecision',
+    ],
+  },
+  {
+    file: 'integration/org-root-tables.db.test.ts',
+    test: 'recovers notices and flows only for active organizations owning the batch sheet',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies())',
+      'start src/index.ts MetaSheetServer.startOnce startHandoffNoticeRecovery(noticePool.query.bind(noticePool))',
+      'timer src/multitable/stock-preparation-handoff-flow.ts startHandoffFlowRecovery setInterval(tick)',
+      'timer src/multitable/stock-preparation-row-handoff.ts startHandoffNoticeRecovery setInterval((function))',
+    ],
   },
   {
     file: 'integration/dingtalk-outbound-org.db.test.ts',

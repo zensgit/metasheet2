@@ -68,6 +68,7 @@
 import type { ClaimedConsumer, DeliveryFailureReason, Queryable } from './automation-durable-dispatcher'
 import {
   claimDueConsumers,
+  type ClaimTimePoison,
   completeConsumer,
   findUnknownConsumerKeys,
   poisonConsumer,
@@ -265,7 +266,7 @@ export interface DispatchTickOptions {
   onHeartbeatError?: (info: { outboxId: string; consumerKey: string }) => void
   /** Claim-time poison seam (#4334 review: head-of-line). A row already at the attempt ceiling is dead-lettered
    *  AT CLAIM (not dispatched); surfaced here so the terminal transition is observable. Best-effort. */
-  onClaimTimePoison?: (info: { outboxId: string; consumerKey: string; attempts: number }) => void
+  onClaimTimePoison?: (info: ClaimTimePoison) => void
   /** Cooperative stop: the row loop breaks between rows when this returns true (keeps `stop()` responsive). */
   shouldStop?: () => boolean
   /** Aborted on loop `stop()` — folded into each row's adapter `ctx.signal` so a cooperative adapter cancels
@@ -553,7 +554,7 @@ export interface DispatchLoopObserver {
   onHeartbeatError(info: { outboxId: string; consumerKey: string }): void
   /** A row poisoned AT CLAIM (already at the attempt ceiling → dead_letter, never dispatched). Required so the
    *  terminal transition is observable instead of vanishing behind an empty claim (#4334 review head-of-line). */
-  onClaimTimePoison(info: { outboxId: string; consumerKey: string; attempts: number }): void
+  onClaimTimePoison(info: ClaimTimePoison): void
   /** Optional per-tick metrics for observability (completed/rescheduled/poisoned/lostLease/heartbeatErrors/claimTimePoisoned). */
   onTick?(result: DispatchTickResult): void
 }

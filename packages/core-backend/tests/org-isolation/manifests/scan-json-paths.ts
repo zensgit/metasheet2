@@ -13,7 +13,7 @@ export type JsonKind =
   | 'user' | 'actor' | 'any' | 'anyHistory' | 'org'
   | 'sheet' | 'base' | 'record' | 'field' | 'view' | 'group' | 'department' | 'destination' | 'template'
   | 'templateVersion' | 'publishedDefinition' | 'instance' | 'integration' | 'account' | 'pipeline'
-  | 'externalSystem' | 'dataSource' | 'readSourceConfig' | 'yidaConnection' | 'job' | 'transfer' | 'task'
+  | 'externalSystem' | 'dataSource' | 'pipelineRun' | 'readSourceConfig' | 'yidaConnection' | 'job' | 'transfer' | 'task'
   | 'taskList' | 'taskGroup' | 'exportJob' | 'exam' | 'question' | 'questionRevision' | 'changePlan'
   | 'refreshHold' | 'continuation' | 'scopeTemplate' | 'loginGrant' | 'identity' | 'evidence' | 'attachment'
   | 'file' | 'comment' | 'approvalComment' | 'chart' | 'historyGrant' | 'projectHandle'
@@ -306,6 +306,11 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   ] },
   'meta_automation_outbox.payload': { paths: [
     ...triggerEvent, ['$.approval.templateVersionId', 'templateVersion'], ['$.approval.publishedDefinitionId', 'publishedDefinition'],
+    // An integration run event is stored as { event, route }: the route names the tenant, a pipeline run its pipeline
+    // and its row in integration_runs; event.eventId and the action and project codes identify the event only.
+    ['$.route.tenantId', 'org'], ['$.event.job.pipelineId', 'pipeline'],
+    // Only a pipeline run's event carries a runId.
+    ['$.event.runId', 'pipelineRun'],
   ] },
   'meta_comments.mentions': { paths: [['$[*]', 'user']] },
   'meta_config_revisions.after': { open: 'anyHistory' },
@@ -420,7 +425,9 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'platform_app_instances.config_json': { open: 'any' },
   'platform_app_instances.metadata_json': { open: 'any' },
   'plugin_after_sales_template_installs.config_json': { open: 'any' },
-  'plugin_kv.value': { open: 'any' },
+  // The tenant a record of the integration plugin names is compared with the record's organization; any other id
+  // anywhere in it is still looked up.
+  'plugin_kv.value': { paths: [['$.tenantId', 'org'], ['$.**', 'any']] },
   'provider_org_transfer_decisions.proposed_target': { open: 'anyHistory' },
   'stock_prep_row_handoff_events.changes': { paths: [['$.before.keyvalue().key', 'field'], ['$.after.keyvalue().key', 'field']] },
   'stock_prep_row_handoff_flows.config': { paths: [['$.templateId', 'template']] },

@@ -17,12 +17,14 @@ import * as roleOrganizations from '../../src/db/migrations/zzzz20261229236000_r
 import * as webhooks from '../../src/db/migrations/zzzz20261229237000_org_webhooks'
 import * as approvals from '../../src/db/migrations/zzzz20261229238000_org_approvals'
 import * as projectionBases from '../../src/db/migrations/zzzz20261229239000_approval_projection_bases'
+import * as remainingColumns from '../../src/db/migrations/zzzz20261229245000_org_remaining_columns'
 
 export interface OrgMigration {
   down(db: Kysely<unknown>): Promise<void>
 }
 
 const NEWEST_FIRST: ReadonlyArray<readonly [stamp: string, migration: OrgMigration]> = [
+  ['20261229245000', remainingColumns],
   ['20261229239000', projectionBases],
   ['20261229238000', approvals],
   ['20261229237000', webhooks],

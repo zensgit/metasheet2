@@ -7,6 +7,7 @@ const { checkStoredStagingRow } = require('./adapters/metasheet-staging-source-a
 const { validateRecord } = require('./validator.cjs')
 const { computeRecordIdempotencyKey } = require('./idempotency.cjs')
 const { deriveNextWatermark, normalizeWatermarkConfig } = require('./watermark.cjs')
+const { assertPipelineSheetsOfTenant, requiresOrganization } = require('./multitable-sheet-org.cjs')
 const { sanitizeIntegrationPayload, SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
 // W-1(c) LAYER 2 of TWO. Independent of the adapter's own gate: a caller that reaches this runner
 // with a generic-http target is refused at TARGET RESOLUTION — before credentials are reloaded,
@@ -493,6 +494,10 @@ function createPipelineRunner(deps = {}) {
     })
     assertActiveSystem(sourceSystem, 'sourceSystem')
     assertActiveSystem(targetSystem, 'targetSystem')
+    // Before an adapter or a run row exists. A dry run, a run and a replay all come through here.
+    await assertPipelineSheetsOfTenant(deps.sheetAuthority, tenantId, {
+      source: sourceSystem, target: targetSystem, stagingSheetId: pipeline.stagingSheetId, storedStagingSheetId: pipeline.stagingSheetId,
+    })
     // H-3 (finding 3): close the config TOCTOU. Authorization resolved the config-bound second-read
     // object through the non-decrypting accessor; this decrypting reload is a SECOND read of the same
     // row, and between the two the `lookupProjection` could change — so the table the adapter is about
@@ -1733,6 +1738,8 @@ function createPipelineRunner(deps = {}) {
     }
     const deadLetter = await deadLetterStore.getDeadLetter(input)
     if (!deadLetter) {
+      // Access by id: where the host requires an organization, a letter that is not the tenant's answers as not found.
+      if (requiresOrganization(deps.sheetAuthority)) throw Object.assign(new Error('dead letter not found'), { name: 'DeadLetterNotFoundError' })
       throw new PipelineRunnerError('dead letter not found', { id: input.id })
     }
     // Only 'open' letters can be replayed. 'replayed' or 'discarded' letters must not

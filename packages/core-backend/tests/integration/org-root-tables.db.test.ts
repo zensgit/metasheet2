@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { CompiledQuery, Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -11,7 +12,9 @@ import { AutomationExecutor } from '../../src/multitable/automation-executor'
 import { createCustomTemplate, getCustomTemplate, listCustomTemplates, softDeleteCustomTemplate } from '../../src/multitable/custom-template-store'
 import { listAutomationDingTalkGroupDeliveries } from '../../src/multitable/dingtalk-group-delivery-service'
 import { DingTalkGroupDestinationService } from '../../src/multitable/dingtalk-group-destination-service'
-import { sendStockPreparationHandoffNotificationToDestinations } from '../../src/multitable/stock-preparation-handoff-notifier'
+import { sendStockPreparationHandoffNotificationToDestinations, type StockPreparationHandoffNotification } from '../../src/multitable/stock-preparation-handoff-notifier'
+import { createBatch, deliverHandoffNotices, loadBatch, operation, recoverHandoffNotices } from '../../src/multitable/stock-preparation-row-handoff'
+import { reconcileHandoffFlows } from '../../src/multitable/stock-preparation-handoff-flow'
 import { buildTemplateInstallScopeDigest, runDeduplicatedTemplateInstall } from '../../src/multitable/template-install-dedupe'
 import { createMigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 import { createMultiOrgFixture, type MultiOrgFixture } from '../helpers/multi-org-fixture'
@@ -375,6 +378,101 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     expect(sent).not.toHaveBeenCalled()
     expect(await relay(a, 'org')).toEqual({ delivered: 1, failed: 0 })
     expect(await groups.listDeliveries('org', 10, a)).not.toHaveLength(0)
+  })
+
+  it('reports an unusable handoff destination for another organization or a suspended sender', async () => {
+    const requirePlugin = createRequire(import.meta.url)
+    const plugin = '../../../../plugins/plugin-integration-core'
+    const { mountProjectSheetRoutes, makeMemoryDb, call } = requirePlugin(plugin + '/__tests__/support/stock-preparation-project-sheet-harness.cjs')
+    const { createStockPreparationHandoffStore } = requirePlugin(plugin + '/lib/stock-preparation-handoff-store.cjs')
+    const { a, b } = fx.orgs
+    const projectNo = 'SYN-HANDOFF'
+    const id = fx.users.aAdmin
+    const other = await groups.createDestination(fx.users.bAdmin, { name: 'group', scope: 'org', orgId: b, webhookUrl: 'fake' }, b)
+    const advance = async (destination: string) => {
+      const h = mountProjectSheetRoutes({
+        tenantId: a, projectNo,
+        configExtras: {
+          stockPreparationHandoff: {
+            tenantId: a,
+            steps: [{ key: 'prep_entry', handlerUserIds: [id] }, { key: 'process', handlerUserIds: [fx.users.aMember] }],
+            notify: { groupDestinationId: destination }, terminal: { groupDestinationIds: [destination] },
+          },
+        },
+        serviceExtras: {
+          stockPreparationHandoffStore: createStockPreparationHandoffStore({ db: makeMemoryDb() }),
+          stockPreparationHandoffNotifier: {
+            sendToDestinations: (notice: StockPreparationHandoffNotification) =>
+              sendStockPreparationHandoffNotificationToDestinations(groups, notice),
+          },
+        },
+      })
+      try {
+        const { sheetId, objectId } = h.seedRegistryRow()
+        const field = h.provisioning.getFieldId(h.staging, objectId, 'projectNo')
+        await h.records.createRecord({ sheetId, data: { [field]: projectNo } })
+        const asWho = { user: { id, tenantId: a, role: 'admin' }, authenticatedTenantId: a }
+        // The write is bound to the registration the page has shown.
+        const shown = await call(h.routes, 'GET', '/api/integration/stock-preparation/handoff', { ...asWho, query: { projectNo } })
+        const reply = await call(h.routes, 'POST', '/api/integration/stock-preparation/handoff/advance', {
+          ...asWho, body: { projectNo, fromStepKey: 'prep_entry', expectedTargetId: shown.body.data.expectedTargetId },
+        })
+        expect(reply.body, JSON.stringify(reply.body)).toMatchObject({ ok: true, data: { changed: true } })
+        return reply.body.data
+      } finally { h.restore() }
+    }
+    sent.mockClear()
+    const refused = await advance(other.id)
+    expect(refused).toMatchObject({ notified: false, notifyOutcome: 'failed' })
+    expect(refused).toEqual(await advance('missing'))
+    expect(sent).not.toHaveBeenCalled()
+    expect(await groups.listDeliveries(other.id, 10, b)).toEqual([])
+    expect(await advance('org')).toMatchObject({ notified: true, notifyOutcome: 'sent' })
+    expect(sent).toHaveBeenCalledOnce()
+    expect((await fx.call('aAdmin', 'POST', `/api/admin/orgs/${b}/suspend`)).status).toBe(200)
+    try {
+      await expect(groups.sendToDestination(other.id, { tenantId: b })).rejects.toThrow('Destination not found')
+      expect(sent).toHaveBeenCalledOnce()
+    } finally {
+      expect((await fx.call('aAdmin', 'POST', `/api/admin/orgs/${b}/resume`)).status).toBe(200)
+    }
+  })
+
+  it('recovers notices and flows only for active organizations owning the batch sheet', async () => {
+    const client = await fx.db.connect()
+    const q = (text: string, params?: unknown[]) => client.query(text, params)
+    await q('BEGIN')
+    try {
+      const { a, b } = fx.orgs
+      const seed = async (tenant: string, sheet: string, actor: string) => {
+        const op = operation(randomUUID(), actor, sheet)
+        const batch = await createBatch(q, op, {
+          tenant, sheet, view: 'view', project: 'SYN-HANDOFF', records: [],
+          steps: [{ key: 'prep_entry', handlerUserIds: [actor] }, { key: 'process', handlerUserIds: [actor] }],
+        })
+        await q(`INSERT INTO stock_prep_row_handoff_flows
+          (id,batch_id,actor_id,phase,attempt_no,config,form_data,template_id,template_version_id,published_definition_id,status)
+          VALUES ($1,$2,$3,'entry',1,'{}','{}',$1,$1,$1,'pending')`, [op.id, batch, actor])
+        return { op, batch: await loadBatch(q, sheet, tenant, batch) }
+      }
+      const local = await seed(a, fx.objects.a.ids.sheet!, fx.users.aMember)
+      const foreign = await seed(a, fx.objects.b.ids.sheet!, fx.users.aAdmin)
+      const inactive = await seed(b, fx.objects.b.ids.sheet!, fx.users.bMember)
+      await q(`UPDATE orgs SET status='suspended' WHERE org_id=$1`, [b])
+      await q(`UPDATE stock_prep_row_handoff_notices SET changed_at=now()-interval '1 minute'`)
+      const deliver = vi.fn()
+      await recoverHandoffNotices(q, deliver)
+      expect.soft(deliver.mock.calls.map(([, id]) => id)).toEqual([local.op.id])
+      const transaction = vi.fn(async (run: (query: typeof q) => Promise<void>) => run(q))
+      await reconcileHandoffFlows({ query: q, transaction, authorize: vi.fn(), release: vi.fn() })
+      expect.soft(transaction).toHaveBeenCalledOnce()
+      expect.soft((await q(`SELECT error_code FROM stock_prep_row_handoff_flows WHERE status<>'pending'`)).rows).toEqual([])
+      for (const { op, batch } of [foreign, inactive]) await deliverHandoffNotices(q, op.id, batch)
+      expect((await q(`SELECT status FROM stock_prep_row_handoff_notices WHERE status<>'pending'`)).rows).toEqual([])
+    } finally {
+      await q('ROLLBACK')
+      client.release()
+    }
   })
 
   it('hides a group whose scope disagrees with its owner from automation history', async () => {

@@ -19,6 +19,7 @@ import {
 } from '../directory/access-graph-mutex'
 import { requestWriteDeadlineAt } from './user-access-deadline'
 import { markInviteAccepted } from './invite-ledger'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { type RevocationWatermark, writePasswordChangeWatermarkOnTransaction } from './session-revocation'
 
 export const INVITE_LEDGER_CONSUME_FAILED = 'INVITE_LEDGER_CONSUME_FAILED'
@@ -52,7 +53,8 @@ export async function applyInviteAcceptanceWrites(input: InviteAcceptWriteInput)
     await declareUsersForAccessGraphWrite(client, [input.userId], { deadlineAt })
     const locked = await lockUsersForAccessGraphWrite(client, [input.userId])
     const lockedUser = locked.get(input.userId)
-    if (!lockedUser) {
+    // Strict mode: an account that went to the recycle bin after the invitation was sent accepts nothing.
+    if (!lockedUser || (isMultiOrgStrict() && (lockedUser.deletedAt || lockedUser.purgedAt))) {
       throw Object.assign(new Error('Invite target could not be updated'), {
         code: INVITE_TARGET_UPDATE_MISMATCH,
       })

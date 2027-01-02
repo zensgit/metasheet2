@@ -6,8 +6,9 @@ type DirectoryScope = { query: DatabaseTransaction['query'] | null }
 
 /**
  * Keep the integration plugin's membership check on the connection that owns its locks.
- * Only this directory follows the transaction. Ordinary queries and other plugins retain
- * their own database semantics, and the directory still accepts identity strings only.
+ * Only this directory and the returned `query` follow the transaction. Ordinary queries and
+ * other plugins retain their own database semantics, and the directory still accepts identity
+ * strings only.
  */
 export function createIntegrationTenantDirectoryContext(database: DatabaseAPI) {
   const scopes = new AsyncLocalStorage<DirectoryScope>()
@@ -38,5 +39,9 @@ export function createIntegrationTenantDirectoryContext(database: DatabaseAPI) {
       })
     },
   }
-  return { database: scopedDatabase, tenantPrincipalDirectory }
+  // For the host's other checks: on the connection of the plugin's open transaction, because a second one
+  // of the same pool may never come free while everybody who has one waits for another. Otherwise from the pool.
+  const query = async (sql: string, params?: unknown[]): Promise<{ rows: unknown[] }> =>
+    ({ rows: await (scopes.getStore()?.query ?? poolQuery)(sql, params) })
+  return { database: scopedDatabase, tenantPrincipalDirectory, query }
 }

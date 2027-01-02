@@ -10,7 +10,7 @@ export const KIND_TABLES: Readonly<Record<string, string>> = {
   template: 'approval_templates', templateVersion: 'approval_template_versions',
   publishedDefinition: 'approval_published_definitions', instance: 'approval_instances',
   integration: 'directory_integrations', account: 'directory_accounts', pipeline: 'integration_pipelines',
-  externalSystem: 'integration_external_systems', dataSource: 'data_sources',
+  externalSystem: 'integration_external_systems', dataSource: 'data_sources', pipelineRun: 'integration_runs',
   readSourceConfig: 'integration_read_source_configs', yidaConnection: 'integration_yida_saved_connections',
   job: 'multitable_automation_jobs', transfer: 'provider_org_transfers', task: 'tasks', taskList: 'task_lists',
   taskGroup: 'task_groups', exportJob: 'elearning_export_jobs', exam: 'elearning_exams', question: 'elearning_questions',
