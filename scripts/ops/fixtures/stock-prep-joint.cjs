@@ -7,6 +7,7 @@ const {
   expandPlmProjectBom, PLM_STOCK_PREPARATION_BOM_READ_PLAN: plan,
 } = require('../../../plugins/plugin-integration-core/lib/stock-preparation-bom-expansion.cjs')
 const register = require('./stock-prep-position-register.json')
+const { shortageQuantity } = require('../../../plugins/plugin-integration-core/lib/stock-preparation-shortage.cjs')
 
 const tenant = 'demo-13f7045c-7297-40a7-8bc3-939cc511b1c0'
 const ledger = 'SYN-LEDGER'
@@ -44,11 +45,23 @@ function sourceRows() {
 }
 
 async function expand(source, projectNo) {
+  const quantityFields = new Map([readPlan.orderDetail, readPlan.bomDetail].map(row => [row.object, row.quantityField]))
   const sourceAdapter = {
     async read({ object, filters = {}, cursor, limit }) {
       const matches = source[object].filter(row => Object.entries(filters).every(([k, v]) => row[k] === v))
       const offset = Number(cursor || 0)
       const records = matches.slice(offset, offset + limit)
+      // The expansion stores numbers. Check the frozen decimal text before that
+      // conversion can hide a change to a root or a single-level usage.
+      const field = quantityFields.get(object)
+      if (field) {
+        for (const row of records) {
+          const quantity = shortageQuantity(row[field])
+          if (!quantity || shortageQuantity(Number(row[field]))?.text !== quantity.text) {
+            throw new Error('Source quantity cannot be represented exactly in the reconciliation sheet')
+          }
+        }
+      }
       const next = offset + records.length
       return { records, done: next === matches.length, nextCursor: next === matches.length ? null : String(next) }
     },

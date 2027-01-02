@@ -133,7 +133,7 @@
     const names = {
       baseline: '基准 · 两项待核', aligned: '修正 · 编码与单位对齐', mixed: '待核 · 同料多单位',
       misplaced: '异常 · 等量错配位置', remapped: '异常 · 原生明细 ID 替换',
-      quantity: '异常 · 安装用量变化', control: '异常 · 控制总额不符', allocation: '异常 · 等额错分库位',
+      quantity: '异常 · 安装用量变化', control: '异常 · 控制总额不符', allocation: '异常 · 库位分摊数量不符',
       cutoff: '异常 · 截止时间偏移', drift: '异常 · 两遍库存不一致', warehouse: '异常 · 默认仓未核实',
     }
     const problems = {
@@ -141,6 +141,7 @@
       position_evidence_mismatch: ['安装位置与导出行不一致', '对照同一安装位置的单层用量和展开总量，定位过期的导出行。'],
       reservation_total_mismatch: ['默认仓预留控制额不符', '从独立控制表核实该物料的预留总额，保留原始分摊。'],
       allocation_mismatch: ['分摊明细与库存位置不符', '两条分摊互换后合计仍相同。请逐批、逐库位核实分摊归属。'],
+      allocation_quantity: ['同一库位的预留与分摊数量不符', '总额仍然相同。请逐一核对本批次各库位的预留数量。'],
       cutoff_mismatch: ['业务截止时间不一致', '第二遍库存晚了 1 毫秒。请核实同一时点的冻结记录。'],
       inventory_changed: ['库存两次读取不一致', '同一记录的现存量发生变化。请检查冻结范围和明细完整性。'],
       warehouse_unverified: ['默认仓未核实', '请核对默认仓设置和库存范围，不能将未知仓的可用量视为零。'],
@@ -222,7 +223,9 @@
 
     function blocked(r) {
       context.textContent = '联合核验未通过 · 本次不出可用量与缺口'
-      const [headline, instruction] = problems[r.reason] || ['依据不足', '请先核实来源。']
+      const issue = r.reason === 'allocation_mismatch' && r.difference.reserved !== r.difference.allocated
+        ? 'allocation_quantity' : r.reason
+      const [headline, instruction] = problems[issue] || ['依据不足', '请先核实来源。']
       const box = el('section', null, 'box')
       box.append(tag('整批阻断', 'stop'), el('h2', headline), el('p', instruction))
       if (r.reason === 'allocation_mismatch') {

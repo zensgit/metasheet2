@@ -110,8 +110,13 @@ function mapBomPositions(scope, captures, register) {
     }
     // A stable ID alone cannot prove that the exported line still reflects this
     // occurrence's quantity and unit. Reject stale sheets even if totals cancel.
+    // The sheet renders missing codes and units as empty cells. Missing columns
+    // must still fail, and a blank must never erase an actual code or unit.
     const field = ['path', 'positions', 'componentCode', 'designUnit', 'rawQuantity', 'totalQuantity']
-      .find(key => !isDeepStrictEqual(prior[key], current[key]))
+      .find(key => {
+        const blankCell = (key === 'componentCode' || key === 'designUnit') && prior[key] === ''
+        return !isDeepStrictEqual(blankCell ? null : prior[key], current[key])
+      })
     if (field) {
       return {
         reason: 'position_evidence_mismatch',

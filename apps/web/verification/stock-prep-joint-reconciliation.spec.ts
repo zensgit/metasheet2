@@ -69,10 +69,16 @@ for (const width of [390, 1440]) {
     for (const name of ['remapped', 'quantity', 'control', 'allocation', 'cutoff', 'drift', 'warehouse', 'misplaced']) {
       await scenarios.selectOption(name)
       await expect(report).toContainText('整批阻断')
+      if (name === 'allocation') {
+        await expect(report).toContainText('同一库位的预留与分摊数量不符')
+        await expect(report.getByRole('group', { name: '库存位置' })).toContainText(/0\.75 kg.*批次 001.*库位 L1/)
+        await expect(report.getByRole('group', { name: '分摊位置' })).toContainText(/0\.25 kg.*批次 001.*库位 L1/)
+      }
       await expect(report).not.toContainText('5.25 kg')
       await expect(page.locator('table')).toHaveCount(0)
       await checkWidth()
     }
+    await expect(report).toContainText('分摊明细与库存位置不符')
     await expect(report.getByRole('group', { name: '库存位置' })).toContainText(/0\.25 kg.*批次 001.*库位 L2.*辅助属性 无/)
     await expect(report.getByRole('group', { name: '分摊位置' })).toContainText(/0\.25 kg.*批次 002.*库位 L1.*辅助属性 A1/)
     await scenarios.selectOption('baseline')

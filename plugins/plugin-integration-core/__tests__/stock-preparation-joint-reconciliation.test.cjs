@@ -29,6 +29,21 @@ function nestedSource() {
 async function mappingCases(base) {
   const capture = data => data.plm[0].expansion
   const child = data => capture(data).rows[1]
+  // Both changes would round to the original number in the workbook.
+  for (const mutate of [
+    source => { source.DN_PDM_OrderDetailInfo[0].quantity = '2.0000000000000001' },
+    source => { source.DN_PDM_BomDetailsInfo[0].Bom_ExAttr1 = '3.1250000000000001' },
+  ]) {
+    const source = sourceRows()
+    mutate(source)
+    const expansion = await expand(source, base.plm[0].projectNo)
+    await refuses(base, 'incomplete_plm', data => { data.plm[0].expansion = expansion })
+  }
+  const padded = sourceRows()
+  padded.DN_PDM_BomDetailsInfo[0].Bom_ExAttr1 = '3.1250000000000000'
+  const equivalent = structuredClone(base)
+  equivalent.plm[0].expansion = await expand(padded, base.plm[0].projectNo)
+  assert.deepEqual(await reconcile(equivalent), await reconcile(base))
   for (const field of ['path', 'positions', 'componentCode', 'designUnit', 'rawQuantity', 'totalQuantity']) {
     await refuses(base, 'position_evidence_mismatch', data => { delete data.register.rows[1][field] })
   }
@@ -238,6 +253,23 @@ async function materialCases() {
   assert.equal(matched.reviewCount, 0)
   assert.equal(matched.codeMatch.matchedCodes, 5)
   assert.equal(matched.items.find(r => r.componentCode === 'SYN-NEW').shortage, '5')
+  for (const [column, field, reason] of [
+    ['IdentityNo', 'componentCode', 'missing_component_code'], ['Unit', 'designUnit', 'missing_unit'],
+  ]) {
+    const data = structuredClone(aligned)
+    const source = sourceRows()
+    delete source.DN_PDM_PartLibraryInfo.find(row => row.OBJ_ID === 'new')[column]
+    data.plm[1].expansion = await expand(source, data.plm[1].projectNo)
+    const line = data.register.rows.find(row => row.componentCode === 'SYN-NEW')
+    line[field] = '' // The actual reconciliation sheet exports an empty cell.
+    const report = await reconcile(data)
+    assert.equal(report.status, 'review')
+    assert.equal(report.reviewCount, 1)
+    assert.equal(report.items.find(r => r.reason === reason).shortage, null)
+    assert.equal(report.items.find(r => r.componentCode === 'SYN-STEEL').shortage, '5.25')
+    delete line[field]
+    assert.equal((await reconcile(data)).reason, 'position_evidence_mismatch')
+  }
   const plmAndSheet = (data, value) => {
     Object.assign(data.plm[0].expansion.rows[1], value)
     Object.assign(data.register.rows[1], value)

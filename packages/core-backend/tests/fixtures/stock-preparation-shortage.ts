@@ -255,5 +255,5 @@ export async function createShortageDemo(context: PluginContext) {
     await q('DELETE FROM meta_sheets WHERE base_id = $1', [baseId])
     await q('DELETE FROM meta_bases WHERE id = $1', [baseId])
   }
-  return { tenantId, state, expand, pull, apply, fillNote, invoke, actor, warehouse, checkDeliveryHistory, dispose }
+  return { tenantId, state, expand, pull, apply, fillNote, invoke, actor, warehouse, ledger, asOf, checkDeliveryHistory, dispose }
 }

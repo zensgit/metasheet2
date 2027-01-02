@@ -126,7 +126,8 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     await configure()
     expect((await refresh()).statusCode).toBe(200)
     const current = (await read()).body.data
-    const { DataAsOf: cutoff, LedgerKey: ledger } = demo.state.input[0]
+    // Fix the scope independently of any returned stock row.
+    const { asOf: cutoff, ledger } = demo
     const tenant = demo.tenantId
     const warehouse = current.warehouseCode
     const plm = []
