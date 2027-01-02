@@ -411,8 +411,11 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
         const { sheetId, objectId } = h.seedRegistryRow()
         const field = h.provisioning.getFieldId(h.staging, objectId, 'projectNo')
         await h.records.createRecord({ sheetId, data: { [field]: projectNo } })
+        const asWho = { user: { id, tenantId: a, role: 'admin' }, authenticatedTenantId: a }
+        // The write is bound to the registration the page has shown.
+        const shown = await call(h.routes, 'GET', '/api/integration/stock-preparation/handoff', { ...asWho, query: { projectNo } })
         const reply = await call(h.routes, 'POST', '/api/integration/stock-preparation/handoff/advance', {
-          user: { id, tenantId: a, role: 'admin' }, authenticatedTenantId: a, body: { projectNo, fromStepKey: 'prep_entry' },
+          ...asWho, body: { projectNo, fromStepKey: 'prep_entry', expectedTargetId: shown.body.data.expectedTargetId },
         })
         expect(reply.body, JSON.stringify(reply.body)).toMatchObject({ ok: true, data: { changed: true } })
         return reply.body.data

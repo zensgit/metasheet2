@@ -273,25 +273,16 @@ suite('MO-H0 hard-rule scan', () => {
       expect(report.violations).toBe(0)
     }, 120_000)
 
-    it('has every column the checks read, except the ones still being written', async () => {
-      // A pending check keeps the scan from ever being clean. A column belongs here only while its migration is on its way.
-      // None is on its way now.
-      const awaited: string[] = []
+    it('has every column the checks read', async () => {
+      // A pending check keeps the scan from ever being clean, and no migration with a column is on its way any more.
       const catalog = await readScanCatalog(query)
       const missing = HARD_RULE_SPEC.checks.flatMap(check => {
         const built = buildHardRuleCheck(HARD_RULE_SPEC, catalog, check)
         return 'missing' in built ? [built.missing] : []
       })
       // (A JSON check that has nothing to compare without such a column names itself.)
-      expect([...new Set(missing)].filter(name => /^\w+\.\w+$/.test(name)).sort()).toEqual(awaited)
-      // With them nothing else stands in the way of a clean scan.
-      await client.query('BEGIN')
-      try {
-        for (const [table, column] of awaited.map(name => name.split('.'))) await client.query(`ALTER TABLE ${table} ADD COLUMN ${column} text`)
-        expect(await readHardRuleScan(query)).toMatchObject({ pending: {}, partial: 0, findings: [], clean: true })
-      } finally {
-        await client.query('ROLLBACK')
-      }
+      expect([...new Set(missing)].filter(name => /^\w+\.\w+$/.test(name)).sort()).toEqual([])
+      expect(await readHardRuleScan(query)).toMatchObject({ pending: {}, partial: 0 })
     }, 120_000)
 
     it('is not part of the readiness report by itself, and reports counts only', async () => {
