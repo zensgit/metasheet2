@@ -211,7 +211,9 @@ async function main() {
   await auditReader.select('integration_stock_prep_audit', page)
   await auditReader.select('integration_stock_prep_audit', { ...page, sinceLastProjectDelete: true })
   assert.ok(!history.calls[0].sql.includes('NOT EXISTS'))
+  assert.ok(!history.calls[0].sql.includes('bom_reconciliation'))
   const current = history.calls[1].sql.replace(/\s+/g, ' ')
+  assert.match(current, /mode IS DISTINCT FROM 'export_refused' AND mode IS DISTINCT FROM 'bom_reconciliation'.* ORDER BY .* LIMIT 5/)
   assert.ok(current.includes('AND NOT EXISTS (SELECT 1 FROM "integration_stock_prep_audit" d'))
   assert.ok(current.includes('d.tenant_id = "integration_stock_prep_audit".tenant_id'))
   assert.ok(current.includes('d.project_id = "integration_stock_prep_audit".project_id'))
@@ -220,6 +222,8 @@ async function main() {
   assert.deepEqual(history.calls[1].params, history.calls[0].params)
   await assert.rejects(auditReader.select('integration_runs', { sinceLastProjectDelete: true }), ScopeViolationError)
   assert.equal(history.calls.length, 2)
+  await auditReader.select('integration_stock_prep_audit', { where: { tenant_id: 't1', action: 'handoff_advance' }, sinceLastProjectDelete: true })
+  assert.ok(!history.calls[2].sql.includes('bom_reconciliation'))
 
   // --- 5b. selectUnmatched: equality where + IS NOT NULL + ONE NOT EXISTS anti-join, all parameterized/whitelisted
   const mockDb5u = mockDatabase()
