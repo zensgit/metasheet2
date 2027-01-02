@@ -1,3 +1,4 @@
+import './multitable-onprem-repair-helper.test.mjs'
 import { requiredSuiteJobBody } from './plugin-tests-workflow-contract.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -146,7 +147,7 @@ function requireCiUtf8Locale() {
  * Stage the LF script where BASH_SOURCE-relative paths still resolve, then run it on `content`
  * (a string, written as UTF-8, or a Buffer, written verbatim).
  */
-function runPreflight(content, { reports = true, locale = null, beforeRun = null } = {}) {
+function runPreflight(content, { reports = true, locale = null, beforeRun = null, afterRun = null } = {}) {
   return withTempDir('mt-onprem-preflight-', dir => {
     const opsDir = path.join(dir, 'scripts', 'ops')
     mkdirSync(opsDir, { recursive: true })
@@ -174,7 +175,7 @@ function runPreflight(content, { reports = true, locale = null, beforeRun = null
         },
       })
       if (result.error) throw result.error
-      return {
+      const run = {
         status: result.status,
         stdout: result.stdout ?? '',
         stderr: result.stderr ?? '',
@@ -182,6 +183,8 @@ function runPreflight(content, { reports = true, locale = null, beforeRun = null
         json: reports && existsSync(jsonFile) ? JSON.parse(readFileSync(jsonFile, 'utf8')) : null,
         md: reports && existsSync(mdFile) ? readFileSync(mdFile, 'utf8') : null,
       }
+      if (afterRun) afterRun(run, envFile, opsDir)
+      return run
     } finally {
       if (cleanup) cleanup()
     }
@@ -1210,6 +1213,48 @@ test('F3 the embedded template key list matches docker/app.env.multitable-onprem
 // ---------------------------------------------------------------------------------------------
 // CI wiring
 // ---------------------------------------------------------------------------------------------
+
+test('missing or default encryption material calls for recovery before generation, never a blind quick fix', () => {
+  for (const [key, sentinel] of [['ENCRYPTION_KEY', KEY_SENTINEL], ['ENCRYPTION_SALT', SALT_SENTINEL]]) {
+    for (const value of ['', sentinel]) {
+      const run = runPreflight(envText(validEnv({ [key]: value })))
+      assert.equal(run.status, 1)
+      for (const text of [run.stderr, run.json.suggestedActions.join(' '), run.md]) {
+        assert.ok(/database already contain data\?.*recover.*app\.env backup.*unreadable.*only for a new, empty database.*generate-secret/i.test(text))
+      }
+      assert.deepEqual(run.json.suggestedQuickFixCommands, [])
+      assert.deepEqual(run.json.suggestedCommandSnippets, [])
+    }
+  }
+})
+
+test('preflight quick fix replaces a change-me JWT_SECRET without accepting encryption loss', () => {
+  runPreflight(envText(validEnv({ JWT_SECRET: 'change-me' })), {
+    afterRun(run, envFile, opsDir) {
+      assert.equal(run.status, 1)
+      const [command] = run.json.suggestedQuickFixCommands
+      assert.ok(command.includes('generate-secret') && !command.includes('--accept-loss-of-old-secrets'))
+      const helper = 'multitable-onprem-repair-helper.sh'
+      writeFileSync(path.join(opsDir, helper), readLf(path.join(HERE, helper)))
+      const result = spawnSync('bash', ['-c', command], {
+        cwd: path.dirname(envFile),
+        env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT ?? '' },
+      })
+      assert.equal(result.status, 0)
+      assert.ok(/^JWT_SECRET=[a-f0-9]{64}$/m.test(readLf(envFile)))
+    },
+  })
+})
+
+test('secret repair snippets delegate to the values-free helper instead of echoing assignments', () => {
+  for (const key of ['JWT_SECRET', 'POSTGRES_PASSWORD', 'DATABASE_URL']) {
+    const run = runPreflight(envText(validEnv({ [key]: '' })))
+    assert.equal(run.status, 1)
+    const [snippet] = run.json.suggestedCommandSnippets
+    assert.ok(snippet.includes('multitable-onprem-repair-helper.sh') && snippet.includes(`--key ${key}`))
+    assert.ok(!/grep|--accept-loss-of-old-secrets/.test(snippet))
+  }
+})
 
 test('CI wiring: this file is invoked by a `node --test` step of the required contracts dependency', () => {
   const workflow = readLf(WORKFLOW)
