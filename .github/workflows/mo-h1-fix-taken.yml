@@ -1,0 +1,66 @@
+name: MO-H1 scratch repairs taken
+on: [push]
+concurrency: { group: "mo-h1-scratch-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+env: { BEFORE: b78697048b983717c17736c2bd0417a2b7ee66d3 }
+jobs:
+  run:
+    name: taken ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { name: [as-is, before] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - if: matrix.name == 'before'
+        run: git fetch -q --depth=1 origin $BEFORE && git checkout -q $BEFORE -- packages/core-backend/src packages/core-backend/scripts plugins && true && git diff --stat HEAD
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        working-directory: packages/core-backend
+        run: |
+          set +e; e=0; list=(); for f in multitable-cross-org-values-wall multitable-cross-org-reference-wall org-people-grants org-people-cells; do list+=("tests/integration/$f.db.test.ts"); done
+          [ ${#list[@]} = 0 ] || pnpm exec vitest --config vitest.integration.config.ts run "${list[@]}" --reporter=verbose || e=1
+          list=(); for f in admin-users-activate-error-closure api-token-table-writer-census approval-instance-org-loader approval-template-group-backfill-batch-org-nonblank approval-template-org-filter attendance-admin-config-session-org-matrix attendance-calendar-settings-writer attendance-comp-time-expiry-org-membership attendance-delivery-org-membership attendance-holiday-writer-manage-order attendance-org-isolation-ratchet attendance-org-resolution-shadow attendance-punch-org-resolution attendance-report-digest-org-membership attendance-report-session-org-matrix attendance-report-session-org-w4 attendance-request-row-session-org-matrix attendance-scheduled-org-fanout attendance-scheduling-session-org-matrix attendance-scheduling-session-org-provenance attendance-self-service-session-org-handoffs attendance-self-service-session-org-matrix attendance-session-org-activation attendance-session-org-attempt-hook attendance-session-org-call-sites attendance-session-org-off-equivalence attendance-session-org-pool-headroom-wiring attendance-session-org-resolver attendance-session-org-shadow attendance-w7-1b-g3-subset-closure attendance-w7-1b-issuance-seam-closure audit-org-writers.guard authorization-input-writers.guard bpmn-runtime-closure-acceptance direct-permission-writers directory-sync-scheduler-org-status home-org-refusals integration-capability-runtime-closure local-directory-org-membership-history-guard login-alias-writers multi-org-fence-consumers.guard multi-org-fence multi-org-fenced-startup multi-org-mode.guard multi-org-mode multitable-conditional-formatting multitable-config-restore-lossy-requires-read multitable-config-restore-snapshot-lock multitable-copy-sheet-limits multitable-copy-sheet-remap multitable-copy-sheet-routes multitable-copy-sheet-service multitable-field-schema-fence-recheck.guard multitable-field-schema-fence-recheck multitable-grid-export-closure-byte-identity multitable-grid-export-closure multitable-org-fence-resolvers multitable-people-sheet-read-bound-closure.guard multitable-permissions-txn-liveness-recheck.guard multitable-permissions-txn-liveness-recheck multitable-provisioning-writer-fence multitable-record-writer-classes.guard multitable-recovery-archive-writer-block multitable-recovery-archive-writer-closure-routes multitable-sheet-existence-oracle-b1 multitable-sheet-existence-oracle-b2 multitable-sheet-existence-oracle-b3 multitable-sheet-existence-oracle-b4 multitable-sheet-existence-oracle-b5 multitable-sheet-existence-oracle-context multitable-sheet-liveness-closure-all-routes.guard multitable-sheet-liveness-closure.guard org-authorization-scope.guard org-directory-sources-case-fold org-directory-sources-commands org-directory-sources org-entry-points-closed-world.guard org-hard-rule-spec.guard org-insert-sites.guard org-multi-org-run.guard org-multitable-bases org-profile-logo org-profile-routes org-profile-text org-profiles-ci-wiring org-reference-manifests.guard org-registry-columns.guard org-session-org-id security-events-directory-closure sheet-refusals-org-fence spreadsheet-permissions-txn-liveness-recheck stock-preparation-project-writer-activity strict-session-org-middleware ; do list+=("tests/unit/$f.test.ts"); done
+          [ ${#list[@]} = 0 ] || env -u DATABASE_URL -u EXPECT_DB NODE_OPTIONS=--max-old-space-size=6144 pnpm exec vitest run "${list[@]}" --reporter=verbose || e=1
+          exit $e
+  check:
+    name: taken types and digests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - working-directory: packages/core-backend
+        env: { NODE_OPTIONS: '--max-old-space-size=6144' }
+        run: |
+          e=0
+          npx tsc --noEmit -p tsconfig.json || e=1
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check || e=1
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --check || e=1
+          exit $e
