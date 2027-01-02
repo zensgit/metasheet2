@@ -38,6 +38,8 @@ const marked = (reply: { text: string }, markers: string[]): boolean => markers.
 // Reads
 // ---------------------------------------------------------------------------
 
+const mentions: ObjectRead['shows'] = (reply, objects) => marked(reply, [objects.marker, ...Object.values(objects.ids)])
+
 const POINTS: Readonly<Record<ObjectSet, number>> = { a: 101, b: 102, mover: 103 }
 
 async function certificates(fx: MultiOrgFixture, set: ObjectSet): Promise<Record<string, string>> {
@@ -136,6 +138,7 @@ const READS: Record<string, ObjectRead> = {
     url: at(objects => `/api/elearning/me/practice-sets/${objects.ids.practiceSetId}/wrong-questions`),
     // Asked about an unknown set the route answers an empty list, so the marker decides.
     shows: (reply, objects) => marked(reply, [objects.marker]),
+    answersEmpty: true,
   },
   'GET /api/elearning/portal': {
     objects: portal,
@@ -145,6 +148,7 @@ const READS: Record<string, ObjectRead> = {
   'GET /api/elearning/exams/attempts/:attemptId/review': {
     objects: review,
     url: at(objects => `/api/elearning/exams/attempts/${objects.ids.attemptId}/review`),
+    shows: mentions,
   },
   'GET /api/elearning/grade-tables': {
     objects: gradeTable,
@@ -153,6 +157,7 @@ const READS: Record<string, ObjectRead> = {
   'GET /api/elearning/grade-tables/:tableId': {
     objects: gradeTable,
     url: (_fx, _set, objects) => ({ url: `/api/elearning/grade-tables/${objects.ids.tableId}`, byId: true, closedQuery: true }),
+    shows: mentions,
   },
 }
 

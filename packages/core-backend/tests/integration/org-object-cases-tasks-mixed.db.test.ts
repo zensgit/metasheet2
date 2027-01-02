@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
 import { saysWithoutIds } from '../org-isolation/entry-points/probes'
+import { settleHomes } from '../org-isolation/object-cases/home-rule'
 import { addItem, newComment, newGroup, newList, newListGroup, newTask, send } from '../org-isolation/object-cases/tasks'
 
 // The seal open, as MO-S3 will leave it (see org-entry-points-matrix.db.test.ts).
@@ -25,7 +26,10 @@ const NOBODY = '00000000-0000-4000-8000-000000000000'
 suite('MO-S3 object cases: another organization\'s id under an object of one\'s own (tasks)', () => {
   let fx: MultiOrgFixture
 
-  beforeAll(async () => { fx = await createMultiOrgFixture(baseUrl!) }, 600_000)
+  beforeAll(async () => {
+    fx = await createMultiOrgFixture(baseUrl!)
+    await settleHomes(fx)
+  }, 600_000)
   afterAll(async () => { await fx?.close() }, 120_000)
 
   const rows = async (sql: string, params: unknown[]): Promise<string[]> =>

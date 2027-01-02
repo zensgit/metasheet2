@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { ActorKey, MultiOrgFixture, ObjectSet, OrgKey, Reply } from '../../helpers/multi-org-fixture'
+import { asHistory, oneHomeMode } from './home-rule'
 
 export const orgKeyOf = (set: ObjectSet): OrgKey => (set === 'b' ? 'b' : 'a')
 export const orgOf = (fx: MultiOrgFixture, set: ObjectSet): string => fx.orgs[orgKeyOf(set)]
@@ -72,25 +73,31 @@ export async function rewrite(fx: MultiOrgFixture, sql: string, params: unknown[
 
 /**
  * Gives the actor an active membership of the set's organization; returns the undo. The undo leaves the row inactive,
- * which is what a former member is: the records made for them refer to it.
+ * which is what a former member is: the records made for them refer to it. Where the one-home rule is enforcing, the
+ * row is written around it, as a membership restored behind the triggers would be: it then counts for nothing.
  */
 export async function join(fx: MultiOrgFixture, actor: ActorKey, set: ObjectSet): Promise<() => Promise<void>> {
   const key = [fx.users[actor], orgOf(fx, set)]
   const found = (await fx.db.query('SELECT is_active FROM user_orgs WHERE user_id = $1 AND org_id = $2', key)).rows[0]
   if (found?.is_active) return async () => undefined
-  await fx.db.query(found
+  const sql = found
     ? 'UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2'
-    : 'INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', key)
+    : 'INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)'
+  if (await oneHomeMode(fx) === 'enforcing') await rewrite(fx, sql, key)
+  else await fx.db.query(sql, key)
   return async () => { await fx.db.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', key) }
 }
 
+/** What the person did while they were a member there: history to the one-home rule. */
 export async function whileMember<T>(fx: MultiOrgFixture, actor: ActorKey, set: ObjectSet, run: () => Promise<T>): Promise<T> {
-  const leave = await join(fx, actor, set)
-  try {
-    return await run()
-  } finally {
-    await leave()
-  }
+  return asHistory(fx, async () => {
+    const leave = await join(fx, actor, set)
+    try {
+      return await run()
+    } finally {
+      await leave()
+    }
+  })
 }
 
 const installed = new WeakMap<MultiOrgFixture, Promise<void>>()

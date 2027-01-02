@@ -1,0 +1,25 @@
+--- a/packages/core-backend/tests/org-isolation/object-cases/runner.ts
++++ b/packages/core-backend/tests/org-isolation/object-cases/runner.ts
+@@ -144,6 +144,7 @@
+       const objects = await objectsOf(key, set)
+       const target = urlOf(key, set, objects)
+       const reply = await fx.call(actor, 'GET', target.url)
++      if (target.byId) console.log(`PROBE ${key} ${set} ${actor} ids=${JSON.stringify(objects.ids)} marker=${objects.marker} -> ${reply.status} ${reply.text.slice(0, 2500)}`)
+       return { seen: carries(key, reply, target.byId, objects), reply }
+     }
+     async function ownerSees(key: string, set: ObjectSet): Promise<{ seen: boolean; said: string }> {
+--- a/packages/core-backend/tests/integration/org-object-cases-elearning-admin-extra.db.test.ts
++++ b/packages/core-backend/tests/integration/org-object-cases-elearning-admin-extra.db.test.ts
+@@ -113,7 +113,11 @@
+     tables.table = (await gradeTable(fx, 'mover')).tableId
+     tables.export = await analyticsExport(fx, 'mover', true)
+     tables.sheet = (await resultSheet(fx, 'mover')).sheetId
+-    for (const [key, url] of OWN) movedSaw.set(key, carries(key, await fx.call('moved', 'GET', url())))
++    for (const [key, url] of OWN) {
++      const reply = await fx.call('moved', 'GET', url())
++      console.log(`PROBE ${key} mover moved ids=${JSON.stringify(tables)} -> ${reply.status} ${reply.text.slice(0, 2500)}`)
++      movedSaw.set(key, carries(key, reply))
++    }
+     await fx.moveMover()
+     await settleHomes(fx)
+   }, 600_000)

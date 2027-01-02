@@ -14,6 +14,7 @@ import {
   installFakeDingTalk, material, onlyTheOwnersOrganization, owner, rowsText, send, type Ask, type FakeDingTalk, type Refusal,
   type World,
 } from '../org-isolation/object-cases/yida'
+import { ONE_HOME, oneHomeMode, settleHomes } from '../org-isolation/object-cases/home-rule'
 
 // The seal open, as MO-S3 will leave it (see org-entry-points-matrix.db.test.ts).
 vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
@@ -277,6 +278,7 @@ suite(TITLE, () => {
     const seen = await fx.call('moved', 'GET', '/api/integration/yida-owner-send/initialization')
     expect([seen.status, seen.data?.data?.commandId], seen.text.slice(0, 400)).toEqual([200, anchor])
     await fx.moveMover()
+    await settleHomes(fx)
   }, 600_000)
 
   afterAll(async () => {
@@ -659,6 +661,10 @@ suite(TITLE, () => {
       expect(Number((await one(`SELECT m.generation FROM integration_yida_approved_target t
         JOIN integration_yida_credential_materials m USING (credential_ref) WHERE t.slot = 1`)).generation)).toBe(2)
     }, readingFirst(ask, () => ({ commandId: anchor, mode: 'saved', connectionId: id, form: { appType: APP_TYPE, formUuid: FORM_A } })))
+  })
+
+  it('the one-home rule stands as this run says', async () => {
+    expect(await oneHomeMode(fx)).toBe(ONE_HOME)
   })
 
   it('every row of the family has its case, once', () => {

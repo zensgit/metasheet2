@@ -4,6 +4,7 @@ import type { ActorKey, MultiOrgFixture, ObjectSet } from '../../helpers/multi-o
 import type { ObjectCases, ObjectRead, ObjectWrite } from './runner'
 
 const orgOf = (fx: MultiOrgFixture, set: ObjectSet): string => (set === 'b' ? fx.orgs.b : fx.orgs.a)
+const otherOrgOf = (fx: MultiOrgFixture, set: ObjectSet): string => (set === 'b' ? fx.orgs.a : fx.orgs.b)
 /** A member of the set's organization, as its directory lists them. */
 const personOf = (fx: MultiOrgFixture, set: ObjectSet): string => fx.users[set === 'b' ? 'bMember' : 'aMember']
 const column = async (fx: MultiOrgFixture, sql: string, params: unknown[]): Promise<unknown> =>
@@ -66,9 +67,32 @@ const contactState: ObjectWrite['state'] = objects =>
   [['SELECT to_jsonb(t) AS row FROM directory_member_contacts t WHERE t.user_id = $1', objects.ids.person]]
 const person = async (fx: MultiOrgFixture, set: ObjectSet): Promise<Record<string, string>> => ({ person: personOf(fx, set) })
 
+/**
+ * The member once belonged to the organization that now asks about them: an ended membership there. The contact tables
+ * only ask for a membership row, active or not, so the database would take a card for them in that organization: what
+ * keeps the asker out is the application's own test for an active member of their organization.
+ */
+const formerlyTheAskers = async (fx: MultiOrgFixture, set: ObjectSet): Promise<Record<string, string>> => {
+  await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, false) ON CONFLICT DO NOTHING',
+    [personOf(fx, set), otherOrgOf(fx, set)])
+  return person(fx, set)
+}
+
+/** A card of the member, with a viewer of their own organization named on it: only a read of that card can show it. */
+const viewerOf = (fx: MultiOrgFixture, set: ObjectSet): string => fx.users[set === 'b' ? 'bAdmin' : 'aAdmin']
+const cardFor = async (fx: MultiOrgFixture, set: ObjectSet): Promise<Record<string, string>> => {
+  // A card with a rule and no policy row is answered 503 for the whole organization.
+  await fx.db.query(`INSERT INTO directory_phone_policies (org_id, version, default_level) VALUES ($1, 1, 'hidden')
+    ON CONFLICT (org_id) DO NOTHING`, [orgOf(fx, set)])
+  await fx.db.query(`INSERT INTO directory_member_contacts (org_id, user_id, phone_rule) VALUES ($1, $2, $3::jsonb)
+    ON CONFLICT (user_id, org_id) DO UPDATE SET phone_rule = EXCLUDED.phone_rule`,
+  [orgOf(fx, set), personOf(fx, set), JSON.stringify({ other: 'masked', viewers: [{ id: viewerOf(fx, set), level: 'full' }] })])
+  return { ...await formerlyTheAskers(fx, set), shown: `"id":"${viewerOf(fx, set)}"` }
+}
+
 /** A write naming a member: someone else's member is nobody's. */
 const onMember = (write: Partial<ObjectWrite> & Pick<ObjectWrite, 'url' | 'body'>): ObjectWrite => ({
-  state: contactState, owner: 'aAdmin', objects: person, actors: { b: 'bAdmin' }, leaks: ['b', 'admin'],
+  state: contactState, owner: 'aAdmin', objects: formerlyTheAskers, actors: { b: 'bAdmin' }, leaks: ['b', 'admin'],
   refusedAs: reply => reply.status === 404 && (reply.code ?? reply.data?.error) === 'MEMBER_NOT_FOUND',
   ...write,
 })
@@ -100,7 +124,8 @@ export const PROFILE_CASES: ObjectCases = {
     },
     'GET /api/employee-directory/phone-settings': {
       url: (_fx, _set, objects) => ({ url: `/api/employee-directory/phone-settings?memberId=${objects.ids.person}`, byId: true, closedQuery: true }),
-      objects: person,
+      objects: cardFor,
+      shows: shown,
       ...ADMINS_ONLY,
     },
   },

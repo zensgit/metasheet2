@@ -4,7 +4,6 @@
  * the caller is made the endpoint's user, so that only the organization is left.
  */
 import { randomUUID } from 'node:crypto'
-import { expect } from 'vitest'
 import { sha256Hex } from '../../../src/notifications/witness'
 import type { ActorKey, MultiOrgFixture, ObjectSet } from '../../helpers/multi-org-fixture'
 import { creatorOf } from '../entry-points/sealed-writes'
@@ -232,14 +231,7 @@ const NOTIFICATION_WRITES: Record<string, ObjectWrite> = {
       return { endpoint: id }
     },
     state: rowsOf('notification_test_sends', 'endpoint_id', 'endpoint'),
-    seat: async (fx, actor, set, _body, objects) => {
-      const undo = await asEndpointUser(fx, actor, set, objects.ids.endpoint!)
-      const before = sentToOurs()
-      return async () => {
-        await undo()
-        expect(sentToOurs(), 'a refused test send reached the provider').toBe(before)
-      }
-    },
+    calls: sentToOurs,
     body: () => ({ confirm: true, idempotencyKey: `mo-s3-${randomUUID().slice(0, 13)}` }),
     refusedAs: orOrganizationNamedInBody(reply => reply.status === 404 && reply.data?.error?.code === 'NOT_FOUND'),
     refusal: undefined,

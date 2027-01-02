@@ -12,7 +12,10 @@ import { snapshot, type StateQuery } from '../org-isolation/entry-points/state'
 import {
   analyticsExport, department, exam, gradeTable, media, questionBank, resultSheet, sat, setUp,
 } from '../org-isolation/object-cases/elearning-admin-objects'
+import { ONE_HOME, oneHomeMode, settleHomes } from '../org-isolation/object-cases/home-rule'
 import { rowOf } from '../org-isolation/object-cases/runner'
+import { changed, orgOfSet, sideRows } from '../org-isolation/object-cases/side-tables'
+import { byView } from '../org-isolation/object-cases/views'
 
 vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
@@ -81,6 +84,9 @@ suite('MO-S3 object cases: learning center, administrator rows the runner cannot
   const made = new Map<string, Made>()
   const tables: Partial<Record<'table' | 'export' | 'sheet', string>> = {}
   const movedSaw = new Map<string, boolean>()
+  /** What only the answer that carries the object has. */
+  const carries = (_key: string, reply: Reply): boolean =>
+    ok(reply) && [tables.table, tables.export, tables.sheet].some(id => id !== undefined && reply.text.includes(id))
 
   /** Rows only their maker may read: the person who moved made these while they were in `a`. */
   const OWN: ReadonlyArray<readonly [key: string, url: () => string]> = [
@@ -107,9 +113,14 @@ suite('MO-S3 object cases: learning center, administrator rows the runner cannot
     tables.table = (await gradeTable(fx, 'mover')).tableId
     tables.export = await analyticsExport(fx, 'mover', true)
     tables.sheet = (await resultSheet(fx, 'mover')).sheetId
-    for (const [key, url] of OWN) movedSaw.set(key, ok(await fx.call('moved', 'GET', url())))
+    for (const [key, url] of OWN) movedSaw.set(key, carries(key, await fx.call('moved', 'GET', url())))
     await fx.moveMover()
+    await settleHomes(fx)
   }, 600_000)
+
+  it('the one-home rule stands as this run says', async () => {
+    expect(await oneHomeMode(fx)).toBe(ONE_HOME)
+  })
 
   afterAll(async () => {
     await fx?.close()
@@ -142,6 +153,7 @@ suite('MO-S3 object cases: learning center, administrator rows the runner cannot
       objects.ids[probe.id]]]
     const objectsOf = (set: ObjectSet) => ({ marker: fx.objects[set].marker, ids: made.get(key)![set] })
     const invalid: string[] = []
+    const views = byView()
 
     for (const leak of ['b', 'injected', 'admin', 'moved'] as const) {
       const { actor, set } = ACTOR_TARGET[leak]
@@ -152,18 +164,25 @@ suite('MO-S3 object cases: learning center, administrator rows the runner cannot
         const target = naming?.[0] === 'query' ? `${url}?${naming[1]}=${fx.orgs.a}` : url
         const headers: Record<string, string> = naming?.[0] === 'headers' ? { [naming[1]]: fx.orgs.a } : {}
         const before = await snapshot(fx, state, objects)
-        const reply = await send(probe, actor, target, headers)
-        if (naming?.[0] === 'query' && probe.closedQuery) {
-          expect([reply.status, reply.data?.error], `${asked}: ${describeReply(reply)}`).toEqual([400, 'invalid_input'])
-          invalid.push(`${target.slice(url.length)}`)
-        } else {
-          expect([403, 404].includes(reply.status), `${asked}: ${describeReply(reply)}`).toBe(true)
-          expect(saysWithoutIds(reply), `${asked}: an object nobody has is answered otherwise`)
-            .toBe(saysWithoutIds(await send(probe, actor, aboutNobody(target), headers)))
-        }
-        expect(await snapshot(fx, state, objects), `${asked}: ${describeReply(reply)}: yet the rows moved`).toEqual(before)
+        const side = await sideRows(fx, orgOfSet(fx, set))
+        await views.check(`${asked} answer`, async () => {
+          const reply = await send(probe, actor, target, headers)
+          if (naming?.[0] === 'query' && probe.closedQuery) {
+            expect([reply.status, reply.data?.error], describeReply(reply)).toEqual([400, 'invalid_input'])
+            invalid.push(`${target.slice(url.length)}`)
+          } else {
+            expect([403, 404].includes(reply.status), describeReply(reply)).toBe(true)
+            expect(saysWithoutIds(reply), 'an object nobody has is answered otherwise')
+              .toBe(saysWithoutIds(await send(probe, actor, aboutNobody(target), headers)))
+          }
+        })
+        await views.check(`${asked} rows`, async () =>
+          expect(await snapshot(fx, state, objects), 'yet the rows moved').toEqual(before))
+        await views.check(`${asked} side`, async () =>
+          expect(changed(side, await sideRows(fx, orgOfSet(fx, set))), 'audit or event rows moved').toEqual([]))
       }
     }
+    views.assert()
 
     const objects = objectsOf('a')
     const url = probe.url(objects.ids[probe.id]!)

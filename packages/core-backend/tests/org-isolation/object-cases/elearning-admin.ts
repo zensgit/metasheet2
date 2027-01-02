@@ -31,8 +31,9 @@ const flat = (made: object): Record<string, string> =>
 const listOf = (path: string, objects: Own, closedQuery = true, shows?: ObjectRead['shows']): ObjectRead => ({
   url: url(() => path, false, closedQuery), objects, ...(shows ? { shows } : {}),
 })
+const mentions: ObjectRead['shows'] = (reply, objects) => Object.values(objects.ids).some(id => reply.text.includes(id))
 const one = (make: (ids: Readonly<Record<string, string>>) => string, objects: Own, closedQuery = false): ObjectRead => ({
-  url: url(make, true, closedQuery), objects,
+  url: url(make, true, closedQuery), objects, shows: mentions,
 })
 const shown: ObjectRead['shows'] = (reply, objects) => reply.text.includes(objects.ids.shown!)
 

@@ -14,6 +14,7 @@ import type { MultiOrgFixture, ObjectSet, OrgKey } from '../../helpers/multi-org
 import {
   adminOf, ask, assign, installLearning, learnerOf, markerOf, rewrite, serviceDb, startExam, videoCourse, watch,
 } from './elearning-learner-world'
+import { settleHomes } from './home-rule'
 
 export const CAPABILITIES = 'GET /api/elearning/capabilities'
 const port = (file: string, registrar: string, kind: string): string =>
@@ -84,6 +85,7 @@ export async function checkCapabilities(fx: MultiOrgFixture): Promise<void> {
   await setApp(fx, fx.orgs.b, 'inactive')
   expect((await fx.call('moved', 'GET', url)).data, 'control: moved while still in a').toMatchObject({ enabled: true })
   await fx.moveMover()
+  await settleHomes(fx)
   try {
     for (const actor of ['aMember', 'moved'] as const) {
       const reply = await fx.call(actor, 'GET', url)

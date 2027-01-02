@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type MultiOrgFixture } from '../helpers/multi-org-fixture'
+import { ONE_HOME, oneHomeMode } from '../org-isolation/object-cases/home-rule'
 import {
   CAPABILITIES, CLEANUP_JOB, EXPIRY_JOB, EXPORT_JOB, JOBS_TIMER, MEDIA_BOOT, MEDIA_WORKERS, REMINDER_JOB,
   checkCapabilities, checkCleanupJob, checkExpiryJob, checkExportJob, checkJobsTimer, checkMediaBoot, checkMediaWorkers,
@@ -78,4 +79,9 @@ if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('e-learning backg
   it.each(CHECKS.map(([key, check]) => [`${rowOf(key).caseId} ${key}`, check] as const))('%s', async (_name, check) => {
     await check(fx)
   }, 180_000)
+
+  // The first check moves the person and settles the homes; the ones after it ran under the rule as this run says.
+  it('the one-home rule stood as this run says', async () => {
+    expect(await oneHomeMode(fx)).toBe(ONE_HOME)
+  })
 })

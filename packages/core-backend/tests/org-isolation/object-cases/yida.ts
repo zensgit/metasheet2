@@ -15,6 +15,7 @@
 import { expect } from 'vitest'
 import type { ActorKey, MultiOrgFixture, Reply } from '../../helpers/multi-org-fixture'
 import { NAMINGS, aboutNobody, bodyAboutNobody, callWithOrg, saysWithoutIds } from '../entry-points/probes'
+import { changed, sideRows } from './side-tables'
 
 export const PREFIX = '/api/integration/yida-owner-send'
 export const ROLE_HEADER = { 'x-metasheet-yida-owner-role-version': '1' }
@@ -135,10 +136,11 @@ export async function snapshot(world: World): Promise<Record<string, string>> {
   const sql = (rows as Array<{ name: string }>).map(({ name }) => `SELECT '${name}' AS name,
     count(*)::text || ':' || md5(coalesce(string_agg(md5(t::text), '' ORDER BY md5(t::text)), '')) AS state FROM public.${name} t`)
   const found = await world.fx.db.query(sql.join(' UNION ALL '))
-  return Object.fromEntries((found.rows as Array<{ name: string; state: string }>).map(row => [row.name, row.state]))
+  const own = Object.fromEntries((found.rows as Array<{ name: string; state: string }>).map(row => [row.name, row.state]))
+  // Beside them, `a`'s rows in every audit, event and delivery table.
+  const side = await sideRows(world.fx, world.fx.orgs.a)
+  return { ...own, ...Object.fromEntries(Object.entries(side).map(([name, state]) => [`a's ${name}`, state])) }
 }
-const moved = (before: Record<string, string>, after: Record<string, string>): string[] =>
-  Object.keys(after).filter(name => before[name] !== after[name])
 
 const said = (reply: Reply): string => `${reply.status} ${reply.code ?? ''} ${reply.text.slice(0, 200)}`
 
@@ -162,7 +164,7 @@ export async function crossings(world: World, ask: Ask, refusal: Refusal, theirs
     const reply = await send(world, actor, own)
     if (reply.status !== refusal[0] || reply.code !== refusal[1]) found.push(`${actor}: ${said(reply)}`)
     for (const secret of world.secrets) if (reply.text.includes(secret)) found.push(`${actor}: the answer names ${secret}`)
-    const tables = moved(before, await snapshot(world))
+    const tables = changed(before, await snapshot(world))
     if (tables.length) found.push(`${actor}: rows moved in ${tables.join(', ')}`)
     if (world.fake.calls.length !== sent) found.push(`${actor}: reached DingTalk ${world.fake.calls.slice(sent).join(', ')}`)
     const path = aboutNobody(own.path)
@@ -174,21 +176,24 @@ export async function crossings(world: World, ask: Ask, refusal: Refusal, theirs
       }
     }
   }
-  // Organization `a` named beside the request, one name in one place at a time. The route takes it from nobody, its own
-  // organization's administrator included. Where a route asks whose the object is before it reads the body (target
-  // settings), `b`'s administrator is answered by that check instead.
+  // Organization `a` named beside the request, one name in one place at a time, by everybody who reaches across and by
+  // `a`'s own administrator. The route takes it from nobody. Where a route asks whose the object is before it reads the
+  // body (target settings), those of `b` are answered by that check instead.
   for (const naming of NAMINGS) {
     if (ask.method === 'GET' && naming[0] === 'body') continue
-    for (const actor of ['bAdmin', 'aAdmin'] as const) {
+    for (const actor of [...OUTSIDERS, 'aAdmin'] as const) {
       const asked = `${actor} naming a by ${naming.join(' ')}`
       const before = await snapshot(world)
       const sent = world.fake.calls.length
       const reply = await callWithOrg(world.fx, actor, ask.method,
         { url: `${PREFIX}${ask.path}`, headers: { ...ask.headers }, body: ask.body }, naming)
       const unnamed = reply.status === 400 && reply.code === 'YIDA_OWNER_HTTP_INPUT'
-      const outsidersOwn = actor === 'bAdmin' && reply.status === refusal[0] && reply.code === refusal[1]
+      const outsidersOwn = actor !== 'aAdmin' && reply.status === refusal[0] && reply.code === refusal[1]
       if (!unnamed && !outsidersOwn) found.push(`${asked}: ${said(reply)}`)
-      const tables = moved(before, await snapshot(world))
+      if (actor !== 'aAdmin') {
+        for (const secret of world.secrets) if (reply.text.includes(secret)) found.push(`${asked}: the answer names ${secret}`)
+      }
+      const tables = changed(before, await snapshot(world))
       if (tables.length) found.push(`${asked}: rows moved in ${tables.join(', ')}`)
       if (world.fake.calls.length !== sent) found.push(`${asked}: reached DingTalk`)
     }

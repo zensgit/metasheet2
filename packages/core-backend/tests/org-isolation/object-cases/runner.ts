@@ -19,6 +19,9 @@ import {
 import { entryRows, type EntryRow } from '../entry-points/rows'
 import type { SealedWrite } from '../entry-points/sealed-writes'
 import { snapshot } from '../entry-points/state'
+import { ONE_HOME, oneHomeMode, settleHomes } from './home-rule'
+import { changed, orgOfSet, sideRows } from './side-tables'
+import { byView } from './views'
 
 type SessionLeak = Exclude<Leak, 'token'>
 const LEAKS: readonly SessionLeak[] = ['b', 'injected', 'admin', 'moved']
@@ -35,6 +38,11 @@ export interface ObjectRead extends MultitableRead {
   owners?: Partial<Record<ObjectSet, readonly ActorKey[]>>
   /** Run once per set (before the move for `mover`): what the read needs in order to have something to show. */
   prepare?: (fx: MultiOrgFixture, set: ObjectSet) => Promise<void>
+  /**
+   * A read by id whose route answers an id nobody has with an empty list: a 2xx without the object is then a refusal.
+   * Every read by id says `shows`, what only the answer that carries the object has.
+   */
+  answersEmpty?: boolean
 }
 
 export interface ObjectWrite extends SealedWrite {
@@ -48,6 +56,13 @@ export interface ObjectWrite extends SealedWrite {
   strictInput?: { query?: string; body?: string }
   /** How the refused request is turned into one about nobody, where its ids are not uuids or long digits. */
   nobody?: (request: { url: string; body: unknown }) => { url: string; body: unknown }
+  /** What leaves the process so far (provider calls): a refused request adds nothing to it. */
+  calls?: () => number
+  /**
+   * Constraints of the database that would also stop this request if the application's organization check were gone.
+   * Such a row is no proof of that check by its rows standing still; only the answer tells the two apart.
+   */
+  backstop?: readonly string[]
 }
 
 export interface ObjectCases {
@@ -120,8 +135,10 @@ export function describeObjectCases(title: string, cases: ObjectCases, options: 
 
     function carries(key: string, reply: Reply, byId: boolean, objects: OrgObjects): boolean {
       const shows = reads[key]?.shows
+      // Any 2xx would do for an owner otherwise, whether or not the route read the object at all.
+      if (byId && !shows) throw new Error(`${key}: a read by id has to say \`shows\``)
       if (shows) return ok(reply) && shows(reply, objects)
-      return byId ? ok(reply) : ok(reply) && reply.text.includes(objects.marker)
+      return ok(reply) && reply.text.includes(objects.marker)
     }
     async function sees(actor: ActorKey, key: string, set: ObjectSet): Promise<{ seen: boolean; reply: Reply }> {
       const objects = await objectsOf(key, set)
@@ -158,6 +175,7 @@ export function describeObjectCases(title: string, cases: ObjectCases, options: 
         await prepare(key, 'mover')
       }
       await fx.moveMover()
+      await settleHomes(fx)
     }, 600_000)
 
     afterAll(async () => {
@@ -176,35 +194,47 @@ export function describeObjectCases(title: string, cases: ObjectCases, options: 
       expect(Object.keys(reads).filter(key => rowOf(key).method !== 'GET')).toEqual([])
     })
 
+    it('the one-home rule stands as this run says, and every named backstop exists', async () => {
+      expect(await oneHomeMode(fx)).toBe(ONE_HOME)
+      const named = [...new Set(Object.values(writes).flatMap(write => write.backstop ?? []))].sort()
+      if (!named.length) return
+      const { rows } = await fx.db.query('SELECT DISTINCT conname FROM pg_constraint WHERE conname = ANY($1::text[])', [named])
+      expect((rows as Array<{ conname: string }>).map(row => row.conname).sort()).toEqual(named)
+    })
+
     if (Object.keys(reads).length) describe('reads', () => {
       it.each(Object.keys(reads).map(key => [rowOf(key).caseId, key] as const))('%s', async (_name, key) => {
         const probe = reads[key]!
         const asked = readLeaks(probe)
         expect(asked.length).toBeGreaterThan(0)
+        const views = byView()
         for (const leak of asked) {
-          const { set } = ACTOR_TARGET[leak]
-          const actor = probe.actors?.[leak] ?? ACTOR_TARGET[leak].actor
-          await prepare(key, set)
-          options.resetWindow?.()
-          const control = leak === 'moved' ? { seen: moverSaw.get(key) === true, said: 'asked before the move' } : await ownerSees(key, set)
-          expect(control.seen, `${leak}: the owner does not see the object, so a refusal proves nothing. ${control.said}`).toBe(true)
-          const objects = await objectsOf(key, set)
-          const target = urlOf(key, set, objects)
-          const { url, headers } = leak === 'injected' ? injectOrg(target, fx.orgs.a) : { url: target.url, headers: {} }
-          const ask = (one: string): Promise<Reply> => fx.call(actor, 'GET', one, { headers })
-          options.resetWindow?.()
-          const reply = await ask(url)
-          expect(carries(key, reply, target.byId, objects), `${leak}: got the object. ${describeReply(reply)}`).toBe(false)
-          expect(reply.text.includes(objects.marker), `${leak}: the answer carries the marker. ${describeReply(reply)}`).toBe(false)
-          const unknown = aboutNobody(url)
-          if (target.byId) expect(unknown, 'the path names nothing that could be unknown').not.toBe(url)
-          const nobodys = await ask(unknown)
-          const list = !target.byId || probe.shows !== undefined
-          const refused = [403, 404].includes(reply.status) || (list && ok(reply)) || reply.code === 'ORG_ID_NOT_ACCEPTED'
-          expect(refused, `${leak}: ${describeReply(reply)}`).toBe(true)
-          expect(saysWithoutIds(reply), `${leak}: an object nobody has is answered otherwise`).toBe(saysWithoutIds(nobodys))
+          await views.check(leak, async () => {
+            const { set } = ACTOR_TARGET[leak]
+            const actor = probe.actors?.[leak] ?? ACTOR_TARGET[leak].actor
+            await prepare(key, set)
+            options.resetWindow?.()
+            const control = leak === 'moved' ? { seen: moverSaw.get(key) === true, said: 'asked before the move' } : await ownerSees(key, set)
+            expect(control.seen, `the owner does not see the object, so a refusal proves nothing. ${control.said}`).toBe(true)
+            const objects = await objectsOf(key, set)
+            const target = urlOf(key, set, objects)
+            const { url, headers } = leak === 'injected' ? injectOrg(target, fx.orgs.a) : { url: target.url, headers: {} }
+            const ask = (one: string): Promise<Reply> => fx.call(actor, 'GET', one, { headers })
+            options.resetWindow?.()
+            const reply = await ask(url)
+            expect(carries(key, reply, target.byId, objects), `got the object. ${describeReply(reply)}`).toBe(false)
+            expect(reply.text.includes(objects.marker), `the answer carries the marker. ${describeReply(reply)}`).toBe(false)
+            const unknown = aboutNobody(url)
+            if (target.byId) expect(unknown, 'the path names nothing that could be unknown').not.toBe(url)
+            const nobodys = await ask(unknown)
+            const list = !target.byId || probe.answersEmpty === true
+            const refused = [403, 404].includes(reply.status) || (list && ok(reply)) || reply.code === 'ORG_ID_NOT_ACCEPTED'
+            expect(refused, describeReply(reply)).toBe(true)
+            expect(saysWithoutIds(reply), 'an object nobody has is answered otherwise').toBe(saysWithoutIds(nobodys))
+          })
         }
-      })
+        views.assert()
+      }, 180_000)
     })
 
     const bodyOf = (row: EntryRow, body: unknown): unknown => body ?? (row.method === 'DELETE' && row.kind !== 'override' ? undefined : {})
@@ -231,62 +261,86 @@ export function describeObjectCases(title: string, cases: ObjectCases, options: 
         expect(targets.length).toBeGreaterThan(0)
         onTestFinished(() => probe.restore?.(fx))
         for (const set of new Set<ObjectSet>(['a', ...targets.map(target => target.set)])) await prepare(key, set)
+        const views = byView()
 
         for (const { leak, set, objects, url } of targets) {
           const actor = probe.actors?.[leak === 'injected' ? 'b' : leak] ?? ACTOR_TARGET[leak].actor
-          const body = bodyOf(row, await probe.body?.(fx, set, objects, actor))
-          const unseat = await probe.seat?.(fx, actor, set, body, objects)
-          try {
-            for (const naming of leak === 'injected' ? NAMINGS : [undefined]) {
-              const asked = naming ? `${leak} by ${naming.join(' ')}` : leak
+          await views.check(`${leak} setup`, async () => {
+            const body = bodyOf(row, await probe.body?.(fx, set, objects, actor))
+
+            /** One request that has to be refused: its answer, the case's rows, the side tables and what left the process. */
+            const refusedRequest = async (asked: string, naming?: Naming): Promise<void> => {
+              const calls = probe.calls?.()
               const before = await snapshot(fx, probe.state, objects)
-              const reply = await write(actor, row, url, body, naming)
-              const inputError = probe.rejectsNamedOrgId && naming?.[1] === 'orgId'
-                ? 'ORG_ID_NOT_ACCEPTED'
-                : naming && ((naming[0] !== 'headers' && probe.strictInput?.[naming[0]]) || namedInputError(row.key, naming))
-              if (probe.names === 'nothing') {
-                // Nothing of theirs is named, so the answer is free; the rows are not.
-              } else if (naming && inputError) {
-                expect([reply.status, reply.code ?? reply.data?.error], `${asked}: ${describeReply(reply)}`).toEqual([400, inputError])
-                invalid.push({ naming, answer: saysWithoutIds(reply) })
-              } else {
-                if (probe.refusal) expect([reply.status, reply.code], `${asked}: ${describeReply(reply)}`).toEqual([404, probe.refusal])
-                else expect(probe.refusedAs?.(reply) ?? [403, 404].includes(reply.status), `${asked}: ${describeReply(reply)}`).toBe(true)
-                const unknown = probe.nobody?.({ url, body }) ?? { url: aboutNobody(url), body: bodyAboutNobody(body, probe.keeps) }
-                expect(unknown, 'the request names nothing that could be unknown').not.toEqual({ url, body })
-                expect(saysWithoutIds(reply), `${asked}: an object nobody has is answered otherwise`)
-                  .toBe(saysWithoutIds(await write(actor, row, unknown.url, unknown.body, naming)))
-              }
-              expect(await snapshot(fx, probe.state, objects), `${asked}: ${describeReply(reply)}: yet the rows moved`).toEqual(before)
+              const side = await sideRows(fx, orgOfSet(fx, set))
+              let reply!: Reply
+              const answered = await views.check(`${asked} answer`, async () => {
+                reply = await write(actor, row, url, body, naming)
+                const inputError = probe.rejectsNamedOrgId && naming?.[1] === 'orgId'
+                  ? 'ORG_ID_NOT_ACCEPTED'
+                  : naming && ((naming[0] !== 'headers' && probe.strictInput?.[naming[0]]) || namedInputError(row.key, naming))
+                if (probe.names === 'nothing') {
+                  // Nothing of theirs is named, so the answer is free; the rows are not.
+                } else if (naming && inputError) {
+                  expect([reply.status, reply.code ?? reply.data?.error], describeReply(reply)).toEqual([400, inputError])
+                  invalid.push({ naming, answer: saysWithoutIds(reply) })
+                } else {
+                  if (probe.refusal) expect([reply.status, reply.code], describeReply(reply)).toEqual([404, probe.refusal])
+                  else expect(probe.refusedAs?.(reply) ?? [403, 404].includes(reply.status), describeReply(reply)).toBe(true)
+                  const unknown = probe.nobody?.({ url, body }) ?? { url: aboutNobody(url), body: bodyAboutNobody(body, probe.keeps) }
+                  expect(unknown, 'the request names nothing that could be unknown').not.toEqual({ url, body })
+                  expect(saysWithoutIds(reply), 'an object nobody has is answered otherwise')
+                    .toBe(saysWithoutIds(await write(actor, row, unknown.url, unknown.body, naming)))
+                }
+              })
+              const said = answered || !reply ? '' : describeReply(reply)
+              await views.check(`${asked} rows`, async () =>
+                expect(await snapshot(fx, probe.state, objects), `yet the rows moved ${said}`).toEqual(before))
+              await views.check(`${asked} side`, async () =>
+                expect(changed(side, await sideRows(fx, orgOfSet(fx, set))), `audit or event rows moved ${said}`).toEqual([]))
+              if (probe.calls) await views.check(`${asked} outbound`, () => expect(probe.calls!(), 'reached the provider').toBe(calls))
             }
-          } finally {
-            await unseat?.()
-          }
+
+            // First as the caller really is: nothing of the object's rewritten in their favour.
+            if (probe.seat) await refusedRequest(`${leak} as they are`)
+            // Then with everything but the organization.
+            const unseat = await probe.seat?.(fx, actor, set, body, objects)
+            try {
+              for (const naming of leak === 'injected' ? NAMINGS : [undefined]) {
+                await refusedRequest(naming ? `${leak} by ${naming.join(' ')}` : leak, naming)
+              }
+            } finally {
+              await unseat?.()
+            }
+          })
         }
 
         // The control: the same request from the object's own organization does what it says.
-        const objects = await objectsOf(key, 'a')
-        const body = bodyOf(row, await probe.body?.(fx, 'a', objects, probe.owner))
-        const before = await snapshot(fx, probe.state, objects)
-        const ownerUrl = urlOf(key, 'a', objects).url
-        for (const { naming, answer } of invalid) {
-          const denied = await write(probe.owner, row, ownerUrl, body, naming)
-          expect(saysWithoutIds(denied), `owner: ${naming.join(' ')}`).toBe(answer)
-          expect(await snapshot(fx, probe.state, objects), 'invalid named input changed an owner row').toEqual(before)
-        }
-        const owner = await write(probe.owner, row, ownerUrl, body)
-        expect(ok(owner), `owner: ${describeReply(owner)}`).toBe(true)
-        if (probe.answers) {
-          expect(owner.text).toContain(probe.answers(objects.marker, objects))
-        } else {
-          expect(probe.shows, 'a control has to say what its request changes').toBeDefined()
-          const shown = (found: string[]): boolean => probe.shows!(found.map(one => JSON.parse(one)), body, fx, objects)
-          expect([shown(before), shown(await snapshot(fx, probe.state, objects))],
-            `owner: answered ${owner.status} ${owner.text.slice(0, 200)}; whether the rows carry what was asked, before and after`)
-            .toEqual([false, true])
-        }
-        if (probe.accepted) expect(probe.accepted(owner), `owner: ${describeReply(owner)}`).toBe(true)
-      })
+        await views.check('control', async () => {
+          const objects = await objectsOf(key, 'a')
+          const body = bodyOf(row, await probe.body?.(fx, 'a', objects, probe.owner))
+          const before = await snapshot(fx, probe.state, objects)
+          const ownerUrl = urlOf(key, 'a', objects).url
+          for (const { naming, answer } of invalid) {
+            const denied = await write(probe.owner, row, ownerUrl, body, naming)
+            expect(saysWithoutIds(denied), `owner: ${naming.join(' ')}`).toBe(answer)
+            expect(await snapshot(fx, probe.state, objects), 'invalid named input changed an owner row').toEqual(before)
+          }
+          const owner = await write(probe.owner, row, ownerUrl, body)
+          expect(ok(owner), `owner: ${describeReply(owner)}`).toBe(true)
+          if (probe.answers) {
+            expect(owner.text).toContain(probe.answers(objects.marker, objects))
+          } else {
+            expect(probe.shows, 'a control has to say what its request changes').toBeDefined()
+            const shown = (found: string[]): boolean => probe.shows!(found.map(one => JSON.parse(one)), body, fx, objects)
+            expect([shown(before), shown(await snapshot(fx, probe.state, objects))],
+              `owner: answered ${owner.status} ${owner.text.slice(0, 200)}; whether the rows carry what was asked, before and after`)
+              .toEqual([false, true])
+          }
+          if (probe.accepted) expect(probe.accepted(owner), `owner: ${describeReply(owner)}`).toBe(true)
+        })
+        views.assert()
+      }, 240_000)
     })
   })
 }
