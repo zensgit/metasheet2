@@ -31,11 +31,12 @@ const PULLER = 'stock-prep_puller'
 const PASSWORD = 'Zz9!grantSecret'
 
 async function compatibility<T>(work: () => Promise<T>): Promise<T> {
+  const { strict } = mode
   mode.strict = false
   try {
     return await work()
   } finally {
-    mode.strict = true
+    mode.strict = strict
   }
 }
 
@@ -625,21 +626,24 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
 
   describe('people found by the role they hold', () => {
     const role = `grant_reader_${suffix}`
+    const graph = (config: Record<string, unknown>) => ({
+      nodes: [
+        { key: 'start', type: 'start', config: {} },
+        { key: 'step', type: 'approval', name: 'Step', config: { approvalMode: 'single', ...config } },
+        { key: 'end', type: 'end', config: {} },
+      ],
+      edges: [{ key: 'first', source: 'start', target: 'step' }, { key: 'last', source: 'step', target: 'end' }],
+    })
     const start = async (config: Record<string, unknown>, requesterChoices?: Record<string, string[]>): Promise<Reply> => {
       const template = await fx.call('aMember', 'POST', '/api/approval-templates', { body: {
         key: `grant-${randomUUID()}`, name: 'Reader', description: 'Reader',
         formSchema: { fields: [{ id: 'reason', type: 'text', label: 'Reason', required: true }] },
-        approvalGraph: {
-          nodes: [
-            { key: 'start', type: 'start', config: {} },
-            { key: 'step', type: 'approval', name: 'Step', config: { approvalMode: 'single', ...config } },
-            { key: 'end', type: 'end', config: {} },
-          ],
-          edges: [{ key: 'first', source: 'start', target: 'step' }, { key: 'last', source: 'step', target: 'end' }],
-        },
+        approvalGraph: graph({ assigneeType: 'user', assigneeIds: [fx.users.aMember] }),
       } })
       expect(template.status, template.text).toBe(201)
-      const published = await fx.call('aMember', 'POST', `/api/approval-templates/${template.data.id}/publish`, { body: { policy: { allowRevoke: true } } })
+      // As one that was written and published before the organizations were separated: it may name anybody.
+      await q('UPDATE approval_template_versions SET approval_graph = $2 WHERE template_id = $1', [template.data.id, JSON.stringify(graph(config))])
+      const published = await compatibility(() => fx.call('aMember', 'POST', `/api/approval-templates/${template.data.id}/publish`, { body: { policy: { allowRevoke: true } } }))
       expect(published.status, published.text).toBe(200)
       return fx.call('aMember', 'POST', '/api/approvals', { body: { templateId: template.data.id, formData: { reason: 'r' }, ...(requesterChoices ? { requesterChoices } : {}) } })
     }
@@ -650,7 +654,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       const choose = (user: string) => start(
         { assigneeSources: [{ kind: 'requester_choice', mode: 'single', scope: { type: 'role', roleIds: [role] } }], emptyAssigneePolicy: 'error' }, { step: [user] })
       const refused = await choose(people.foreign)
-      expect({ status: refused.status, code: refused.code }, refused.text).toEqual({ status: 422, code: 'APPROVAL_REQUESTER_CHOICE_OUT_OF_SCOPE' })
+      expect({ status: refused.status, code: refused.code }, refused.text).toEqual({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
       expect((await choose(people.unknown)).text).toBe(refused.text)
       expect((await choose(people.local)).status).toBe(201)
       expect((await compatibility(() => choose(people.foreign))).status).toBe(201)

@@ -1804,6 +1804,7 @@ exec npx vitest run \
   approval-common-template-presets \
   approval-condition-summary \
   approval-date-picker-values \
+  approval-delegation-pages \
   approval-detail-field \
   approval-detail-handler \
   approval-detail-record-table \

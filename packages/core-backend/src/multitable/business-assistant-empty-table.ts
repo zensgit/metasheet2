@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { fenceOrgOf } from '../org/object-org'
 import { deriveCapabilities, type ResolvedRequestAccess } from './access'
-import { isApprovalProjectionBaseId } from './approval-projection-constants'
+import { isApprovalProjectionBase } from './approval-projection-constants'
 import { readBusinessAssistantMode } from './business-assistant-policy'
 import { fenceWriterEntry } from './canonical-sheet-fence'
 import { configCreateDiff, fieldCreateDiff, recordConfigRevision } from './config-revision-recorder'
@@ -35,7 +35,7 @@ function assertStructureAuthority(access: ResolvedRequestAccess) {
 }
 
 export async function authorizeBase(query: Query, baseId: string, session: ResolvedRequestAccess, creating: boolean) {
-  if (isApprovalProjectionBaseId(baseId) || isElearningProjectionBaseIdCandidate(baseId)) unavailable()
+  if (await isApprovalProjectionBase(query, baseId) || isElearningProjectionBaseIdCandidate(baseId)) unavailable()
   if (creating) assertStructureAuthority(session)
   const orgId = fenceOrgOf(session)
   if (orgId === null) unavailable()

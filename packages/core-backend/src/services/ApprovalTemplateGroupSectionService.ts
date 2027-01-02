@@ -8,10 +8,10 @@
  * `approval_template_groups` / `approval_template_group_links`. This file never opens a
  * transaction and never takes L0/L1/L2 (§2 锁序表 "只读路径不取 L0").
  *
- * `approval_templates` carries NO org column (lock §1) — org scoping for every bucket below lives
- * ENTIRELY in the `approval_template_group_links` EXISTS/NOT EXISTS predicates, each of which
- * carries `org_id = $1` (same discipline as §2 "SELECT 必须带 org 谓词" / acceptance A″, applied
- * here to a read path instead of a row lock).
+ * The org scoping of every bucket below lives in the `approval_template_group_links` EXISTS/NOT
+ * EXISTS predicates, each of which carries `org_id = $1` (same discipline as §2 "SELECT 必须带 org
+ * 谓词" / acceptance A″, applied here to a read path instead of a row lock). In strict mode the
+ * visibility filter also limits the templates themselves to the organization and the system ones.
  *
  * Row → DTO mapping reuses `TemplateRow` / `toApprovalTemplateListItemDTO` from
  * `ApprovalProductService.ts` (exported for exactly this) rather than re-deriving the

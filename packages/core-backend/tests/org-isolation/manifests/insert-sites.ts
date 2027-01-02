@@ -63,12 +63,9 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   '? | plugins/plugin-integration-core/lib/stock-preparation-project-delete.cjs | createStockPreparationProjectDelete.appendAudit.insertOne | 3ae6a821':
     { from: 'helper', owner: 'MO-H10', helper: 'insertOne', reaches: ['integration_stock_prep_audit'],
       why: 'pass-through the audit store writes into; the audit store call of insertOne is its own site' },
-  'approval_instances | packages/core-backend/src/seeds/seed-approvals.ts | main | acf29a6b':
-    { from: 'none', owner: 'MO-H6a',
-      why: 'demo seed script, writes no org_id' },
-  'approval_instances | packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts | AfterSalesApprovalBridgeService.submitRefundApproval | 0ad69362':
-    { from: 'none', owner: 'MO-H6a',
-      why: 'the refund command carries no organization and the service reads none, org_id stays NULL' },
+  'approval_delegations | packages/core-backend/src/services/ApprovalDelegationConfig.ts | createDelegation | a8fdc0a9':
+    { from: 'default', owner: 'MO-H7a',
+      why: 'compatibility creation names no organization; mo_org_fill supplies the only registered one' },
   'approval_instances | packages/core-backend/src/services/ApprovalBridgeService.ts | ApprovalBridgeService.upsertPlmMirror | b7cdd8d7':
     { from: 'none', owner: 'MO-H6a',
       why: 'a PLM source has no organization; the ratified approval org design keeps plm: mirrors NULL' },
@@ -76,6 +73,12 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
     { from: 'none', owner: 'MO-H12', why: 'an operator tool that works without any organization; the row says platform' },
   'audit_logs_archive | packages/core-backend/src/audit/AuditRepository.ts | AuditRepository.archiveOldLogs | d277545b':
     { from: 'row', owner: 'MO-H12', why: 'copies whole audit_logs rows, their organization and attribution included' },
+  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.cloneTemplate | dfb201f6':
+    { from: 'default', owner: 'MO-H7a',
+      why: 'compatibility creation names no organization; the attribution trigger supplies the only registered one, else the row stays legacy' },
+  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createTemplate | dd439154':
+    { from: 'default', owner: 'MO-H7a',
+      why: 'compatibility creation names no organization; the attribution trigger supplies the only registered one, else the row stays legacy' },
   'data_sources | packages/core-backend/src/data-adapters/DataSourceManager.ts | DataSourceManager.persistDataSource | f9bf1712':
     { from: 'session', owner: 'MO-H14',
       why: 'creation uses the verified organization and updates preserve the stored organization' },
@@ -152,12 +155,15 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   'meta_record_revisions | packages/core-backend/src/multitable/record-history-service.ts | recordRecordRevisionsBatch | 8ff9355a':
     { from: 'parent', owner: 'MO-H1',
       why: 'the column list is built in code and includes sheet_id, the sheet of each record in the batch' },
-  'meta_record_subscription_notifications | packages/core-backend/src/multitable/record-subscription-service.ts | insertRecordSubscriptionNotifications | 7eb7f8bc':
+  'meta_record_subscription_notifications | packages/core-backend/src/multitable/record-subscription-service.ts | insertRecordSubscriptionNotifications | 03cbb951':
     { from: 'input', owner: 'MO-H16',
-      why: 'sheet_id is what the caller passes; approval reminders, batch tasks and completion receipts pass an empty sheet and record id, so their organization is only the approval instance named in the message, see the approval-remind variant in table-classes' },
+      why: 'strict writes require active recipients in the organization of the sheet or, for sheetless approval notices, the approval instance' },
   'meta_record_subscription_notifications | packages/core-backend/src/multitable/record-subscription-service.ts | notifyRecordSubscribersWithKysely | cc48952a':
     { from: 'input', owner: 'MO-H16',
-      why: 'sheet_id of the commented record, passed by CommentService' },
+      why: 'compatibility writes use the sheet_id of the commented record, passed by CommentService' },
+  'multitable_webhooks | packages/core-backend/src/multitable/webhook-service.ts | WebhookService.createWebhook | 7db0a743':
+    { from: 'session', owner: 'MO-H16',
+      why: 'strict creation writes the verified session organization after checking the bound sheet. Compatibility omits org_id' },
   'platform_member_groups | packages/core-backend/src/directory/directory-sync.ts | syncProjectedDepartmentMemberGroupsInTransaction | 59d1c07b':
     { from: 'row', owner: 'MO-H14',
       why: 'strict mode writes the organization of the directory being synchronized; compatibility mode leaves it to the fill trigger, which reads the marker in the row' },
@@ -185,13 +191,16 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'approval_attachments | packages/core-backend/src/routes/approval-attachments.ts | createApprovalAttachmentRouter | 4d7e1bab': 'column:org_id',
   'approval_attachments | packages/core-backend/src/routes/approval-attachments.ts | createApprovalAttachmentRouter | c5ff4d4a': 'column:org_id',
   'approval_comments | packages/core-backend/src/services/approval-comment-service.ts | createApprovalComment | dd9b4290': 'parent:instance_id',
-  'approval_delegations | packages/core-backend/src/services/ApprovalDelegationConfig.ts | createDelegation | a8fdc0a9': 'pending-column:MO-H7a',
+  'approval_delegations | packages/core-backend/src/services/ApprovalDelegationConfig.ts | createDelegation | d89bfa0a': 'column:org_id',
   'approval_form_drafts | packages/core-backend/src/services/approval-form-draft-service.ts | saveApprovalFormDraft | 2f33c54b': 'parent:template_id',
   'approval_form_field_revisions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.insertFormFieldRevisions | b7c53f0f': 'parent:instance_id',
+  'approval_instances | packages/core-backend/src/seeds/seed-approvals.ts | main | 4e69a367': 'column:org_id',
+  'approval_instances | packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts | AfterSalesApprovalBridgeService.submitRefundApproval | b8ddda28': 'column:org_id',
   'approval_instances | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createApproval | dd956e99': 'column:org_id',
   'approval_instances | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createCancelRoundInstance | 670e95c9': 'column:org_id',
   'approval_instances | plugins/plugin-attendance/index.cjs | upsertAttendanceApprovalInstance | f7496fae': 'column:org_id',
   'approval_metrics | packages/core-backend/src/services/ApprovalMetricsService.ts | ApprovalMetricsService.recordInstanceStart | 3ebc7248': 'column:tenant_id',
+  'approval_projection_bases | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureOrganizationBase | 9bda1829': 'column:org_id',
   'approval_published_definitions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.publishTemplate | bd33c82f': 'parent:template_id',
   'approval_personal_notices | packages/core-backend/src/services/approval-personal-enqueue.ts | enqueue | 1fb3f82c': 'column:org_id',
   'approval_reads | packages/core-backend/src/routes/approvals.ts | approvalsRouter | a2c4d854': 'parent:instance_id',
@@ -216,8 +225,8 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'approval_template_versions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createTemplate | f209d1dd': 'parent:template_id',
   'approval_template_versions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.restoreTemplateVersion | f85987b5': 'parent:template_id',
   'approval_template_versions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.updateTemplate | a3bfa202': 'parent:template_id',
-  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.cloneTemplate | dfb201f6': 'pending-column:MO-H7a',
-  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createTemplate | dd439154': 'pending-column:MO-H7a',
+  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.cloneTemplate | 9c1d5636': 'column:org_id',
+  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createTemplate | 9ee32606': 'column:org_id',
   'approval_usable_member_groups | packages/core-backend/src/services/approval-directory.ts | bindApprovalUsableMemberGroup | b2de8236': 'column:org_id',
   'audit_compliance | packages/core-backend/src/audit/AuditRepository.ts | AuditRepository.logComplianceEvent | 93b7796a': 'parent:audit_log_id',
   'audit_data_changes | packages/core-backend/src/audit/AuditRepository.ts | AuditRepository.logDataChanges | 52459379': 'parent:audit_log_id',
@@ -485,6 +494,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'meta_automation_batches | packages/core-backend/src/multitable/automation-batch-collector.ts | collectAutomationRow | 02d00c28': 'parent:sheet_id',
   'meta_automation_date_reminder_fires | packages/core-backend/src/multitable/automation-service.ts | AutomationService.evaluateDateReminders | f002035b': 'parent:record_id',
   'meta_automation_outbox | packages/core-backend/src/multitable/automation-outbox-enqueue.ts | enqueueOutboxEvent | 78e7610d': 'pending-column:MO-H16',
+  'meta_bases | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureOrganizationBase | 3b87efcf': 'column:org_id',
   'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureLegacyBase | 8f7259ec': 'column:org_id',
   'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureSystemBase | 9a1d9f98': 'column:org_id',
   'meta_bases | packages/core-backend/src/multitable/template-library.ts | installMultitableTemplate | a476f0dd': 'column:org_id',
@@ -651,7 +661,6 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'multitable_record_approval_submissions | packages/core-backend/src/multitable/record-approval-submission-service.ts | submitRecordApproval.insertClaim | 30d10d83': 'parent:sheet_id',
   'multitable_webhook_deliveries | packages/core-backend/src/multitable/webhook-service.ts | WebhookService.createDeliveryRecord | 54247c90': 'parent:webhook_id',
   'multitable_webhook_deliveries | packages/core-backend/src/multitable/webhook-service.ts | WebhookService.createDeliveryRecord | 643ca29c': 'parent:webhook_id',
-  'multitable_webhooks | packages/core-backend/src/multitable/webhook-service.ts | WebhookService.createWebhook | cf3b2e25': 'pending-column:MO-H16',
   'notification_connection_verifications | packages/core-backend/src/notifications/verification-evidence.ts | <module> | b910f0c3': 'parent:connection_id,provider',
   'notification_test_sends | packages/core-backend/src/notifications/test-send-service.ts | createNotificationTestSendService.send | f612c7bf': 'column:org_id',
   'oapi_write_audit | packages/core-backend/src/multitable/oapi-write-audit.ts | insertCommittedAuditInTxn | 2e8ad57f': 'parent:token_id',
@@ -734,7 +743,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'task_list_members | packages/core-backend/src/services/task-list-records.ts | addTaskListMember | 4c62e2f9': 'parent:list_id',
   'task_list_members | packages/core-backend/src/services/task-list-records.ts | createTaskList | 8b87f4c2': 'parent:list_id',
   'task_lists | packages/core-backend/src/services/task-list-records.ts | createTaskList | 760ea0d5': 'column:org_id',
-  'task_notification_deliveries | packages/core-backend/src/services/task-notification-producer.ts | insertTaskNotificationDeliveries | 4c03a7fe': 'column:org_id',
+  'task_notification_deliveries | packages/core-backend/src/services/task-notification-producer.ts | insertTaskNotificationDeliveries | befdfa99': 'column:org_id',
   'task_source_links | packages/core-backend/src/services/task-records.ts | createTask | 74c71a72': 'column:org_id',
   'task_user_settings | packages/core-backend/src/services/task-user-settings.ts | patchTaskSettings | e555e768': 'column:org_id',
   'tasks | packages/core-backend/src/services/task-records.ts | createTask | 2671c0bc': 'column:org_id',
@@ -759,6 +768,8 @@ export const FUNCTION_INSERT_SITES: Readonly<Record<string, HandRow>> = {
     { from: 'input', owner: 'MO-A1a', why: 'the numbered-claim loop: p_org, from the same triggers' },
   'mo.mo_ods_note | org_directory_source_shadow_log | 856ea77f':
     { from: 'input', owner: 'MO-A1a', why: 'p_org: every caller passes the organization of the row it judges' },
+  'mo.mo_projection_base_register | approval_projection_bases | a38941ea':
+    { from: 'row', owner: 'MO-H7b', why: 'NEW.org_id of the base the trigger fires for: the first projection base, once it belongs to default' },
   'mo.mo_uo_home | user_home_org | e21b6f4a':
     { from: 'row', owner: 'MO-A3a', why: 'NEW.org_id of the membership row the trigger fires for: a first membership becomes the home' },
   'public.archive_old_audit_logs | audit_logs_archive | 2d6c6851':

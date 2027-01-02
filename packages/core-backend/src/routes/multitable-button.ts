@@ -277,9 +277,7 @@ export function createMultitableButtonRoutes(): Router {
             return { deduplicated: true, executionId: originalExecutionId }
           }
 
-          // Durable notification write — the route owns recipient policy (already
-          // hard-rejected above); this seam writes exactly the validated recipients.
-          await insertRecordSubscriptionNotifications(txq, {
+          const written = await insertRecordSubscriptionNotifications(txq, {
             userIds: recipients,
             sheetId,
             recordId,
@@ -287,6 +285,8 @@ export function createMultitableButtonRoutes(): Router {
             message,
             actorId,
           })
+          // Somebody may have left since the check above: the insert names those it wrote to.
+          recipients = written.userIds ?? recipients
 
           // §2 HARD DURABLE AUDIT — the redacted triggered_by='button' row is written
           // on the SAME transaction client. If it throws, the whole transaction rolls

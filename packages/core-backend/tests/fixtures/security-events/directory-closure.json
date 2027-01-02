@@ -3013,7 +3013,7 @@
       "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "6ec57ae32294dd9d4a68c708d54ffab7a28d4d3408782a329ccd4e37fa7cc806",
+      "sha256": "49b43920e351c3773f246a98126fda5b2107c93e04db07e71a3d26f4f6302341",
       "coverage": "pending_other_source"
     },
     {
@@ -7124,7 +7124,7 @@
       "symbol": "createAutomationRoutes",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "f7da542f819aedc15776189e84acb7ae7e2b6b459fab2005fcd68fb8ebcbaf52",
+      "sha256": "c0b433933ff594aefcd566002d17579023be0d2fae3c116d63539ac995912c77",
       "coverage": "pending_other_source"
     },
     {
@@ -7796,6 +7796,14 @@
       "symbol": "notifyBreaches",
       "category": "warning-or-error",
       "ordinal": 3,
+      "sha256": "6603066c591c5c8ed323960f31419073591c711e4fa77593a4b2af6de2f03a13",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/ApprovalBreachNotifier.ts",
+      "symbol": "notifyBreaches",
+      "category": "warning-or-error",
+      "ordinal": 4,
       "sha256": "c5826162fb2a6ca50bb83d388b81aea77ac0ed826e2507650f6ada5d71334dd0",
       "coverage": "pending_other_source"
     },
@@ -7813,6 +7821,22 @@
       "category": "warning-or-error",
       "ordinal": 2,
       "sha256": "64462c8224feada5231f69d6370370e3bf541a144dddb04d6d5d538198076f93",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/ApprovalBreachNotifier.ts",
+      "symbol": "notifyNodeReminder",
+      "category": "warning-or-error",
+      "ordinal": 3,
+      "sha256": "128c46809fa58a7d2f19d5f2d4ad70c642622bfceb471d32df507ce1f5b4733d",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/ApprovalBreachNotifier.ts",
+      "symbol": "channelsByOrganization",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "94280799c407510c44dcc3f9cb3a385537c73a07cb4304b45866b32b9f88258d",
       "coverage": "pending_other_source"
     },
     {
@@ -8692,6 +8716,14 @@
       "symbol": "runPluginHandlerAtBaseline",
       "category": "warning-or-error",
       "ordinal": 1,
+      "sha256": "16e6908fd0c233640ef01fe736066038eb8bc8b42c2af73156d2c3ec51be92b4",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "runPluginHandlerAtBaseline",
+      "category": "warning-or-error",
+      "ordinal": 2,
       "sha256": "8a671996c0c235325267b2ce60b4f22f576aa62d60276b2aec77d941c7ca8510",
       "coverage": "pending_other_source"
     },
@@ -8737,7 +8769,7 @@
     },
     {
       "file": "packages/core-backend/src/services/CommentService.ts",
-      "symbol": "eventSource",
+      "symbol": "eventOrganization",
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "b18ca2cf56d8991457b28014b9331cbee97b71dae36c16c47e3650f605ec0a56",
@@ -10437,6 +10469,14 @@
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "1d16a298bf85281775365b3a3f07ee04bc3fc4dfb35314730634fe4e9cb3bc54",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/plugin-websocket-rooms.ts",
+      "symbol": "assertPluginRoom",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "ebc7f2308aa499aaccbd4f9f3fc95679c4bf795e2d3612cb9b3efb2d7bcb4f66",
       "coverage": "pending_other_source"
     },
     {

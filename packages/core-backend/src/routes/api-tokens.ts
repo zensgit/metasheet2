@@ -7,6 +7,7 @@ import { listPage, pageOf } from '../util/response'
 import { membershipAtHomeSql, namedOrgId } from '../org/org-membership-at-home'
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isSheetInsideFence } from '../org/object-org'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import type { NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -55,6 +56,12 @@ const dingTalkGroupPaths = [
   '/api/multitable/dingtalk-groups/:id/deliveries',
   '/api/multitable/dingtalk-groups/:id/test-send',
 ]
+
+/** Webhooks and group destinations belong to an organization: strict mode asks the session for one before any route. */
+function requireStrictActingOrg(req: Request, res: Response, next: NextFunction): void {
+  if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
+  next()
+}
 
 const CreateTokenSchema = z.object({
   name: z.string().min(1).max(100),
@@ -174,7 +181,7 @@ async function requireSheetOutboundDestinationAccess(
   res: Response,
   userId: string,
   sheetId: string,
-  options: { requireRead: boolean; refuseHiddenSystemSheet: boolean },
+  options: { requireRead: boolean; refuseHiddenSystemSheet: boolean; namedInBody?: boolean },
 ): Promise<boolean> {
   if (!sheetId) {
     res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'sheetId is required' } })
@@ -207,6 +214,7 @@ async function requireSheetOutboundDestinationAccess(
   }
   if (!canManageAutomation) {
     // Strict mode: outside the organization fence there is no such sheet, so no authority over it to refuse.
+    if (!inside && options.namedInBody) throw new CrossOrgReferenceError()
     if (!inside) sendSheetNotLive(res, 'absent')
     else res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
     return false
@@ -266,9 +274,16 @@ async function requireSheetAutomationAccess(req: Request, res: Response, userId:
   return requireSheetOutboundDestinationAccess(req, res, userId, sheetId, { requireRead: false, refuseHiddenSystemSheet: false })
 }
 
-/** Subscription webhooks: create/bind/enable/retarget need automation management AND read on a live, visible sheet. */
-async function requireWebhookSheetAccess(req: Request, res: Response, userId: string, sheetId: string): Promise<boolean> {
-  return requireSheetOutboundDestinationAccess(req, res, userId, sheetId, { requireRead: true, refuseHiddenSystemSheet: true })
+/**
+ * Subscription webhooks: create/bind/enable/retarget need automation management AND read on a live, visible sheet.
+ * `namedInBody`: the sheet comes from the request, not from the stored webhook.
+ */
+async function requireWebhookSheetAccess(
+  req: Request, res: Response, userId: string, sheetId: string, namedInBody: boolean,
+): Promise<boolean> {
+  return requireSheetOutboundDestinationAccess(
+    req, res, userId, sheetId, { requireRead: true, refuseHiddenSystemSheet: true, namedInBody },
+  )
 }
 
 /** Strict mode: nothing of another organization is there, whoever asks. So this comes before any question about roles. */
@@ -403,7 +418,8 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
     })
     return
   }
-  if (err instanceof StrictCredentialChainError && err.code === 'API_TOKEN_REVOKED_CONCURRENTLY') {
+  if (err instanceof CrossOrgReferenceError
+    || (err instanceof StrictCredentialChainError && err.code === 'API_TOKEN_REVOKED_CONCURRENTLY')) {
     res.status(err.statusCode).json({
       ok: false,
       error: { code: err.code, message: err.message },
@@ -497,10 +513,7 @@ export function apiTokensRouter(): Router {
     authenticate,
   )
 
-  router.use(dingTalkGroupPaths, (req, res, next) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
-    next()
-  })
+  router.use([...webhookPaths, ...dingTalkGroupPaths], requireStrictActingOrg)
 
   router.get(tokenListPaths, async (req: Request, res: Response) => {
     const userId = getUserId(req)
@@ -602,7 +615,7 @@ export function apiTokensRouter(): Router {
       res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED' } })
       return
     }
-    const webhooks = await webhookService.listWebhooks(userId)
+    const webhooks = await webhookService.listWebhooks(userId, ...strictDestinationOrg(req))
     res.json({ ok: true, data: { webhooks } })
   })
 
@@ -615,7 +628,7 @@ export function apiTokensRouter(): Router {
     try {
       const input = CreateWebhookSchema.parse(req.body)
       const sheetId = getSheetId(input.sheetId)
-      if (!await requireWebhookSheetAccess(req, res, userId, sheetId)) return
+      if (!await requireWebhookSheetAccess(req, res, userId, sheetId, true)) return
       const webhook = await webhookService.createWebhook(userId, {
         name: input.name,
         url: input.url,
@@ -625,7 +638,7 @@ export function apiTokensRouter(): Router {
         maxRetries: input.maxRetries,
         retryBaseDelayMs: input.retryBaseDelayMs,
         retryMaxDelayMs: input.retryMaxDelayMs,
-      })
+      }, ...strictDestinationOrg(req))
       res.status(201).json({ ok: true, data: webhook })
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -645,7 +658,7 @@ export function apiTokensRouter(): Router {
     }
     try {
       const input = UpdateWebhookSchema.parse(req.body)
-      const existing = await webhookService.getWebhookById(req.params.id)
+      const existing = await webhookService.getWebhookById(req.params.id, ...strictDestinationOrg(req))
       if (!existing) {
         res.status(404).json({ ok: false, error: { code: 'NOT_FOUND' } })
         return
@@ -665,7 +678,7 @@ export function apiTokensRouter(): Router {
         })
         return
       }
-      if (plan.recheckSheetId && !await requireWebhookSheetAccess(req, res, userId, plan.recheckSheetId)) return
+      if (plan.recheckSheetId && !await requireWebhookSheetAccess(req, res, userId, plan.recheckSheetId, plan.bindSheetId !== null)) return
       const webhook = await webhookService.updateWebhook(req.params.id, userId, {
         name: input.name,
         url: input.url,
@@ -676,7 +689,7 @@ export function apiTokensRouter(): Router {
         maxRetries: input.maxRetries,
         retryBaseDelayMs: input.retryBaseDelayMs,
         retryMaxDelayMs: input.retryMaxDelayMs,
-      })
+      }, ...strictDestinationOrg(req))
       res.json({ ok: true, data: webhook })
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -695,7 +708,7 @@ export function apiTokensRouter(): Router {
       return
     }
     try {
-      await webhookService.deleteWebhook(req.params.id, userId)
+      await webhookService.deleteWebhook(req.params.id, userId, ...strictDestinationOrg(req))
       res.status(204).end()
     } catch (err) {
       logger.error('Failed to delete webhook', err instanceof Error ? err : undefined)
@@ -709,7 +722,7 @@ export function apiTokensRouter(): Router {
       res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED' } })
       return
     }
-    const webhook = await webhookService.getWebhookById(req.params.id)
+    const webhook = await webhookService.getWebhookById(req.params.id, ...strictDestinationOrg(req))
     if (!webhook) {
       res.status(404).json({ ok: false, error: { code: 'NOT_FOUND' } })
       return
@@ -736,7 +749,7 @@ export function apiTokensRouter(): Router {
       return
     }
     const limit = historyLimit(req.query.limit)
-    const deliveries = await webhookService.listDeliveries(req.params.id, limit)
+    const deliveries = await webhookService.listDeliveries(req.params.id, limit, ...strictDestinationOrg(req))
     res.json({ ok: true, data: { deliveries: deliveries.map(toDeliveryListItem) } })
   })
 

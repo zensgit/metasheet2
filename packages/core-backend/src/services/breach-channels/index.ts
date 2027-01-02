@@ -6,6 +6,8 @@
  * does not block sibling channels.
  */
 
+import { isMultiOrgStrict } from '../../org/multi-org-mode'
+import { ApprovalBreachDestinationChannel } from './destination-channel'
 import { createApprovalBreachDingTalkChannel } from './dingtalk-channel'
 import { createApprovalBreachEmailChannel } from './email-channel'
 
@@ -17,6 +19,8 @@ export interface BreachMessage {
   body: string
   link: string
   severity: BreachSeverity
+  /** The organization of the approval, known in strict mode. */
+  orgId?: string
 }
 
 export interface BreachChannelResult {
@@ -26,9 +30,12 @@ export interface BreachChannelResult {
 
 export interface BreachNotificationChannel {
   readonly name: string
+  /** Strict mode: the group destination it sends to, whose organization it serves. Without one it is the deployment's own and serves `default`. */
+  readonly destinationId?: string
   send(message: BreachMessage): Promise<BreachChannelResult>
 }
 
+export { ApprovalBreachDestinationChannel, organizationsOfDestinations } from './destination-channel'
 export { ApprovalBreachDingTalkChannel, createApprovalBreachDingTalkChannel } from './dingtalk-channel'
 export { ApprovalBreachEmailChannel, createApprovalBreachEmailChannel } from './email-channel'
 
@@ -50,6 +57,10 @@ export function createApprovalBreachChannelsFromEnv(env: NodeJS.ProcessEnv = pro
       from: env.APPROVAL_BREACH_EMAIL_FROM,
       to: env.APPROVAL_BREACH_EMAIL_TO,
     }))
+  }
+  if (isMultiOrgStrict()) {
+    const destinationIds = new Set((env.APPROVAL_BREACH_DINGTALK_DESTINATIONS ?? '').split(/[\s,]+/).filter(Boolean))
+    for (const id of destinationIds) channels.push(new ApprovalBreachDestinationChannel(id))
   }
   return channels
 }

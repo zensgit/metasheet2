@@ -67,8 +67,11 @@ import { randomUUID, createHash } from 'crypto'
 import { AiProviderClient } from './ai-provider-client'
 import { runShortcutCore, type PoolLike, type ShortcutRequestContext } from './ai-bulk-shared'
 import type { AiUsageQueryFn } from './ai-usage-ledger'
+import { resolveDatabaseRecoverySheetAuthority } from '../multitable/recovery-authorization-stability'
 import { describeLivenessLookupError, loadSheetLiveness, type SheetLiveness } from '../multitable/sheet-liveness'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isSheetInsideFence } from '../org/object-org'
+import { isActiveMember, readSessionOrgState } from '../org/org-membership'
 import type { WorkflowJobStatus, WorkflowJobSuspendReason } from '../multitable/workflow-job-contract'
 import type { QueueService } from '../types/plugin'
 
@@ -907,6 +910,19 @@ export interface BulkJobGenerationPlan {
   rows: Array<{ recordId: string; prompt: string; version: number; masked: boolean }>
 }
 
+// The prompts belong to the original session. A later move of the actor or sheet cannot rebind them.
+async function jobActorCanReadSheet(query: AiUsageQueryFn, plan: BulkJobGenerationPlan): Promise<boolean> {
+  const { actorId, authenticatedTenantId, sheetId } = plan
+  try {
+    if (!authenticatedTenantId || !await isActiveMember(query, actorId, authenticatedTenantId)
+        || await readSessionOrgState(query, actorId, authenticatedTenantId) !== 'active') return false
+    const authority = await resolveDatabaseRecoverySheetAuthority(query, sheetId, actorId, { authenticatedTenantId })
+    return authority.access.userId === actorId && authority.capabilities.canRead
+  } catch {
+    return false
+  }
+}
+
 export interface BulkFillJobServiceDeps {
   pool: PoolLike
   /** SAME injected fetchFn the route uses (CI zero-real-call); omitted in prod = real fetch. */
@@ -1047,6 +1063,13 @@ export class BulkFillJobService {
           await setHeaderProgress(query, jobId, generated, settledCost)
         }
         continue
+      }
+
+      if (isMultiOrgStrict() && !await jobActorCanReadSheet(query, plan)) {
+        await markRemainingPendingNotGenerated(query, jobId)
+        await setHeaderProgress(query, jobId, generated, settledCost)
+        await markErroredIfRunning(query, jobId)
+        return
       }
 
       // #5832: re-check the job's own sheet before EVERY provider call (after the cancel check, so a

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { validateApprovalFormData } from '../services/ApprovalGraphExecutor'
 import { validateAmountTotalConsistency } from '../services/amount-total-check'
+import { actingForSheet } from '../org/object-org'
 import { BatchPushError, type BatchQuery } from './batch-push'
 import type { BatchTemplateLink, BatchWorkflowConfig } from './batch-workflow'
 import { readWorkflowLinks } from './batch-workflow-links'
@@ -37,7 +38,7 @@ export async function readBatchApprovalChoice(
     }
   }
 
-  const { definitionId, template } = await loadBatchWorkflowTemplate(query, templateId, creator)
+  const { definitionId, template } = await loadBatchWorkflowTemplate(query, templateId, creator, await actingForSheet(query, sheetId))
   if (handlerDefinitionId !== undefined && handlerDefinitionId !== definitionId) {
     throw new BatchPushError(409, 'BATCH_HANDLER_CONFIG_CHANGED', '流程已变化，请在自动化设置中重新确认各环节的结果列。')
   }

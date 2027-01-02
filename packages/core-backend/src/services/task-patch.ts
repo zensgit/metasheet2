@@ -109,7 +109,7 @@ export async function patchTask(input: {
   // RULED(2026-10-07): [R03] a body that is not a plain object is read as `{}` (so it lands on
   // INVALID_VERSION once the task is visible and editable); unknown keys are ignored.
   const body: Record<string, unknown> = isPlainObject(input.body) ? input.body : {}
-  const counts = taskCountsSignal()
+  const counts = taskCountsSignal().forOrganization(input.orgId)
   const result = await withOrgStructure(input.orgId, async (db) => {
     const row = await loadEditableRow(db, input.taskId, input.orgId)
     const { roles, assignees } = await loadRowRoles(db, {

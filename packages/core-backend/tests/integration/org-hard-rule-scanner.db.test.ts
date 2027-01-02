@@ -283,11 +283,17 @@ suite('MO-H0 hard-rule scan', () => {
     }, 120_000)
 
     it('is not clean when a check could compare only some kinds of object', async () => {
-      // `any` looks a value up in every object table, including those still awaiting an organization column.
+      // `any` looks a value up in every object table, including one that has no organization column yet.
       const spec: ScanSpec = { tables: HARD_RULE_SPEC.tables, anchors: {}, nothingToCompare: {}, checks: [
         { id: 'json:approval_instances.metadata', kind: 'json', table: 'approval_instances', column: 'metadata', owner: 'MO-H6a', paths: [['$.x', 'any']] },
       ] }
-      expect(await readHardRuleScan(query, spec)).toMatchObject({ checks: 1, ran: 1, partial: 1, violations: 0, clean: false })
+      await client.query('BEGIN')
+      try {
+        await client.query('ALTER TABLE approval_templates DROP COLUMN org_id CASCADE')
+        expect(await readHardRuleScan(query, spec)).toMatchObject({ checks: 1, ran: 1, partial: 1, violations: 0, clean: false })
+      } finally {
+        await client.query('ROLLBACK')
+      }
     }, 60_000)
   })
 
@@ -933,6 +939,17 @@ suite('MO-H0 hard-rule scan', () => {
         },
         expected: { unresolved: 2 },
       },
+      'v:V-21.webhook-without-organization': {
+        bad: async () => {
+          await seeder.insert('multitable_webhooks', { active: true })
+          await seeder.insert('multitable_webhooks', { active: false })
+        },
+        good: async () => {
+          await seeder.insert('multitable_webhooks', { org_id: A, active: true })
+          await seeder.insert('multitable_webhooks', { org_id: A, active: false })
+        },
+        expected: { unresolved: 2 },
+      },
       'v:V-35.file-without-organization': {
         bad: async () => {
           await seeder.insert('files', {})
@@ -1288,13 +1305,20 @@ suite('MO-H0 hard-rule scan', () => {
       }
     })
 
-    it('reads the assignees of a role node as roles, not as people', async () => {
-      const found = await planted(checkOf('json:approval_published_definitions.runtime_graph'), async () => {
+    it('reads the assignees of a role node as roles, not as people, and compares those that somebody made', async () => {
+      const approvers = (roleId: string, org?: string) => planted(checkOf('json:approval_published_definitions.runtime_graph'), async () => {
+        if (org) await seeder.insert('role_home_org', { role_id: roleId, org_id: org })
         await seeder.row('approval_published_definitions', A, {
-          runtime_graph: JSON.stringify({ nodes: [{ config: { assigneeType: 'role', assigneeIds: ['h0-role-finance'] } }] }),
+          runtime_graph: JSON.stringify({ nodes: [
+            { config: { assigneeType: 'role', assigneeIds: [roleId] } },
+            { config: { targetType: 'role', targetIds: [roleId] } },
+          ] }),
         })
       })
-      expect(found).toEqual(NOTHING)
+      expect(await approvers('h0-role-finance')).toEqual(NOTHING)
+      expect(await approvers('stock-prep_c_0000000c')).toEqual(NOTHING)
+      expect(await approvers('stock-prep_c_0000000c', A)).toEqual(NOTHING)
+      expect(await approvers('stock-prep_c_0000000c', B)).toEqual({ ...NOTHING, violations: 1 })
     })
 
     it('says nothing about a grant to a member group once the grant has ended', async () => {

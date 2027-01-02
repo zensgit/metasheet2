@@ -267,8 +267,14 @@ const grantDbFiles = [
   // Departures of a member of several organizations, and what is left to them there (own scratch databases).
   'tests/integration/deprovision-other-org-membership.db.test.ts',
   'tests/integration/departed-member-abilities.db.test.ts',
+  'tests/integration/lost-rights-org.db.test.ts',
   // Multitable API token organizations (own scratch database).
   'tests/integration/multitable-api-token-org.db.test.ts',
+  'tests/integration/multitable-webhook-org.db.test.ts',
+  'tests/integration/record-subscription-org.db.test.ts',
+  // Approval templates, starts and delegations of two organizations, and whom they may name (own scratch databases).
+  'tests/integration/approval-template-org.db.test.ts',
+  'tests/integration/approval-principals-org.db.test.ts',
   // MO-H0 hard-rule scan (own scratch database, all migrations).
   'tests/integration/org-hard-rule-scanner.db.test.ts',
   'tests/integration/org-multitable-bases.db.test.ts',
@@ -279,6 +285,8 @@ const grantDbFiles = [
   'tests/integration/strict-mode-closed-surfaces.db.test.ts',
   'tests/integration/multitable-cross-org-reference-wall.db.test.ts',
   'tests/integration/multitable-cross-org-values-wall.db.test.ts',
+  'tests/integration/approval-projection-org.db.test.ts',
+  'tests/integration/approval-breach-org.db.test.ts',
   'tests/integration/org-people-grants.db.test.ts',
   'tests/integration/org-people-cells.db.test.ts',
   'tests/integration/org-grant-writers.db.test.ts',
@@ -511,7 +519,7 @@ function assertParallelWorkflow(doc) {
       if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
         const openIdReview = '  tests/integration/dingtalk-openid-review.db.test.ts \\\n'
         assert.equal(step.run.split(openIdReview).length - 1, 1, 'The full OpenID review suite must run exactly once')
-        const approvalTail = openIdReview + '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 213\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
+        const approvalTail = openIdReview + '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 220\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
         assert.ok(step.run.endsWith(approvalTail), 'Keep the approval report, zero-skip and issuance checks together')
         step.run = step.run.replace(approvalTail, '  --reporter=dot\n')
         // Explicit additive suite: preserve the frozen original command byte-for-byte.

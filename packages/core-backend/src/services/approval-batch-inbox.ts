@@ -56,18 +56,21 @@ export async function notifyBatchPostInbox(query: QueryFn, instanceId: string, s
   // One approval instance binds a single group, hence a single source sheet for all its seats.
   const source = rows[0]
   if (!source || !await isSheetInsideFence(query, source.sheet_id, { actingOrgId: source.org_id })) return
-  for (const row of rows) {
+  const notices = rows.map(row => {
     const reference = [text(row.title) || '本批记录', text(row.request_no)].filter(Boolean).join(' · ')
     const message = done
       ? `【填写完成】${reference}\n${approvalDetailPath(instanceId)}`
       : `【${text(row.label)}待填写】${reference}\n${batchPostPath(row.sheet_id, instanceId)}`
-    await insertRecordSubscriptionNotifications(query, {
+    return {
       idempotencyKey: JSON.stringify(['batch-post', instanceId, status, row.node_key, row.entry_epoch]),
       userIds: [row.user_id],
-      sheetId: '',
-      recordId: '',
-      eventType: 'notification.sent',
       message,
-    })
+    }
+  })
+  const event = { approvalInstanceId: instanceId, sheetId: '', recordId: '', eventType: 'notification.sent' as const }
+  // Strict mode writes all seats in one statement.
+  const batches = isMultiOrgStrict() ? [notices] : notices.map(notice => [notice])
+  for (const [notice, ...others] of batches) {
+    await insertRecordSubscriptionNotifications(query, { ...event, ...notice }, others)
   }
 }

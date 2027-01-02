@@ -147,8 +147,8 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
       SELECT id, 'dingtalk', corp_id, 'b-ext', 'b-union', 'b-ext', 'B-Secret-Person', 'b-secret@fallback.test', true, '{}'::jsonb
         FROM directory_integrations WHERE id = $1`, [integrationB])
     // B's business data an ordinary member of A can read today: an approval template visible to all (B published it).
-    templateB = String((await db.query(`INSERT INTO approval_templates (key, name, status, visibility_scope)
-      VALUES ($1, 'B-Secret-Template', 'published', '{"type": "all", "ids": []}'::jsonb) RETURNING id`, [`b-secret-${uid()}`])).rows[0].id)
+    templateB = String((await db.query(`INSERT INTO approval_templates (key, name, status, visibility_scope, org_id, org_attribution)
+      VALUES ($1, 'B-Secret-Template', 'published', '{"type": "all", "ids": []}'::jsonb, $2, 'org') RETURNING id`, [`b-secret-${uid()}`, orgB])).rows[0].id)
     const formSchema = { fields: [{ id: 'amount', type: 'number', label: 'Amount', required: true, props: { min: 0 } }] }
     const approvalGraph = {
       nodes: [{ key: 'start', type: 'start', name: 'Start', config: {} }, { key: 'end', type: 'end', name: 'End', config: {} }],

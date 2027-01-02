@@ -73,6 +73,8 @@ import {
   type TaskDeliveryChannelResult,
   type TaskDeliveryOutcome,
 } from '../tasks/task-delivery-protocol'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isOrgActive } from '../org/org-membership'
 import { isTasksEnabled } from '../tasks/feature-flag'
 import { buildTaskListByIdCondition } from '../tasks/task-list-access'
 import {
@@ -817,7 +819,9 @@ export class TaskNotificationDeliveryWorker {
     const skip = (code: string): Materialised => ({ kind: 'skip', code })
     const codes = TASK_DELIVERY_SKIP_CODES
     const active = await findActiveOrgMembers(this.db, row.orgId, [row.recipientUserId])
-    if (!active.has(row.recipientUserId)) return skip(codes.recipientInactiveInOrg)
+    if (!active.has(row.recipientUserId) || (isMultiOrgStrict() && !await isOrgActive(this.query, row.orgId))) {
+      return skip(codes.recipientInactiveInOrg)
+    }
     if ((payload.kind === 'task_event' || payload.kind === 'task_list_event') && isTaskEventNotificationStale(row.createdAt, now)) {
       return skip(codes.eventStale)
     }

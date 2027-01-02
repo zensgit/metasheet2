@@ -4,16 +4,12 @@
  * (`created_by` of a rule, a token, a webhook), a property of a set of rows (a template used by two organizations, a
  * person in two), and a class of rows no single reference shows (dependencies written with no target sheet).
  */
-import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_KEY } from '../db/seeds/approval-cancel-round-published-definition'
+import { systemApprovalTemplateSql } from '../db/seeds/system-approval-templates'
 import type { ScanCheck } from './hard-rule-types'
 import { MADE_ROLE_ID } from './role-home-org'
 
 const counts = (select: { violations?: string; unresolved?: string; listed?: string }, from: string): string =>
   `SELECT ${select.violations ?? '0'} AS violations, 0 AS dangling, ${select.unresolved ?? '0'} AS unresolved, ${select.listed ?? '0'} AS listed FROM ${from}`
-
-/** The one approval template the platform itself ships: verified by its identity, not by a label on the row. */
-const builtInTemplate = (alias: string): string =>
-  `COALESCE(${alias}.id::text = '${CANCEL_ROUND_TEMPLATE_ID}' AND ${alias}.key = '${CANCEL_ROUND_TEMPLATE_KEY}', false)`
 
 /**
  * The field arguments of a relation call, as `parseRelationAggregationCall` (multitable/relation-aggregation.ts) takes
@@ -112,6 +108,11 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.multitable_api_tokens'),
   },
   {
+    id: 'v:V-21.webhook-without-organization', kind: 'sql', owner: 'MO-H16',
+    needs: ['multitable_webhooks.org_id'],
+    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.multitable_webhooks'),
+  },
+  {
     id: 'v:V-35.file-without-organization', kind: 'sql', owner: 'MO-H12', needs: ['files.org_id'],
     sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.files'),
   },
@@ -124,7 +125,7 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
   {
     id: 'v:V-29.system-template-not-built-in', kind: 'sql', owner: 'MO-H7a',
     needs: ['approval_templates.org_attribution', 'approval_templates.key'],
-    sql: counts({ violations: `count(*) FILTER (WHERE t.org_attribution = 'system' AND NOT ${builtInTemplate('t')})` }, 'public.approval_templates t'),
+    sql: counts({ violations: `count(*) FILTER (WHERE t.org_attribution = 'system' AND NOT ${systemApprovalTemplateSql('t')})` }, 'public.approval_templates t'),
   },
   {
     id: 'v:V-29.template-used-by-several-organizations', kind: 'sql', owner: 'MO-H7a',
@@ -133,7 +134,7 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     // organizations is not promoted to a system row: each gets its own copy (X.8 E5).
     sql: counts({ violations: 'count(*)' }, `(SELECT i.template_id FROM public.approval_instances i
       WHERE i.template_id IS NOT NULL AND COALESCE(i.org_id, '') <> ''
-        AND NOT EXISTS (SELECT 1 FROM public.approval_templates t WHERE t.id = i.template_id AND ${builtInTemplate('t')})
+        AND NOT EXISTS (SELECT 1 FROM public.approval_templates t WHERE t.id = i.template_id AND ${systemApprovalTemplateSql('t')})
       GROUP BY i.template_id HAVING count(DISTINCT i.org_id) > 1) x`),
   },
   {
@@ -206,13 +207,14 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-18': of('v:V-18.plugin-table-on-shared-base'),
   'V-19': of(fieldProperty),
   'V-20': of('x:multitable_api_tokens.base_ids', 'x:multitable_api_tokens.sheet_ids', 'v:V-20.token-creator', 'v:V-20.token-without-organization'),
-  'V-21': of('x:multitable_webhooks.sheet_id', 'v:V-21.webhook-owner'),
+  'V-21': of('x:multitable_webhooks.sheet_id', 'v:V-21.webhook-owner', 'v:V-21.webhook-without-organization'),
   'V-22': of('json:meta_comments.mentions'),
   'V-23': of(records, 'json:meta_records_trash.data'),
   'V-24': of('p-live:field_permissions.subject_id', 'p-live:record_permissions.subject_id', 'p-live:meta_view_permissions.subject_id',
     'p-live:spreadsheet_permissions.subject_id', 'p-live:meta_history_audit_grants.subject_id'),
   'V-25': of('p-live:meta_bases.owner_id'),
-  'V-26': of('x:approval_record_projection.base_id'),
+  'V-26': of('x:approval_record_projection.base_id', 'x:approval_record_projection.sheet_id', 'x:approval_record_projection.record_id',
+    'x:approval_projection_bases.base_id'),
   'V-27': of('x:elearning_stats_multitable_sheets.base_id', 'org:elearning_stats_multitable_sheets.org_id'),
   'V-28': of('x:integration_stock_prep_project_target.sheet_id', 'x:integration_stock_prep_project_target.object_id'),
   'V-29': of('v:V-29.template-used-by-several-organizations', 'x:approval_instances.template_id', 'v:V-29.template-attributed-legacy',
@@ -232,7 +234,8 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-40': of('x:integration_pipelines.source_system_id', 'x:integration_pipelines.target_system_id', 'x:integration_pipelines.staging_sheet_id',
     'json:integration_external_systems.config'),
   'V-41': none('these surfaces close in strict mode; MO-H13 asserts it'),
-  'V-42': of('x:dingtalk_todo_mirrors.integration_id', 'x:dingtalk_approval_card_deliveries.integration_id', 'x:dingtalk_person_deliveries.record_id'),
+  'V-42': of('x:dingtalk_todo_mirrors.integration_id', 'x:dingtalk_todo_mirrors.instance_id', 'x:dingtalk_approval_card_deliveries.integration_id',
+    'x:dingtalk_person_deliveries.record_id'),
   'V-43': none('attendance, owned by the attendance isolation plan and its own readiness checks'),
   'V-44': of('v:V-44.legacy-audit-after-switch'),
   'V-45': none('these surfaces close in strict mode; MO-H13 asserts it'),

@@ -27,6 +27,7 @@ import {
 import { FAMILIES, MIDDLEWARE_LAYERS } from '../org-isolation/manifests/entry-points'
 import {
   CLOSED_SURFACE_CASES, FOCUSED_CASES, OPEN_WRITE_CASES, READ_CASES, REALTIME_CASES, SAMPLE_PLUGIN_CASES, SEALED_WRITE_CASES,
+  WEBHOOK_DELIVERY_CASES,
 } from '../org-isolation/manifests/matrix-expectations'
 import { FAMILY_ORG, ORG_OVERRIDES } from '../org-isolation/manifests/org-overrides'
 import { PENDING_OBJECT_CASES } from '../org-isolation/manifests/pending-object-cases'
@@ -516,8 +517,11 @@ describe('object-level cases: what is proven, and what is still owed', () => {
    */
   it('the data rows without an object case are exactly the listed ones', () => {
     const realtime = Object.values(REALTIME_CASES).flatMap(group => [...group.rows])
+    for (const key of WEBHOOK_DELIVERY_CASES) {
+      expect(byKey.get(key)).toMatchObject({ kind: 'non-http', family: 'MX-68', status: 'sealed' })
+    }
     const proven = new Set([
-      ...Object.keys(cases), ...focused, ...onboarding, ...CROSSINGS.map(crossing => crossing.row), ...realtime,
+      ...Object.keys(cases), ...focused, ...onboarding, ...WEBHOOK_DELIVERY_CASES, ...CROSSINGS.map(crossing => crossing.row), ...realtime,
       ...Object.keys(CLOSED_SURFACE_CASES),
       // Both lookups use the verified claim (platform-apps-router.test.ts).
       'GET /api/platform/apps', 'GET /api/platform/apps/:appId',

@@ -297,8 +297,14 @@ export default defineConfig({
       // Departures of a member of several organizations, and what is left to them there (own scratch databases).
       'tests/integration/deprovision-other-org-membership.db.test.ts',
       'tests/integration/departed-member-abilities.db.test.ts',
+      'tests/integration/lost-rights-org.db.test.ts',
       // Multitable API token organizations (own scratch database).
       'tests/integration/multitable-api-token-org.db.test.ts',
+      'tests/integration/multitable-webhook-org.db.test.ts',
+      'tests/integration/record-subscription-org.db.test.ts',
+      // Approval templates, starts and delegations of two organizations, and whom they may name (own scratch databases).
+      'tests/integration/approval-template-org.db.test.ts',
+      'tests/integration/approval-principals-org.db.test.ts',
       // MO-H0 hard-rule scan: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-hard-rule-scanner.db.test.ts',
       // Multitable base ownership and inherited sheet isolation (own scratch database).
@@ -310,6 +316,8 @@ export default defineConfig({
       'tests/integration/audit-files-org.db.test.ts',
       'tests/integration/strict-mode-closed-surfaces.db.test.ts',
       'tests/integration/multitable-cross-org-values-wall.db.test.ts',
+      'tests/integration/approval-projection-org.db.test.ts',
+      'tests/integration/approval-breach-org.db.test.ts',
       'tests/integration/org-people-grants.db.test.ts',
       'tests/integration/org-people-cells.db.test.ts',
       'tests/integration/org-grant-writers.db.test.ts',

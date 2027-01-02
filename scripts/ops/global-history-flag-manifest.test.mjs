@@ -1150,7 +1150,7 @@ test('DINGTALK_ALLOWED_CORP_IDS counts entries the way the runtime splits them: 
 })
 
 test('completeness (source-derived, non-tautological): manifest covers every Global-History flag read in packages/core-backend/src, plus plugins/plugin-attendance/index.cjs for the ATTENDANCE_CANCEL_ROUND_ family', () => {
-  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('ACCOUNT_LOCALE_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED'), ...grepFlagTokens('AUTH_SELF_REGISTRATION_ENABLED'), ...grepFlagTokens('AUTH_TRUSTED_PROXY_COUNT'), ...multiOrgStrictFlagsInSource()])].sort()
+  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('ACCOUNT_LOCALE_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED'), ...grepFlagTokens('AUTH_SELF_REGISTRATION_ENABLED'), ...grepFlagTokens('AUTH_TRUSTED_PROXY_COUNT'), ...grepFlagTokens('APPROVAL_BREACH_DINGTALK_DESTINATIONS'), ...multiOrgStrictFlagsInSource()])].sort()
   assert.ok(
     sourceGH.length >= 20,
     `expected >=20 Global-History flags derived from source, got ${sourceGH.length} — the denylist is too broad or grep broke`,
@@ -1530,6 +1530,17 @@ test('stock-prep project-sheet G1 grant role list (R-35): a list, danger high, s
     spec.source,
     'plugins/plugin-integration-core/lib/stock-preparation-project-targets.cjs#resolveProjectSheetGrantRoleIds',
   )
+})
+
+test('destinations of overdue approval reminders: a list that counts like its reader, no dependsOn, the source reads this exact env name', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.APPROVAL_BREACH_DINGTALK_DESTINATIONS
+  assert.ok(spec)
+  assert.equal(spec.type, 'list')
+  assert.equal(renderFlagValueForOperator(spec, 'a, b,a\nc'), 'set(count=3)')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  const reader = readFileSync(path.join(REPO_ROOT, spec.source.split('#')[0]), 'utf8')
+  assert.ok(reader.includes("new Set((env.APPROVAL_BREACH_DINGTALK_DESTINATIONS ?? '').split(/[\\s,]+/).filter(Boolean))"))
 })
 
 // R-71 ⑦.5 cut-over reconciliation: its own default-OFF switch, danger high, exact literal only, independent of

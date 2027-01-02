@@ -675,6 +675,7 @@ export function createAutomationRoutes(
         pool.query.bind(pool),
         templateId,
         authoringUserId,
+        { authenticatedTenantId: runsSessionOrgId(req) },
       )
       if (!canReadSource) {
         return res.status(404).json({

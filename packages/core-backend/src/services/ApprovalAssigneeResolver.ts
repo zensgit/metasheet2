@@ -6,6 +6,7 @@ import type {
   SamePersonPolicy,
 } from '../types/approval-product'
 import { ServiceError } from './ApprovalBridgeService'
+import type { ApprovalSeatHolders } from './approval-org-principals'
 
 export type ResolvedApprovalAssignment = {
   assignmentType: 'user' | 'role'
@@ -39,6 +40,8 @@ export interface ResolveApprovalAssigneesOptions {
    * compute it itself). Absent ⇒ no same-person substitution runs (today's behavior).
    */
   getEffectiveSamePersonPolicy?: (nodeKey: string) => SamePersonPolicy | undefined
+  /** Who of the people and roles named here can take a seat, read by the caller like `priorNodeApprovers`. Absent: all of them. */
+  seatHolders?: ApprovalSeatHolders
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -199,6 +202,9 @@ export function resolveApprovalAssignees(
     // Lock-1 §K1 — see metadataFor's resolvedGroupId param.
     resolvedGroupId?: string,
   ): void => {
+    // Whoever cannot take a seat gives none. A delegate who cannot is not used: the seat stays with the delegator.
+    const canSit = (id: string): boolean => options.seatHolders?.[`${assignmentType}Ids`].has(id) ?? true
+    if (!canSit(assigneeId)) return
     // Delegation (委托): a resolved USER assignee who is an active delegator routes to
     // the delegatee. Substituted HERE — before the dedup key — so `seen` dedups on the
     // delegatee: a delegatee already resolved collapses to one. One hop only (the
@@ -207,7 +213,7 @@ export function resolveApprovalAssignees(
     let delegatedFrom: string | undefined
     if (assignmentType === 'user') {
       const delegatee = delegations[assigneeId]
-      if (delegatee && delegatee !== assigneeId) {
+      if (delegatee && delegatee !== assigneeId && canSit(delegatee)) {
         delegatedFrom = assigneeId
         finalId = delegatee
       }
@@ -234,7 +240,7 @@ export function resolveApprovalAssignees(
           // target is absent — `emptyAssigneePolicy` then governs. It must NEVER fall back to
           // 'self_approve' (gate C-3), so this is an early RETURN, not a fallthrough to the
           // unsubstituted requester seat.
-          if (!targetId || targetId === requesterId) return
+          if (!targetId || targetId === requesterId || !canSit(targetId)) return
           samePersonTransfer = { from: finalId, policy }
           finalId = targetId
         }

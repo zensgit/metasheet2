@@ -13,6 +13,7 @@ import {
   type CommentReactionSummary,
   type CommentUnreadSummary,
   type CommentUpdateInput,
+  type MessageOrganization,
 } from '../di/identifiers'
 import type { CollabService } from './CollabService'
 import { db } from '../db/db'
@@ -22,6 +23,7 @@ import { ACTIVE_ORG_MEMBERS } from '../org/org-membership'
 import { keepPrincipals } from '../org/principal-wall'
 import { nowTimestamp } from '../db/type-helpers'
 import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } from './commentRooms'
+import { commentPushRecipients, fromOrganization } from './comment-push-recipients'
 import { insertCommittedAuditKysely, type OapiWriteAuditContext } from '../multitable/oapi-write-audit'
 import { notifyRecordSubscribersWithKysely } from '../multitable/record-subscription-service'
 import { JS_TRIM_WHITESPACE } from '../utils/js-trim-whitespace'
@@ -299,10 +301,9 @@ export type CommentTargetReadChecker = (input: {
   spreadsheetId: string
   rowId: string
   userId: string
+  actingOrgId?: string
 }) => Promise<boolean>
 
-/** The last argument of a push; empty in compatibility mode, so that the push is made as before. */
-type CommentEventSource = [] | [{ readonly organizationId: string }]
 async function memberMentions(tx: typeof db, sheetId: string, userIds: string[]): Promise<string[]> {
   const kept = await keepPrincipals((text, params) => tx.executeQuery(CompiledQuery.raw(text, params)), { sheetId }, { userIds })
   return kept.userIds
@@ -316,7 +317,7 @@ export class CommentService {
     private logger: ILogger,
   ) {}
 
-  private commentTargetReadChecker: CommentTargetReadChecker = async () => true
+  private commentTargetReadChecker: CommentTargetReadChecker = async () => !isMultiOrgStrict()
 
   setCommentTargetReadChecker(checker: CommentTargetReadChecker): void {
     this.commentTargetReadChecker = checker
@@ -358,13 +359,14 @@ export class CommentService {
       throw new Error('Updated comment could not be reloaded')
     }
 
-    const source = await this.eventSource(comment.spreadsheetId)
-    if (source === null) return this.writeResponse(comment, data.includeAuthorNames)
-    await this.publishCommentUpdated(comment, normalizedUserId, source)
+    const organization = await this.eventOrganization(comment.spreadsheetId)
+    if (organization === null) return this.writeResponse(comment, data.includeAuthorNames)
+    await this.publishCommentUpdated(comment, normalizedUserId, organization)
 
-    for (const mentionUserId of added) {
-      if (mentionUserId === normalizedUserId) continue
-      if (!(await this.canNotifyUserAboutCommentTarget(comment.spreadsheetId, comment.rowId, mentionUserId))) continue
+    const others = added.filter(id => id !== normalizedUserId)
+    for (const recipient of await commentPushRecipients({ sheetId: comment.spreadsheetId }, others)) {
+      if (!(await this.canNotifyUserAboutCommentTarget(comment.spreadsheetId, comment.rowId, recipient))) continue
+      const mentionUserId = recipient.userId
       this.collabService.sendTo(mentionUserId, 'comment:mention', {
         containerId: comment.containerId,
         targetId: comment.targetId,
@@ -373,7 +375,7 @@ export class CommentService {
         rowId: comment.rowId,
         fieldId: comment.fieldId,
         comment,
-      }, ...source)
+      }, ...organization)
     }
 
     return this.writeResponse(comment, data.includeAuthorNames)
@@ -401,8 +403,8 @@ export class CommentService {
       await trx.deleteFrom('meta_comments').where('id', '=', commentId).execute()
     })
 
-    const source = await this.eventSource(existing.spreadsheet_id)
-    if (source !== null) await this.publishCommentDeleted(existing, normalizedUserId, source)
+    const organization = await this.eventOrganization(existing.spreadsheet_id)
+    if (organization !== null) await this.publishCommentDeleted(existing, normalizedUserId, organization)
   }
 
   /**
@@ -502,19 +504,19 @@ export class CommentService {
       fieldId: effectiveFieldId,
       comment,
     }
-    const source = await this.eventSource(data.spreadsheetId)
-    if (source !== null) {
+    const organization = await this.eventOrganization(data.spreadsheetId)
+    if (organization !== null) {
       this.collabService.broadcastTo(
         buildCommentRecordRoom({ spreadsheetId: data.spreadsheetId, rowId: data.rowId }),
         'comment:created',
         createdPayload,
-        ...source,
+        ...organization,
       )
       this.collabService.broadcastTo(
         buildCommentSheetRoom({ spreadsheetId: data.spreadsheetId }),
         'comment:created',
         createdPayload,
-        ...source,
+        ...organization,
       )
       await this.publishCommentActivity({
         kind: 'created',
@@ -526,12 +528,12 @@ export class CommentService {
         fieldId: effectiveFieldId,
         commentId: comment.id,
         authorId: data.authorId,
-      }, source)
-      for (const mentionUserId of mentions) {
-        if (mentionUserId && mentionUserId !== data.authorId) {
-          if (!(await this.canNotifyUserAboutCommentTarget(data.spreadsheetId, data.rowId, mentionUserId))) continue
-          this.collabService.sendTo(mentionUserId, 'comment:mention', createdPayload, ...source)
-        }
+      }, organization)
+      const others = mentions.filter(id => id && id !== data.authorId)
+      for (const recipient of await commentPushRecipients({ sheetId: data.spreadsheetId }, others)) {
+        if (!(await this.canNotifyUserAboutCommentTarget(data.spreadsheetId, data.rowId, recipient))) continue
+        const mentionUserId = recipient.userId
+        this.collabService.sendTo(mentionUserId, 'comment:mention', createdPayload, ...organization)
       }
     }
     try {
@@ -1401,19 +1403,19 @@ export class CommentService {
         fieldId: result.field_id ?? undefined,
         commentId,
       }
-      const source = await this.eventSource(result.spreadsheet_id)
-      if (source !== null) {
+      const organization = await this.eventOrganization(result.spreadsheet_id)
+      if (organization !== null) {
         this.collabService.broadcastTo(
           buildCommentRecordRoom({ spreadsheetId: result.spreadsheet_id, rowId: result.row_id }),
           'comment:resolved',
           resolvedPayload,
-          ...source,
+          ...organization,
         )
         this.collabService.broadcastTo(
           buildCommentSheetRoom({ spreadsheetId: result.spreadsheet_id }),
           'comment:resolved',
           resolvedPayload,
-          ...source,
+          ...organization,
         )
         await this.publishCommentActivity({
           kind: 'resolved',
@@ -1424,7 +1426,7 @@ export class CommentService {
           rowId: result.row_id,
           fieldId: result.field_id ?? undefined,
           commentId,
-        }, source)
+        }, organization)
       }
     }
   }
@@ -1459,9 +1461,11 @@ export class CommentService {
     return [...new Set((rowIds ?? []).map((rowId) => rowId.trim()).filter((rowId) => rowId.length > 0))]
   }
 
-  private async canNotifyUserAboutCommentTarget(spreadsheetId: string, rowId: string, userId: string): Promise<boolean> {
+  private async canNotifyUserAboutCommentTarget(
+    spreadsheetId: string, rowId: string, recipient: { userId: string; actingOrgId?: string },
+  ): Promise<boolean> {
     try {
-      return await this.commentTargetReadChecker({ spreadsheetId, rowId, userId })
+      return await this.commentTargetReadChecker({ spreadsheetId, rowId, ...recipient })
     } catch (error) {
       this.logger.warn('Comment mention read-target check failed', error instanceof Error ? error : undefined)
       return false
@@ -1473,11 +1477,11 @@ export class CommentService {
    * because a push may wait while the person it is for changes organization. Null where the sheet belongs to nobody:
    * then nobody is told. Compatibility mode names no organization.
    */
-  private async eventSource(spreadsheetId: string): Promise<CommentEventSource | null> {
+  private async eventOrganization(spreadsheetId: string): Promise<MessageOrganization | null> {
     if (!isMultiOrgStrict()) return []
     try {
       const { actingOrgId } = await actingForSheet((text, params) => db.executeQuery(CompiledQuery.raw(text, params ?? [])), spreadsheetId)
-      return actingOrgId ? [{ organizationId: actingOrgId }] : null
+      return actingOrgId ? fromOrganization(actingOrgId) : null
     } catch (error) {
       // The comment itself is stored: not knowing whom to tell must not make the request fail.
       this.logger.warn('Comment event organization lookup failed', error instanceof Error ? error : undefined)
@@ -1485,23 +1489,24 @@ export class CommentService {
     }
   }
 
-  private async publishCommentActivity(payload: CommentActivityPayload, source: CommentEventSource): Promise<void> {
+  private async publishCommentActivity(payload: CommentActivityPayload, organization: MessageOrganization): Promise<void> {
     const getSubscriberIds = (this.collabService as { getCommentInboxSubscriberIds?: () => string[] })
       .getCommentInboxSubscriberIds
     if (!getSubscriberIds) return
     const subscriberIds = getSubscriberIds.call(this.collabService)
-    for (const userId of subscriberIds) {
-      if (!(await this.canNotifyUserAboutCommentTarget(payload.spreadsheetId, payload.rowId, userId))) continue
+    for (const recipient of await commentPushRecipients({ sheetId: payload.spreadsheetId }, subscriberIds)) {
+      if (!(await this.canNotifyUserAboutCommentTarget(payload.spreadsheetId, payload.rowId, recipient))) continue
+      const { userId } = recipient
       this.collabService.broadcastTo(
         buildCommentInboxRoom({ userId }),
         'comment:activity',
         payload,
-        ...source,
+        ...organization,
       )
     }
   }
 
-  private async publishCommentUpdated(comment: Comment, authorId: string, source: CommentEventSource): Promise<void> {
+  private async publishCommentUpdated(comment: Comment, authorId: string, organization: MessageOrganization): Promise<void> {
     const payload = {
       containerId: comment.containerId,
       targetId: comment.targetId,
@@ -1515,13 +1520,13 @@ export class CommentService {
       buildCommentRecordRoom({ spreadsheetId: comment.spreadsheetId, rowId: comment.rowId }),
       'comment:updated',
       payload,
-      ...source,
+      ...organization,
     )
     this.collabService.broadcastTo(
       buildCommentSheetRoom({ spreadsheetId: comment.spreadsheetId }),
       'comment:updated',
       payload,
-      ...source,
+      ...organization,
     )
     await this.publishCommentActivity({
       kind: 'updated',
@@ -1533,10 +1538,10 @@ export class CommentService {
       fieldId: comment.fieldId,
       commentId: comment.id,
       authorId,
-    }, source)
+    }, organization)
   }
 
-  private async publishCommentDeleted(row: CommentRow, authorId: string, source: CommentEventSource): Promise<void> {
+  private async publishCommentDeleted(row: CommentRow, authorId: string, organization: MessageOrganization): Promise<void> {
     const payload = {
       containerId: row.container_id,
       targetId: row.target_id,
@@ -1550,13 +1555,13 @@ export class CommentService {
       buildCommentRecordRoom({ spreadsheetId: row.spreadsheet_id, rowId: row.row_id }),
       'comment:deleted',
       payload,
-      ...source,
+      ...organization,
     )
     this.collabService.broadcastTo(
       buildCommentSheetRoom({ spreadsheetId: row.spreadsheet_id }),
       'comment:deleted',
       payload,
-      ...source,
+      ...organization,
     )
     await this.publishCommentActivity({
       kind: 'deleted',
@@ -1568,7 +1573,7 @@ export class CommentService {
       fieldId: row.field_id ?? undefined,
       commentId: row.id,
       authorId,
-    }, source)
+    }, organization)
   }
 
   private async getComment(id: string): Promise<Comment | undefined> {

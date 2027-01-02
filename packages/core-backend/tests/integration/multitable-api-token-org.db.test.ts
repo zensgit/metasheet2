@@ -9,6 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { Database } from '../../src/db/types'
 import type { ApiTokenCreateInput } from '../../src/multitable/api-tokens'
 import * as migration from '../../src/db/migrations/zzzz20261229233000_org_api_tokens'
+import * as webhooks from '../../src/db/migrations/zzzz20261229237000_org_webhooks'
 import { expectMigrationGivesUp, orgMigrationsAfter } from '../helpers/org-migrations-after'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -84,6 +85,75 @@ suite('multitable API token organizations', () => {
     WHERE table_name = 'multitable_api_tokens'`
   const legacy = (id: string) => sql`INSERT INTO multitable_api_tokens (id, name, token_hash, token_prefix, created_by)
     VALUES (${id}, 'old', ${id}, 'test', 'unknown') RETURNING org_id`
+
+  const webhookBlockers = sql`SELECT checked, unattributed::int, unresolved::int, drift::int FROM mo.mo_scoped_table_blockers()
+    WHERE table_name = 'multitable_webhooks'`
+
+  it('attributes a webhook by its sheet, without one by a creator who never moved, and restores the token check on down', () => rolledBack(async trx => {
+    const previous = (await blockers.execute(trx)).rows
+    await webhooks.down(trx)
+    await addSecondOrg.execute(trx)
+    await bases.execute(trx)
+    await sheets.execute(trx)
+    await sql`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES
+      ('creator', 'default', false), ('creator', 'other', true), ('left', 'other', false), ('settled', 'other', true),
+      ('dual', 'default', true), ('dual', 'other', true)`.execute(trx)
+    await sql`INSERT INTO multitable_webhooks (id, name, url, created_by, sheet_id) VALUES
+      ('bound', 'old', 'fake', 'creator', 'sa'), ('unbound', 'old', 'fake', 'creator', null),
+      ('dual', 'old', 'fake', 'dual', null), ('left', 'old', 'fake', 'left', null), ('settled', 'old', 'fake', 'settled', null)`.execute(trx)
+    await webhooks.up(trx)
+    expect((await sql`SELECT id, org_id FROM multitable_webhooks ORDER BY id`.execute(trx)).rows)
+      .toEqual([
+        { id: 'bound', org_id: 'default' }, { id: 'dual', org_id: null },
+        { id: 'left', org_id: null }, { id: 'settled', org_id: 'other' }, { id: 'unbound', org_id: null },
+      ])
+    expect((await webhookBlockers.execute(trx)).rows).toEqual([{ checked: true, unattributed: 3, unresolved: 0, drift: 0 }])
+    await sql`UPDATE multitable_webhooks SET org_id = 'other' WHERE id = 'bound'`.execute(trx)
+    expect((await webhookBlockers.execute(trx)).rows).toMatchObject([{ drift: 1 }])
+    await sql`SAVEPOINT changed`.execute(trx)
+    await expect(webhooks.down(trx)).rejects.toMatchObject({ code: '55000' })
+    await sql`ROLLBACK TO changed`.execute(trx)
+    await sql`UPDATE multitable_webhooks SET org_id = 'default' WHERE id = 'bound'`.execute(trx)
+    // Evidence that somebody added is not derived again: it keeps the row unresolved and stops the way back.
+    await sql`SAVEPOINT recorded`.execute(trx)
+    await sql`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, noted_by)
+      VALUES ('multitable_webhooks', 'bound', 'other', 'owner', 'owner')`.execute(trx)
+    expect((await webhookBlockers.execute(trx)).rows).toMatchObject([{ unresolved: 1 }])
+    await expect(webhooks.down(trx)).rejects.toThrow('ownership evidence has been recorded')
+    await sql`ROLLBACK TO recorded`.execute(trx)
+    await webhooks.down(trx)
+    expect((await webhookBlockers.execute(trx)).rows).toEqual([])
+    expect((await blockers.execute(trx)).rows).toEqual(previous)
+    expect((await sql`SELECT 1 FROM org_backfill_evidence WHERE table_name = 'multitable_webhooks'`.execute(trx)).rows).toEqual([])
+  }))
+
+  it('blocks enforcement for unattributed webhooks and then requires immutable ownership', () => rolledBack(async trx => {
+    await addSecondOrg.execute(trx)
+    const legacyWebhook = sql`INSERT INTO multitable_webhooks (id, name, url, created_by) VALUES ('old', 'old', 'fake', 'unknown')`
+    await legacyWebhook.execute(trx)
+    await sql`UPDATE org_isolation_rules SET mode = 'closed' WHERE rule = 'registry'`.execute(trx)
+    await sql`UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule IN ('single_home', 'directory_sources')`.execute(trx)
+    const enforce = sql`UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = 'isolation'`
+    await sql`SAVEPOINT attempt`.execute(trx)
+    await expect(enforce.execute(trx)).rejects.toMatchObject({ constraint: 'oir_isolation_unattributed' })
+    await sql`ROLLBACK TO attempt`.execute(trx)
+    await sql`UPDATE multitable_webhooks SET id = 'assigned', org_id = 'other' WHERE id = 'old'`.execute(trx)
+    await enforce.execute(trx)
+    await sql`SAVEPOINT enforced`.execute(trx)
+    await expect(legacyWebhook.execute(trx)).rejects.toMatchObject({ constraint: 'org_id_required' })
+    await sql`ROLLBACK TO enforced`.execute(trx)
+    await expect(sql`UPDATE multitable_webhooks SET org_id = 'default' WHERE id = 'assigned'`.execute(trx))
+      .rejects.toMatchObject({ constraint: 'org_id_immutable' })
+    await sql`ROLLBACK TO enforced`.execute(trx)
+    await expect(webhooks.down(trx)).rejects.toThrow('isolation has left shadow')
+  }))
+
+  it('refuses a webhook in a closed organization even in shadow', () => rolledBack(async trx => {
+    await addSecondOrg.execute(trx)
+    await sql`UPDATE orgs SET status = 'closed', closed_at = now() WHERE org_id = 'other'`.execute(trx)
+    await expect(sql`INSERT INTO multitable_webhooks (id, name, url, created_by, org_id)
+      VALUES ('closed', 'old', 'fake', 'unknown', 'other')`.execute(trx)).rejects.toMatchObject({ constraint: 'org_closed' })
+  }))
 
   /** Each refusal has the same code, so a case says which one it met. */
   const downRefused = (reason: string) => ({ code: '55000', message: `API token down refused: ${reason}` })

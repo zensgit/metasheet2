@@ -122,6 +122,10 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'start src/index.ts MetaSheetServer.startOnce this.recoveryArchiveApplication.startWorker()': 'object',
   'timer src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker setInterval(tick)': 'object',
   'timer-call src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker schedule((function))': 'object',
+  // MX-21
+  'GET /api/multitable/ai/availability': 'none',
+  'GET /api/multitable/ai/readiness': 'platform',
+  'GET /api/multitable/ai/usage-summary': 'platform',
   // MX-25
   'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(connected)': 'object',
   'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(disconnected)': 'object',
