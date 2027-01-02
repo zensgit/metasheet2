@@ -325,6 +325,16 @@ async function mountAt(path: string, base?: string): Promise<HTMLElement> {
   document.body.appendChild(container)
   app = createApp(RootShell)
   app.use(router)
+  // With no Devtools listener in jsdom, Vue Router queues the plugin and retains the app.
+  const owner = app
+  app.onUnmount(() => {
+    const plugins: unknown = Reflect.get(window, '__VUE_DEVTOOLS_PLUGINS__')
+    if (!Array.isArray(plugins)) return
+    const index = plugins.findIndex(entry =>
+      entry?.pluginDescriptor?.app === owner && entry.pluginDescriptor.packageName === 'vue-router',
+    )
+    if (index >= 0) plugins.splice(index, 1)
+  })
   app.mount(container)
   await router.push(path)
   await router.isReady()
