@@ -54,18 +54,21 @@ function plm() {
 
 function stock(tenantId: string, asOf: string) {
   const lot = (FItemID: number, MaterialCode: string, InventoryUnit: string, OnHand: string,
-    Reserved: string | null = '0', InTransit: string | null = '0', Warehouse = warehouse) =>
-    ({ FItemID, MaterialCode, InventoryUnit, OnHand, Reserved, InTransit, Warehouse })
+    Reserved = '0', InTransit = '0', Warehouse = warehouse, BatchNo: string | null = null, LocationCode = 'L1') =>
+    ({ FItemID, MaterialCode, InventoryUnit, OnHand, Reserved: Reserved as string | null, InTransit: InTransit as string | null,
+      Warehouse, BatchNo, BatchManaged: BatchNo === null ? 'no' : 'yes', LocationCode, AuxiliaryKey: null })
   const rows = [
     lot(1, 'SYN-ASSY', '件', '2'),
-    lot(2, 'SYN-STEEL', 'kg', '4.5', '0.75', '12'),
-    lot(2, 'SYN-STEEL', 'kg', '1.75', '0.5'),
-    lot(2, 'SYN-STEEL', 'kg', '100', '0', '0', 'SYN-W02'),
+    lot(2, 'SYN-STEEL', 'kg', '4.5', '0.75', '12', warehouse, '001'),
+    lot(2, 'SYN-STEEL', 'kg', '1', '0.25', '0', warehouse, '001', 'L2'),
+    lot(2, 'SYN-STEEL', 'kg', '0.75', '0.25', '0', warehouse, '002'),
+    lot(2, 'SYN-STEEL', 'kg', '100', '0', '0', 'SYN-W02', '001'),
     lot(3, 'SYN-WASHER', '件', '100', '0', '0', 'SYN-W02'),
     lot(4, 'SYN-WIRE', '卷', '10'),
   ]
   return rows.map((row, i) => ({
     ...row, TenantKey: tenantId, LedgerKey: ledger, RecordKey: 'syn-lot-' + i,
+    ReservedScope: 'detail' as string | null, ReservationKey: row.Reserved === '0' ? null : 'syn-reservation-' + i,
     ReservedStatus: 'ok', InTransitStatus: 'ok', DataAsOf: asOf, RowNo: i + 1, TotalRows: rows.length,
   }))
 }
@@ -96,7 +99,7 @@ export async function createShortageDemo(context: PluginContext) {
   const system = {
     id: 'stock-' + tenantId, name: 'Synthetic stock',
     kind: 'erp:k3-wise-sqlserver',
-    config: { readTables: [table], objects: { inventory: { ledger, table } } },
+    config: { readTables: [table], objects: { inventory: { ledger, table, detailMode: 'batch_location' } } },
   }
   const inventory = createStockPreparationInventoryRefresh({
     db, lock, audit, now: () => new Date(state.now),
@@ -108,9 +111,10 @@ export async function createShortageDemo(context: PluginContext) {
         decrypt: () => assert.fail('No external credentials in the demo'),
       },
     }),
-    queryExecutor: { async select(request: { filters: object; table: string }) {
+    queryExecutor: { async select(request: { filters: object; table: string; columns: string[] }) {
       assert.deepEqual(request.filters, { TenantKey: tenantId, LedgerKey: ledger })
       assert.equal(request.table, table)
+      assert.deepEqual([...request.columns].sort(), Object.keys(input[0]).sort())
       state.reads++
       if (state.reads === state.failOnRead) throw new Error('Synthetic inventory query failed')
       const records = structuredClone(input)

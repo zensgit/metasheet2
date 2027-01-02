@@ -62,12 +62,19 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
       projectCount: 2, complete: true, warehouseCode: demo.warehouse, warehouseInStock: true,
       total: 5, reviewCount: 2, codeMatch,
     })
-    // 2 × 3.125 + 4 = 10.25. The two local lots supply (4.5 − .75) + (1.75 − .5) = 5.
+    // 2 × 3.125 + 4 = 10.25. Three positions across two batches supply 6.25 − 1.25 = 5.
     // Neither the other warehouse's 100 nor the 12 in transit can offset this demand.
     expect(result.items).toEqual(expect.arrayContaining([
       expect.objectContaining({
         componentCode: 'SYN-STEEL', status: 'ready', designUnit: 'kg',
         demand: '10.25', netAvailable: '5', shortage: '5.25', inTransit: '12',
+        stockBasis: {
+          onHand: '6.25', reserved: '1.25', detailCount: 3, batchCount: 2,
+          batches: [
+            { batchNo: '001', detailCount: 2, onHand: '5.5', reserved: '1', netAvailable: '4.5' },
+            { batchNo: '002', detailCount: 1, onHand: '0.75', reserved: '0.25', netAvailable: '0.5' },
+          ],
+        },
         projects: [{ projectNo: projects[0], quantity: '6.25' }, { projectNo: projects[1], quantity: '4' }],
       }),
       expect.objectContaining({ componentCode: 'SYN-WASHER', demand: '4', netAvailable: '0', shortage: '4' }),
@@ -75,6 +82,7 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
       expect.objectContaining({ componentCode: 'SYN-NEW', status: 'review', reason: 'code_not_in_stock', shortage: null }),
       expect.objectContaining({ componentCode: 'SYN-WIRE', status: 'review', reason: 'unit_mismatch', shortage: null }),
     ]))
+    expect(JSON.stringify(result)).not.toMatch(/syn-reservation-|syn-lot-|LocationCode|AuxiliaryKey/)
     const page = await read({ page: '3', pageSize: '2' })
     expect(page.body.data).toMatchObject({ codeMatch, total: 5, inventorySnapshot: result.inventorySnapshot })
     expect(page.body.data.items).toEqual(result.items.slice(4))
@@ -122,13 +130,61 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     }))
   })
 
+  test('synthetic-shortage: an absent warehouse does not turn every demand into a shortage', async () => {
+    await configure()
+    expect((await refresh()).statusCode).toBe(200)
+    const update = (warehouseCode: string, expectedVersion: number) =>
+      demo.invoke('PUT', 'stock-preparation/default-warehouse', { warehouseCode, expectedVersion })
+    expect((await update('SYN-W99', 1)).statusCode).toBe(200)
+    const missing = (await read()).body.data
+    expect(missing).toMatchObject({ warehouseInStock: false, reviewCount: 5 })
+    expect(missing.items).toHaveLength(5)
+    for (const entry of missing.items) {
+      expect(entry).toMatchObject({ status: 'review', shortage: null })
+      expect(entry).not.toHaveProperty('stockBasis')
+      expect(entry).not.toHaveProperty('netAvailable')
+    }
+    expect(missing.items).toContainEqual(expect.objectContaining({
+      componentCode: 'SYN-STEEL', demand: '10.25', reason: 'warehouse_not_in_stock',
+    }))
+    expect((await update('SYN-W02', 2)).statusCode).toBe(200)
+    const other = (await read()).body.data
+    expect(other.warehouseInStock).toBe(true)
+    expect(other.items).toContainEqual(expect.objectContaining({
+      componentCode: 'SYN-STEEL', demand: '10.25', netAvailable: '100', shortage: '0', inTransit: '0',
+      stockBasis: expect.objectContaining({ detailCount: 1, batchCount: 1, reserved: '0' }),
+    }))
+    expect(demo.state.reads).toBe(2)
+  })
+
+  test('synthetic-shortage: duplicate allocations or positions never supersede the verified snapshot', async () => {
+    await configure()
+    expect((await refresh()).statusCode).toBe(200)
+    const original = (await read()).body.data
+    const [, first, second] = demo.state.input
+    const originalRow = { ...second }
+    for (const change of [
+      { ReservationKey: first.ReservationKey }, { LocationCode: first.LocationCode }, { ReservedScope: 'warehouse' },
+    ]) {
+      Object.assign(second, originalRow, change)
+      const rejected = await refresh()
+      expect(rejected.statusCode).toBe(422)
+      expect(rejected.body.error.details.reason).toBe('source_contract_invalid')
+      expect(JSON.stringify(rejected.body)).not.toMatch(/syn-reservation-|syn-lot-/)
+      const checked = (await read()).body.data
+      expect(checked.inventorySnapshot).toBe(original.inventorySnapshot)
+      expect(checked.items).toEqual(original.items)
+    }
+  })
+
   test('synthetic-shortage: distinguish unavailable reservations from unavailable transit', async () => {
     await configure()
     for (const lot of demo.state.input) {
       if (lot.MaterialCode === 'SYN-ASSY') {
         lot.Reserved = null
+        lot.ReservedScope = null
         lot.ReservedStatus = 'permission_denied'
-      } else if (lot.MaterialCode === 'SYN-STEEL' && lot.OnHand === '1.75') {
+      } else if (lot.MaterialCode === 'SYN-STEEL' && lot.OnHand === '0.75') {
         lot.InTransit = null
         lot.InTransitStatus = 'not_configured'
       }
