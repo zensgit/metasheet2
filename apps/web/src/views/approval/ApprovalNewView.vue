@@ -276,7 +276,7 @@
               :model-value="civilDateText(formData[field.id])"
               :placeholder="field.placeholder || selectPlaceholder(field.label)"
               class="ms-w-100pct"
-              @update:model-value="assignCivilDate(formData, field.id, $event)"
+              @update:model-value="assignCivilDate(formData, field.id, $event); recheckFilledDate(field)"
               @invalid="setDateInputInvalid(fieldDateKey(field.id), $event)"
               @vue:unmounted="clearDateInputInvalid(fieldDateKey(field.id))"
             />
@@ -289,7 +289,7 @@
               :model-value="formData[field.id]"
               :default-time="datetimeDefaultTime"
               :placeholder="field.placeholder || t.datetimePlaceholder"
-              @update:model-value="formData[field.id] = $event"
+              @update:model-value="formData[field.id] = $event; recheckFilledDate(field)"
               @invalid="setDateInputInvalid(fieldDateKey(field.id), $event)"
               @vue:unmounted="clearDateInputInvalid(fieldDateKey(field.id))"
             />
@@ -307,7 +307,7 @@
                 :date-type="field.props?.dateType"
                 :start-label="rangeEndpointLabel(field, 'startLabel', t.rangeStart)"
                 :end-label="rangeEndpointLabel(field, 'endLabel', t.rangeEnd)"
-                @update:model-value="setDateRangeValue(field.id, $event)"
+                @update:model-value="setDateRangeValue(field.id, $event); recheckFilledDate(field)"
                 @invalid="setDateInputInvalid(fieldDateKey(field.id), $event)"
                 @vue:unmounted="clearDateInputInvalid(fieldDateKey(field.id))"
               />
@@ -645,9 +645,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onScopeDispose, watch, toRaw } from 'vue'
+import { ref, reactive, computed, nextTick, onMounted, onScopeDispose, watch, toRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onAuthSessionSwitch, readFormOwnerKey } from '../../composables/authPrincipal'
 import { useLocale } from '../../composables/useLocale'
 import { NEW_EN, NEW_ZH } from './approvalNewLabels'
 import { ElMessage } from 'element-plus'
@@ -973,11 +973,11 @@ const draftRestoreVisible = ref(false)
 const pendingDraft = ref<Record<string, unknown> | null>(null)
 let draftSaveTimer: ReturnType<typeof setTimeout> | null = null
 let draftArmed = false
-const viewSession = readAuthSessionSignature()
+const viewOwner = readFormOwnerKey()
 let sessionRetired = false
 
 function approvalSessionCurrent(): boolean {
-  return !sessionRetired && viewSession !== 'invalid' && readAuthSessionSignature() === viewSession
+  return !sessionRetired && viewOwner !== 'invalid' && readFormOwnerKey() === viewOwner
 }
 // P3-3 FIX C (gate2 P3-D): the debounced SAVE this timer schedules is fire-and-forget
 // (`void saveFormDraftServer(...)`) — cancelling the TIMER (FIX 8, below) only stops a save that
@@ -1167,10 +1167,6 @@ function freezeDraftSnapshot(data: Record<string, unknown>): Record<string, unkn
 function scheduleDraftSave(): void {
   if (!draftArmed || !approvalSessionCurrent()) return
   if (draftSaveTimer) clearTimeout(draftSaveTimer)
-  if (dateEntryBlocksAction()) {
-    draftSaveTimer = null
-    return
-  }
   const scheduledTemplateId = currentDraftTemplateId()
   if (!scheduledTemplateId || !template.value) {
     draftSaveTimer = null
@@ -1184,7 +1180,6 @@ function scheduleDraftSave(): void {
     if (
       !templateId
       || !template.value
-      || dateEntryBlocksAction()
       || templateId !== scheduledTemplateId
       || formSchemaSignature(template.value.formSchema) !== scheduledSignature
     ) return
@@ -1193,9 +1188,10 @@ function scheduleDraftSave(): void {
     // its swept ids dropped and surfaced at restore instead of being carried into a submission. Flag
     // OFF keeps the B2-28 strip byte-identical (there is no uploader, so an attachment key in a draft
     // could only be junk).
+    const savable = withoutUnfinishedDates()
     const data = freezeDraftSnapshot(attachmentUploadEnabled.value
-      ? { ...formData }
-      : stripAttachmentFields(template.value.formSchema, { ...formData }))
+      ? savable
+      : stripAttachmentFields(template.value.formSchema, savable))
     // Snapshotted NOW, at debounce-fire time — same timing as `data` above, and as the whole
     // pre-fix synchronous call — even though the actual network call below may not run until
     // later (chained behind an earlier unsettled save). Reading `template.value` again from
@@ -1218,8 +1214,7 @@ function scheduleDraftSave(): void {
     const tail: Promise<void> = (draftSaveInFlight ?? Promise.resolve()).then(() => {
       if (!approvalSessionCurrent()) return undefined
       if (
-        dateEntryBlocksAction()
-        || currentDraftTemplateId() !== templateId
+        currentDraftTemplateId() !== templateId
         || !template.value
         || formSchemaSignature(template.value.formSchema) !== schemaSignature
       ) return undefined
@@ -1512,7 +1507,7 @@ function dropStaleApprovalSession(): void {
   routePreviewController.invalidate()
 }
 
-onScopeDispose(onAuthSessionSwitch(dropStaleApprovalSession))
+onScopeDispose(onAuthSessionSwitch(() => { if (!approvalSessionCurrent()) dropStaleApprovalSession() }))
 
 async function loadRoutePreview() {
   if (!template.value || !currentDraftTemplateId() || !approvalSessionCurrent()) return
@@ -1803,6 +1798,41 @@ function dateRangeValueBlocks(field: FormField): boolean {
 function dateEntryBlocksAction(): boolean {
   if (Object.keys(dateInputInvalid).length > 0) return true
   return visibleFields.value.some((field) => field.type === 'date_range' && dateRangeValueBlocks(field))
+}
+
+// A draft leaves out only the dates still being typed. Every other answer is kept.
+function withoutUnfinishedDates(): Record<string, unknown> {
+  const data: Record<string, unknown> = { ...formData }
+  for (const field of visibleFields.value) {
+    if (dateInputInvalid[fieldDateKey(field.id)]
+      || (field.type === 'date_range' && dateRangeValueBlocks(field))) {
+      delete data[field.id]
+      continue
+    }
+    const rows = formData[field.id]
+    if (field.type !== 'detail' || !Array.isArray(rows)) continue
+    data[field.id] = rows.map((row: unknown) => {
+      const token = row && typeof row === 'object' ? detailRowTokens.get(row) : undefined
+      if (!token) return row
+      const prefix = `detail:${token}:`
+      const copy = { ...(row as Record<string, unknown>) }
+      for (const key of Object.keys(dateInputInvalid)) {
+        if (key.startsWith(prefix)) delete copy[key.slice(prefix.length)]
+      }
+      return copy
+    })
+  }
+  return data
+}
+
+// Element Plus only rechecks a field when its control asks, and the shared date inputs do not.
+function recheckFilledDate(field: FormField): void {
+  if (!field.required) return
+  const filled = field.type === 'date_range'
+    ? Boolean(dateRangeStart(field.id) && dateRangeEnd(field.id))
+    : Boolean(formData[field.id])
+  if (!filled) return
+  void nextTick(() => formRef.value?.validateField?.(field.id)?.catch(() => undefined))
 }
 
 function pruneHiddenDateInputInvalid(): void {
@@ -2177,17 +2207,8 @@ watch([visibleFieldIds, template], () => {
   pruneHiddenDateInputInvalid()
 }, { immediate: true })
 
-watch(() => dateEntryBlocksAction(), (blocking, previous) => {
-  if (!draftArmed) return
-  if (blocking) {
-    if (draftSaveTimer) {
-      clearTimeout(draftSaveTimer)
-      draftSaveTimer = null
-    }
-    return
-  }
-  if (previous) scheduleDraftSave()
-})
+// Illegal text does not change formData, so entering and leaving that state needs its own save.
+watch(() => Object.keys(dateInputInvalid).join(), scheduleDraftSave)
 
 watch(() => template.value?.id, (id, previous) => {
   if (previous === undefined || id === previous) return

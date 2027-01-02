@@ -2953,6 +2953,25 @@ describe('ApprovalNewView — account or organization switch, and an illegal dat
     expect(clearFormDraftServerSpy).not.toHaveBeenCalled()
   })
 
+  it('the same person signing in again keeps the form, its draft and its submit', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await mountView()
+    typeReason('重新登录前填的内容')
+    await flushUi()
+    const token = `header.${btoa(JSON.stringify({ sub: 'user-a', tenantId: 'org-a', iat: 2 }))}.signature`
+    window.localStorage.setItem('auth_token', token)
+    notifyAuthPrincipalChange()
+    await Promise.resolve()
+    await flushUi()
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    expect(saveFormDraftServerSpy.mock.calls[0][2]).toMatchObject({ reason: '重新登录前填的内容' })
+    submitButton().click()
+    await flushUi()
+    expect(submitApprovalSpy).toHaveBeenCalledTimes(1)
+  })
+
   it('a same-subject organization switch does not save the pending draft after 800ms', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     await mountView()
