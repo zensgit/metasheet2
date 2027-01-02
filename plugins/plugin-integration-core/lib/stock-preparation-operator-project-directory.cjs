@@ -136,7 +136,7 @@ const PREP_LINE_EXPORT_AUDIT_ACTION = 'prep_line_export'
 // PR-5: the audit mode of a formal export the gate REFUSED (nothing delivered) — skipped by the
 // 「最近导出」 window and never a timestamp a reader could mistake for a delivery.
 const PREP_LINE_EXPORT_REFUSED_MODE = 'export_refused'
-// A reconciliation workbook is a review aid. It must not advance the material-list delivery date.
+// The production audit query excludes these before LIMIT. Keep the same rule for alternate stores.
 const notDelivered = entry => entry.mode === PREP_LINE_EXPORT_REFUSED_MODE || entry.mode === 'bom_reconciliation'
 
 /**

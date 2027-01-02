@@ -3,7 +3,6 @@
 const { createHash } = require('node:crypto')
 const { authorizeSheetRead } = require('./multitable-sheet-read-authority.cjs')
 const { __internals: { makeIdempotencyKey } } = require('./stock-preparation-bom-expansion.cjs')
-const { baseIdempotencyKeyOf } = require('./stock-preparation-conflict-planner.cjs')
 const { exportRowSourceOf, ROW_SOURCES } = require('./stock-preparation-manual-rows.cjs')
 const { shortageQuantity } = require('./stock-preparation-shortage.cjs')
 
@@ -63,6 +62,19 @@ function treeOrder(a, b) {
   return a.row.recordId < b.row.recordId ? -1 : a.row.recordId > b.row.recordId ? 1 : 0
 }
 
+// A configuration or source id can itself contain "::duplicate:" or even
+// "}::duplicate:". Only a suffix outside the complete canonical JSON names a copy.
+function disputedKey(key) {
+  if (typeof key !== 'string') return null
+  const at = key.lastIndexOf('}::duplicate:')
+  if (at === -1) return key
+  const prefix = key.slice(0, at + 1)
+  try {
+    JSON.parse(prefix)
+    return prefix
+  } catch { return key }
+}
+
 function projectLines(tenantId, rows, notes) {
   const lines = rows.map(row => ({ row, pos: position(row), continued: notes?.has(row.recordId) }))
   const seen = new Set()
@@ -72,7 +84,7 @@ function projectLines(tenantId, rows, notes) {
   for (const { row, pos } of lines) {
     if (!pos) {
       // A kept duplicate or a stale path can still dispute another row's claim to this key.
-      if (row.source === ROW_SOURCES.PLM) disputed.add(baseIdempotencyKeyOf(row.idempotencyKey))
+      if (row.source === ROW_SOURCES.PLM) disputed.add(disputedKey(row.idempotencyKey))
       continue
     }
     if (pos.depth && !pos.configs) {

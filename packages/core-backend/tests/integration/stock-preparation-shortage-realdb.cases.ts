@@ -104,6 +104,7 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     expect(await exportRows(projects[0], true)).toEqual(first)
     const printed = await exportRows(projects[0])
     expect(printed[0]).not.toHaveProperty('BOM 行标识')
+    await demo.checkDeliveryHistory(projects[0])
     expect(demo.state.reads).toBe(0)
   })
 

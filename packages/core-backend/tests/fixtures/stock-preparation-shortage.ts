@@ -13,6 +13,7 @@ const { createConfirmationDecisionReconcileLease } = plugin(lib + 'stock-prepara
 const { createDb } = plugin(lib + 'db.cjs')
 const { registerIntegrationRoutes } = plugin(lib + 'http-routes.cjs')
 const { createStockPreparationAuditStore } = plugin(lib + 'stock-preparation-audit-store.cjs')
+const { __internals: directory } = plugin(lib + 'stock-preparation-operator-project-directory.cjs')
 const { createStockPreparationInventoryRefresh } = plugin(lib + 'stock-preparation-inventory-refresh.cjs')
 const { createStockPreparationDefaultWarehouseStore } = plugin(lib + 'stock-preparation-default-warehouse.cjs')
 const { createStockPreparationProjectWriteLock } = plugin(lib + 'stock-preparation-project-write-lock.cjs')
@@ -209,6 +210,28 @@ export async function createShortageDemo(context: PluginContext) {
       sheetId, recordId: records[0].id, expectedVersion: records[0].version, changes: { [fields.notes || 'notes']: note },
     })
   }
+  async function checkDeliveryHistory(projectNo: string) {
+    const scope = { tenantId, projectNo }
+    const delivered = await directory.lastExportAtFor(audit, scope)
+    assert.ok(delivered)
+    // One audited delivery, then more review downloads than fit in even the widest page.
+    await q(`INSERT INTO integration_stock_prep_audit (id, tenant_id, project_id, action, mode)
+      SELECT $1::text || '-review-' || n, $1, $2, 'prep_line_export',
+        CASE WHEN n = 501 THEN 'export_refused' ELSE 'bom_reconciliation' END
+      FROM generate_series(1, 501) n`, [tenantId, projectNo])
+    const raw = await audit.list({ tenantId, projectId: projectNo, action: 'prep_line_export', limit: 500 })
+    assert.equal(raw.entries.length, 500)
+    assert.ok(raw.entries.every((entry: { mode: string }) => ['bom_reconciliation', 'export_refused'].includes(entry.mode)))
+    assert.equal(await directory.lastExportAtFor(audit, scope), delivered)
+    const window = await directory.lastExportAtByProjectNo(audit, { tenantId })
+    assert.equal(window.byProjectNo.get(projectNo), delivered)
+    assert.equal(window.bounded, false)
+    // A subsequent confirmed deletion still excludes every delivery for the previous project.
+    await q(`INSERT INTO integration_stock_prep_audit (id, tenant_id, project_id, action, mode)
+      VALUES ($1::text || '-deleted', $1, $2, 'project_delete', 'confirmed')`, [tenantId, projectNo])
+    assert.equal(await directory.lastExportAtFor(audit, scope), null)
+    assert.equal((await directory.lastExportAtByProjectNo(audit, { tenantId })).byProjectNo.has(projectNo), false)
+  }
   async function dispose() {
     // Include this random tenant’s overview. The append-only audit trail stays in the test database.
     const baseId = deriveStockPreparationBaseId(tenantId)
@@ -225,5 +248,5 @@ export async function createShortageDemo(context: PluginContext) {
     await q('DELETE FROM meta_sheets WHERE base_id = $1', [baseId])
     await q('DELETE FROM meta_bases WHERE id = $1', [baseId])
   }
-  return { tenantId, state, pull, apply, fillNote, invoke, actor, warehouse, dispose }
+  return { tenantId, state, pull, apply, fillNote, invoke, actor, warehouse, checkDeliveryHistory, dispose }
 }

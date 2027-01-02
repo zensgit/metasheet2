@@ -223,6 +223,12 @@ function createDb({ database, logger } = {}) {
       if (table !== 'integration_stock_prep_audit') {
         throw new ScopeViolationError('plugin-integration-core: project deletion history requires the stock-prep audit table', {})
       }
+      // The two current-project export readers want deliveries. Refusals and
+      // reconciliation downloads must not consume their bounded history window.
+      // Full audit reads (no project deletion cutoff) retain every mode.
+      if (where?.action === 'prep_line_export') {
+        filters.push("mode IS DISTINCT FROM 'export_refused' AND mode IS DISTINCT FROM 'bom_reconciliation'")
+      }
       // A later committed delete excludes this row even on shared sheets without a registration.
       // Compare database timestamps before paging. JS Date loses microseconds, and ties are ambiguous.
       filters.push(`NOT EXISTS (SELECT 1 FROM ${tableIdent} d

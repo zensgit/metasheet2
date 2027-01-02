@@ -16953,13 +16953,17 @@ function requireStockPreparationAudit() {
               const machineFieldIds = machineBandFieldIds({ template: action.template, installedFieldProperties: planningInputs.installedFieldProperties })
               return { exportResult, sheetMachineDigest: sheetMachineDigest(existingRows, { machineFieldIds }) }
             },
-            buildFile: ({ exportResult }) => stockPreparationXlsxExport.buildWorkbookBuffer({
-              sheetName: reconcile ? 'BOM对账-' + projectNo : stockPreparationExportSheetName(projectNo),
-              headers: exportResult.headers,
-              rows: exportResult.rows,
-            }),
+            buildFile: async ({ exportResult }) => {
+              const file = await stockPreparationXlsxExport.buildWorkbookBuffer({
+                sheetName: reconcile ? 'BOM对账-' + projectNo : stockPreparationExportSheetName(projectNo),
+                headers: exportResult.headers,
+                rows: exportResult.rows,
+              })
+              // Include time spent rechecking column access in the final state and generation checks.
+              if (reconciliation) await reconciliation.authorize()
+              return file
+            },
           })
-          await reconciliation?.authorize()
         } catch (error) {
           // EVERY failure of the gate call leaves ONE values-free `export_refused` row (step-4 review follow-ups,
           // item 2, #6566 N2): a refusal of the gate or of the reader (409 RETARGETED / TENANT_MISMATCH, 503

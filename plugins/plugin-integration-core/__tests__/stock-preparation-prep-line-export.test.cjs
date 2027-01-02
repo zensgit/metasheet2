@@ -73,6 +73,7 @@ const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
 // read with the sheet's lock generation. Both are required (501 by name without them), so the mount wires them.
 const { createInMemoryProjectWriteLock } = require('./support/stock-preparation-project-write-lock-kit.cjs')
 const { withRefreshGovernance } = require('./support/stock-preparation-refresh-governance-wiring.cjs')
+const { sheetWriteScopeKey } = require(path.join(LIB, 'stock-preparation-project-write-lock.cjs'))
 const { STOCK_PREP_OPERATE, STOCK_PREP_READ } = require(path.join(LIB, 'stock-preparation-workbench-access.cjs'))
 const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
 // The ONE stock-prep table action every route in this family defaults to — the same constant the
@@ -577,7 +578,7 @@ function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false, seedOrder, 
       async authorize({ userId, sheetId }) {
         assert.equal(userId, OPERATOR.id)
         assert.equal(sheetId, boundSheet)
-        return { readableFieldIds: Object.values(target.fieldIdMap), hiddenFieldIds: revoke() ? [target.fieldIdMap.path] : [] }
+        return { readableFieldIds: Object.values(target.fieldIdMap), hiddenFieldIds: await revoke(services.stockPreparationProjectWriteLock) ? [target.fieldIdMap.path] : [] }
       },
     } },
     config: { stockPreparationTableActions: [tableActionConfigFor(target)] },
@@ -726,6 +727,16 @@ async function routeReconcilesBomPositions() {
     }),
   ])
   assert.equal(disputed.filter(item => item['BOM 行标识']).length, 1)
+  for (const config of ['left::duplicate:marker', 'left}::duplicate:marker']) {
+    const key = makeIdempotencyKey(PROJECT_A, 'A', 'R', ['R', 'A'], [config])
+    const branch = [root, row('parent', ['R', 'A'], [config], '002'), leaf('leaf', config)]
+    assert.equal((await read(branch)).filter(item => item['BOM 行标识']).length, 3)
+    const withCopy = await read([...branch, row('kept', ['R', 'A'], [config], '002', {
+      idempotencyKey: key + '::duplicate:sourceDetail:sha16:1234567890abcdef',
+    })])
+    assert.equal(withCopy.filter(item => item['BOM 行标识']).length, 1)
+    assert.match(withCopy.find(item => item['图号'] === '0007')['核对提示'], /上级未定位/)
+  }
   const cyclic = await read([root, row('cyclic', ['R', 'R'], ['loop'], '001')])
   assert.equal(cyclic.filter(item => item['BOM 行标识']).length, 1)
   const alias = leaf('shadow', 'L')
@@ -741,6 +752,23 @@ async function routeReconcilesBomPositions() {
     assert.equal(invalid.hostReads.length, 0)
   }
   assert.equal((await fetch(seed, {}, query, READ_ONLY)).res.statusCode, 403)
+  // A zero-write pull acquires and releases its lease during the final permission check.
+  // The workbook exists at this point, but the final generation read must still reject it.
+  let checks = 0
+  const moved = await fetch(seed, { revoke: async lock => {
+    if (++checks === 2) {
+      const grant = await lock.acquire(sheetWriteScopeKey(SANDBOX_SHEET), {
+        purpose: 'small_apply', tenantId: TENANT_ID, runId: 'synthetic-late-pull',
+      })
+      await lock.createGuard(grant).release()
+    }
+    return false
+  } })
+  assert.equal(moved.xlsxExport.calls.length, 1)
+  assert.equal(moved.res.statusCode, 409)
+  assert.equal(moved.res.body.error.code, 'STOCK_PREP_EXPORT_STATE_CHANGED')
+  assert.equal(moved.res.sentBuffer, null)
+  assert.deepEqual(moved.auditAppends.map(entry => entry.mode), ['export_refused'])
   for (const revokeAt of [1, 2]) {
     let count = 0
     const denied = await fetch(seed, { revoke: () => ++count === revokeAt })
