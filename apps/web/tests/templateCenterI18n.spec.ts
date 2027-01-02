@@ -1123,7 +1123,8 @@ describe('O-8 / F8-1 — approval member-surface source guard (per changed file)
     // ternary 15 -> 16 (company-zone display, 2026-12-17): attendance rows format their created time
     // with `isZh.value ? 'zh-CN' : 'en-US'` — a locale CODE for Intl, not UI copy (no CJK on either side).
     { file: 'src/views/approval/ApprovalCenterView.vue', ternary: 16, ifZhBlock: 2 },
-    { file: 'src/views/approval/ApprovalCommentsPanel.vue', ternary: 3 },
+    // ternary 3 -> 4 (MO-H6b): `mentionRefusedText`, said when somebody mentioned is not in the organization.
+    { file: 'src/views/approval/ApprovalCommentsPanel.vue', ternary: 4 },
     {
       file: 'src/views/approval/ApprovalDetailView.vue',
       ternary: 10,
