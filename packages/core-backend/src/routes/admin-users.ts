@@ -1,5 +1,5 @@
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
-import { assertGrantTargets, assertOwnAccounts, GrantTargetOutsideOrgError, hasGroupScope, isInMemberGroup, keepGrantTargets, keepOwnAccounts, sendIfGrantTargetOutsideOrg, sendPrincipalNotInOrg } from '../org/grant-target'
+import { assertGrantTargets, assertOwnAccounts, GrantTargetOutsideOrgError, hasGroupScope, isInMemberGroup, keepGrantTargets, keepOwnAccounts, ownAccountSql, sendIfGrantTargetOutsideOrg, sendPrincipalNotInOrg } from '../org/grant-target'
 import { orgRoleCondition, type RoleAccess } from '../org/role-home-org'
 import { PrincipalNotInOrgError } from '../org/principal-refusal'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
@@ -5434,6 +5434,8 @@ export function adminUsersRouter(): Router {
   r.patch('/api/admin/users/:userId/profile', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       // One budget for the request: it covers the profile transaction.
@@ -5453,7 +5455,7 @@ export function adminUsersRouter(): Router {
       }
 
       const profile = await fetchUserProfile(userId)
-      if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!profile || (await keepOwnAccounts(query, orgId, [userId])).length === 0) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       const nextName = hasName ? sanitizeName(String(req.body.name)) : profile.name
       const nextMobile = hasMobile ? sanitizeMobile(String(req.body.mobile)) : profile.mobile
@@ -5565,7 +5567,8 @@ export function adminUsersRouter(): Router {
         hireDate: nextHireDate,
       }
 
-      if (hasMobile) {
+      // In strict mode every update runs under the lock, where the organization of the account is asked once more.
+      if (hasMobile || orgId !== undefined) {
         await transaction(async (client) => {
           type LockedProfileRow = {
             id: string
@@ -5578,6 +5581,7 @@ export function adminUsersRouter(): Router {
           }
           // The user whose row is locked and written next is declared first.
           await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
+          await assertOwnAccounts(client.query, orgId, [userId])
           const locked = await client.query(
             `SELECT ${ADMIN_USER_PROFILE_SELECT}
              FROM users
@@ -5596,7 +5600,7 @@ export function adminUsersRouter(): Router {
           // pre-transaction snapshot (stale profile.mobile would retire the wrong alias).
           const previousMobileFromLock = lockedRow.mobile
           const effectiveNextName = hasName ? nextName : lockedRow.name
-          const effectiveNextMobile = nextMobile
+          const effectiveNextMobile = hasMobile ? nextMobile : lockedRow.mobile
           const effectiveNextEmployeeNo = hasEmployeeNo ? nextEmployeeNo : lockedRow.employeeNo
           const effectiveNextDepartment = hasDepartment ? nextDepartment : lockedRow.department
           const effectiveNextPosition = hasPosition ? nextPosition : lockedRow.position
@@ -5619,22 +5623,22 @@ export function adminUsersRouter(): Router {
             hireDate: effectiveNextHireDate,
           }
 
+          const update = () => runProfileUpdate(client, {
+            name: effectiveNextName,
+            mobile: effectiveNextMobile,
+            employeeNo: effectiveNextEmployeeNo,
+            department: effectiveNextDepartment,
+            position: effectiveNextPosition,
+            hireDate: effectiveNextHireDate,
+          })
+          if (!hasMobile) return update()
           await applyMobileLoginAliasChangeOrThrow({
             userId,
             previousMobile: previousMobileFromLock,
             nextMobile: effectiveNextMobile,
             source: 'admin_profile_mobile',
             client,
-            afterNewClaim: async () => {
-              await runProfileUpdate(client, {
-                name: effectiveNextName,
-                mobile: effectiveNextMobile,
-                employeeNo: effectiveNextEmployeeNo,
-                department: effectiveNextDepartment,
-                position: effectiveNextPosition,
-                hireDate: effectiveNextHireDate,
-              })
-            },
+            afterNewClaim: update,
           })
         })
       } else {
@@ -5760,6 +5764,8 @@ export function adminUsersRouter(): Router {
   r.patch('/api/admin/users/:userId/namespaces/:namespace/admission', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -5773,9 +5779,10 @@ export function adminUsersRouter(): Router {
       }
 
       const profile = await fetchUserProfile(userId)
-      if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!profile || (await keepOwnAccounts(query, orgId, [userId])).length === 0) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       await writePlatformNamespaceAdmissionCommand({
+        orgId,
         actorId: adminUserId,
         userId,
         namespace,
@@ -5814,6 +5821,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/namespaces/:namespace/admission/bulk', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const namespace = normalizeNamespace(req.params.namespace)
@@ -5832,13 +5841,14 @@ export function adminUsersRouter(): Router {
          WHERE id = ANY($1::text[])`,
         [userIds],
       )
-      const existingIds = new Set(existingResult.rows.map((row) => row.id).filter(Boolean))
+      const existingIds = new Set(await keepOwnAccounts(query, orgId, existingResult.rows.map((row) => row.id).filter(Boolean)))
       const missingUserIds = userIds.filter((userId) => !existingIds.has(userId))
       if (missingUserIds.length > 0) {
         return jsonError(res, 404, 'USERS_NOT_FOUND', 'One or more users were not found', { missingUserIds })
       }
 
       await writePlatformNamespaceAdmissionBulkCommand({
+        orgId,
         actorId: adminUserId,
         namespace,
         enabled,
@@ -5869,6 +5879,9 @@ export function adminUsersRouter(): Router {
         userIds,
       })
     } catch (error) {
+      if (error instanceof GrantTargetOutsideOrgError) {
+        return jsonError(res, 404, 'USERS_NOT_FOUND', 'One or more users were not found', { missingUserIds: error.userIds })
+      }
       if (error instanceof AuthorizationInputBusyError) {
         return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
       }
@@ -6016,6 +6029,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/:userId/roles/assign', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -6037,9 +6052,9 @@ export function adminUsersRouter(): Router {
         fetchUserProfile(userId),
       ])
       if (!roleRow.rows.length) return sendNamedRoleNotFound(res)
-      if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!profile || (await keepOwnAccounts(query, orgId, [userId])).length === 0) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      const membership = await assignPlatformUserRoleCommand({ actorId: adminUserId, userId, roleId, expectedUpdatedAt })
+      const membership = await assignPlatformUserRoleCommand({ orgId, actorId: adminUserId, userId, roleId, expectedUpdatedAt })
       await auditDelegatedAdminScopeCleanup({
         actorId: adminUserId,
         roleId,
@@ -6086,6 +6101,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/:userId/roles/unassign', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -6094,9 +6111,9 @@ export function adminUsersRouter(): Router {
       if (!roleId) return jsonError(res, 400, 'ROLE_REQUIRED', 'roleId is required')
 
       const profile = await fetchUserProfile(userId)
-      if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!profile || (await keepOwnAccounts(query, orgId, [userId])).length === 0) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      const unassigned = await unassignPlatformUserRoleCommand({ actorId: adminUserId, userId, roleId })
+      const unassigned = await unassignPlatformUserRoleCommand({ orgId, actorId: adminUserId, userId, roleId })
       if (unassigned.blocked === true) {
         return jsonError(res, 409, 'LAST_PLATFORM_ADMIN', '至少保留一名可登录的平台管理员')
       }
@@ -6697,6 +6714,8 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/session-revocations', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const q = String(req.query.q || '').trim()
@@ -6710,6 +6729,14 @@ export function adminUsersRouter(): Router {
 
       const values: unknown[] = []
       const where: string[] = []
+      let actorOfOrg = ''
+
+      // Strict mode: of the people of the organization, and by whom only when that is one of them as well.
+      if (orgId !== undefined) {
+        values.push(orgId)
+        where.push(ownAccountSql('target', `$${values.length}::text`))
+        actorOfOrg = ` AND ${ownAccountSql('actor', `$${values.length}::text`)}`
+      }
 
       if (q) {
         values.push(`%${q}%`)
@@ -6738,7 +6765,7 @@ export function adminUsersRouter(): Router {
         `SELECT COUNT(*)::int AS c
          FROM user_session_revocations usr
          LEFT JOIN users target ON target.id = usr.user_id
-         LEFT JOIN users actor ON actor.id = usr.updated_by
+         LEFT JOIN users actor ON actor.id = usr.updated_by${actorOfOrg}
          ${whereSql}`,
         values,
       )
@@ -6757,7 +6784,7 @@ export function adminUsersRouter(): Router {
             actor.name AS updated_by_name
          FROM user_session_revocations usr
          LEFT JOIN users target ON target.id = usr.user_id
-         LEFT JOIN users actor ON actor.id = usr.updated_by
+         LEFT JOIN users actor ON actor.id = usr.updated_by${actorOfOrg}
          ${whereSql}
          ORDER BY usr.updated_at DESC
          LIMIT $${values.length - 1} OFFSET $${values.length}`,

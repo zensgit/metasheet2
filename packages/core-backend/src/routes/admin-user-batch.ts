@@ -122,9 +122,9 @@ async function loadKnownUsers(ids: string[], emails: string[]): Promise<KnownBat
   }))
 }
 
-/** In strict mode the accounts another organization looks after are as unknown as an id nobody has. */
-async function loadOwnUsers(orgId: string | undefined, ids: string[]): Promise<KnownBatchUser[]> {
-  const known = await loadKnownUsers(ids, [])
+/** In strict mode the accounts another organization looks after are as unknown as an id or an address nobody has. */
+async function loadOwnUsers(orgId: string | undefined, ids: string[], emails: string[] = []): Promise<KnownBatchUser[]> {
+  const known = await loadKnownUsers(ids, emails)
   const own = new Set(await keepOwnAccounts(query, orgId, known.map((user) => user.id)))
   return known.filter((user) => own.has(user.id))
 }
@@ -222,16 +222,14 @@ export async function handleAdminUserBatchUpdate(req: Request, res: Response, ad
     const ids = rawItems.map((item) => (typeof item?.userId === 'string' ? item.userId.trim() : '')).filter(Boolean)
     const emails = rawItems.map((item) => (typeof item?.email === 'string' ? item.email.trim().toLowerCase() : '')).filter(Boolean)
     const roleIds = rawItems.map((item) => (typeof item?.roleId === 'string' ? item.roleId.trim() : '')).filter(Boolean)
-    const known = await loadKnownUsers(ids, emails)
+    const known = await loadOwnUsers(orgId, ids, emails)
     const usersById = new Map(known.map((user) => [user.id, user]))
     const usersByEmail = new Map(known.filter((user) => user.email).map((user) => [String(user.email).toLowerCase(), user]))
-    const own = new Set(await keepOwnAccounts(query, orgId, known.map((user) => user.id)))
     const plan = planUpdateBatch({
       body: req.body,
       usersById,
       usersByEmail,
       knownRoleIds: await loadRoleIds(roleIds),
-      statusRefused: new Set(known.map((user) => user.id).filter((id) => !own.has(id))),
     })
     if (plan.ok === false) return jsonError(res, plan.status, plan.code, plan.message)
 
@@ -422,7 +420,7 @@ function unknownItem(raw: unknown, index: number): BatchItemResult {
   return { ...plan.failures[0], index }
 }
 
-/** Null: the item switches an account off or on that turned out to be another organization's, and nothing is written. */
+/** Null: the item names an account that turned out to be another organization's, and nothing is written. */
 async function applyUpdate(adminUserId: string, row: PlannedUpdate, orgId: string | undefined): Promise<BatchItemResult | null> {
   try {
     if (row.isActive === false && row.userId === adminUserId) {
@@ -448,7 +446,6 @@ async function applyUpdate(adminUserId: string, row: PlannedUpdate, orgId: strin
       }
       return { index: row.index, ok: true, email: row.email, userId: row.userId, code: 'UNCHANGED', message: '没有变化', changes: [] }
     }
-    const asksStatus = row.isActive !== undefined || row.revokeSessions === true
     await transaction(async (client) => {
       await declareUsersForAccessGraphWrite(client, [row.userId], { deadlineAt })
       if (mayDropSignInAdmin) await lockPlatformAdminInvariant(client)
@@ -459,7 +456,7 @@ async function applyUpdate(adminUserId: string, row: PlannedUpdate, orgId: strin
       await lockNamespaceAdmissionWrites(client, row.userId)
       const lockedUser = (await lockUsersForAccessGraphWrite(client, [row.userId])).get(row.userId)
       // The plan left out whoever is another organization's; asked again, since the home may have moved during the wait.
-      if (asksStatus) await assertOwnAccounts(client.query, orgId, [row.userId])
+      await assertOwnAccounts(client.query, orgId, [row.userId])
       if (!lockedUser) throw Object.assign(new Error('找不到该用户'), { code: 'USER_NOT_FOUND' })
       if (lockedUser.deletedAt || lockedUser.purgedAt) {
         throw Object.assign(new Error('该用户在回收站中'), { code: 'USER_IN_RECYCLE_BIN' })

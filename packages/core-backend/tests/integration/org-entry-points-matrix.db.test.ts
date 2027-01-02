@@ -260,7 +260,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   describe('platform rows refuse a member who is not a platform administrator', () => {
     it.each(platformRows.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
       const { method, headers } = writeRequest(row)
-      const body = method === 'GET' ? undefined : await platformBody(row.key)
+      const body = method === 'GET' ? undefined : {}
       const reply = await fx.call('bMember', method, concretePath(row.path!), { headers, body })
       expect([401, 403], describeReply(reply)).toContain(reply.status)
     })
@@ -278,7 +278,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
 
       it(rowOf(PREVIEW).caseId, async () => {
         refused(await fx.call('bMember', 'POST', '/api/admin/authorization-operations/preview', { body: operation() }))
-        const control = await fx.call('aAdmin', 'POST', '/api/admin/authorization-operations/preview', { body: operation() })
+        const control = await fx.call('bAdmin', 'POST', '/api/admin/authorization-operations/preview', { body: operation() })
         expect(control.status, describeReply(control)).toBe(200)
         expectedVersion = control.data.expectedVersion
       })
@@ -288,7 +288,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
         const before = await assigned()
         refused(await fx.call('bMember', 'POST', '/api/admin/authorization-operations', { body }))
         expect(await assigned(), 'refused, yet the role was given').toBe(before)
-        const control = await fx.call('aAdmin', 'POST', '/api/admin/authorization-operations', { body })
+        const control = await fx.call('bAdmin', 'POST', '/api/admin/authorization-operations', { body })
         expect(control.status, describeReply(control)).toBe(200)
         expect(await assigned()).toBe(1)
       })
@@ -296,24 +296,11 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
       it(rowOf(RECEIPT).caseId, async () => {
         const route = `/api/admin/authorization-operations/${clientOperationId}`
         refused(await fx.call('bMember', 'GET', route))
-        const control = await fx.call('aAdmin', 'GET', route)
+        const control = await fx.call('bAdmin', 'GET', route)
         expect([control.status, control.data?.status], describeReply(control)).toEqual([200, 'committed'])
       })
     })
   })
-
-  /** A body the permission writes accept, so the answer comes from authorization and not from validation. */
-  async function platformBody(key: string): Promise<unknown> {
-    if (/^POST \/api\/permissions\/(grant|revoke|legacy\/revoke)$/.test(key)) {
-      return { userId: fx.users.aMember, permission: 'multitable:read' }
-    }
-    if (key === 'POST /api/admin/permission-templates/apply') {
-      const listed = await fx.call('aAdmin', 'GET', '/api/admin/permission-templates')
-      const templates = listed.data?.data?.items ?? listed.data?.items ?? listed.data?.data ?? []
-      return { userId: fx.users.aMember, templateId: templates[0]?.id }
-    }
-    return {}
-  }
 
   it('every other word for an absent object belongs to a row', () => {
     for (const [path] of ABSENT_IN_OTHER_WORDS) expect(rows.some(row => row.owner === 'MO-H1' && path.test(row.path!)), String(path)).toBe(true)

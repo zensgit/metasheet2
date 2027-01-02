@@ -855,7 +855,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/org-grant-writers.db.test.ts',
-    test: 'the receipt of an operation on somebody who has left is not there for the delegate, the platform administrator still reads it',
+    test: 'the receipt of an operation on somebody who has left is not there any more, whoever made it',
     rows: ['GET /api/admin/authorization-operations/:clientOperationId'],
   },
   {

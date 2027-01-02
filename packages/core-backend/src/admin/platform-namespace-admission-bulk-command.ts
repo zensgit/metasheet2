@@ -1,4 +1,5 @@
 import { AccessGraphUserUnavailableError } from '../directory/access-graph-mutex'
+import { assertOwnAccounts } from '../org/grant-target'
 import { assertAuthorizationInputTx, AuthorizationInputContractError } from '../rbac/authorization-input-brand'
 import {
   AUTHORIZATION_INPUT_LOCK_TIMEOUT_MS,
@@ -11,6 +12,8 @@ import { writeUserNamespaceAdmission } from '../rbac/namespace-admission'
 import { PlatformActorAuthorityLost } from './platform-actor-authority'
 
 type PlatformNamespaceAdmissionBulkInput = {
+  /** The organization the request acts in; strict mode refuses everybody without one. */
+  orgId?: string
   actorId: string
   namespace: string
   enabled: boolean
@@ -172,6 +175,8 @@ export async function writePlatformNamespaceAdmissionBulkCommand(
   })
   await withAuthorizationInputTransaction(plan, async (tx) => {
     assertStructural(tx, context)
+    // Strict mode: asked before the wait by the route and again here; a move of the home takes the same locks.
+    await assertOwnAccounts(tx.query, input.orgId, requestedTargets)
     await assertActorS0(tx, actorId)
     for (const targetId of targets) requireWritableTarget(tx, targetId)
     assertBeforeDml(tx, context)

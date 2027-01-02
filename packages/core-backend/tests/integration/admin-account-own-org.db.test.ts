@@ -1,9 +1,11 @@
 /**
  * What a platform administrator does to the account of a named person, on real tables and in strict mode: switching it off
- * and on, a new password, reading and ending its sessions, one by one and in a batch, and the recycle bin, which switches
- * off and on as well. It is done for the people the acting organization looks after only. Somebody of another organization
- * is answered like somebody who does not exist, word for word, and leaves the same trace: no row of theirs changes, and the
- * audit says what it says about an id nobody has.
+ * and on, a new password, reading and ending its sessions, its name and phone, the recycle bin to the end, and what the
+ * person may do: roles, namespaces and single codes, one by one and in a batch. It is done for the people the acting
+ * organization looks after only. Somebody of another organization is answered like somebody who does not exist, word for
+ * word, and leaves the same trace: no row of theirs changes, and the audit says what it says about an id nobody has.
+ *
+ * The same rights given and taken by an authorization operation: org-grant-writers.db.test.ts.
  *
  * Every case goes through the administration routes. The last block asks in compatibility mode.
  */
@@ -22,7 +24,12 @@ vi.mock('../../src/org/multi-org-mode', async (original) => ({
 }))
 vi.mock('../../src/middleware/auth', async (original) => ({
   ...(await original<typeof import('../../src/middleware/auth')>()),
-  authenticate: (_req: unknown, _res: unknown, next: () => void) => next(),
+  // The administrator of the fixture, unless a case asks as somebody else.
+  authenticate: (req: { get(name: string): string | undefined; user?: unknown }, _res: unknown, next: () => void) => {
+    const actor = req.get('x-actor')
+    if (actor) req.user = { id: actor, role: 'user', roles: [] }
+    next()
+  },
 }))
 
 const baseUrl = process.env.DATABASE_URL
@@ -30,6 +37,10 @@ if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('admin-account-ow
 const suite = baseUrl ? describe : describe.skip
 
 const PASSWORD = 'Chosen-by-the-test-1'
+const ROLE = 'stock-prep_puller'
+const CODE = 'approvals:read'
+const TEMPLATE = 'attendance-employee'
+const PHONE = (): string => `137${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`
 
 suite('the account of a person is administered from their own organization (real tables, strict mode)', () => {
   const server = usePinnedServer()
@@ -39,8 +50,9 @@ suite('the account of a person is administered from their own organization (real
   let source: SeededDirectorySource
   let setHomeOrg: typeof import('../../src/org/home-org').setHomeOrg
 
-  const send = (method: 'get' | 'post' | 'patch', path: string, body?: object): Test =>
-    request(server.url())[method](`/api/admin/users${path}`).set('x-org', org).send(body)
+  const call = (method: 'get' | 'post' | 'patch', path: string, body?: object): Test =>
+    request(server.url())[method](path).set('x-org', org).send(body)
+  const send = (method: 'get' | 'post' | 'patch', path: string, body?: object): Test => call(method, `/api/admin/users${path}`, body)
   const sessionOf = (userId: string): string => `session-${userId}`
   const update = (item: object, extra: object = {}): Test => send('post', '/batch/update', { items: [item], ...extra })
 
@@ -61,8 +73,35 @@ suite('the account of a person is administered from their own organization (real
     'deleted, which switches off': (id) => send('post', '/batch/delete', { userIds: [id], mode: 'disable', confirmText: '停用' }),
     'moved to the recycle bin': (id) => send('post', '/batch/delete', { userIds: [id], mode: 'hard', confirmText: '移入回收站' }),
     'restored from the recycle bin': (id) => send('post', '/recycle/restore', { userIds: [id] }),
+    'purged from the recycle bin': (id) => send('post', '/recycle/purge', { userIds: [id], confirmText: '立即清除' }),
+    'cleaned again after the recycle bin': (id) => send('post', '/recycle/rescrub', { userIds: [id], confirmText: '重新清理' }),
+    'renamed': (id) => send('patch', `/${id}/profile`, { name: 'Renamed', department: 'Moved' }),
+    'given a phone': (id) => send('patch', `/${id}/profile`, { mobile: PHONE() }),
+    'given a name that is too short': (id) => send('patch', `/${id}/profile`, { name: 'x' }),
+    'renamed by an update': (id) => update({ userId: id, name: 'Renamed', department: 'Moved' }),
+    'given a role by an update': (id) => update({ userId: id, roleId: ROLE }),
+    'renamed by an update that only looks': (id) => update({ userId: id, name: 'Renamed' }, { dryRun: true }),
+    'given a role': (id) => send('post', `/${id}/roles/assign`, { roleId: ROLE }),
+    'a role taken': (id) => send('post', `/${id}/roles/unassign`, { roleId: ROLE }),
+    'the last administrator deposed': (id) => send('post', `/${id}/roles/unassign`, { roleId: 'admin' }),
+    'a namespace opened': (id) => send('patch', `/${id}/namespaces/stock-prep/admission`, { enabled: true }),
+    'a namespace closed': (id) => send('patch', `/${id}/namespaces/stock-prep/admission`, { enabled: false }),
+    'a namespace opened for several': (id) => send('post', '/namespaces/stock-prep/admission/bulk', { userIds: [id], enabled: true }),
+    'given a code': (id) => call('post', '/api/permissions/grant', { userId: id, permission: CODE }),
+    'given a code nobody knows': (id) => call('post', '/api/permissions/grant', { userId: id, permission: 'no:such' }),
+    'a code taken': (id) => call('post', '/api/permissions/revoke', { userId: id, permission: CODE }),
+    'an old code taken': (id) => call('post', '/api/permissions/legacy/revoke', { userId: id, permission: CODE }),
+    'given the codes of a template': (id) => call('post', '/api/admin/permission-templates/apply', { userId: id, templateId: TEMPLATE }),
+    'rights read': (id) => call('get', `/api/permissions/user/${id}`),
+    'one right asked about': (id) => call('post', '/api/permissions/check', { userId: id, permission: CODE }),
   }
-  const ONE_BY_ONE = Object.keys(ASKS).filter((how) => !/batch|update|deleted|bin/.test(how))
+  const ONE_BY_ONE = Object.keys(ASKS).filter((how) => !/batch|update|deleted|bin|several|asked/.test(how))
+  /** What is answered about an id nobody has. */
+  const unknownTo = (how: string): [status: number, words: string] => {
+    if (how === 'one right asked about') return [200, '"allowed":false']
+    if (how === 'a namespace opened for several') return [404, '"code":"USERS_NOT_FOUND"']
+    return ONE_BY_ONE.includes(how) ? [404, '"code":"NOT_FOUND"'] : [200, '"code":"USER_NOT_FOUND"']
+  }
 
   /** An answer, or a trace, without the id that the request named. */
   const without = (id: string, text: string): string => text.split(id).join('<id>')
@@ -91,13 +130,28 @@ suite('the account of a person is administered from their own organization (real
   const switchOff = (who: Person) => people.q('UPDATE users SET is_active = false WHERE id = $1', [who.id])
   const bin = (who: Person) => people.q(
     'UPDATE users SET active_before_delete = is_active, is_active = false, deleted_at = now(), deleted_by = $2 WHERE id = $1', [who.id, 'test'])
+  /** Purged before the audit was cleaned: it still tells the address. */
+  async function purged(who: Person): Promise<void> {
+    await bin(who)
+    await people.q('UPDATE users SET purged_at = now() WHERE id = $1', [who.id])
+    await people.q(
+      `INSERT INTO audit_logs (event_type, event_category, event_severity, resource_type, resource_id, action, action_details, user_email, org_attribution)
+       VALUES ('UPDATE', 'USER', 'INFO', 'user', $1, 'before-the-test', jsonb_build_object('email', $2::text), $2, 'platform')`, [who.id, who.email])
+  }
+  const holdsRole = (who: Person) => people.q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [who.id, ROLE])
+  const holdsCode = (who: Person) => people.q('INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, $2)', [who.id, CODE])
+  const holdsOldCode = (who: Person) => people.q('UPDATE users SET permissions = jsonb_build_array($2::text) WHERE id = $1', [who.id, CODE])
 
   /** All that these requests may write about anybody, the order of authorization changes included. */
   async function written(): Promise<string> {
     const parts: unknown[] = []
     for (const sql of [
-      `SELECT id, name, is_active, activation_status, password_hash, must_change_password, local_password_set, access_generation,
-              deleted_at, deleted_by, purge_after, active_before_delete, updated_at FROM users ORDER BY id`,
+      'SELECT * FROM users ORDER BY id',
+      'SELECT user_id, role_id FROM user_roles ORDER BY user_id, role_id',
+      'SELECT user_id, permission_code FROM user_permissions ORDER BY user_id, permission_code',
+      'SELECT * FROM user_namespace_admissions ORDER BY user_id, namespace',
+      'SELECT * FROM user_login_aliases ORDER BY user_id, normalized_value',
+      `SELECT id, user_email, action_details FROM audit_logs WHERE action = 'before-the-test' ORDER BY id`,
       'SELECT * FROM user_sessions ORDER BY id',
       'SELECT * FROM user_session_revocations ORDER BY user_id',
       'SELECT subject_id, version FROM subject_authorization_versions ORDER BY subject_id',
@@ -106,7 +160,12 @@ suite('the account of a person is administered from their own organization (real
   }
   /** What became of one person, without the count of authorization changes: moving their home organization raises that too. */
   const fateOf = async (id: string) => (await people.q(
-    `SELECT u.name, u.is_active, u.password_hash, u.deleted_at IS NOT NULL AS binned,
+    `SELECT u.name, u.mobile, u.department, u.role, u.permissions, u.is_active, u.password_hash,
+            u.deleted_at IS NOT NULL AS binned, u.purged_at IS NOT NULL AS purged,
+            (SELECT jsonb_agg(h.role_id ORDER BY h.role_id) FROM user_roles h WHERE h.user_id = u.id) AS roles,
+            (SELECT jsonb_agg(p.permission_code ORDER BY p.permission_code) FROM user_permissions p WHERE p.user_id = u.id) AS codes,
+            (SELECT jsonb_agg(jsonb_build_array(n.namespace, n.enabled) ORDER BY n.namespace) FROM user_namespace_admissions n WHERE n.user_id = u.id) AS namespaces,
+            (SELECT jsonb_agg(a.action_details) FROM audit_logs a WHERE a.resource_id = u.id AND a.action = 'before-the-test') AS told,
             (SELECT s.revoked_at IS NOT NULL FROM user_sessions s WHERE s.user_id = u.id) AS session_ended,
             EXISTS (SELECT 1 FROM user_session_revocations r WHERE r.user_id = u.id) AS sessions_ended
        FROM users u WHERE u.id = $1`, [id]))[0]
@@ -127,13 +186,38 @@ suite('the account of a person is administered from their own organization (real
     source = await people.connection(org)
     ;({ setHomeOrg } = await import('../../src/org/home-org'))
     const { adminUsersRouter } = await import('../../src/routes/admin-users')
-    server.setApp(people.app((use) => use('/', adminUsersRouter())))
+    const { adminHomeOrgRouter } = await import('../../src/routes/admin-home-org')
+    const { permissionsRouter } = await import('../../src/routes/permissions')
+    server.setApp(people.app((use) => {
+      use('/', adminUsersRouter())
+      use('/', permissionsRouter())
+      use('/api/admin', adminHomeOrgRouter())
+    }))
   }, 300_000)
 
   afterAll(async () => {
     await (await import('../../src/integration/db/connection-pool')).poolManager.close()
     await people?.close()
   }, 60_000)
+
+  /** The ways that write, and the state of the person they start from. */
+  const WRITES: Record<string, { ask: (id: string) => Test; from?: (who: Person) => Promise<unknown> }> = {
+    ...Object.fromEntries([
+      'switched off', 'given a password', 'sessions ended', 'one session ended', 'switched off in a batch',
+      'switched off by an update', 'deleted, which switches off', 'moved to the recycle bin',
+      'renamed', 'given a phone', 'renamed by an update', 'given a role by an update', 'given a role', 'a namespace opened',
+      'a namespace opened for several', 'given a code', 'given the codes of a template',
+    ].map((how) => [how, { ask: ASKS[how] }])),
+    'switched on': { ask: ASKS['switched on'], from: switchOff },
+    'sessions ended by an update of an account that is off': { ask: (id) => update({ userId: id, isActive: false }), from: switchOff },
+    'restored from the recycle bin': { ask: ASKS['restored from the recycle bin'], from: bin },
+    'purged from the recycle bin': { ask: ASKS['purged from the recycle bin'], from: bin },
+    'cleaned again after the recycle bin': { ask: ASKS['cleaned again after the recycle bin'], from: purged },
+    'a role taken': { ask: ASKS['a role taken'], from: holdsRole },
+    'a code taken': { ask: ASKS['a code taken'], from: holdsCode },
+    'an old code taken': { ask: ASKS['an old code taken'], from: holdsOldCode },
+  }
+  const WRITTEN = Object.keys(WRITES)
 
   describe('somebody of another organization is answered like somebody who does not exist', () => {
     const OTHERS: Record<string, () => Promise<Person>> = {
@@ -152,6 +236,14 @@ suite('the account of a person is administered from their own organization (real
         return who
       },
       'somebody who waits in another organization': async () => waitsIn(await people.connection(other)),
+      'one who was purged there': async () => { const who = await person([other]); await purged(who); return who },
+      'one who holds rights there': async () => {
+        const who = await person([other])
+        await holdsRole(who)
+        await holdsCode(who)
+        await holdsOldCode(who)
+        return who
+      },
     }
 
     it.each(Object.keys(OTHERS))('%s', async (kind) => {
@@ -165,8 +257,8 @@ suite('the account of a person is administered from their own organization (real
         if (await written() !== before) wrote.push(how)
         const unknown = await traced(ask, nobody)
         if (!isDeepStrictEqual(theirs, unknown)) told[how] = theirs
-        const [status, code] = ONE_BY_ONE.includes(how) ? [404, '"code":"NOT_FOUND"'] : [200, '"code":"USER_NOT_FOUND"']
-        expect([unknown.answer.status, unknown.answer.text.includes(code)], `${how}: ${unknown.answer.text}`).toEqual([status, true])
+        const [status, words] = unknownTo(how)
+        expect([unknown.answer.status, unknown.answer.text.includes(words)], `${how}: ${unknown.answer.text}`).toEqual([status, true])
       }
       expect({ wrote, told }).toEqual({ wrote: [], told: {} })
     })
@@ -177,6 +269,8 @@ suite('the account of a person is administered from their own organization (real
       const items: Record<string, (email: string) => object> = {
         'the address alone': (email) => ({ email, isActive: false }),
         'the address and the id of one of ours': (email) => ({ email, userId: own.id, isActive: false }),
+        'the address alone, for a name': (email) => ({ email, name: 'Renamed' }),
+        'the address and the id of one of ours, for a role': (email) => ({ email, userId: own.id, roleId: ROLE }),
       }
       for (const [how, item] of Object.entries(items)) {
         const ask = (email: string) => update(item(email))
@@ -189,13 +283,16 @@ suite('the account of a person is administered from their own organization (real
     })
 
     it('in a batch with others: ours are done, theirs fail like an id nobody has', async () => {
-      const BATCHES: Record<string, (ids: string[]) => Test> = {
-        disable: (userIds) => send('post', '/batch/disable', { userIds, isActive: false }),
-        update: (ids) => send('post', '/batch/update', { items: ids.map((userId) => ({ userId, isActive: false })) }),
-        'delete, which switches off': (userIds) => send('post', '/batch/delete', { userIds, mode: 'disable', confirmText: '停用' }),
-        'move to the recycle bin': (userIds) => send('post', '/batch/delete', { userIds, mode: 'hard', confirmText: '移入回收站' }),
+      const off = { is_active: false, sessions_ended: true }
+      const BATCHES: Record<string, [ask: (ids: string[]) => Test, done: object]> = {
+        disable: [(userIds) => send('post', '/batch/disable', { userIds, isActive: false }), off],
+        update: [(ids) => send('post', '/batch/update', { items: ids.map((userId) => ({ userId, isActive: false })) }), off],
+        'update of a name': [(ids) => send('post', '/batch/update', { items: ids.map((userId) => ({ userId, name: 'Renamed' })) }), { name: 'Renamed' }],
+        'update of a role': [(ids) => send('post', '/batch/update', { items: ids.map((userId) => ({ userId, roleId: ROLE })) }), { roles: [ROLE] }],
+        'delete, which switches off': [(userIds) => send('post', '/batch/delete', { userIds, mode: 'disable', confirmText: '停用' }), off],
+        'move to the recycle bin': [(userIds) => send('post', '/batch/delete', { userIds, mode: 'hard', confirmText: '移入回收站' }), off],
       }
-      for (const [how, ask] of Object.entries(BATCHES)) {
+      for (const [how, [ask, done]] of Object.entries(BATCHES)) {
         const [own, foreign, nobody] = [await person([org]), await person([other]), `nobody-${uid()}`]
         const fate = await fateOf(foreign.id)
         const answer = await ask([foreign.id, own.id, nobody])
@@ -204,9 +301,126 @@ suite('the account of a person is administered from their own organization (real
         expect(ours, how).toMatchObject({ index: 1, ok: true, userId: own.id })
         expect({ ...theirs, index: 0, userId: '' }, how).toEqual({ ...unknown, index: 0, userId: '' })
         expect(theirs, how).toMatchObject({ index: 0, ok: false, userId: foreign.id, email: null, code: 'USER_NOT_FOUND' })
-        expect(await fateOf(own.id), how).toMatchObject({ is_active: false, sessions_ended: true })
+        expect(await fateOf(own.id), how).toMatchObject(done)
         expect(await fateOf(foreign.id), how).toEqual(fate)
       }
+    })
+
+    it('a namespace is opened for all of the people named or for none, and the answer names those who are not known', async () => {
+      const [own, foreign, nobody] = [await person([org]), await person([other]), `nobody-${uid()}`]
+      const before = await written()
+      const open = (userIds: string[]) => send('post', '/namespaces/stock-prep/admission/bulk', { userIds, enabled: true })
+      const answer = await open([foreign.id, own.id, nobody])
+      expect([answer.status, answer.body.error?.code, answer.body.error?.details]).toEqual([404, 'USERS_NOT_FOUND', { missingUserIds: [foreign.id, nobody] }])
+      expect(await written()).toBe(before)
+      expect((await open([own.id])).status).toBe(200)
+      expect(await fateOf(own.id)).toMatchObject({ namespaces: [['stock-prep', true]] })
+    })
+
+    it('whoever is no platform administrator is refused first, whomever they name', async () => {
+      const [member, own, foreign] = [await person([org]), await person([org]), await person([other])]
+      const before = await written()
+      for (const [how, ask] of Object.entries(ASKS)) {
+        const answers: Array<ReturnType<typeof said>> = []
+        for (const id of [own.id, foreign.id, `nobody-${uid()}`]) answers.push(said(await ask(id).set('x-actor', member.id), id))
+        expect(answers.map(({ status }) => status), how).toEqual([403, 403, 403])
+        expect(new Set(answers.map(({ text }) => text)).size, how).toBe(1)
+      }
+      expect(await written()).toBe(before)
+      // Their own rights they read as before, and so does an administrator who is at home nowhere.
+      for (const actor of [member.id, DIRECTORY_ADMIN]) {
+        const theirs = await ASKS['rights read'](actor).set('x-actor', actor)
+        expect([theirs.status, theirs.body.userId]).toEqual([200, actor])
+        expect((await ASKS['one right asked about'](actor).set('x-actor', actor)).status).toBe(200)
+      }
+    })
+
+    it('the recycle bin is emptied and cleaned again for the own people only, and by the sweep for everybody', async () => {
+      const [own, foreign, nobody] = [await person([org]), await person([other]), `nobody-${uid()}`]
+      for (const who of [own, foreign]) await bin(who)
+      const empty = await send('post', '/recycle/purge', { userIds: [foreign.id, own.id, nobody], confirmText: '立即清除' })
+      expect(empty.body.data.results.map((row: { ok: boolean; code: string | null }) => [row.ok, row.code]))
+        .toEqual([[false, 'USER_NOT_FOUND'], [true, null], [false, 'USER_NOT_FOUND']])
+      expect([(await fateOf(own.id)).purged, (await fateOf(foreign.id)).purged]).toEqual([true, false])
+
+      await people.q(`UPDATE users SET purge_after = now() - interval '1 day' WHERE id = $1`, [foreign.id])
+      const { purgeDueRecycleUsers } = await import('../../src/admin/user-recycle')
+      expect(await purgeDueRecycleUsers()).toBe(1)
+      expect((await fateOf(foreign.id)).purged).toBe(true)
+
+      const [ours, theirs] = [await person([org]), await person([other])]
+      for (const who of [ours, theirs]) await purged(who)
+      const clean = await send('post', '/recycle/rescrub', { userIds: [theirs.id, ours.id, nobody], confirmText: '重新清理' })
+      expect(clean.body.data.results.map((row: { ok: boolean }) => row.ok)).toEqual([false, true, false])
+      expect([(await fateOf(ours.id)).told, (await fateOf(theirs.id)).told]).toEqual([[{ email: null }], [{ email: theirs.email }]])
+    })
+
+    it('ended sessions are listed of the own people, and by whom only when that is one of them', async () => {
+      const tag = `listed-${uid()}`
+      const [ours, colleague, gone, waiting] = [await person([org]), await person([org]), await left(org), await waitsIn(source)]
+      const [foreign, stranger, homeless] = [await person([other]), await person([other]), await person([])]
+      const ended: Array<[whose: Person, by: Person]> = [
+        [ours, colleague], [gone, stranger], [waiting, colleague], [foreign, colleague], [homeless, colleague]]
+      for (const [whose, by] of ended) {
+        await people.q('INSERT INTO user_session_revocations (user_id, revoked_after, updated_at, updated_by, reason) VALUES ($1, now(), now(), $2, $3)',
+          [whose.id, by.id, tag])
+      }
+      const list = (q: string, more = '') => call('get', `/api/admin/session-revocations?q=${encodeURIComponent(q)}${more}`)
+      const answer = await list(tag)
+      expect(answer.status, answer.text).toBe(200)
+      const { items, total } = answer.body.data
+      expect(total).toBe(3)
+      expect(Object.fromEntries(items.map((row: Record<string, unknown>) => [row.user_id, [row.user_email, row.updated_by_email]]))).toEqual({
+        [ours.id]: [ours.email, colleague.email], [gone.id]: [gone.email, null], [waiting.id]: [waiting.email, colleague.email],
+      })
+      const second = (await list(tag, '&page=2&pageSize=2')).body.data
+      expect([second.items.length, second.total]).toEqual([1, 3])
+      // Looking for them finds no more than looking for an address nobody has.
+      for (const q of [foreign.email, foreign.id, stranger.email, homeless.email, `mail-${uid()}@people.test`]) {
+        const found = (await list(q)).body.data
+        expect([found.items, found.total], q).toEqual([[], 0])
+      }
+      expect((await list(ours.email)).body.data.total).toBe(1)
+      const without = await list(tag).unset('x-org')
+      expect([without.status, without.body.error?.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
+
+      mode.strict = false
+      try {
+        const all = (await list(tag).unset('x-org')).body.data
+        expect([all.total, all.items.length]).toEqual([5, 5])
+        expect(all.items.find((row: Record<string, unknown>) => row.user_id === gone.id).updated_by_email).toBe(stranger.email)
+      } finally {
+        mode.strict = true
+      }
+    })
+
+    it('with one home for everybody in force, whoever still is a member elsewhere is not moved here to be acted on', async () => {
+      const rule = (value: 'shadow' | 'enforcing') => people.q(`BEGIN; SET LOCAL session_replication_role = replica;
+        UPDATE org_isolation_rules SET mode = '${value}' WHERE rule = 'single_home'; COMMIT`)
+      const move = async (who: Person) => {
+        const answer = await send('post', `/${who.id}/home-org`, { orgId: org })
+        return [answer.status, answer.body.error?.code]
+      }
+      const [member, leftWithRights, gone] = [await person([other]), await left(other), await left(other)]
+      await holdsRole(leftWithRights)
+      await rule('enforcing')
+      try {
+        for (const [who, code] of [[member, 'HOME_ORG_ACTIVE_MEMBERSHIP'], [leftWithRights, 'HOME_ORG_GRANTS_REMAIN']] as const) {
+          const before = await written()
+          expect(await move(who)).toEqual([409, code])
+          expect(await people.homeOf(who.id)).toBe(other)
+          for (const how of ['switched off', 'given a password', 'given a role', 'given a code', 'renamed']) expect((await ASKS[how](who.id)).status, how).toBe(404)
+          expect(await written()).toBe(before)
+        }
+        // Somebody who left and holds nothing any more is moved, and is one of the own people from then on.
+        expect(await move(gone)).toEqual([200, undefined])
+        expect((await ASKS['switched off'](gone.id)).status).toBe(200)
+      } finally {
+        await rule('shadow')
+      }
+      // While the rule only watches, the move goes through: isolation is not to be opened before the rule is in force.
+      expect(await move(member)).toEqual([200, undefined])
+      expect((await ASKS['switched off'](member.id)).status).toBe(200)
     })
   })
 
@@ -252,19 +466,35 @@ suite('the account of a person is administered from their own organization (real
       expect([on.status, on.body.error?.code], on.text).toEqual([400, 'PENDING_ACTIVATE_BYPASS_FORBIDDEN'])
       expect((await ASKS['sessions read'](who.id)).status).toBe(200)
       expect((await ASKS['switched off'](who.id)).status).toBe(200)
+      // What somebody holds already stops the activation: the organization they wait in takes it away again.
+      const activate = () => send('post', `/${who.id}/activate`, { mode: 'admin_no_password' })
+      expect((await ASKS['given a role'](who.id)).status).toBe(200)
+      expect((await activate()).body.error?.code).toBe('ACTIVATE_HOME_ORG_ELSEWHERE')
+      expect((await ASKS['a role taken'](who.id)).status).toBe(200)
+      const activated = await activate()
+      expect(activated.status, activated.text).toBe(200)
+      expect(await people.homeOf(who.id)).toBe(org)
+    })
+
+    it('their rights are read', async () => {
+      const who = await person([org])
+      await holdsCode(who)
+      const [read, asked] = [await ASKS['rights read'](who.id), await ASKS['one right asked about'](who.id)]
+      expect([read.status, read.body.direct, asked.status, asked.body.allowed]).toEqual([200, [CODE], 200, true])
+    })
+
+    it.each(WRITTEN)('%s: also of somebody who left', async (how) => {
+      const { ask, from } = WRITES[how]
+      for (const who of [await person([org]), await left(org)]) {
+        await from?.(who)
+        const fate = await fateOf(who.id)
+        const answer = await ask(who.id)
+        expect(answer.status, answer.text).toBe(200)
+        if (answer.body.data?.results) expect(answer.body.data.failureCount, answer.text).toBe(0)
+        expect(await fateOf(who.id)).not.toEqual(fate)
+      }
     })
   })
-
-  /** The ways that write, and the state of the person they start from. */
-  const WRITES: Record<string, { ask: (id: string) => Test; from?: (who: Person) => Promise<unknown> }> = {
-    ...Object.fromEntries([
-      'switched off', 'given a password', 'sessions ended', 'one session ended', 'switched off in a batch',
-      'switched off by an update', 'deleted, which switches off', 'moved to the recycle bin',
-    ].map((how) => [how, { ask: ASKS[how] }])),
-    'switched on': { ask: ASKS['switched on'], from: switchOff },
-    'sessions ended by an update of an account that is off': { ask: (id) => update({ userId: id, isActive: false }), from: switchOff },
-    'restored from the recycle bin': { ask: ASKS['restored from the recycle bin'], from: bin },
-  }
 
   describe('two at once', () => {
     /** True once this many connections wait for a lock; false when the work is over without. */
@@ -280,7 +510,7 @@ suite('the account of a person is administered from their own organization (real
       return false
     }
 
-    it.each(Object.keys(WRITES))('a home organization that moves while the request waits for the account refuses it (%s)', async (how) => {
+    it.each(WRITTEN)('a home organization that moves while the request waits for the account refuses it (%s)', async (how) => {
       const { ask, from } = WRITES[how]
       const [who, nobody] = [await left(org), `nobody-${uid()}`]
       await from?.(who)
@@ -301,7 +531,7 @@ suite('the account of a person is administered from their own organization (real
       expect(waited).toBe(true)
     })
 
-    it.each(Object.keys(WRITES))('an account of another organization that is in use there is not waited for (%s)', async (how) => {
+    it.each(WRITTEN)('an account of another organization that is in use there is not waited for (%s)', async (how) => {
       const { ask, from } = WRITES[how]
       const [who, nobody] = [await person([other]), `nobody-${uid()}`]
       await from?.(who)
@@ -328,7 +558,7 @@ suite('the account of a person is administered from their own organization (real
     beforeAll(() => { mode.strict = false })
     afterAll(() => { mode.strict = true })
 
-    it.each(Object.keys(WRITES))('an administrator reaches anybody, and nobody is asked where they belong (%s)', async (how) => {
+    it.each(WRITTEN)('an administrator reaches anybody, and nobody is asked where they belong (%s)', async (how) => {
       const { ask, from } = WRITES[how]
       const who = await person([other])
       await from?.(who)
@@ -336,18 +566,23 @@ suite('the account of a person is administered from their own organization (real
       const statements = await statementsOf(async () => {
         const answer = await ask(who.id).unset('x-org')
         expect(answer.status, answer.text).toBe(200)
-        if (answer.body.data.results) expect(answer.body.data.failureCount, answer.text).toBe(0)
+        if (answer.body.data?.results) expect(answer.body.data.failureCount, answer.text).toBe(0)
       })
       expect(await fateOf(who.id)).not.toEqual(fate)
       expect(statements.filter((sql) => sql.includes('user_home_org'))).toEqual([])
-      // One session is ended by one statement, without the account being held.
-      if (how === 'one session ended') expect(statements.filter((sql) => /^BEGIN|pg_advisory_xact_lock/.test(sql))).toEqual([])
+      // One session is ended and a name changed by one statement, without the account being held.
+      if (how === 'one session ended' || how === 'renamed') expect(statements.filter((sql) => /^BEGIN|pg_advisory_xact_lock/.test(sql))).toEqual([])
     })
 
-    it('sessions are read of anybody', async () => {
+    it('sessions and rights are read of anybody', async () => {
       const who = await person([other])
+      await holdsCode(who)
       const answer = await ASKS['sessions read'](who.id).unset('x-org')
       expect([answer.status, answer.body.data?.items?.[0]?.id]).toEqual([200, sessionOf(who.id)])
+      const [read, asked] = [await ASKS['rights read'](who.id).unset('x-org'), await ASKS['one right asked about'](who.id).unset('x-org')]
+      expect([read.status, read.body.direct, asked.body.allowed]).toEqual([200, [CODE], true])
+      // An id nobody has is no error there, as before.
+      expect((await ASKS['rights read'](`nobody-${uid()}`).unset('x-org')).status).toBe(200)
     })
   })
 })

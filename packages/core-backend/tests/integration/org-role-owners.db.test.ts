@@ -340,7 +340,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   })
 
   it('leaves the changes of another organization out of the recent changes of the page', async () => {
-    const given = await admin('POST', `/api/admin/users/${fx.users.bMember}/roles/assign`, { roleId: 'stock-prep_puller' })
+    const given = await fx.call('bAdmin', 'POST', `/api/admin/users/${fx.users.bMember}/roles/assign`, { body: { roleId: 'stock-prep_puller' } })
     expect(given.status, given.text).toBe(200)
     const entries = async (): Promise<any[]> => (await admin('GET', MEMBERS)).data.data.audit.entries
     const about = (list: any[]) => ({
@@ -365,11 +365,13 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     }
   })
 
-  it('is given by a platform administrator only to the people of its organization, and taken from everybody', async () => {
-    const send = (user: string, role: string, action: string) => admin('POST', `/api/admin/users/${user}/roles/${action}`, { roleId: role })
+  it('is given by a platform administrator only to the people of its organization, and taken from them whoever made it', async () => {
+    const send = (user: string, role: string, action: string, by: ActorKey = 'aAdmin') =>
+      fx.call(by, 'POST', `/api/admin/users/${user}/roles/${action}`, { body: { roleId: role } })
     for (const role of Object.values(roles)) await reset(role)
-    expect(said(await send(fx.users.bMember, roles.ours, 'assign'))).toEqual(NOT_HERE)
-    expect((await send(fx.users.bMember, roles.theirs, 'assign')).status).toBe(200)
+    expect(said(await send(fx.users.bMember, roles.theirs, 'assign'))).toEqual(NOT_FOUND)
+    expect(said(await send(fx.users.bMember, roles.ours, 'assign', 'bAdmin'))).toEqual(NOT_HERE)
+    expect((await send(fx.users.bMember, roles.theirs, 'assign', 'bAdmin')).status).toBe(200)
     await q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [member, roles.theirs])
     expect((await send(member, roles.theirs, 'unassign')).status).toBe(200)
     expect((await stored(roles.theirs)).holders).toBe(1)

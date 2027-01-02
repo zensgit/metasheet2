@@ -102,13 +102,15 @@ export function registerAdminUserRecycleRoutes(router: Router): void {
   router.post('/api/admin/users/recycle/purge', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensureRecycleAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
     if (!acceptsRecyclePurgeConfirm(req.body?.confirmText)) {
       return jsonError(res, 400, 'CONFIRM_TEXT_MISMATCH', `请输入「${USER_RECYCLE_PURGE_CONFIRM_TEXT}」以确认`)
     }
     const plan = planRecycleIdList(req.body?.userIds)
     if (plan.ok === false) return jsonError(res, plan.status, plan.code, plan.message)
     try {
-      const results = await purgeRecycleUsers({ actorId: adminUserId, rows: plan.ids })
+      const results = await purgeRecycleUsers({ actorId: adminUserId, rows: plan.ids, actingOrgId: orgId })
       const summary = summarize(results)
       await auditLog({
         actorId: adminUserId,
@@ -133,13 +135,15 @@ export function registerAdminUserRecycleRoutes(router: Router): void {
   router.post('/api/admin/users/recycle/rescrub', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensureRecycleAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
     if (!acceptsRecycleRescrubConfirm(req.body?.confirmText)) {
       return jsonError(res, 400, 'CONFIRM_TEXT_MISMATCH', `请输入「${USER_RECYCLE_RESCRUB_CONFIRM_TEXT}」以确认`)
     }
     const plan = planRecycleIdList(req.body?.userIds)
     if (plan.ok === false) return jsonError(res, plan.status, plan.code, plan.message)
     try {
-      const results = await rescrubPurgedUsers({ actorId: adminUserId, rows: plan.ids })
+      const results = await rescrubPurgedUsers({ actorId: adminUserId, rows: plan.ids, actingOrgId: orgId })
       const summary = summarize(results)
       await auditLog({
         actorId: adminUserId,

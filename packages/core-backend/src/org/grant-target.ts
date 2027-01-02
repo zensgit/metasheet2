@@ -4,9 +4,10 @@
  * All rights of a person count in their home organization (home-org.ts), so an organization gives and takes them only
  * for the people whose home it is. Every writer of rights that acts for an organization asks here, in the transaction
  * that writes and once the rows of the person are locked: a move of the home organization takes the same locks and waits.
- * A platform administrator on the platform's own surfaces does not come here, but for an account and how somebody signs in
- * to it: an account is activated, switched off and on, given a new password, its sessions read and ended, and its permission
- * to sign in with DingTalk read and switched, only from its own organization ({@link keepOwnAccounts}).
+ * A platform administrator on the platform's own surfaces is held to the accounts their organization looks after
+ * ({@link keepOwnAccounts}), for everything that names a person: the account itself (activated, changed, switched off and
+ * on, removed for good), how somebody signs in to it, its sessions, and the rights it holds. Only the home organization
+ * itself is read and moved for anybody (routes/admin-home-org.ts).
  *
  * Somebody of another organization, somebody without a home organization and somebody who does not exist are refused in
  * the same words: as not found where the path names them, as a wrong reference where the body does. In compatibility mode
@@ -48,22 +49,28 @@ export async function assertGrantTargets(query: OrgQuery, orgId: string | null |
 }
 
 /**
- * Those of `userIds` whose account the organization looks after, in the order given: whoever is at home there, and whoever
+ * Whether the organization looks after the account of a row of `users`, as SQL: of whoever is at home there, and of whoever
  * waits for activation, has no home yet and is linked to an account in service of one of its active connections, which is
- * where the activation takes their organization from (auth/user-activate.ts).
+ * where the activation takes their organization from (auth/user-activate.ts). For strict mode only. The arguments are the
+ * alias of the row and an SQL expression, never request values.
  */
+export function ownAccountSql(account: string, org: string): string {
+  return `(${atHomeSql(`${account}.id`, org)}
+       OR (${account}.activation_status = 'pending_activation'
+         AND NOT EXISTS (SELECT 1 FROM user_home_org decided WHERE decided.user_id = ${account}.id)
+         AND EXISTS (SELECT 1 FROM directory_account_links l
+           JOIN directory_accounts a ON a.id = l.directory_account_id
+           JOIN directory_integrations i ON i.id = a.integration_id
+          WHERE l.local_user_id = ${account}.id AND l.link_status = 'linked' AND a.is_active AND lower(i.status) = 'active'
+            AND i.org_id = ${org})))`
+}
+
+/** Those of `userIds` whose account the organization looks after ({@link ownAccountSql}), in the order given. */
 export async function keepOwnAccounts(query: OrgQuery, orgId: string | null | undefined, userIds: readonly string[]): Promise<string[]> {
   if (!isMultiOrgStrict()) return [...userIds]
   if (!orgId || userIds.length === 0) return []
   const { rows } = await query(
-    `SELECT u.id FROM users u WHERE u.id = ANY($2::text[]) AND (${atHomeSql('u.id', '$1::text')}
-       OR (u.activation_status = 'pending_activation'
-         AND NOT EXISTS (SELECT 1 FROM user_home_org decided WHERE decided.user_id = u.id)
-         AND EXISTS (SELECT 1 FROM directory_account_links l
-           JOIN directory_accounts a ON a.id = l.directory_account_id
-           JOIN directory_integrations i ON i.id = a.integration_id
-          WHERE l.local_user_id = u.id AND l.link_status = 'linked' AND a.is_active AND lower(i.status) = 'active'
-            AND i.org_id = $1::text)))`,
+    `SELECT u.id FROM users u WHERE u.id = ANY($2::text[]) AND ${ownAccountSql('u', '$1::text')}`,
     [orgId, [...new Set(userIds)]],
   )
   const own = new Set((rows as Array<{ id: string }>).map(row => row.id))

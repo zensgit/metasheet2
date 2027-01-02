@@ -9,10 +9,13 @@ import { authenticate } from '../middleware/auth'
 import { Logger } from '../core/logger'
 import { pool } from '../db/pg'
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
-import { AccessGraphUserUnavailableError } from '../directory/access-graph-mutex'
-import { PlatformActorAuthorityLost } from '../admin/platform-actor-authority'
+import { AccessGraphUserUnavailableError, type AccessGraphTransactionClient } from '../directory/access-graph-mutex'
+import { PlatformActorAuthorityLost, readsAsPlatformActorAuthority } from '../admin/platform-actor-authority'
 import { LegacyExceptionReasonInvalid, readLegacyExceptionReason, writeLegacyAuthorizationException } from '../admin/authorization-exception-compat'
 import { AuthorizationExceptionWriteError } from '../admin/authorization-exception-write'
+import { requireActingOrg } from '../org/acting-org'
+import { assertOwnAccounts, GrantTargetOutsideOrgError, keepOwnAccounts } from '../org/grant-target'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { AuthorizationInputBusyError } from '../rbac/authorization-input-lock'
 import { getPermissionTemplate, listPermissionTemplates } from '../auth/permission-templates'
 import { userHasPermission, listUserPermissions, inspectUserPermissionGrants, isAdmin } from '../rbac/service'
@@ -26,7 +29,20 @@ const logger = new Logger('PermissionsRouter')
 let permsDegraded = false
 const allowDegradation = process.env.RBAC_OPTIONAL === '1'
 
+const onPool: AccessGraphTransactionClient['query'] = (sql, params) => pool!.query(sql, params)
+
+/**
+ * Strict mode, before anything waits for the account: rights are given to, taken from and shown of the people the acting
+ * organization looks after. Who may ask comes first, as in the writer, so that nobody else learns whom it looks after.
+ */
+async function refuseOutsideOrg(actorId: string, orgId: string | undefined, userId: string): Promise<void> {
+  if (orgId === undefined) return
+  if (!await readsAsPlatformActorAuthority({ query: onPool }, actorId, { requireLiveRbacAdmin: true })) throw new PlatformActorAuthorityLost()
+  await assertOwnAccounts(onPool, orgId, [userId])
+}
+
 function sendExceptionWriteError(res: Response, error: unknown): boolean {
+  if (error instanceof GrantTargetOutsideOrgError) return sendExceptionWriteError(res, new AccessGraphUserUnavailableError('NOT_FOUND'))
   if (error instanceof PlatformActorAuthorityLost) {
     res.status(403).json({ error: error.message, code: error.code })
   } else if (error instanceof AccessGraphUserUnavailableError) {
@@ -135,7 +151,11 @@ export function permissionsRouter(): Router {
         return res.status(403).json({ error: 'Cannot check permissions for another user' })
       }
 
-      const hasPermission = await userHasPermission(userToCheck, permission)
+      // Strict mode: somebody the acting organization does not look after has nothing here, like an id nobody has.
+      const orgId = isMultiOrgStrict() && userToCheck !== requestingUserId ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
+      const known = orgId === undefined || (await keepOwnAccounts(onPool, orgId, [userToCheck])).length > 0
+      const hasPermission = known && await userHasPermission(userToCheck, permission)
 
       res.json({
         userId: userToCheck,
@@ -179,7 +199,11 @@ export function permissionsRouter(): Router {
         return res.status(400).json({ error: 'userId must be a non-empty canonical string' })
       }
 
+      const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
+      await refuseOutsideOrg(adminUserId, orgId, userId)
       await writeLegacyAuthorizationException({
+        orgId,
         actorId: adminUserId, userId, action: { kind: 'direct.grant', code: permission },
         reason: readLegacyExceptionReason(reason),
       })
@@ -216,7 +240,11 @@ export function permissionsRouter(): Router {
         return res.status(400).json({ error: 'userId must be a non-empty canonical string' })
       }
 
+      const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
+      await refuseOutsideOrg(adminUserId, orgId, userId)
       const result = await writeLegacyAuthorizationException({
+        orgId,
         actorId: adminUserId, userId, action: { kind: 'direct.revoke', code: permission },
         reason: readLegacyExceptionReason(reason),
       })
@@ -260,7 +288,11 @@ export function permissionsRouter(): Router {
         return res.status(400).json({ error: 'userId and permission are required' })
       }
 
+      const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
+      await refuseOutsideOrg(adminUserId, orgId, userId)
       const result = await writeLegacyAuthorizationException({
+        orgId,
         actorId: adminUserId, userId, action: { kind: 'legacy.revoke', code: permission },
         reason: readLegacyExceptionReason(req.body.reason),
       })
@@ -297,6 +329,9 @@ export function permissionsRouter(): Router {
         if (!adminCheck) {
           return res.status(403).json({ error: 'Only admins can view other users\' permissions' })
         }
+        const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+        if (orgId === null) return
+        await assertOwnAccounts(onPool, orgId, [userId])
       }
 
       const [grants, admin] = await Promise.all([
@@ -332,6 +367,7 @@ export function permissionsRouter(): Router {
         blockedByNamespaceAdmission: grants.blockedByNamespaceAdmission,
       })
     } catch (error) {
+      if (error instanceof GrantTargetOutsideOrgError && sendExceptionWriteError(res, error)) return
       if (isDatabaseSchemaError(error) && allowDegradation) {
         if (!permsDegraded) {
           logger.warn('Permissions service degraded - tables not found')
@@ -405,7 +441,11 @@ export function permissionsRouter(): Router {
         return res.status(404).json({ error: 'Permission template not found' })
       }
 
+      const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
+      await refuseOutsideOrg(adminUserId, orgId, userId)
       const { profile } = await writeLegacyAuthorizationException({
+        orgId,
         actorId: adminUserId,
         userId,
         action: { kind: 'template.apply', templateId: template.id, codes: template.permissions },
