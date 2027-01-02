@@ -31,6 +31,8 @@ import type {
 import { describeDeleteFailure } from '../data-sources/deleteRefusalCopy'
 import { RESEAL_RESTART_REQUIRED_NOTICE } from '../data-sources/loadFailedCopy'
 
+const CREATED_WITHOUT_ID = '数据源已创建，但服务器没有返回它的编号。请在列表里核对编号后再使用，不要重复新建。'
+
 function tableDetailKey(id: string, table: string, schema?: string): string {
   return `${id}:${schema ? `${schema}.` : ''}${table}`
 }
@@ -55,26 +57,47 @@ export const useDataSourcesStore = defineStore('dataSources', () => {
   const previewResults = ref<Record<string, DataSourceSelectResult>>({})
   const previewErrors = ref<Record<string, string>>({})
 
+  // The sources created here, by the id the server gave them. In strict organization mode the server lists the first 200
+  // and a new one comes last: what the list does not reach is read by its id, or nobody could test or edit it.
+  const created = new Map<string, DataSourceListItem>()
+
+  /** As the server has it. As it was last seen when that cannot be read, and not at all once the server says there is none. */
+  async function readCreated(id: string): Promise<DataSourceListItem | undefined> {
+    try {
+      const { name, type, connected, referenceCount } = await getDataSource(id)
+      created.set(id, { id, name, type, connected, ...(referenceCount === undefined ? {} : { referenceCount }) })
+    } catch (e) {
+      if ([403, 404].includes((e as { status?: number }).status ?? 0)) created.delete(id)
+    }
+    return created.get(id)
+  }
+
   async function fetchAll(): Promise<void> {
     loading.value = true
     error.value = null
+    let listed = items.value
     try {
       let nextLoadFailed: DataSourceLoadFailedItem[] = []
-      items.value = await listDataSources({ onLoadFailed: (entries) => { nextLoadFailed = entries } })
+      listed = await listDataSources({ onLoadFailed: (entries) => { nextLoadFailed = entries } })
       loadFailed.value = nextLoadFailed
     } catch (e) {
       error.value = e instanceof Error ? e.message : 'Failed to load data sources'
-    } finally {
-      loading.value = false
     }
+    const shown = new Set([...listed, ...loadFailed.value].map(item => item.id))
+    const beyond = [...created.keys()].filter(id => !shown.has(id))
+    if (beyond.length > 0) listed = [...listed, ...(await Promise.all(beyond.map(readCreated))).filter(item => item !== undefined)]
+    items.value = listed
+    loading.value = false
   }
 
   /** Create then refresh. Returns true on success; on failure sets `error` and returns false. */
   async function create(payload: CreateDataSourcePayload): Promise<boolean> {
     error.value = null
     try {
-      await createDataSource(payload)
+      const id = await createDataSource(payload)
+      if (id) created.set(id, { id, name: payload.name, type: payload.type, connected: false })
       await fetchAll()
+      if (!id) error.value = CREATED_WITHOUT_ID
       return true
     } catch (e) {
       error.value = e instanceof Error ? e.message : 'Failed to create data source'
@@ -135,6 +158,7 @@ export const useDataSourcesStore = defineStore('dataSources', () => {
     error.value = null
     try {
       await deleteDataSource(id)
+      created.delete(id)
       const remainingResults = { ...testResults.value }
       delete remainingResults[id]
       testResults.value = remainingResults

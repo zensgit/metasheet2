@@ -1,4 +1,5 @@
 // Typed client for the generic external data-source connector API.
+import { useFeatureFlags } from '../stores/featureFlags'
 import { apiGet, apiFetch } from '../utils/api'
 import { DATA_SOURCE_LOAD_STATES } from './types'
 import type {
@@ -119,14 +120,19 @@ export async function getDataSource(id: string): Promise<DataSourceDetail> {
   return res.data
 }
 
-/** Answers the id the source has: in strict organization mode the server names it, whatever the payload says. */
+/**
+ * Answers the id the source has: in strict organization mode the server names it, whatever the payload says. Nothing when
+ * the answer does not say which: the source is there, and only in compatibility mode is its id the one asked for.
+ */
 export async function createDataSource(payload: CreateDataSourcePayload): Promise<string | undefined> {
   const res = await apiFetch('/api/data-sources', { method: 'POST', body: JSON.stringify(payload) })
   if (!res.ok) {
     throw new Error(await errorFrom(res, 'Failed to create data source'))
   }
   const body = await res.json().catch(() => null) as { data?: { id?: unknown } } | null
-  return typeof body?.data?.id === 'string' ? body.data.id : payload.id
+  const id = body?.data?.id
+  if (typeof id === 'string' && id) return id
+  return useFeatureFlags().hasFeature('multiOrgStrict') ? undefined : payload.id
 }
 
 export async function updateDataSource(id: string, payload: UpdateDataSourcePayload): Promise<void> {

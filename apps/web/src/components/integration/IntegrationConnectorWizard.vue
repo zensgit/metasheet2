@@ -117,7 +117,7 @@
             type="submit"
             class="connector-wizard__button connector-wizard__button--primary"
             data-testid="connector-wizard-sql-submit"
-            :disabled="busy || connected"
+            :disabled="busy || connected || sqlUnnamed"
           >
             {{ sqlSubmitLabel }}
           </button>
@@ -294,6 +294,8 @@ const connected = ref(false)
 const errorMessage = ref('')
 const schemaFailed = ref(false)
 const sqlDataSourceId = ref('')
+// The data source was created and its id is not known. Another attempt would create a second one.
+const sqlUnnamed = ref(false)
 const sqlSavedSystemId = ref('')
 const httpSavedSystemId = ref('')
 const httpFlowCallable = ref(false)
@@ -321,7 +323,7 @@ const httpForm = reactive<HttpConnectorFields>({
 })
 
 // Once a request has gone out, what the form shows is what it was sent with.
-const sqlTargetLocked = computed(() => busy.value || Boolean(sqlDataSourceId.value))
+const sqlTargetLocked = computed(() => busy.value || sqlUnnamed.value || Boolean(sqlDataSourceId.value))
 const httpLocked = computed(() => busy.value || Boolean(httpSavedSystemId.value))
 
 const sqlSubmitLabel = computed(() => {
@@ -348,6 +350,7 @@ function resetState(): void {
   errorMessage.value = ''
   schemaFailed.value = false
   sqlDataSourceId.value = ''
+  sqlUnnamed.value = false
   sqlSavedSystemId.value = ''
   httpSavedSystemId.value = ''
   httpFlowCallable.value = false
@@ -471,7 +474,11 @@ async function onSqlPrimary(): Promise<void> {
         failNameConflict()
       } else {
         const failure = connectError(error)
-        if (failure?.stage === 'create') fail('连接测试已通过，但创建数据源失败。', 'The connection test passed, but creating the data source failed.')
+        if (failure?.stage === 'unnamed') {
+          sqlUnnamed.value = true
+          sqlForm.password = ''
+          fail('数据源已创建，但没有拿到它的编号，尚未绑定。请到数据源列表核对编号，不要重复创建。', 'The data source was created, but the answer does not say its ID, so nothing was bound. Check the ID in the data source list and do not create it again.')
+        } else if (failure?.stage === 'create') fail('连接测试已通过，但创建数据源失败。', 'The connection test passed, but creating the data source failed.')
         else if (failure?.draftFailure === 'forbidden') fail('你没有新建数据库连接的权限，尚未保存。请联系管理员。', 'You do not have permission to create a database connection. Nothing was saved. Ask an administrator.')
         else if (failure?.draftFailure === 'unavailable') fail('服务没能完成测试，尚未保存。请稍后再试。', 'The service could not run the test. Nothing was saved. Try again later.')
         else fail('连接测试未通过，尚未保存。请检查地址、端口、账号和密码。', 'The connection test did not pass. Nothing was saved. Check the address, port, account and password.')

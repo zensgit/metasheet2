@@ -281,7 +281,7 @@ describe('IntegrationConnectionSection (unit)', () => {
     // selectable in the connection draft below WITHOUT a reload. That only holds if the panel's
     // `changed` emit actually reaches the host's refresh callback.
     listDataSourcesMock.mockResolvedValue([])
-    createDataSourceMock.mockResolvedValue({ id: 'src-1' })
+    createDataSourceMock.mockResolvedValue('src-1')
     const onDataSourcesChanged = vi.fn(noopFn)
     await mountSection(baseProps({ onDataSourcesChanged }))
 
