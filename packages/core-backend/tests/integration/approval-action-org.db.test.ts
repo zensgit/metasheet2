@@ -695,6 +695,24 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     expect.soft(waited).toBe(true)
   })
 
+  it('tells nothing of a card whose approval left the organization while the decision was refused for another reason', async () => {
+    const { executeApprovalActionFromCardDelivery } = await import('../../src/services/ApprovalCardDeliveryAction')
+    const refusedOnce = async (to: 'a' | 'b') => {
+      const id = await make({ org: 'b' })
+      const dispatchAction = async (): Promise<never> => {
+        await fx.db.query('UPDATE approval_instances SET org_id = $2 WHERE id = $1', [id, fx.orgs[to]])
+        throw Object.assign(new Error('changed'), { statusCode: 409, code: 'APPROVAL_VERSION_CONFLICT' })
+      }
+      return executeApprovalActionFromCardDelivery({ query: (sql, params) => fx.db.query(sql, params), approvals: { dispatchAction } }, {
+        deliveryId: `card-${id}`, token: link(`card-${id}`), decision: 'approve',
+        actor: { userId: fx.users.bMember, userName: 'somebody', authenticatedTenantId: fx.orgs.b },
+      })
+    }
+    expect.soft(await refusedOnce('a')).toEqual({ status: 'not_found' })
+    expect.soft(await refusedOnce('b')).toMatchObject({ status: 'engine_rejected', code: 'APPROVAL_VERSION_CONFLICT', summary: { approval: { title: 'Approval action' } } })
+    expect.soft(await compatible(() => refusedOnce('a'))).toMatchObject({ status: 'engine_rejected', summary: { approval: { title: 'Approval action' } } })
+  })
+
   /** Last: the third organization is suspended and resumed. */
   describe('while the organization is suspended', () => {
     const approve = ENTRIES[0]!.ask
