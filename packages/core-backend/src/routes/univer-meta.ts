@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, fenceOrgOf, isBaseInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { baseAuditOrg } from '../audit/audit-org'
+import { auditScopeCondition } from '../audit/read-scope'
 import { businessAssistantSharedViewRouter } from './business-assistant-shared-view'
 import { businessAssistantFollowUpRouter } from './business-assistant-follow-up'
 import { createBusinessAssistantRoutes } from './business-assistant'
@@ -15,6 +17,13 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { createStockPreparationExportDates, stockPreparationRowHandoffsRouter, type StockPreparationReadDependencies } from './stock-preparation-row-handoffs'
 import { fillHistoryContext } from '../services/stock-preparation-fill-history-reader'
+import { CrossOrgReferenceError, andBesideSql, assertBaseReferences, assertSheetReferences } from '../org/reference-wall'
+import { keepPrincipals, PrincipalNotInOrgError } from '../org/principal-wall'
+import { assertPermissionSubjects, lockViewOnSheet, missingPermissionSubject } from '../multitable/permission-principals'
+import { assertFormSharePrincipals } from '../multitable/form-share-principals'
+import { assertPersonCells, PersonFieldRestrictionError } from '../multitable/person-cell-wall'
+import { syncOrganizationPeople } from '../multitable/people-sheet-sync'
+import { assertLinkValueReferences, preflightPartialCellWrites, refuseMissingLinkTargets, withoutUnknownLinks } from '../multitable/link-value-references'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import { requireActingOrg, actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
@@ -46,7 +55,7 @@ import { projectFormContextView } from '../multitable/form-context-view-projecti
 import { resolveDateTimeFieldTimeZone, resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import { dateTimeMinuteKey, formatDateOnlyValue, formatDateTimeValue } from '../multitable/date-time-wall-clock'
 import { rbacGuard } from '../rbac/rbac'
-import { ACTIVE_ORG_MEMBERS, isActiveMember } from '../org/org-membership'
+import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import {
   deriveCapabilities,
   resolveRequestAccess,
@@ -138,6 +147,7 @@ import {
   resolveSheetCapabilitiesForUserOnQuery,
 } from '../services/approval-record-link-txn-auth'
 import { loadHistoryBatchSummaries, loadHistoryBatchDetail, estimateHistoryHasMore } from '../multitable/history-projection'
+import { withholdFieldsOnceOutside } from '../multitable/history-field-origin'
 import { reconstructRecordsAtT } from '../multitable/record-reconstructor'
 // The `operator:` provenance stamp for the two field_permission writers below. It lives with the
 // stock-preparation port because that port is the only reader that has to tell an operator's row
@@ -170,6 +180,7 @@ import {
   boundPageMeta,
   boundReadWindow,
   boundRecordSummaryPage,
+  peopleSheetMemberCondition,
   refuseBoundedSheetBulkRead,
   resolvePeopleSheetReadBound,
 } from '../multitable/people-sheet-read-bound'
@@ -276,7 +287,9 @@ import {
   isElearningProjectionSheetIdCandidate,
 } from '../multitable/elearning-projection-constants'
 import { isPluginSystemBaseIdCandidate } from '../multitable/plugin-scope'
-import { APPROVAL_PROJECTION_BASE_ID } from '../multitable/approval-projection-constants'
+import {
+  APPROVAL_PROJECTION_SHEET_ID_PREFIX, isApprovalProjectionBase, loadApprovalProjectionBaseIds,
+} from '../multitable/approval-projection-constants'
 import { hashPreviewChanges, hashScope, mintRestorePreviewIdentity, mintScopedRestorePreviewIdentity, verifyRestorePreviewIdentity, verifyScopedRestorePreviewIdentity, verifyExactAnchorRecoveryIdentity, mintConfigRestorePreviewIdentity, verifyConfigRestorePreviewIdentity, hashLossSummary, type UncreatePlan, hashUncreatePlan, mintConfigUncreatePreviewIdentity, verifyConfigUncreatePreviewIdentity, type UndeletePlan, hashUndeletePlan, mintConfigUndeletePreviewIdentity, verifyConfigUndeletePreviewIdentity, hashPermissionGrant, mintConfigPermissionRevertPreviewIdentity, verifyConfigPermissionRevertPreviewIdentity, hashFieldRetypeConvertPlan, mintFieldRetypeConvertPreviewIdentity, readFieldRetypeConvertPreviewIdentity } from '../multitable/restore-preview-identity'
 import {
   checkExactAnchorRecoveryTrust,
@@ -423,6 +436,7 @@ import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metad
 import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts, type AttendanceMirrorVerdict } from '../multitable/attendance-mirror-access'
 import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
+import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences } from '../multitable/field-reference-wall'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
 import {
   MultitableTemplateConflictError,
@@ -485,10 +499,19 @@ import { StorageServiceImpl } from '../services/StorageService'
 import { createUploadMiddleware, loadMulter } from '../types/multer'
 import type { RequestWithFile } from '../types/multer'
 import { MultitableFormulaEngine } from '../multitable/formula-engine'
+import { insertResolvedFormulaDependencies, replaceResolvedFormulaDependencies, type FormulaReference } from '../multitable/formula-references'
+import { relationReferences } from '../multitable/relation-field-references'
+import {
+  expressionHasRelationAggregationButNotSole,
+  parseRelationAggregationCall,
+  unquoteStringArg,
+  type RelationAggregationCall,
+  type RollupAggregation,
+} from '../multitable/relation-aggregation'
 import { FormulaEngine } from '../formula/engine'
 import { validateRecord, getDefaultValidationRules } from '../multitable/field-validation-engine'
 import type { FieldValidationConfig } from '../multitable/field-validation'
-import { assertRichLongTextToggleAllowed, BATCH1_FIELD_TYPES, coerceBatch1Value, withLayer2VisibilityKeys, isPersonSingleRecord, isRichLongTextProperty, isSystemFieldType, normalizeMultiSelectValue, richLongTextToPlainText, validateLongTextValue, validatePersonValue } from '../multitable/field-codecs'
+import { assertRichLongTextToggleAllowed, BATCH1_FIELD_TYPES, coerceBatch1Value, withLayer2VisibilityKeys, isPersonSingleRecord, isRichLongTextProperty, isSystemFieldType, normalizeMultiSelectValue, richLongTextToPlainText, validateLongTextValue, normalizePersonValue, validatePersonValue } from '../multitable/field-codecs'
 import { injectSystemFieldValues } from '../multitable/query-service'
 import { cellUserIds, loadCellUserNames, isActorField } from '../multitable/cell-user-names'
 import { cellInputError } from '../multitable/cell-input'
@@ -1045,6 +1068,15 @@ function buildId(prefix: string): string {
   return `${prefix}_${randomUUID()}`
 }
 
+/**
+ * The id a request asks for when it makes a base or a sheet. In strict organization mode the server names them: whatever
+ * is asked for, well formed or not, is as good as nothing, for the answer to a taken id would say that another
+ * organization has it.
+ */
+function requestedRootId() {
+  return isMultiOrgStrict() ? z.unknown().transform(() => undefined) : z.string().min(1).max(50).optional()
+}
+
 function getPublicFormConfig(view?: UniverMetaViewConfig | null): PublicFormConfig | null {
   const config = view?.config
   if (!isPlainObject(config)) return null
@@ -1132,14 +1164,18 @@ function canManageFormShareForSheet(
 async function loadPublicFormAllowedSubjectSummaries(
   query: QueryFn,
   config: PublicFormConfig | null | undefined,
+  sheetId: string,
 ): Promise<{
   allowedUserIds: string[]
   allowedUsers: PublicFormAllowedSubjectSummary[]
   allowedMemberGroupIds: string[]
   allowedMemberGroups: PublicFormAllowedSubjectSummary[]
 }> {
-  const allowedUserIds = normalizePublicFormAllowlistIds(config?.allowedUserIds)
-  const allowedMemberGroupIds = normalizePublicFormAllowlistIds(config?.allowedMemberGroupIds)
+  // A stored list may still name somebody of another organization: strict mode does not say who.
+  const { userIds: allowedUserIds, groupIds: allowedMemberGroupIds } = await keepPrincipals(query, { sheetId }, {
+    userIds: normalizePublicFormAllowlistIds(config?.allowedUserIds),
+    groupIds: normalizePublicFormAllowlistIds(config?.allowedMemberGroupIds),
+  })
 
   const [userResult, groupResult] = await Promise.all([
     allowedUserIds.length > 0
@@ -1154,7 +1190,7 @@ async function loadPublicFormAllowedSubjectSummaries(
       ? query(
         `SELECT g.id::text AS id, g.name, g.description, COUNT(m.user_id)::int AS member_count
          FROM platform_member_groups g
-         LEFT JOIN platform_member_group_members m ON m.group_id = g.id
+         LEFT JOIN platform_member_group_members m ON m.group_id = g.id${isMultiOrgStrict() ? ` AND ${activeMemberInOrgSql('m.user_id', 'g.org_id')}` : ''}
          WHERE g.id::text = ANY($1::text[])
          GROUP BY g.id, g.name, g.description`,
         [allowedMemberGroupIds],
@@ -1235,7 +1271,7 @@ async function serializePublicFormShareConfig(
   const expiryMs = parsePublicFormExpiryMs(publicForm?.expiresAt ?? publicForm?.expiresOn)
   const expiresAt = expiryMs === null ? null : new Date(expiryMs).toISOString()
   const status = !enabled || !publicToken ? 'disabled' : expiryMs !== null && Date.now() >= expiryMs ? 'expired' : 'active'
-  const allowlists = await loadPublicFormAllowedSubjectSummaries(query, publicForm)
+  const allowlists = await loadPublicFormAllowedSubjectSummaries(query, publicForm, view?.sheetId ?? '')
   return {
     enabled,
     publicToken,
@@ -1390,14 +1426,18 @@ async function syncFormulaDependencies(
   query: FormulaDependencyQueryFn,
   sheetId: string,
   fieldId: string,
-  dependsOnFieldIds: string[],
+  expression: string,
+  formulaReferences?: readonly FormulaReference[],
 ): Promise<void> {
   // Remove old dependencies for this field
   await query(
     'DELETE FROM formula_dependencies WHERE sheet_id = $1 AND field_id = $2',
     [sheetId, fieldId],
   )
-  // Insert new dependencies
+  if (formulaReferences) return insertResolvedFormulaDependencies(query, sheetId, fieldId, formulaReferences)
+  const dependsOnFieldIds = multitableFormulaEngine.extractFieldReferences(expression)
+  const relLink = extractRelationAggregationLinkFieldId(expression)
+  if (relLink && !dependsOnFieldIds.includes(relLink)) dependsOnFieldIds.push(relLink)
   for (const depFieldId of dependsOnFieldIds) {
     await query(
       `INSERT INTO formula_dependencies (sheet_id, field_id, depends_on_field_id, depends_on_sheet_id)
@@ -1484,15 +1524,6 @@ type LookupFieldConfig = {
   // cross-base lookup of an unreadable foreign field is ALWAYS masked (flag ignored).
   skipForeignFieldMasking?: boolean
 }
-
-type RollupAggregation =
-  // NUMERIC reducers (rollupResultType → 'number').
-  | 'count' | 'sum' | 'avg' | 'min' | 'max' | 'countall' | 'unique'
-  // Slice 2b — NON-numeric reducers. concatenate → 'string'; and/or/xor → 'boolean'. A rollup's value is
-  // therefore no longer always numeric, so every filter/sort/dashboard/automation/rollup-filter consumer
-  // resolves the field through resolveEffectiveFieldType (which maps rollup → rollupResultType) instead of
-  // assuming 'number'.
-  | 'concatenate' | 'and' | 'or' | 'xor'
 
 // Slice 2b — the VALUE KIND a rollup aggregation produces. The single source of truth that lets every
 // rollup-aware consumer pick string/number/boolean comparators instead of hardcoding 'number'.
@@ -1793,111 +1824,9 @@ const REL_AGG_LIMIT_SENTINEL = '#LIMIT!'
 // cardinality; this caps the linked records a single call may scan before #LIMIT!.
 const MAX_RELATION_SCAN_RECORDS = 1000
 
-// Aggregation kind per function name. First cut ships SUM only; the map is the
-// extension point for RELCOUNTIF/RELAVGIF (own goldens each).
-const RELATION_AGG_FUNCTIONS: Record<string, RollupAggregation> = {
-  RELSUMIF: 'sum',
-  RELAVGIF: 'avg',
-  RELCOUNTIF: 'countall', // counts MATCHED linked records (no sum target — 4-arg form, see the parser)
-}
+export { expressionHasRelationAggregationButNotSole, parseRelationAggregationCall }
 
-// Slice B — lookup family: single-row first-match resolution (NOT aggregation). Same grammar + the same
-// permission/taint/fan-out pipeline as the aggregations; the resolver returns the FIRST matched linked
-// record's returnField (in link order) instead of reducing the set.
-const RELATION_LOOKUP_FUNCTIONS = new Set<string>(['RELLOOKUP'])
-// Slice C — array family: return the permission-filtered matched target values as an ARRAY (no reduction).
-// Same grammar + the same materialize/permission/taint/fan-out pipeline; the resolver returns the values[]
-// in link order instead of aggregating (Slice A) or first-matching (Slice B).
-const RELATION_ARRAY_FUNCTIONS = new Set<string>(['RELVALUES'])
 const REL_NA_SENTINEL = '#N/A' // lookup not-found (no matched row) — distinct from #PERM! (a denied FIELD)
-
-type RelationAggregationCall = {
-  fnName: string
-  kind: 'aggregation' | 'lookup' | 'array'
-  aggregation: RollupAggregation | null // null when kind === 'lookup' | 'array'
-  linkFieldId: string
-  targetFieldId: string // the returnField when kind === 'lookup'
-  criteria: { fieldId: string; operator: string; valueExpr: string } // the matchField when kind === 'lookup'
-}
-
-// Split a call's arg list on top-level commas, respecting double-quoted strings.
-// Slice A's grammar has NO nested parens (field-id/op/value are quoted literals, a
-// bare number, or a single {fld_*} ref), so a quote-aware split suffices — and we
-// reject nested parens, keeping clear of the fragile general-expression substitution
-// the design-lock (Block 6) rejected.
-function splitTopLevelArgs(argText: string): string[] | null {
-  const args: string[] = []
-  let cur = ''
-  let inQuote = false
-  for (let i = 0; i < argText.length; i++) {
-    const ch = argText[i]
-    if (ch === '"') { inQuote = !inQuote; cur += ch; continue }
-    if (!inQuote && ch === ',') { args.push(cur.trim()); cur = ''; continue }
-    if (!inQuote && (ch === '(' || ch === ')')) return null // nested call/paren — outside Slice A grammar
-    cur += ch
-  }
-  if (inQuote) return null // unterminated quote
-  args.push(cur.trim())
-  return args
-}
-
-function unquoteStringArg(arg: string): string | null {
-  if (arg.length >= 2 && arg.startsWith('"') && arg.endsWith('"')) return arg.slice(1, -1)
-  return null
-}
-
-// Parse an expression IFF it is EXACTLY a single relation-aggregation call (Slice A's
-// narrow first cut — composition like `RELSUMIF(...)+1` is deferred and detected
-// separately as a fail-loud cliff). `expression` must have the leading '=' and
-// surrounding whitespace already stripped. Returns null for any normal formula.
-export function parseRelationAggregationCall(expression: string): RelationAggregationCall | null {
-  const m = /^([A-Za-z_]+)\s*\(([\s\S]*)\)$/.exec(expression.trim())
-  if (!m) return null
-  const fnName = m[1].toUpperCase()
-  const aggregation = RELATION_AGG_FUNCTIONS[fnName] ?? null
-  const isLookup = RELATION_LOOKUP_FUNCTIONS.has(fnName)
-  const isArray = RELATION_ARRAY_FUNCTIONS.has(fnName)
-  if (!aggregation && !isLookup && !isArray) return null
-  const kind: 'aggregation' | 'lookup' | 'array' = isLookup ? 'lookup' : isArray ? 'array' : 'aggregation'
-  const args = splitTopLevelArgs(m[2])
-  if (!args) return null
-  // RELCOUNTIF counts MATCHED linked records — no sum target (4 args: link, criteria, op, value). The
-  // others sum/avg a foreign target (5 args: link, target, criteria, op, value). For COUNTIF, targetFieldId
-  // is set to the criteria field so the foreign-FIELD readability + taint gates (which key on targetFieldId)
-  // still cover the only foreign field it reads (and `countall` ignores the per-record value).
-  let linkFieldId: string | null
-  let targetFieldId: string | null
-  let criteriaFieldId: string | null
-  let operator: string | null
-  let valueExpr: string
-  if (fnName === 'RELCOUNTIF') {
-    if (args.length !== 4) return null
-    linkFieldId = unquoteStringArg(args[0])
-    criteriaFieldId = unquoteStringArg(args[1])
-    operator = unquoteStringArg(args[2])
-    valueExpr = args[3]
-    targetFieldId = criteriaFieldId
-  } else {
-    if (args.length !== 5) return null
-    linkFieldId = unquoteStringArg(args[0])
-    targetFieldId = unquoteStringArg(args[1])
-    criteriaFieldId = unquoteStringArg(args[2])
-    operator = unquoteStringArg(args[3])
-    valueExpr = args[4]
-  }
-  if (!linkFieldId || !targetFieldId || !criteriaFieldId || !operator || valueExpr.length === 0) return null
-  // RELLOOKUP uses the 5-arg branch: link, returnField (→ targetFieldId), matchField (→ criteria.fieldId), op, value.
-  return { fnName, kind, aggregation, linkFieldId, targetFieldId, criteria: { fieldId: criteriaFieldId, operator, valueExpr } }
-}
-
-// True iff the expression MENTIONS a relation-aggregation function but is NOT a sole
-// call (e.g. `RELSUMIF(...)+1`). Slice A is sole-call only; the recompute path turns
-// this into a fail-loud diagnostic rather than a silent wrong value or a raw #NAME?.
-export function expressionHasRelationAggregationButNotSole(expression: string): boolean {
-  const mentions = [...Object.keys(RELATION_AGG_FUNCTIONS), ...RELATION_LOOKUP_FUNCTIONS, ...RELATION_ARRAY_FUNCTIONS].some((fn) => new RegExp(`\\b${fn}\\s*\\(`, 'i').test(expression))
-  if (!mentions) return false
-  return parseRelationAggregationCall(expression) === null
-}
 
 // The link field id of a relation-aggregation expression — a SAME-sheet dependency the {fld}-ref
 // extractor misses (the link arg is a string literal, not a {fld} ref). Registering it makes a link-field
@@ -2130,12 +2059,17 @@ export function resolveEffectiveFieldType(field: { type: string; property?: unkn
   return rollupResultType(cfg?.aggregation ?? 'count') // 'number' | 'string' | 'boolean' — all valid field types
 }
 
+/**
+ * `stored` is the property before the edit. In strict mode an id it named and that is missing here is left to the
+ * check at the write (`assertFieldReferences`), which tells a deleted object from one of another organization.
+ */
 async function validateLookupRollupConfig(
   req: Request,
   query: QueryFn,
   sheetId: string,
   type: UniverMetaField['type'],
   property: unknown,
+  stored?: unknown,
 ): Promise<string | null> {
   if (type !== 'lookup' && type !== 'rollup') return null
 
@@ -2146,12 +2080,19 @@ async function validateLookupRollupConfig(
       ? 'Lookup 属性需要 relatedLinkFieldId 和 lookUpTargetFieldId'
       : 'Rollup 属性需要 linkedFieldId、targetFieldId 和 aggregation'
   }
+  const rollupFilters = type === 'rollup' ? (config as RollupFieldConfig).filters ?? [] : []
+  // Over another link the stored target and filter fields are new ones.
+  const before = relationReferences(isMultiOrgStrict() ? stored : undefined)
+  const kept = new Set(before.links.includes(config.linkFieldId) ? before.fields : [])
+  const allKept = [config.targetFieldId, ...rollupFilters.map((cond) => cond.fieldId)].every((id) => kept.has(id))
 
   const linkFieldRes = await query(
     'SELECT id, type, property FROM meta_fields WHERE sheet_id = $1 AND id = $2',
     [sheetId, config.linkFieldId],
   )
   if ((linkFieldRes as any).rows.length === 0) {
+    if (allKept) return null
+    if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
     return `Link 字段不存在：${config.linkFieldId}`
   }
   const linkRow = (linkFieldRes as any).rows[0]
@@ -2165,22 +2106,27 @@ async function validateLookupRollupConfig(
   }
 
   if (config.foreignSheetId && config.foreignSheetId !== linkCfg.foreignSheetId) {
+    await assertSheetReferences(query, { sheetId }, [linkCfg.foreignSheetId, config.foreignSheetId])
     return `外表不匹配：Link 字段指向 ${linkCfg.foreignSheetId}，配置为 ${config.foreignSheetId}`
   }
 
+  if (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId)) {
+    if (allKept) return null
+    throw new CrossOrgReferenceError()
+  }
   const targetRes = await query(
     'SELECT id FROM meta_fields WHERE sheet_id = $1 AND id = $2',
     [linkCfg.foreignSheetId, config.targetFieldId],
   )
-  if (targetRes.rows.length === 0 || (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId))) {
+  if (targetRes.rows.length === 0 && !kept.has(config.targetFieldId)) {
+    if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
     return `外表字段不存在：${config.targetFieldId}（sheetId=${linkCfg.foreignSheetId}）`
   }
 
   // Slice 3 — rollup filter conditions must reference real foreign fields (a typo'd condition would
   // otherwise silently never-match at read time). Field-READABILITY is a per-actor read-time gate
   // (fail-closed in resolveLookupValues), not a save-time check, so it's deliberately not enforced here.
-  const rollupConfig = type === 'rollup' ? (config as RollupFieldConfig) : null
-  if (rollupConfig?.filters && rollupConfig.filters.length > 0) {
+  if (rollupFilters.length > 0) {
     const foreignFieldRes = await query(
       'SELECT id, type, property FROM meta_fields WHERE sheet_id = $1',
       [linkCfg.foreignSheetId],
@@ -2194,9 +2140,11 @@ async function validateLookupRollupConfig(
         resolveEffectiveFieldType({ type: mapFieldType(String(r.type ?? '')), property: r.property }),
       ]),
     )
-    for (const cond of rollupConfig.filters) {
+    for (const cond of rollupFilters) {
       const condFieldType = foreignFieldTypeById.get(cond.fieldId)
       if (!condFieldType) {
+        if (kept.has(cond.fieldId)) continue
+        if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
         return `Rollup 过滤条件引用了不存在的外表字段：${cond.fieldId}（sheetId=${linkCfg.foreignSheetId}）`
       }
       // Per-TYPE operator check (not a flat allow-list): evaluateMetaFilterCondition's per-type catch-all
@@ -2250,9 +2198,9 @@ function getLinkTargetSheetIdForMaterializationLock(type: UniverMetaField['type'
  *
  * Cross-base is detected by strict `===` on the two `base_id` values, so it INCLUDES null-vs-non-null
  * (a null/legacy base and a set base count as cross-base; null-vs-null is same-base and allowed).
- * In strict mode the target must first exist in the session organization. The foreign-sheet
- * READ-permission masking is §2a.3's job. Returns a Chinese-
- * with-id error string (matching `validateLookupRollupConfig`'s style) or null. The foreign value is
+ * In strict mode the target must first exist in the session organization; one that `stored` (the property before the
+ * edit) named already is left to the check at the write. The foreign-sheet READ-permission masking is §2a.3's job.
+ * Returns a Chinese-with-id error string (matching `validateLookupRollupConfig`'s style) or null. The foreign value is
  * extracted via `parseLinkFieldConfig` so all aliases (foreignSheetId / foreignDatasheetId /
  * datasheetId) are covered.
  *
@@ -2267,6 +2215,7 @@ async function validateLinkFieldConfig(
   sourceSheetId: string,
   type: UniverMetaField['type'],
   property: unknown,
+  stored?: unknown,
 ): Promise<string | null> {
   if (type !== 'link') return null
 
@@ -2274,14 +2223,17 @@ async function validateLinkFieldConfig(
   // No foreign sheet in the payload → nothing to validate (e.g. an incomplete draft). The authoritative
   // compat gate lives at the call sites; this internal guard is defensive.
   if (!linkCfg) return null
-  if (isAssignmentResultsStorageId(linkCfg.foreignSheetId) || isAssignmentResultsStorageId(linkCfg.foreignBaseId)
-    || (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId))) {
+  if (isAssignmentResultsStorageId(linkCfg.foreignSheetId) || isAssignmentResultsStorageId(linkCfg.foreignBaseId)) {
     return '链接字段目标不可用'
   }
+  const available = !isMultiOrgStrict() || await requestIncludesSheet(req, query, linkCfg.foreignSheetId)
 
   const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
-  const foreignSheet = await loadSheetRowShared(query, linkCfg.foreignSheetId)
-  if (!foreignSheet) return isMultiOrgStrict() ? '链接字段目标不可用' : null
+  const foreignSheet = available ? await loadSheetRowShared(query, linkCfg.foreignSheetId) : null
+  if (!foreignSheet) {
+    if (isMultiOrgStrict() && parseLinkFieldConfig(stored)?.foreignSheetId !== linkCfg.foreignSheetId) throw new CrossOrgReferenceError()
+    return null
+  }
 
   const sourceBaseId = sourceSheet?.baseId ?? null
   // ②b §2: disambiguated names. `actualForeignBaseId` = the foreign sheet's real base; `claimed` =
@@ -2289,6 +2241,7 @@ async function validateLinkFieldConfig(
   const actualForeignBaseId = foreignSheet.baseId ?? null
   const claimed = linkCfg.foreignBaseId ?? null
   if (claimed !== null && claimed !== actualForeignBaseId) {
+    await assertBaseReferences(query, { sheetId: sourceSheetId }, [claimed])
     return `链接字段 foreignBaseId 需与外表实际 base 一致：源表 base=${sourceBaseId ?? 'null'}，外表 ${linkCfg.foreignSheetId} 实际 base=${actualForeignBaseId ?? 'null'}，声明=${claimed ?? 'null'}`
   }
   if (baseIdsAreCrossBase(sourceBaseId, actualForeignBaseId)) {
@@ -2415,8 +2368,8 @@ async function validateSheetCreateNoRetroactiveCrossBaseLink(
  * chain would silently compute against stale intermediate values. This closes the
  * raw-API path the frontend can't. lookup/rollup fields ARE permitted as formula
  * inputs (the frontend offers them — only `type !== 'formula'` is filtered), so only
- * `formula`-typed references and self-references are rejected. Unknown / missing
- * references stay tolerated (current behavior; a separate decision). Returns an
+ * `formula`-typed references and self-references are rejected. Strict mode checks
+ * unresolved field ids separately when resolving dependencies. Returns an
  * error message (matching `validateLookupRollupConfig`'s Chinese-with-field-id style)
  * or null when the expression is clean.
  */
@@ -6902,24 +6855,86 @@ function redactRecordRevisionEntry(item: RecordRevisionEntry, allowedFieldIds: S
   }
 }
 
+// Field ids are unique across sheets. Keep the declared link target from the same fields used for
+// the permission mask. A malformed declaration has no valid target, even for an administrator.
+type HistoricalLinkTargets = Map<string, string | null>
+
+/**
+ * History and trash contain stored id lists. A live edge lookup would replace the historical value
+ * with today's links. Filter the original cells instead, in order, with one target lookup per page.
+ * Call only on projected copies, after the record, field and mirror masks.
+ */
+async function redactHistoricalLinks(
+  query: QueryFn, access: OrgBoundAccess, targets: HistoricalLinkTargets, values: Array<Record<string, unknown> | null>,
+): Promise<void> {
+  if (targets.size === 0) return
+  const orgId = fenceOrgOf(access)
+  if (orgId === undefined) return
+  const wanted = new Set<string>()
+  const cells: Array<{ data: Record<string, unknown>; field: string; sheet: string; ids: string[] }> = []
+  for (const data of values) {
+    if (!data) continue
+    for (const [field, value] of Object.entries(data)) {
+      const sheet = targets.get(field)
+      if (sheet === undefined || value == null) continue
+      if (!sheet) { data[field] = []; continue }
+      const ids = normalizeLinkIds(value)
+      for (const id of ids) wanted.add(id)
+      cells.push({ data, field, sheet, ids })
+    }
+  }
+  const rows = orgId && wanted.size ? (await query(
+    `SELECT r.id, r.sheet_id FROM meta_records r
+       JOIN meta_sheets s ON s.id = r.sheet_id AND s.deleted_at IS NULL
+       JOIN meta_bases b ON b.id = s.base_id AND b.deleted_at IS NULL
+      WHERE r.id = ANY($1::text[]) AND b.org_id = $2`, [[...wanted], orgId],
+  )).rows as Array<{ id: string; sheet_id: string }> : []
+  const inside = new Map(rows.map(row => [row.id, row.sheet_id]))
+  for (const { data, field, sheet, ids } of cells) data[field] = ids.filter(id => inside.get(id) === sheet)
+}
+
+/**
+ * The same for the changes a restore preview shows. Call after the preview is signed: the signature stays over what is
+ * stored, which is what the restore checks and refuses itself.
+ */
+async function redactChangedLinks(
+  query: QueryFn, access: OrgBoundAccess, targets: HistoricalLinkTargets, changes: Array<{ fieldId: string; value: unknown }>,
+): Promise<void> {
+  const cells = changes.map(({ fieldId, value }): Record<string, unknown> => ({ [fieldId]: value }))
+  await redactHistoricalLinks(query, access, targets, cells)
+  changes.forEach((change, index) => { change.value = cells[index]![change.fieldId] })
+}
+
 // #2052 (b): the layer-2 ∧ layer-3 allowed-field set (the #2015 composite, hiddenFieldIds: [] — layer-1
 // excluded). Reused as the redaction gate for view-config filter literals.
-function computeAllowedFieldIds(fields: UniverMetaField[], capabilities: MultitableCapabilities, fieldScopeMap: Map<string, FieldPermissionScope>): Set<string> {
+function computeAllowedFieldIds(
+  fields: UniverMetaField[], capabilities: MultitableCapabilities, fieldScopeMap: Map<string, FieldPermissionScope>,
+  links?: HistoricalLinkTargets,
+): Set<string> {
   const visible = filterVisiblePropertyFields(fields)
   const perms = deriveFieldPermissions(visible, capabilities, { hiddenFieldIds: [], fieldScopeMap })
-  return new Set(visible.filter((field) => perms[field.id]?.visible !== false).map((field) => field.id))
+  const allowed = visible.filter((field) => perms[field.id]?.visible !== false)
+  if (links && isMultiOrgStrict()) {
+    for (const field of allowed) {
+      if (field.type === 'link') links.set(field.id, parseLinkFieldConfig(field.property)?.foreignSheetId ?? null)
+    }
+  }
+  return new Set(allowed.map((field) => field.id))
 }
 
 // #2052 (b): load the allowed-field set for a (sheet, subject). No subject / no sheet → EMPTY set =
 // FAIL CLOSED (anonymous/unscoped callers redact every filter literal — never the authenticated
 // "empty map ⇒ no denials ⇒ show all" default, which would fail open on public/base-only paths).
-async function loadAllowedFieldIds(query: QueryFn, sheetId: string | null | undefined, userId: string | null | undefined, capabilities: MultitableCapabilities): Promise<Set<string>> {
+async function loadAllowedFieldIds(
+  query: QueryFn, sheetId: string | null | undefined, userId: string | null | undefined, capabilities: MultitableCapabilities,
+  links?: HistoricalLinkTargets,
+): Promise<Set<string>> {
   if (!userId || !sheetId) return new Set()
   const [fields, fieldScopeMap] = await Promise.all([
     loadFieldsForSheet(query, sheetId),
     loadFieldPermissionScopeMap(query, sheetId, userId),
   ])
-  return computeAllowedFieldIds(fields, capabilities, fieldScopeMap)
+  return computeAllowedFieldIds(fields, capabilities, fieldScopeMap, links)
 }
 
 /**
@@ -6929,9 +6944,11 @@ async function loadAllowedFieldIds(query: QueryFn, sheetId: string | null | unde
  * formula-taint mask afterwards (D6), and row-level deny is unaffected. Used only after a valid reveal grant
  * is confirmed.
  */
-async function loadRevealedFieldIds(query: QueryFn, sheetId: string, capabilities: MultitableCapabilities): Promise<Set<string>> {
+async function loadRevealedFieldIds(
+  query: QueryFn, sheetId: string, capabilities: MultitableCapabilities, links?: HistoricalLinkTargets,
+): Promise<Set<string>> {
   const fields = await loadFieldsForSheet(query, sheetId)
-  return computeAllowedFieldIds(fields, capabilities, new Map<string, FieldPermissionScope>())
+  return computeAllowedFieldIds(fields, capabilities, new Map<string, FieldPermissionScope>(), links)
 }
 
 /**
@@ -6991,8 +7008,9 @@ async function buildHistoryAllowedFieldsBySheet(
   req: Request,
   query: QueryFn,
   sheetIds: string[],
-  userId: string,
-  reveal = false,
+  access: ResolvedRequestAccess,
+  reveal: boolean,
+  links: HistoricalLinkTargets,
 ): Promise<Map<string, Set<string>>> {
   const map = new Map<string, Set<string>>()
   for (const sheetId of sheetIds) {
@@ -7000,11 +7018,12 @@ async function buildHistoryAllowedFieldsBySheet(
     // A2 reveal lifts ONLY the per-subject field_permissions scope; taint is still masked below (D6), hidden/
     // system fields stay excluded, and row-level deny (projection row layer) is untouched.
     const baseAllowed = reveal
-      ? await loadRevealedFieldIds(query, sheetId, capabilities)
-      : await loadAllowedFieldIds(query, sheetId, userId, capabilities)
+      ? await loadRevealedFieldIds(query, sheetId, capabilities, links)
+      : await loadAllowedFieldIds(query, sheetId, access.userId, capabilities, links)
     const readable = await maskStoredRecordFieldIds(req, query, sheetId, undefined, baseAllowed)
     // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
     await withholdAttendanceMirrorFieldIds(req, query, sheetId, readable)
+    await withholdFieldsOnceOutside(query, access, sheetId, readable)
     map.set(sheetId, readable)
   }
   return map
@@ -7037,9 +7056,9 @@ async function resolveHistoryRevealActive(
       grantId: grant.id, subjectType: grant.subjectType, subjectId: grant.subjectId,
     })
     await query(
-      `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-       VALUES ($1, 'user', 'history_field_audit.reveal', 'meta_history_audit_reveal', $2, $3::jsonb, $3::jsonb)`,
-      [userId, baseId, meta],
+      `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+       VALUES ($1, 'user', 'history_field_audit.reveal', 'meta_history_audit_reveal', $2, $3::jsonb, $3::jsonb, ${baseAuditOrg('$4')})`,
+      [userId, baseId, meta, baseId],
     )
   } catch {
     return false // audit write failed → never disclose unaudited revealed data
@@ -7731,6 +7750,7 @@ async function ensurePeopleSheetPreset(
   await fenceWriterEntry(query, peopleSheetId)
 
   if (!peopleSheetRow) {
+    await assertIncomingFieldReferences(query, peopleSheetId, baseId)
     await query(
       // W0-1 v3.7 §3: set the server-owned, non-forgeable `system_kind` at provisioning time (never from a
       // client request). Requires the L5 migration (zzzz20260715180000) to have added the column — that
@@ -7785,26 +7805,28 @@ async function ensurePeopleSheetPreset(
   // Only what the sync writes is read: no email, no avatar.
   const orgId = fenceOrgOf(access)
   let userRows: Array<{ id: string; name: string | null }> = []
-  try {
-    const result = orgId === undefined
-      ? await query(
+  if (orgId === undefined) {
+    try {
+      const result = await query(
         `SELECT id, name
        FROM users
        WHERE is_active = TRUE
        ORDER BY created_at ASC, id ASC`,
       )
-      : await query(`SELECT u.id, u.name ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $1 ORDER BY u.created_at ASC, u.id ASC`, [orgId])
-    userRows = (result.rows as any[]).map((row) => ({
-      id: String(row.id),
-      name: typeof row.name === 'string' ? row.name : null,
-    }))
-  } catch (err: any) {
-    if (orgId !== undefined || !(typeof err?.code === 'string' && err.code === '42P01')) {
-      throw err
+      userRows = (result.rows as any[]).map((row) => ({
+        id: String(row.id),
+        name: typeof row.name === 'string' ? row.name : null,
+      }))
+    } catch (err: any) {
+      if (!(typeof err?.code === 'string' && err.code === '42P01')) {
+        throw err
+      }
     }
   }
 
-  const rewrittenOwners: YjsRecordIncarnation[] = []
+  const rewrittenOwners: YjsRecordIncarnation[] = orgId ? await syncOrganizationPeople(query, {
+    orgId, sheetId: peopleSheetId, userIdFieldId, nameFieldId, retiredFieldIds: [emailFieldId, avatarFieldId],
+  }) : []
   if (userRows.length > 0) {
     const existingRecords = await query(
       'SELECT id, data FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC',
@@ -8308,18 +8330,12 @@ async function loadRecordSummaries(
     effectiveDisplayFieldId = stringField?.id ?? selectableFields[0]?.id ?? null
   }
 
-  // Older directories can still contain rows for people who are no longer members.
-  const recordRes = args.peopleOrgId === undefined
-    ? await query(
-      'SELECT id, data FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC',
-      [sheetId],
-    )
-    : await query(
-      `SELECT id, data FROM meta_records WHERE sheet_id = $1
-         AND data ->> $2::text IN (SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $3)
-       ORDER BY created_at ASC, id ASC`,
-      [sheetId, fields.find(field => field.name.trim() === 'User ID')?.id ?? null, args.peopleOrgId],
-    )
+  const params: unknown[] = [sheetId]
+  const members = peopleSheetMemberCondition(args.peopleOrgId, fields, params)
+  const recordRes = await query(
+    `SELECT id, data FROM meta_records WHERE sheet_id = $1${members} ORDER BY created_at ASC, id ASC`,
+    params,
+  )
 
   let summaries = (recordRes.rows as Array<{ id: string; data: unknown }>).map((row) => {
     const data = normalizeJson(row.data)
@@ -8599,6 +8615,7 @@ async function createSeededSheet(args: { access: ResolvedRequestAccess; baseId?:
     const isGenuinelyNew = (existing.rows as unknown[]).length === 0
     if (isGenuinelyNew) {
       await acquireLinkTargetMaterializationLock(query as unknown as QueryFn, args.sheetId)
+      await assertIncomingFieldReferences(query, args.sheetId, baseId)
       const retroactiveCrossBase = await validateSheetCreateNoRetroactiveCrossBaseLink(query, args.sheetId, baseId, args.access)
       if (retroactiveCrossBase) {
         throw new CrossBaseLinkError(retroactiveCrossBase)
@@ -8613,6 +8630,7 @@ async function createSeededSheet(args: { access: ResolvedRequestAccess; baseId?:
     )
 
     if (!await isSheetInsideFence(query, args.sheetId, args.access)) throw new NotFoundError(SHEET_NOT_FOUND_MESSAGE)
+    let formulaReferences: readonly FormulaReference[] | undefined
     for (const field of fields) {
       // 种子是裸 SQL 写口，绕开了 POST/PATCH /fields 上的 `assertLinkFieldForeignSheetPresent`。把同一条
       // 规则挂在这里，模板将来再被改回"link 但没目标表"时当场炸（fail-closed），而不是静默给每张新表种
@@ -8620,6 +8638,8 @@ async function createSeededSheet(args: { access: ResolvedRequestAccess; baseId?:
       if (field.type === 'link' && !parseLinkFieldConfig(field.property)) {
         throw new LinkForeignSheetRequiredError()
       }
+      const resolved = await assertFieldReferences(query, args.sheetId, field.type, field.property)
+      if (field.id === totalId) formulaReferences = resolved
       await query(
         `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
          VALUES ($1, $2, $3, $4, $5::jsonb, $6)
@@ -8628,7 +8648,7 @@ async function createSeededSheet(args: { access: ResolvedRequestAccess; baseId?:
       )
     }
 
-    await syncFormulaDependencies(query, args.sheetId, totalId, multitableFormulaEngine.extractFieldReferences(expression))
+    await syncFormulaDependencies(query, args.sheetId, totalId, expression, formulaReferences)
 
     for (const record of records) {
       // revision-exempt: createSeededSheet template scaffold — hardcoded demo preset at sheet birth, not
@@ -8650,6 +8670,10 @@ async function createSeededSheet(args: { access: ResolvedRequestAccess; baseId?:
   await pool.transaction(async ({ query }) => {
     await run(query as unknown as QueryFn)
   })
+}
+
+function sendCrossOrgReferenceError(res: Response, err: CrossOrgReferenceError | PrincipalNotInOrgError): Response {
+  return res.status(err.statusCode).json({ ok: false, error: { code: err.code, message: err.message } })
 }
 
 class VersionConflictError extends Error {
@@ -8759,6 +8783,12 @@ function serializeWriterFenceConflict(err: unknown): WriterFenceConflictPayload 
 }
 
 function sendWriterFenceConflict(res: Response, err: unknown): Response | null {
+  if (err instanceof PersonFieldRestrictionError) {
+    return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
+  }
+  if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) {
+    return res.status(err.statusCode).json({ ok: false, error: { code: err.code, message: err.message } })
+  }
   if ((err as { code?: string } | null)?.code === 'SPH01') {
     return res.status(409).json({ ok: false, error: { code: 'STOCK_PREP_ROW_PROTECTED', message: '物料已交接或提交审批，请从业务办理入口处理' } })
   }
@@ -8768,6 +8798,17 @@ function sendWriterFenceConflict(res: Response, err: unknown): Response | null {
     ok: false,
     error: { code: failure.code, message: failure.message },
   })
+}
+
+/**
+ * The subject of a grant stands in the path of these routes, so a role that is not of the organization, or does not exist,
+ * is not found. In a body the same role is a wrong reference (422).
+ */
+function sendGrantSubjectRefusal(res: Response, subjectType: string, err: unknown): Response | null {
+  if (subjectType === 'role' && err instanceof PrincipalNotInOrgError) {
+    return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Role not found' } })
+  }
+  return sendWriterFenceConflict(res, err)
 }
 
 function serializePatchFailure(recordId: string, err: unknown): PatchFailurePayload | null {
@@ -8788,7 +8829,7 @@ function serializePatchFailure(recordId: string, err: unknown): PatchFailurePayl
   if (err instanceof ServiceFieldForbiddenError) {
     return { recordId, code: err.code, message: err.message }
   }
-  if (err instanceof ValidationError) {
+  if (err instanceof ValidationError || err instanceof PersonFieldRestrictionError) {
     return { recordId, code: 'VALIDATION_ERROR', message: err.message }
   }
   if (err instanceof ServiceValidationError) {
@@ -9730,12 +9771,15 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
   await lockSheetFieldRows(query, sheetId)
   const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
   await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, actorId)
+  const formulaReferences = await assertFieldReferences((sql, params = []) => query(sql, params), sheetId, type, property, { stored: property })
   try {
     await query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [fieldId, sheetId, name, type, JSON.stringify(property), order])
   } catch (e) {
     if ((e as { code?: string })?.code === '23505') throw new RecordServiceRestoreConflictError(`Config entity id is occupied, cannot undelete: ${fieldId}`)
     throw e
   }
+  // Strict mode: what the formula names now, not what was recorded when the field was deleted.
+  if (formulaReferences) await replaceResolvedFormulaDependencies(query, sheetId, fieldId, formulaReferences)
   // DEFINITION-ONLY (U4-L3) baseline: column values / meta_links / auto-number are NOT recovered by
   // default; the field is NOT re-added to any view config (lazy view re-integration, unaffected by 4c-2).
   // Record the recreate as a `create` revision (source='restore').
@@ -9757,6 +9801,36 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
     // state becomes a selectable exact anchor. With the fence flag OFF the ledger is inert and the legacy
     // write shape stays unchanged; with it ON, schema absence fails the enclosing transaction closed.
     const operation = await mintOperation(query, sheetId)
+    const cellParams: unknown[] = [deleteRevisionId, sheetId, fieldId]
+    const cells = `AND m.sheet_id = $2
+         AND t.config_revision_id = $1
+         AND t.field_id = $3
+         AND t.reason = 'field_delete'
+         AND NOT (m.data ? $3)`
+    let checkedCells = ''
+    let restoredValue = 't.value'
+    if (isMultiOrgStrict()) {
+      const { rows } = await query(
+        `SELECT t.id, t.value, m.data
+           FROM meta_records m JOIN meta_field_value_tombstones t ON m.id = t.record_id
+           ${cells}
+           FOR UPDATE OF m, t`,
+        cellParams,
+      ) as { rows: Array<{ id: string; value: unknown; data: Record<string, unknown> }> }
+      const { values } = await withoutUnknownLinks((sql, params = []) => query(sql, params), sheetId, rows.map(row => ({ [fieldId]: row.value })))
+      const stored = rows.map((row, index) => ({ ...row.data, ...values[index] }))
+      const { fields: storedFields } = await assertLinkValueReferences((sql, params = []) => query(sql, params), sheetId, stored, [], undefined, stored)
+      await assertPersonCells((sql, params = []) => query(sql, params), sheetId, stored.map(data => ({ data })),
+        storedFields.filter(field => field.id === fieldId))
+      cellParams.push(rows.map(row => row.id))
+      checkedCells = ' AND t.id = ANY($4::uuid[])'
+      // Only the cells that lost a link go back as they were read; any other value stays in the database as it is.
+      const changed = rows.flatMap((row, index) => values[index][fieldId] === row.value ? [] : [[row.id, values[index][fieldId]] as const])
+      if (changed.length) {
+        cellParams.push(JSON.stringify(Object.fromEntries(changed)))
+        restoredValue = 'COALESCE($5::jsonb -> t.id::text, t.value)'
+      }
+    }
     // Values: only into records that do NOT already carry this key (never overwrite a value written after
     // this recreate — the recreate above just happened in THIS same transaction, so the only way a record
     // could already have the key is a value legitimately written since — this WHERE clause is the guard).
@@ -9778,18 +9852,14 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
     // revision-emitted: field-undelete rehydration — recordRecordRevisionsBatch (batched multi-row INSERT) below, same txn.
     const rehydrated = (await query(
       `UPDATE meta_records m
-       SET data = data || jsonb_build_object($3::text, t.value),
+       SET data = data || jsonb_build_object($3::text, ${restoredValue}),
            version = m.version + 1,
            updated_at = now()
        FROM meta_field_value_tombstones t
        WHERE m.id = t.record_id
-         AND m.sheet_id = $2
-         AND t.config_revision_id = $1
-         AND t.field_id = $3
-         AND t.reason = 'field_delete'
-         AND NOT (m.data ? $3)
-       RETURNING m.id, m.version, m.data, t.value AS rehydrated_value`,
-      [deleteRevisionId, sheetId, fieldId],
+         ${cells}${checkedCells}
+       RETURNING m.id, m.version, m.data, ${restoredValue} AS rehydrated_value`,
+      cellParams,
     )) as any
     const rehydratedRows = rehydrated.rows as Array<{ id: unknown; version: unknown; data: unknown; rehydrated_value: unknown }>
     if (rehydratedRows.length > 0) {
@@ -9838,7 +9908,7 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
        FROM meta_link_tombstones t
        JOIN meta_records r1 ON r1.id = t.record_id
        JOIN meta_records r2 ON r2.id = t.foreign_record_id
-       WHERE t.source_revision_id = $1 AND t.field_id = $2 AND t.reason = 'field_delete'
+       WHERE t.source_revision_id = $1 AND t.field_id = $2 AND t.reason = 'field_delete'${andBesideSql('t.sheet_id', 'r1.sheet_id', 'r2.sheet_id')}
          ${linkFenceGuard}
          AND NOT EXISTS (
            SELECT 1 FROM meta_links ml
@@ -9870,6 +9940,8 @@ async function recreateViewFromConfig(query: TxnQuery, opts: {
   sheetId: string; viewId: string; before: Record<string, unknown>; actorId: string | null; source?: 'mutation' | 'restore'; restoredFromId?: string | null
 }): Promise<void> {
   const { sheetId, viewId, before, actorId } = opts
+  await assertFormSharePrincipals((sql, params = []) => query(sql, params), sheetId, before.config, { restored: true })
+  await assertConfigReferences((sql, params = []) => query(sql, params), sheetId, before, before)
   try {
     await query(
       'INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)',
@@ -9912,24 +9984,36 @@ async function loadLivePermissionGrant(query: TxnQuery, scope: PermissionScope, 
 
 /** Apply a de-escalation: set the grant to `target` (rev.before; null = revoke), mirroring the forward grant write,
  * + record a source='restore' permission revision (live → target). Caller MUST have verified de-escalation vs live. */
-async function applyPermissionDeEscalation(query: TxnQuery, opts: { scope: PermissionScope; parts: string[]; sheetId: string; entityId: string; live: PermGrant; target: PermGrant; actorId: string | null; restoredFromId: string | null }): Promise<void> {
-  const { scope, parts, sheetId, entityId, live, target, actorId, restoredFromId } = opts
+async function applyPermissionDeEscalation(query: TxnQuery, opts: { scope: PermissionScope; parts: string[]; sheetId: string; entityId: string; live: PermGrant; target: PermGrant; actorId: string | null; platformAdmin: boolean; restoredFromId: string | null }): Promise<void> {
+  const { scope, parts, sheetId, entityId, live, target, actorId, platformAdmin, restoredFromId } = opts
   if (scope === 'field') {
     const [fieldId, subjectType, subjectId] = parts
     if (!target) await query('DELETE FROM field_permissions WHERE sheet_id = $1 AND field_id = $2 AND subject_type = $3 AND subject_id = $4', [sheetId, fieldId, subjectType, subjectId])
     // Stamped for the same reason as the forward authoring write above: a restored grant is an
     // operator decision too, and leaving it unattributed would make it retirable by a pack reconcile.
-    else await query('INSERT INTO field_permissions(sheet_id, field_id, subject_type, subject_id, visible, read_only, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (sheet_id, field_id, subject_type, subject_id) DO UPDATE SET visible = EXCLUDED.visible, read_only = EXCLUDED.read_only, created_by = EXCLUDED.created_by', [sheetId, fieldId, subjectType, subjectId, target.visible !== false, target.readOnly === true, operatorFieldPermissionCreatedBy(actorId)])
+    else {
+      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], platformAdmin)
+      await query('INSERT INTO field_permissions(sheet_id, field_id, subject_type, subject_id, visible, read_only, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (sheet_id, field_id, subject_type, subject_id) DO UPDATE SET visible = EXCLUDED.visible, read_only = EXCLUDED.read_only, created_by = EXCLUDED.created_by', [sheetId, fieldId, subjectType, subjectId, target.visible !== false, target.readOnly === true, operatorFieldPermissionCreatedBy(actorId)])
+    }
   } else if (scope === 'view') {
     const [viewId, subjectType, subjectId] = parts
+    const permission = target?.permission
+    const granting = typeof permission === 'string' && permission !== 'none'
+    if (granting && subjectType !== 'role') await lockViewOnSheet(query, sheetId, viewId)
     await query('DELETE FROM meta_view_permissions WHERE view_id = $1 AND subject_type = $2 AND subject_id = $3', [viewId, subjectType, subjectId])
-    if (target && typeof target.permission === 'string' && target.permission !== 'none') await query('INSERT INTO meta_view_permissions(view_id, subject_type, subject_id, permission) VALUES ($1,$2,$3,$4)', [viewId, subjectType, subjectId, target.permission])
+    if (granting) {
+      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], platformAdmin)
+      await query('INSERT INTO meta_view_permissions(view_id, subject_type, subject_id, permission) VALUES ($1,$2,$3,$4)', [viewId, subjectType, subjectId, permission])
+    }
   } else {
     const [subjectType, subjectId] = parts
     await query('DELETE FROM spreadsheet_permissions WHERE sheet_id = $1 AND subject_type = $2 AND subject_id = $3 AND perm_code = ANY($4::text[])', [sheetId, subjectType, subjectId, MANAGED_SHEET_PERMISSION_CODES])
     const al = target && typeof target.accessLevel === 'string' ? target.accessLevel : null
     const code = al && al !== 'none' ? (CANONICAL_SHEET_PERMISSION_CODE_BY_ACCESS_LEVEL as Record<string, string>)[al] : undefined
-    if (code) await query('INSERT INTO spreadsheet_permissions(sheet_id, user_id, subject_type, subject_id, perm_code) VALUES ($1,$2,$3,$4,$5)', [sheetId, subjectType === 'user' ? subjectId : null, subjectType, subjectId, code])
+    if (code) {
+      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], platformAdmin)
+      await query('INSERT INTO spreadsheet_permissions(sheet_id, user_id, subject_type, subject_id, perm_code) VALUES ($1,$2,$3,$4,$5)', [sheetId, subjectType === 'user' ? subjectId : null, subjectType, subjectId, code])
+    }
   }
   const keys = (scope === 'field' ? FIELD_PERMISSION_HISTORY_KEYS : scope === 'view' ? VIEW_PERMISSION_HISTORY_KEYS : SHEET_PERMISSION_HISTORY_KEYS) as unknown as ReadonlyArray<string>
   const diff = live && target ? configUpdateDiff(live, target, keys) : live ? configDeleteDiff(live, keys) : target ? configCreateDiff(target, keys) : null
@@ -10437,15 +10521,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const orgId = fenceOrgOf(access)
       const counts = req.query.includeRecordCounts === 'true'
       const list = async (query: QueryFn) => {
-        const readableOf = (rows: any[]) => filterReadableSheetRowsForAccess(
-          query,
-          filterVisibleSheetRows(rows).map((row: any) => ({
-            id: String(row.id),
-            denyEnabled: row.row_level_read_permissions_enabled === true || row.base_id === APPROVAL_PROJECTION_BASE_ID,
-            base_id: typeof row.base_id === 'string' ? row.base_id : null,
-          })),
-          access,
-        )
+        const readableOf = async (rows: any[]) => {
+          const projectionBaseIds = await loadApprovalProjectionBaseIds(query, rows.map((row: any) => row.base_id))
+          return filterReadableSheetRowsForAccess(
+            query,
+            filterVisibleSheetRows(rows).map((row: any) => ({
+              id: String(row.id),
+              denyEnabled: row.row_level_read_permissions_enabled === true || projectionBaseIds.has(row.base_id),
+              base_id: typeof row.base_id === 'string' ? row.base_id : null,
+            })),
+            access,
+          )
+        }
         const totals = new Map<string, number>()
         const countRecords = async (pageSheets: Array<{ id: string; denyEnabled: boolean; base_id: string | null }>) => {
           if (pageSheets.length === 0) return
@@ -10555,7 +10642,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const access = await resolveRequestAccess(req)
       if (!access.userId) return res.status(401).json({ error: 'Authentication required' })
-      if (isElearningProjectionBaseIdCandidate(baseId) || baseId === APPROVAL_PROJECTION_BASE_ID) return sendForbidden(res)
+      if (isElearningProjectionBaseIdCandidate(baseId) || await isApprovalProjectionBase(pool.query.bind(pool), baseId)) return sendForbidden(res)
       const globalCapabilities = deriveCapabilities(access.permissions, access.isAdminRole)
       const limit = parsed.data.limit ?? 20
       const data = await pool.transaction(async ({ query }) => {
@@ -10640,7 +10727,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   router.post('/bases', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
     const schema = z.object({
-      id: z.string().min(1).max(50).optional(),
+      id: requestedRootId(),
       name: z.string().min(1).max(255),
       icon: z.string().min(1).max(64).optional(),
       color: z.string().min(1).max(32).optional(),
@@ -10770,7 +10857,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
    * 注意方向:这个回退只让**读**的结果更少,写入口(POST/DELETE)没有任何对应回退。
    */
   router.get('/templates', rbacGuard('multitable', 'read'), async (req: Request, res: Response) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     const builtin = listMultitableTemplates()
     try {
       const pool = poolManager.get()
@@ -10815,7 +10901,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
    * 不会退化成「不限」。
    */
   router.post('/templates', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     const schema = z.object({
       baseId: z.string().min(1).max(50),
       name: z.string().min(1).max(255).optional(),
@@ -10872,11 +10957,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const capabilities = deriveCapabilities(access.permissions, access.isAdminRole)
       if (!capabilities.canManageFields) return sendForbidden(res, SAVE_AS_TEMPLATE_FORBIDDEN_MESSAGE)
 
-      if (!await isBaseInsideFence(pool.query.bind(pool), baseId, access)) {
-        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Base not found: ${baseId}` } })
-      }
-
       if (parsed.data.includeBatchWorkflow === true) {
+        if (!await isBaseInsideFence(pool.query.bind(pool), baseId, access)) {
+          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Base not found: ${baseId}` } })
+        }
         if (!capabilities.canManageAutomation) {
           return sendForbidden(res, 'Saving batch workflow settings with a template requires automation authority (workflow:write) as well as schema authority.')
         }
@@ -11062,7 +11146,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
    * 与创建同档鉴权;租户维度写在 SQL 里,别的租户即使猜到 id 也只会拿到 404。
    */
   router.delete('/templates/:templateId', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     const templateId = typeof req.params.templateId === 'string' ? req.params.templateId.trim() : ''
     if (!templateId) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'templateId is required' } })
@@ -11106,7 +11189,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   })
 
   router.post('/templates/:templateId/install', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     const schema = z.object({
       baseName: z.string().min(1).max(255).optional(),
       workspaceId: z.string().min(1).max(100).optional(),
@@ -11248,7 +11330,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let statusCode: number
       let errorCode: string
       let message: string
-      if (err instanceof MultitableTemplateNotFoundError) {
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) {
+        statusCode = err.statusCode
+        errorCode = err.code
+        message = err.message
+      } else if (err instanceof MultitableTemplateNotFoundError) {
         statusCode = 404
         errorCode = 'NOT_FOUND'
         message = err.message
@@ -11303,7 +11389,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   // meaningless for read-only users. Conflict messages are English + a stable
   // kind; clients localize by kind (formula dry-run convention).
   router.post('/templates/:templateId/dry-run', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     // Request body is install-shaped on purpose (workspaceId accepted for
     // parity; it does not influence id occupancy).
     const schema = z.object({
@@ -11608,7 +11693,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const baseRow = !access.isAdminRole
         && readableSheetRows.length === 0
         && typeof resolvedBaseId === 'string'
-        && (resolvedBaseId === APPROVAL_PROJECTION_BASE_ID || isElearningProjectionBaseIdCandidate(resolvedBaseId))
+        && (await isApprovalProjectionBase(pool.query.bind(pool), resolvedBaseId) || isElearningProjectionBaseIdCandidate(resolvedBaseId))
         ? undefined
         : loadedBaseRow
 
@@ -12056,11 +12141,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
-      const items = await listSheetPermissionCandidates(pool.query.bind(pool), sheetId, { q, limit })
+      const items = await listSheetPermissionCandidates(pool.query.bind(pool), sheetId, { q, limit }, access)
       return res.json({ ok: true, data: { items, total: items.length, limit, query: q } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -12076,7 +12161,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   // a record's person field), NOT canManageSheetAccess like /permission-candidates.
   //
   // #5781 — THIS CHANGE BOUNDS DISCLOSURE ONLY; IT DOES NOT NARROW WHO IS ELIGIBLE.
-  // Plainly: the underlying eligible set is DEPLOYMENT-WIDE, not sheet-scoped. It comes from
+  // In strict mode both the picker and the validator start with active members of the sheet organization.
+  // In compatibility mode the underlying eligible set is deployment-wide. It comes from
   // loadSheetMemberUserIdSet → listSheetPermissionCandidates, whose `user_candidates` CTE carries the
   // sheet id only in the LEFT JOIN ON clause and filters on nothing but the search term — so "sheet
   // members" is really "every active user in the deployment HOLDING A GLOBAL multitable:read/write
@@ -12201,7 +12287,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     const exactMatch = req.query.match === 'exact'
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
@@ -12254,6 +12340,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         exactMatch
           ? { exact: q, limit: PERSON_DIRECTORY_MAX_ITEMS + 1 }
           : { search: q, limit: PERSON_DIRECTORY_MAX_ITEMS + 1 },
+        access,
       )
       const hasMore = page.length > PERSON_DIRECTORY_MAX_ITEMS
       const items = hasMore ? page.slice(0, PERSON_DIRECTORY_MAX_ITEMS) : page
@@ -12297,7 +12384,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness, stockPrepOverview } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness, stockPrepOverview } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // S3 fix round 1 (R1): the stock-preparation project overview keeps access management (so it can be
@@ -12311,31 +12398,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'write-own is only supported for direct user grants' } })
       }
 
-      if (subjectType === 'user') {
-        const userResult = await pool.query(
-          'SELECT id FROM users WHERE id = $1',
-          [subjectId],
-        )
-        if (userResult.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `User not found: ${subjectId}` } })
-        }
-      } else if (subjectType === 'role') {
-        const roleResult = await pool.query(
-          'SELECT id FROM roles WHERE id = $1',
-          [subjectId],
-        )
-        if (roleResult.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Role not found: ${subjectId}` } })
-        }
-      } else {
-        const groupResult = await pool.query(
-          'SELECT id FROM platform_member_groups WHERE id::text = $1',
-          [subjectId],
-        )
-        if (groupResult.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Member group not found: ${subjectId}` } })
-        }
-      }
+      const missing = await missingPermissionSubject(pool.query.bind(pool), subjectType, subjectId)
+      if (missing) return res.status(404).json({ ok: false, error: missing })
 
       await pool.transaction(async ({ query }) => {
         // Never-escalate-under-concurrency (#3389 follow-up): take the SAME meta_sheets row lock the
@@ -12372,6 +12436,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           [sheetId, subjectType, subjectId, MANAGED_SHEET_PERMISSION_CODES],
         )
         if (parsed.data.accessLevel !== 'none') {
+          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], access.isAdminRole)
           await query(
             `INSERT INTO spreadsheet_permissions(sheet_id, user_id, subject_type, subject_id, perm_code)
              VALUES ($1, $2, $3, $4, $5)`,
@@ -12424,6 +12489,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError) return sendGrantSubjectRefusal(res, subjectType, err)
       if (isRecoveryAuthorityBusyError(err)) return sendRecoveryAuthorityBusy(res)
       // #5938: the in-transaction liveness re-check (under the row lock) found the sheet gone. Same
       // values-free body the pre-transaction gate answers, so the window is not an existence oracle.
@@ -12587,6 +12653,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           conditionalReadRules: parseConditionalRules(((beforeResult as any).rows?.[0] as { rules?: unknown } | undefined)?.rules).rules,
         }
         const after = { conditionalReadRules: rules }
+        await assertConfigReferences(query, sheetId, after, before)
         await query('UPDATE meta_sheets SET conditional_read_rules = $1::jsonb WHERE id = $2', [JSON.stringify(rules), sheetId])
         const diff = configUpdateDiff(before, after, ['conditionalReadRules'])
         if (diff) {
@@ -12605,6 +12672,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       })
       return res.json({ ok: true, data: { rules } })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -12765,22 +12833,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
-      if (subjectType === 'user') {
-        const userCheck = await pool.query('SELECT id FROM users WHERE id = $1', [subjectId])
-        if (userCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `User not found: ${subjectId}` } })
-        }
-      } else if (subjectType === 'role') {
-        const roleCheck = await pool.query('SELECT id FROM roles WHERE id = $1', [subjectId])
-        if (roleCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Role not found: ${subjectId}` } })
-        }
-      } else {
-        const groupCheck = await pool.query('SELECT id FROM platform_member_groups WHERE id::text = $1', [subjectId])
-        if (groupCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Member group not found: ${subjectId}` } })
-        }
-      }
+      const missing = await missingPermissionSubject(pool.query.bind(pool), subjectType, subjectId)
+      if (missing) return res.status(404).json({ ok: false, error: missing })
 
       await pool.transaction(async ({ query }) => {
         // Never-escalate-under-concurrency (#3389 follow-up): lock the owning sheet row (the SAME lock the
@@ -12792,6 +12846,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // once it is HELD, so the verdict has to be re-taken here. `meta_view_permissions` rows outlive a
         // soft-deleted sheet exactly as `spreadsheet_permissions` rows do.
         await assertSheetLiveForUpdate(query, sheetId)
+        if (parsed.data.permission !== 'none' && subjectType !== 'role') await lockViewOnSheet(query, sheetId, viewId)
         const configBatchId = randomUUID()
         const beforeResult = await query(
           'SELECT permission FROM meta_view_permissions WHERE view_id = $1 AND subject_type = $2 AND subject_id = $3',
@@ -12803,6 +12858,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           [viewId, subjectType, subjectId],
         )
         if (parsed.data.permission !== 'none') {
+          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], access.isAdminRole)
           await query(
             `INSERT INTO meta_view_permissions(view_id, subject_type, subject_id, permission)
              VALUES ($1, $2, $3, $4)`,
@@ -12839,6 +12895,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { viewId, subjectType, subjectId, permission: parsed.data.permission } })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendGrantSubjectRefusal(res, subjectType, err)
       // #5938: in-transaction liveness re-check (under the owning sheet's row lock) refused.
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
       const hint = getDbNotReadyMessage(err)
@@ -12985,7 +13042,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageFields) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
@@ -12994,22 +13051,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Field ${fieldId} not found in sheet ${sheetId}` } })
       }
 
-      if (subjectType === 'user') {
-        const userCheck = await pool.query('SELECT id FROM users WHERE id = $1', [subjectId])
-        if (userCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `User not found: ${subjectId}` } })
-        }
-      } else if (subjectType === 'role') {
-        const roleCheck = await pool.query('SELECT id FROM roles WHERE id = $1', [subjectId])
-        if (roleCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Role not found: ${subjectId}` } })
-        }
-      } else {
-        const groupCheck = await pool.query('SELECT id FROM platform_member_groups WHERE id::text = $1', [subjectId])
-        if (groupCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Member group not found: ${subjectId}` } })
-        }
-      }
+      const missing = await missingPermissionSubject(pool.query.bind(pool), subjectType, subjectId)
+      if (missing) return res.status(404).json({ ok: false, error: missing })
 
       await pool.transaction(async ({ query }) => {
         // Never-escalate-under-concurrency (#3389 follow-up): take the SAME meta_sheets row lock the
@@ -13056,6 +13099,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           // stock-preparation-field-permissions.ts's `operator` classification a property of the
           // data. Rows written before this shipped stay NULL, which that classifier also treats as
           // an operator row — that is the fallback, not the design.
+          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], access.isAdminRole)
           await query(
             `INSERT INTO field_permissions(sheet_id, field_id, subject_type, subject_id, visible, read_only, created_by)
              VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -13113,6 +13157,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         data: { sheetId, fieldId, subjectType, subjectId, visible: parsed.data.visible ?? true, readOnly: parsed.data.readOnly ?? false },
       })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError) return sendGrantSubjectRefusal(res, subjectType, err)
       if (isRecoveryAuthorityBusyError(err)) return sendRecoveryAuthorityBusy(res)
       // #5938: in-transaction liveness re-check (under the sheet row lock) refused.
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
@@ -13273,7 +13318,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (revealRequested && !reason) return res.status(400).json({ ok: false, error: { code: 'REASON_REQUIRED', message: 'A field-audit reveal requires a reason' } })
       const revealActive = await resolveHistoryRevealActive(pool.query.bind(pool), baseId, access, revealRequested, reason, ticket, 'history.events')
       // LOCK-3 field layer: a base-level list can show any readable sheet, so resolve allowed fields for all.
-      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), readableSheetIds, access.userId, revealActive)
+      const links: HistoricalLinkTargets = new Map()
+      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), readableSheetIds, access, revealActive, links)
       const fieldIdFilter = str(req.query.fieldId)
       const searchFilter = str(req.query.q)
       const cursorParam = str(req.query.cursor)
@@ -13287,6 +13333,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         to: str(req.query.to),
         fieldId: fieldIdFilter,
         search: searchFilter,
+        maskSearchLinks: links.size
+          ? (values: Array<Record<string, unknown>>) => redactHistoricalLinks(pool.query.bind(pool), access, links, values)
+          : undefined,
         cursor: cursorParam,
         limit: Number.isFinite(limit) ? limit : 50,
         offset: Number.isFinite(offset) ? offset : 0,
@@ -13345,10 +13394,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const dTicket = typeof req.query.ticket === 'string' && req.query.ticket.trim() ? req.query.ticket.trim() : undefined
       if (revealRequested && !dReason) return res.status(400).json({ ok: false, error: { code: 'REASON_REQUIRED', message: 'A field-audit reveal requires a reason' } })
       const revealActive = await resolveHistoryRevealActive(pool.query.bind(pool), baseId, access, revealRequested, dReason, dTicket, `history.batch:${batchId}`)
-      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), batchSheetIds, access.userId, revealActive)
+      const links: HistoricalLinkTargets = new Map()
+      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), batchSheetIds, access, revealActive, links)
       const detail = await loadHistoryBatchDetail(pool.query.bind(pool), readableSheetIds, batchId, access, allowedFieldsBySheet)
       // Denied and missing share the SAME 404 shape (LOCK-3: no existence oracle).
       if (!detail) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'History batch not found' } })
+      await redactHistoricalLinks(pool.query.bind(pool), access, links, detail.changes.flatMap(change => [change.before, change.after]))
       const names = await resolveUserDisplayNames(pool.query.bind(pool), detail.actorId ? [detail.actorId] : [])
       return res.json({ ok: true, data: { ...detail, actorName: detail.actorId ? names.get(detail.actorId) ?? null : null } })
     } catch (err) {
@@ -13404,10 +13455,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         denied = await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
       }
       // Field-mask: the SAME allowed-field chain as history detail (visible ∧ field_permissions, taint-dropped).
-      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
+      const links: HistoricalLinkTargets = new Map()
+      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities, links)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
       // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
       await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
 
       const visible: Array<{ recordId: string; version: number | null; data: Record<string, unknown> }> = []
       for (const id of liveIds) {
@@ -13425,6 +13478,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // cardinality. `boundEnumeratedRows`/`boundPageMeta` are the identity for every ordinary sheet.
       const boundedRecords = boundEnumeratedRows(readBound, visible.slice(offset, offset + limit), offset)
       const boundedTotal = boundPageMeta(readBound, { offset, limit, total, hasMore: false }).total
+      await redactHistoricalLinks(pool.query.bind(pool), access, links, boundedRecords.map(row => row.data))
       return res.json({ ok: true, data: { records: boundedRecords, total: boundedTotal, asOf: asOfIso } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -13490,9 +13544,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const recBaseRow = await pool.query('SELECT base_id FROM meta_sheets WHERE id = $1', [sheetId])
       const recBaseId = recBaseRow.rows.length > 0 ? String((recBaseRow.rows[0] as { base_id: unknown }).base_id) : ''
       const revealActive = await resolveHistoryRevealActive(pool.query.bind(pool), recBaseId, access, revealRequested, pReason, pTicket, `history.record:${recordId}`)
+      const links: HistoricalLinkTargets = new Map()
       const baseAllowedFieldIds = revealActive
-        ? await loadRevealedFieldIds(pool.query.bind(pool), sheetId, capabilities)
-        : await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
+        ? await loadRevealedFieldIds(pool.query.bind(pool), sheetId, capabilities, links)
+        : await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities, links)
       // §2a.3 (m1) via the single CHOKEPOINT (maskStoredRecordFieldIds): a record-revision
       // snapshot/patch can carry a MATERIALIZED formula value whose foreign lookup input is masked for
       // this actor; the source-sheet allowed-field set above does not catch it (the formula field
@@ -13503,8 +13558,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const allowedFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowedFieldIds)
       // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
       await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowedFieldIds)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowedFieldIds)
       const items = (await listRecordRevisions(pool.query.bind(pool), { sheetId, recordId, limit, offset }))
         .map((item) => redactRecordRevisionEntry(item, allowedFieldIds))
+      await redactHistoricalLinks(pool.query.bind(pool), access, links, items.flatMap(item => [item.patch, item.snapshot]))
       // Enrich each revision's actor with a display name (name → email) so the history timeline can show
       // "by <name>" instead of a raw user id; falls back to the id on the client when unresolved.
       const actorNames = await resolveUserDisplayNames(pool.query.bind(pool), items.map((it) => it.actorId))
@@ -13569,31 +13626,22 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         orgId === undefined ? [baseId] : [baseId, orgId],
       )
       if (baseCheck.rows.length === 0) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Base not found: ${baseId}` } })
-      // Subject must exist — mirror the field_permissions route's subject validation.
-      if (subjectType === 'user') {
-        const found = orgId === undefined
-          ? (await pool.query('SELECT id FROM users WHERE id = $1', [subjectId])).rows.length > 0
-          : orgId && await isActiveMember(pool.query.bind(pool), subjectId, orgId)
-        if (!found) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `User not found: ${subjectId}` } })
-      } else if (subjectType === 'role') {
-        const r = await pool.query('SELECT id FROM roles WHERE id = $1', [subjectId])
-        if (r.rows.length === 0) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Role not found: ${subjectId}` } })
-      } else {
-        const g = await pool.query('SELECT id FROM platform_member_groups WHERE id::text = $1', [subjectId])
-        if (g.rows.length === 0) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Member group not found: ${subjectId}` } })
-      }
+      const missing = await missingPermissionSubject(pool.query.bind(pool), subjectType, subjectId)
+      if (missing) return res.status(404).json({ ok: false, error: missing })
+
       // LOCK-2c atomicity: the grant INSERT and its audit row commit together or not at all — a failed audit
       // write rolls back the grant, so there is never a grant without its audit record.
       const grant = await pool.transaction(({ query }) =>
         issueHistoryAuditGrant(
           query,
-          { baseId, subjectType, subjectId, reason: parsed.data.reason, ticket: parsed.data.ticket, expiresAt: parsed.data.expiresAt, standing: parsed.data.standing },
+          { baseId, subjectType, subjectId, reason: parsed.data.reason, ticket: parsed.data.ticket, expiresAt: parsed.data.expiresAt, standing: parsed.data.standing, platformAdmin: access.isAdminRole },
           access.userId,
           Date.now(),
         ),
       )
       return res.status(201).json({ ok: true, data: grant })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
       if (err instanceof HistoryAuditGrantError) {
         return res.status(err.code === 'SELF_GRANT' ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
       }
@@ -14181,7 +14229,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (permissionRevertDirection(parsedPerm.scope, target, live) !== 'de-escalation') {
             return { status: 422, code: 'RESTORE_NOT_SUPPORTED', message: 'This permission revert is not a de-escalation (it would not reduce the subject\'s access); refused.' }
           }
-          await applyPermissionDeEscalation(query, { scope: parsedPerm.scope, parts: parsedPerm.parts, sheetId, entityId: rev.entity_id, live, target, actorId: getRequestActorId(req), restoredFromId: rev.id })
+          await applyPermissionDeEscalation(query, { scope: parsedPerm.scope, parts: parsedPerm.parts, sheetId, entityId: rev.entity_id, live, target, actorId: getRequestActorId(req), platformAdmin: access.isAdminRole, restoredFromId: rev.id })
           return null
         })
         if (failure) return res.status(failure.status).json({ ok: false, error: { code: failure.code, message: failure.message } })
@@ -14445,13 +14493,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         : kindFilter === 'grant'
           ? ['meta_history_audit_grant']
           : ['meta_history_audit_grant', 'meta_history_audit_reveal']
+      // The base may have been of another organization when a row was written, and an older row says of none. Strict
+      // mode shows the rows of the organization, as the audit log itself does.
+      const orgId = fenceOrgOf(access)
+      const params: unknown[] = [resourceTypes, baseId, limit, offset]
+      const ofOrg = orgId ? ` AND ${auditScopeCondition({ attribution: 'org', orgId }, params)}` : ''
       const rows = (await pool.query(
         `SELECT id, actor_id, action, resource_type, metadata, created_at
          FROM operation_audit_logs
-         WHERE resource_type = ANY($1::text[]) AND metadata->>'baseId' = $2
+         WHERE resource_type = ANY($1::text[]) AND metadata->>'baseId' = $2${ofOrg}
          ORDER BY created_at DESC
          LIMIT $3 OFFSET $4`,
-        [resourceTypes, baseId, limit, offset],
+        params,
       )).rows as Array<Record<string, unknown>>
       const entries = rows.map((r) => {
         const md = (r.metadata && typeof r.metadata === 'object' ? r.metadata : {}) as Record<string, unknown>
@@ -14548,8 +14601,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         .map((c) => ({ fieldId: c.fieldId, op: (c.op ?? 'set') as 'set' | 'unset', value: c.value }))
       // PV-2 mask: filter the diff to the actor's allowed fields (visible ∧ field_permissions, taint-dropped),
       // so a hidden field that WOULD change never appears in the preview — the SAME chain as history detail.
-      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
+      const links: HistoricalLinkTargets = new Map()
+      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities, links)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const visibleChanges = changes.filter((c) => allowed.has(c.fieldId))
       // Per-field: filter the ALREADY-MASKED diff to the selection (mask-then-filter, so a hidden requested field is
       // already gone — no 403-vs-no-op probe). Order/dups are irrelevant — a Set membership over the masked diff.
@@ -14571,6 +14626,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             changesHash: hashPreviewChanges(selectedChanges),
             actorId: access.userId,
           })
+      await redactChangedLinks(pool.query.bind(pool), access, links, selectedChanges)
       return res.json({ ok: true, data: { changes: selectedChanges, visibleAffectedFieldCount: selectedChanges.length, schemaDrift, targetVersion: previewTargetVersion, previewIdentity } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -14613,8 +14669,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         ? await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
         : new Set<string>()
       const rawTypeById = new Map<string, string>(((await pool.query('SELECT id, type FROM meta_fields WHERE sheet_id = $1', [sheetId])).rows as Array<{ id: string; type: unknown }>).map((r) => [String(r.id), String(r.type ?? '').trim().toLowerCase()]))
-      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
+      const links: HistoricalLinkTargets = new Map()
+      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities, links)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const asRec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
       // batch-load per-record live data + version + the target revision in 2 queries (not 2·N). The VERSION is the
       // per-record optimistic-concurrency anchor bound into the scopeHash (#2) — the FE submits it back to BS-3.
@@ -14663,6 +14721,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             scopeHash: hashScope(contributing),
             actorId: access.userId,
           })
+      await redactChangedLinks(pool.query.bind(pool), access, links, outcomes.flatMap(outcome => outcome.changes ?? []))
       return res.json({ ok: true, data: {
         records: outcomes,
         scope: scopeIds,
@@ -14814,7 +14873,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // Faithful set ∪ unset diff over restorable fields.
       // T6 P3 unify: the canonical raw diff (shared computeRecordRestoreDiff). Masking / gate / schema-drift /
       // expectedVersion stay below in this route — the helper only produces the raw diff.
-      const diff = computeRecordRestoreDiff({ fieldById, rawTypeById, targetSnapshot, currentData, recordId, currentVersion, normalizeLinkIds })
+      const storedDiff = computeRecordRestoreDiff({ fieldById, rawTypeById, targetSnapshot, currentData, recordId, currentVersion, normalizeLinkIds })
+      // What a field had when it led outside the organization is neither shown nor written back (history-field-origin.ts).
+      const restorable = new Set(storedDiff.map((ch) => ch.fieldId))
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, restorable)
+      const diff = storedDiff.filter((ch) => restorable.has(ch.fieldId))
 
       // Per-field (column-level) restore: when the caller passes `fieldIds`, restrict the diff to that
       // selection. The atomic gate below then runs over only the selected subset — so a user can restore
@@ -14979,6 +15042,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const diff = computeRecordRestoreDiff({ fieldById, rawTypeById, targetSnapshot, currentData, recordId, currentVersion, normalizeLinkIds })
       const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const maskedDiff = diff.filter((c) => allowed.has(c.fieldId))
       // Per-field: filter the ALREADY-MASKED diff to the selection (mask-then-filter, symmetric with the preview),
       // so the hash is over the SAME filtered set the preview minted. Order/dups irrelevant (Set membership).
@@ -15098,6 +15162,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const rawTypeById = new Map<string, string>(((await pool.query('SELECT id, type FROM meta_fields WHERE sheet_id = $1', [sheetId])).rows as Array<{ id: string; type: unknown }>).map((r) => [String(r.id), String(r.type ?? '').trim().toLowerCase()]))
       const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const deniedIds = (!access.isAdminRole && (await loadRowLevelReadDenyEnabled(pool.query.bind(pool), sheetId)))
         ? await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
         : new Set<string>()
@@ -15201,6 +15266,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // Step 3: per-record write fan-out (PARTIAL). Each record is its OWN patchRecords (its OWN transaction), so a
       // row-deny / version-conflict / field-forbidden on one record skips ONLY that record. The in-transaction CAS
       // (RecordChange.expectedVersion under SELECT FOR UPDATE) is the authoritative concurrency guard.
+      if (isMultiOrgStrict()) {
+        await preflightPartialCellWrites(pool.query.bind(pool), sheetId, new Map(contributing
+          .filter(c => !deniedIds.has(c.recordId) && !recordIsForbidden(c.diff))
+          .map(c => [c.recordId, c.diff])), 'restore')
+      }
       const outcomes: Outcome[] = []
       for (const c of contributing) {
         // fresh per-record row-deny re-check (the rare deny-added-since-preview edge) → partial-skip, no oracle leak
@@ -15214,16 +15284,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           })
           outcomes.push({ recordId: c.recordId, status: 'restored', newVersion: result.updated.find((u) => u.recordId === c.recordId)?.version, restoredFieldIds: c.diff.map((d) => d.fieldId) })
         } catch (err) {
+          if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) throw err
           if (serializeWriterFenceConflict(err)) { outcomes.push({ recordId: c.recordId, status: 'skipped', skipReason: 'error' }); continue }
           if (err instanceof ServiceVersionConflictError || err instanceof RecordServiceVersionConflictError) { outcomes.push({ recordId: c.recordId, status: 'skipped', skipReason: 'conflict' }); continue }
           if (err instanceof ServiceFieldForbiddenError || err instanceof RecordServiceFieldForbiddenError) { outcomes.push({ recordId: c.recordId, status: 'skipped', skipReason: 'forbidden' }); continue }
-          if (err instanceof ServiceValidationError || err instanceof RecordServiceValidationError) { outcomes.push({ recordId: c.recordId, status: 'skipped', skipReason: 'error' }); continue }
+          if (err instanceof ServiceValidationError || err instanceof RecordServiceValidationError || err instanceof PersonFieldRestrictionError) { outcomes.push({ recordId: c.recordId, status: 'skipped', skipReason: 'error' }); continue }
           throw err
         }
       }
       const restoredCount = outcomes.filter((o) => o.status === 'restored').length
       return res.json({ ok: true, data: { records: outcomes, restoredCount, skippedCount: outcomes.length - restoredCount, targetVersion } })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
       if (isUndefinedTableError(err, 'meta_record_revisions')) return res.status(404).json({ ok: false, error: { code: 'VERSION_NOT_FOUND', message: 'No revision history available' } })
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
@@ -16396,22 +16468,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
 
         const { subjectType, subjectId, accessLevel } = parsed.data
-        if (subjectType === 'user') {
-          const userCheck = await query('SELECT id FROM users WHERE id = $1', [subjectId])
-          if (userCheck.rows.length === 0) {
-            return { kind: 'error', status: 404, code: 'NOT_FOUND', message: `User not found: ${subjectId}` }
-          }
-        } else if (subjectType === 'role') {
-          const roleCheck = await query('SELECT id FROM roles WHERE id = $1', [subjectId])
-          if (roleCheck.rows.length === 0) {
-            return { kind: 'error', status: 404, code: 'NOT_FOUND', message: `Role not found: ${subjectId}` }
-          }
-        } else {
-          const groupCheck = await query('SELECT id FROM platform_member_groups WHERE id::text = $1', [subjectId])
-          if (groupCheck.rows.length === 0) {
-            return { kind: 'error', status: 404, code: 'NOT_FOUND', message: `Member group not found: ${subjectId}` }
-          }
-        }
+        const missing = await missingPermissionSubject(query, subjectType, subjectId)
+        if (missing) return { kind: 'error', status: 404, ...missing }
+        await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], requestAccess.isAdminRole)
 
         await query(
           `INSERT INTO record_permissions(sheet_id, record_id, subject_type, subject_id, access_level, created_by)
@@ -16435,6 +16494,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       return res.json({ ok: true, data: outcome.data })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
       if (isRecoveryAuthorityBusyError(err)) return sendRecoveryAuthorityBusy(res)
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
@@ -16709,6 +16769,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, getRequestActorId(req))
         }
 
+        const formulaReferences = await assertFieldReferences(query, sheetId, type, property, { requested: rawProperty })
         const insert = await query(
           `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
            VALUES ($1, $2, $3, $4, $5::jsonb, $6)
@@ -16720,10 +16781,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         // Track formula dependencies
         if (type === 'formula' && property?.expression) {
-          const refs = multitableFormulaEngine.extractFieldReferences(String(property.expression))
-          const relLink = extractRelationAggregationLinkFieldId(String(property.expression))
-          if (relLink && !refs.includes(relLink)) refs.push(relLink)
-          await syncFormulaDependencies(query, sheetId, fieldId, refs)
+          await syncFormulaDependencies(query, sheetId, fieldId, String(property.expression), formulaReferences)
         }
 
         if (type === 'autoNumber') {
@@ -16746,6 +16804,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       )
       return res.status(201).json({ ok: true, data: { field: serializeFieldRow((fieldRes as any).rows[0]) } })
     } catch (err: any) {
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendCrossOrgReferenceError(res, err)
       // W0-1 L4cov: creating an auto-number field runs `backfillAutoNumberField`, now fence-then-block-checked;
       // a durable recovery block surfaces here → 409 RECOVERY_IN_PROGRESS (same shape as reset/revert).
       if (plan && err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
@@ -16940,6 +16999,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { targetSheet: preset.sheet, fieldProperty: preset.fieldProperty } })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -17133,7 +17193,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           makeError: (message) => new ValidationError(message),
         })
 
-        const configError = await validateLookupRollupConfig(req, query, sheetId, nextType, nextProperty)
+        const configError = await validateLookupRollupConfig(req, query, sheetId, nextType, nextProperty, row.property)
         if (configError) {
           throw new ValidationError(configError)
         }
@@ -17145,11 +17205,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // a `foreignBaseId` to falsely claim cross-base) and means the wall's claim==truth check, once
         // passed at create, can never be retroactively desynced.
         if (foreignBaseIdInPayload(parsed.data.property)) {
-          if (!linkForeignKeyInPayload(parsed.data.property)) {
-            throw new ValidationError('foreignBaseId PATCH 必须同时携带 foreignSheetId')
-          }
           const storedForeignBaseId = extractForeignBaseId(row.property)
           const payloadForeignBaseId = extractForeignBaseId(parsed.data.property)
+          const hasSheet = linkForeignKeyInPayload(parsed.data.property)
+          if (payloadForeignBaseId && (!hasSheet || payloadForeignBaseId !== storedForeignBaseId)) {
+            await assertBaseReferences(query, { sheetId }, [payloadForeignBaseId])
+          }
+          if (!hasSheet) {
+            throw new ValidationError('foreignBaseId PATCH 必须同时携带 foreignSheetId')
+          }
           if (payloadForeignBaseId !== storedForeignBaseId) {
             throw new ValidationError(
               `foreignBaseId 建后不可变：当前=${storedForeignBaseId ?? 'null'}，请求=${payloadForeignBaseId ?? 'null'}`,
@@ -17174,7 +17238,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (lockTargetSheetId) {
             await acquireLinkTargetMaterializationLock(query as unknown as QueryFn, lockTargetSheetId)
           }
-          const linkBaseError = await validateLinkFieldConfig(req, query, sheetId, nextType, nextProperty)
+          const linkBaseError = await validateLinkFieldConfig(req, query, sheetId, nextType, nextProperty, row.property)
           if (linkBaseError) {
             throw new ValidationError(linkBaseError)
           }
@@ -17342,6 +17406,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // keeps the row's CURRENT order instead of writing back the one it read.
         const nextOrder = takenOrder ?? (typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0))
 
+        // The type alone turns the ids in the stored cells into names of people.
+        if (isMultiOrgStrict() && nextType === 'person' && currentType !== 'person') {
+          const { rows } = await query(
+            'SELECT DISTINCT jsonb_build_object($2::text, data -> $2::text) AS data FROM meta_records WHERE sheet_id = $1 AND data ? $2::text',
+            [sheetId, fieldId],
+          )
+          await assertPersonCells(query, sheetId, rows as Array<{ data: Record<string, unknown> }>, [{ id: fieldId, type: nextType }])
+        }
+        const formulaReferences = await assertFieldReferences(query, sheetId, nextType, writeProperty, {
+          previous: locked, requested: parsed.data.property,
+        })
         const update = await query(
           `UPDATE meta_fields
            SET name = $2, type = $3, property = $4::jsonb, "order" = $5, updated_at = now()
@@ -17361,11 +17436,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
 
         // Track formula dependencies on update
-        if (nextType === 'formula' && nextProperty?.expression) {
-          const refs = multitableFormulaEngine.extractFieldReferences(String(nextProperty.expression))
-          const relLink = extractRelationAggregationLinkFieldId(String(nextProperty.expression))
-          if (relLink && !refs.includes(relLink)) refs.push(relLink)
-          await syncFormulaDependencies(query, sheetId, fieldId, refs)
+        if (nextType === 'formula' && (nextProperty?.expression || formulaReferences)) {
+          await syncFormulaDependencies(query, sheetId, fieldId, String(nextProperty?.expression ?? ''), formulaReferences)
         }
 
         // T9-R1: record the field update — only the CHANGED config keys; a no-op (nothing changed) records nothing.
@@ -17442,6 +17514,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { field: updated, ...(bulkRecompute ? { bulkRecompute } : {}) } })
     } catch (err: any) {
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendCrossOrgReferenceError(res, err)
       // W0-1 L4cov: changing an auto-number field property runs `backfillAutoNumberField` (overwrite), now
       // fence-then-block-checked; a durable recovery block surfaces here → 409 RECOVERY_IN_PROGRESS.
       if (err instanceof SheetWriterBlockedError) {
@@ -18116,6 +18189,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // D-H1: view create is a config/view source writer. Fence-before-check, then INSERT.
         // Flag-off ⇒ no-op / byte-identical.
         await fenceWriterEntry(query, sheetId)
+        await assertFormSharePrincipals(query, sheetId, incomingConfig)
+        await assertConfigReferences(query, sheetId, view)
         await query(
           `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
            VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)`,
@@ -18146,6 +18221,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const allowedFieldIds = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, (await resolveRequestAccess(req)).userId, capabilities)
       return res.status(201).json({ ok: true, data: { view: redactViewConfigFilterLiterals(view, allowedFieldIds) } })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -18265,6 +18341,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           hiddenFieldIds: nextHiddenFieldIds ?? [],
           config: nextConfig ?? {},
         }
+        await assertFormSharePrincipals(query, sheetId, nextConfig, { config: beforeView.config })
+        await assertConfigReferences(query, sheetId, view, beforeView)
         await query(
           `UPDATE meta_views
            SET name = $2, type = $3, filter_info = $4::jsonb, sort_info = $5::jsonb, group_info = $6::jsonb, hidden_field_ids = $7::jsonb, config = $8::jsonb
@@ -18301,6 +18379,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       invalidateViewConfigCache(viewId)
       return res.json({ ok: true, data: { view: redactViewConfigFilterLiterals(view, allowedFieldIds) } })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
       if (err instanceof NotFoundError) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }
@@ -18460,7 +18539,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           },
         })
       }
-      if (allowedUserIds.length > 0) {
+      if (!isMultiOrgStrict() && allowedUserIds.length > 0) {
         const userCheck = await pool.query(
           'SELECT id, is_active FROM users WHERE id = ANY($1::text[])',
           [allowedUserIds],
@@ -18492,7 +18571,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           })
         }
       }
-      if (allowedMemberGroupIds.length > 0) {
+      if (!isMultiOrgStrict() && allowedMemberGroupIds.length > 0) {
         const groupCheck = await pool.query(
           'SELECT id::text AS id FROM platform_member_groups WHERE id::text = ANY($1::text[])',
           [allowedMemberGroupIds],
@@ -18560,6 +18639,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       await pool.transaction(async ({ query }) => {
         // D-H1: form-share writes view.config. Fence-before-check, then UPDATE. Flag-off ⇒ no-op.
         await fenceWriterEntry(query, sheetId)
+        await assertFormSharePrincipals(query, sheetId, nextConfig, { viewId })
+        await assertConfigReferences(query, sheetId, view, beforeView)
         await query(
           `UPDATE meta_views
            SET config = $2::jsonb
@@ -18584,6 +18665,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       metaViewConfigCache.set(viewId, view)
       return res.json({ ok: true, data: await serializePublicFormShareConfig(pool.query.bind(pool), view) })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -18659,6 +18741,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // D-H1: form-share token regenerate writes view.config. Fence-before-check, then UPDATE.
         // Flag-off ⇒ no-op / byte-identical.
         await fenceWriterEntry(query, sheetId)
+        await assertFormSharePrincipals(query, sheetId, nextConfig, { viewId })
+        await assertConfigReferences(query, sheetId, view, beforeView)
         await query(
           `UPDATE meta_views
            SET config = $2::jsonb
@@ -18688,6 +18772,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -18746,7 +18831,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
@@ -18768,7 +18853,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const page = (await listSheetPermissionCandidates(pool.query.bind(pool), sheetId, {
         q: escapeLikeTerm(q),
         limit: limit + 1,
-      }))
+      }, access))
         .filter((candidate) => candidate.subjectType === 'user' || candidate.subjectType === 'member-group')
       const hasMore = page.length > limit
       const candidates = hasMore ? page.slice(0, limit) : page
@@ -18924,9 +19009,20 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           error: { code: 'VALIDATION_ERROR', message: `Filter nesting exceeds the maximum depth of ${MAX_FILTER_DEPTH}` },
         })
       }
-      const record = await upsertPersonalViewConfig(pool.query.bind(pool), viewId, access.userId, overlay)
+      const save = async (query: QueryFn) => {
+        // The interface starts a person's settings from those of the shared view.
+        const stored = isMultiOrgStrict()
+          ? { shared: await tryResolveView({ query }, viewId), own: await getPersonalViewConfig(query, viewId, access.userId) }
+          : undefined
+        await assertConfigReferences(query, view.sheetId, overlay, stored)
+        return upsertPersonalViewConfig(query, viewId, access.userId, overlay)
+      }
+      const record = isMultiOrgStrict()
+        ? await pool.transaction(({ query }) => save(query))
+        : await save(pool.query.bind(pool))
       return res.json({ ok: true, data: { viewId, config: record.config, updatedAt: record.updatedAt } })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
       console.error('[univer-meta] upsert personal view config failed:', err)
@@ -19237,7 +19333,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   router.post('/sheets', async (req: Request, res: Response) => {
     const schema = z.object({
-      id: z.string().min(1).max(50).optional(),
+      id: requestedRootId(),
       baseId: z.string().min(1).max(50).optional(),
       name: z.string().min(1).max(255).optional(),
       description: z.string().max(2000).optional(),
@@ -19272,6 +19368,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     if (parsed.data.id !== undefined && isStockPreparationOverviewSheetIdCandidate(sheetId)) {
       return sendDerivedSheetIdReserved(res)
     }
+    if (isMultiOrgStrict() && sheetId.startsWith(APPROVAL_PROJECTION_SHEET_ID_PREFIX)) return sendDerivedSheetIdReserved(res)
 
     try {
       const pool = poolManager.get()
@@ -19311,6 +19408,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // retroactively make an EXISTING link field cross-base (a link previously pointed at this
         // not-yet-existent sheet id from a source sheet in a different base). Mirrors the §2a.2 wall.
         await acquireLinkTargetMaterializationLock(query as unknown as QueryFn, sheetId)
+        await assertIncomingFieldReferences(query, sheetId, baseId)
         const retroactiveCrossBase = await validateSheetCreateNoRetroactiveCrossBaseLink(
           query as unknown as QueryFn,
           sheetId,
@@ -19371,6 +19469,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { sheet: { id: sheetId, baseId, name, description, seeded: seed } } })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -19446,6 +19545,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
 
         const built = buildXlsxImportRecords(parsed, columnMapping.mapping)
+        // Each accepted row commits separately. Refuse an unavailable link before importing earlier rows.
+        if (built.records.length > 1) await assertLinkValueReferences(pool.query.bind(pool), sheetId, built.records, [], undefined, [], true)
+        if (isMultiOrgStrict()) {
+          await assertPersonCells(pool.query.bind(pool), sheetId, built.records.map(data => ({ data })), fields)
+        }
         const recordService = new RecordService(pool, eventBus)
         // A-min-create (#2255): import-xlsx inherits create-time formula-over-lookup recalc via createRecord.
         recordService.setFormulaRecalcHook((q, sid, ids) => recalcNewRecordFormulas(req, q, sid, ids))
@@ -19504,6 +19608,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (err instanceof ValidationError) {
           return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
         }
+        if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
         if (err instanceof RecordServiceNotFoundError || err instanceof NotFoundError) {
           return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
         }
@@ -20631,6 +20736,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let page: UniverMetaView['page'] | undefined
 
       const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, fields, access, manualRowsOnly, batchRowIds)
+      if (readBound.bounded) selection.where += peopleSheetMemberCondition(fenceOrgOf(access), fields, selection.params)
       const hasSearch = search.length > 0
       const hasFilterOrSort = sortRules.length > 0 || !!filterInfo
       const hasSimpleSearchFastPath = hasSearch && !hasFilterOrSort
@@ -21135,6 +21241,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return await readViewWithBatch(req, res, read)
     } catch (err) {
       if (res.headersSent) return
+      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       // ②a §2a.4-c: a centralized sheet-create TOCTOU rejection surfaced by the `seed=true` branch
       // (createSeededSheet) maps to 400 VALIDATION_ERROR, mirroring POST /sheets (:6838).
       if (isMultiOrgStrict() && err instanceof NotFoundError) return sendSheetNotLive(res, 'absent')
@@ -21543,8 +21650,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         if (field.type === 'person') {
           try {
-            const allowed = await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? [])
-            patch[fieldId] = validatePersonValue(value, fieldId, allowed, isPersonSingleRecord(field.property))
+            patch[fieldId] = isMultiOrgStrict()
+              ? normalizePersonValue(value, fieldId, isPersonSingleRecord(field.property))
+              : validatePersonValue(value, fieldId, await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? []), isPersonSingleRecord(field.property))
           } catch (error) {
             fieldErrors[fieldId] = error instanceof Error ? error.message : String(error)
           }
@@ -21570,6 +21678,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             const exists = await loadLinkTargetRows(pool.query.bind(pool), field.link.foreignSheetId, ids, effectiveAccess)
             const found = new Set((exists.rows as any[]).map((row: any) => String(row.id)))
             const missing = ids.filter((id) => !found.has(id))
+            refuseMissingLinkTargets(missing)
             if (missing.length > 0) {
               fieldErrors[fieldId] = `Linked record not found: ${missing.join(', ')}`
               continue
@@ -21737,6 +21846,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (Object.keys(fieldErrors).length > 0) throw new RecordServicePatchFieldValidationError(fieldErrors)
 
           if (Object.keys(patch).length > 0) {
+            const { fields: writtenFields } = await assertLinkValueReferences(query, view.sheetId, [patch], linkUpdates.keys())
+            await assertPersonCells(query, view.sheetId, [{ data: patch, previous: currentRow.data }], writtenFields, createPersonMemberResolver(query, view.sheetId))
             // lock-guarded: form-submit EDIT (B2) — ensureRecordNotLocked enforced just above.
             // revision-emitted: D-1c slice ① (A1) — recordRecordRevision(action:'update', source:'public-form') below.
             const updateRes = await query(
@@ -21848,6 +21959,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         Object.assign(patch, await allocateAutoNumberValues(query, view.sheetId, latestFields))
 
         const createActorId = effectivePublicAccessAllowed && !access.userId ? null : getRequestActorId(req)
+        const { fields: writtenFields } = await assertLinkValueReferences(query, view.sheetId, [patch], linkUpdates.keys())
+        await assertPersonCells(query, view.sheetId, [{ data: patch }], writtenFields, createPersonMemberResolver(query, view.sheetId))
         // revision-emitted: D-1c slice ① (A6) — recordRecordRevision(action:'create', source:'public-form') below.
         const insertRes = await query(
           `INSERT INTO meta_records (id, sheet_id, data, version, created_by, modified_by)
@@ -22474,6 +22587,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           sheetId,
           cursor: cursor || undefined,
           limit: boundedCursor.limit,
+          peopleOrgId: readBound.bounded ? fenceOrgOf(access) : undefined,
           sort,
           filter,
         })
@@ -22814,6 +22928,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const summary: RecordSummaryPage = boundedWindow.beyondWindow
         ? { records: [], displayMap: {}, page: { offset: boundedWindow.offset, limit: boundedWindow.limit ?? readBound.maxItems, total: 0, hasMore: false }, displayFieldId: null }
         : await loadRecordSummaries(pool.query.bind(pool), sheetId, {
+          peopleOrgId: readBound.bounded ? fenceOrgOf(access) : undefined,
           displayFieldId,
           allowedFieldIds,
           search,
@@ -22972,6 +23087,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const summary: RecordSummaryPage = foreignBoundedWindow.beyondWindow
         ? { records: [], displayMap: {}, page: { offset: foreignBoundedWindow.offset, limit: foreignBoundedWindow.limit ?? foreignReadBound.maxItems, total: 0, hasMore: false }, displayFieldId: null }
         : await loadRecordSummaries(pool.query.bind(pool), linkConfig.foreignSheetId, {
+          peopleOrgId: foreignReadBound.bounded ? fenceOrgOf(foreignAccess) : undefined,
           search,
           limit: foreignBoundedWindow.limit ?? limit,
           offset: foreignBoundedWindow.offset,
@@ -24594,10 +24710,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const visibleFields = filterVisiblePropertyFields(await loadFieldsForSheetShared(pool.query.bind(pool), sheetId))
       const fieldScopeMap = await loadFieldPermissionScopeMap(pool.query.bind(pool), sheetId, access.userId)
-      const allowedFieldIds = computeAllowedFieldIds(visibleFields, capabilities, fieldScopeMap)
+      const links: HistoricalLinkTargets = new Map()
+      const allowedFieldIds = computeAllowedFieldIds(visibleFields, capabilities, fieldScopeMap, links)
       const visibleFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visibleFields, allowedFieldIds)
       // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
       await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, visibleFieldIds)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, visibleFieldIds)
       // 2b-S2: records AND total are already deny-aware (excluded in SQL via excludeRecordIds above), so no
       // post-filter is needed here — both the row set and the count hide rule-denied / grant-denied trashed
       // records (LOCK-3 list-hide + LOCK-4 count-exclude). Field-read mask still applies to the survivors.
@@ -24609,6 +24727,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         data: filterRecordDataByFieldIds(rec.data, visibleFieldIds),
         deletedByName: rec.deletedBy ? (deletedByNames.get(rec.deletedBy) ?? null) : null,
       }))
+      await redactHistoricalLinks(pool.query.bind(pool), access, links, maskedRecords.map(row => row.data))
       return res.json({ ok: true, data: { records: maskedRecords, total: result.total } })
     } catch (err) {
       if (err instanceof RecordServicePermissionError) {
@@ -24908,11 +25027,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!forwardFieldId || !sheetA) {
         return res.status(422).json({ ok: false, error: { code: 'NOT_A_MIRROR_FIELD', message: 'Field is not a mirror-side twoWay link' } })
       }
+      if (isMultiOrgStrict() && !await isSheetInsideFence(q, sheetA, access)) throw new CrossOrgReferenceError()
       const forwardFieldRes = await q('SELECT id, type, property FROM meta_fields WHERE id = $1 AND sheet_id = $2', [forwardFieldId, sheetA])
       const forwardFieldRow = forwardFieldRes.rows[0] as { id?: unknown; type?: unknown; property?: unknown } | undefined
       const forwardCfg = forwardFieldRow && String(forwardFieldRow.type) === 'link' ? parseLinkFieldConfig(forwardFieldRow.property) : null
-      if (!forwardCfg || (isMultiOrgStrict() && !await isSheetInsideFence(q, sheetA, access))
-        || forwardCfg.twoWay !== true || forwardCfg.mirrorFieldId !== mirrorFieldId || forwardCfg.foreignSheetId !== sheetB) {
+      if (!forwardCfg || forwardCfg.twoWay !== true || forwardCfg.mirrorFieldId !== mirrorFieldId || forwardCfg.foreignSheetId !== sheetB) {
         return res.status(422).json({ ok: false, error: { code: 'MIRROR_PAIRING_INVALID', message: 'Mirror field is not paired to a matching forward link' } })
       }
       const basesRes = await q('SELECT id, base_id FROM meta_sheets WHERE id = ANY($1::text[])', [[sheetA, sheetB]])
@@ -25005,7 +25124,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // fail-closed), then the caller-composed base-A-keyed quota as the LAST authority gate (same
         // discipline + same shared per-base budget as automation cross-base writes). base-B consumed no
         // claim and no quota above.
-        const authority = await resolveCrossBaseWriteAuthority({ actorId: actorUserId, targetBaseId: baseA, declaredBaseClaim, queryFn: query, access })
+        const authority = await resolveCrossBaseWriteAuthority({ actorId: actorUserId, sourceSheetId: sheetB, targetBaseId: baseA, declaredBaseClaim, queryFn: query, access })
         if ('reason' in authority) {
           throw new MirrorOpDeniedError(authority.reason === 'claim_mismatch' ? 'CLAIM_MISMATCH' : 'BASE_NOT_WRITABLE')
         }
@@ -25039,6 +25158,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           throw new MirrorLinkTargetUnavailableError()
         }
         ensureRecordNotLocked(actorId, recARow, () => new MirrorLinkTargetUnavailableError())
+        // The scope checks above refuse a sheet of another organization already. That a sheet keeps its base, and a base its
+        // organization, until this commits is a rule of the database (isolation = enforcing), which MO-S3 needs to open strict mode.
+        await assertSheetReferences(query, { sheetId: sheetB }, [sheetA])
 
         // ── Only now may edge existence be read: finalize the forward set under the held locks. The
         // forward writer's own set-diff + ON CONFLICT dedup make a re-add a no-op (never a duplicate
@@ -25205,8 +25327,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return sendForbidden(res, `Field(s) not writable for this user: ${forbiddenWriteFieldIds.join(', ')}`)
       }
 
-      const changesByRecord = new Map<string, typeof parsed.data.changes>()
-      for (const change of parsed.data.changes) {
+      const changesByRecord = new Map<string, RecordChange[]>()
+      for (const change of parsed.data.changes as Array<RecordChange & { recordId: string }>) {
         const list = changesByRecord.get(change.recordId)
         if (list) list.push(change)
         else changesByRecord.set(change.recordId, [change])
@@ -25227,6 +25349,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const batchId = randomUUID()
 
       if (parsed.data.partialSuccess === true) {
+        await preflightPartialCellWrites(pool.query.bind(pool), sheetId, changesByRecord, 'rest')
         const updated: Array<{ recordId: string; version: number }> = []
         const records: Array<{ recordId: string; data: Record<string, unknown> }> = []
         const relatedRecords: Array<{ sheetId: string; recordId: string; data: Record<string, unknown> }> = []
@@ -25238,7 +25361,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           try {
             const result = await recordWriteService.patchRecords({
               sheetId,
-              changesByRecord: new Map([[recordId, recordChanges]]) as Map<string, Array<{ fieldId: string; value: unknown; expectedVersion?: number }>>,
+              changesByRecord: new Map([[recordId, recordChanges]]),
               actorId: getRequestActorId(req),
               fields,
               visiblePropertyFields: readableEchoFields,
@@ -25284,7 +25407,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       const result = await recordWriteService.patchRecords({
         sheetId,
-        changesByRecord: changesByRecord as Map<string, Array<{ fieldId: string; value: unknown; expectedVersion?: number }>>,
+        changesByRecord,
         actorId: getRequestActorId(req),
         fields,
         visiblePropertyFields: readableEchoFields,
@@ -25416,6 +25539,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof AutomationRuleValidationError) {
         // R-69 1b-ii (ADR §7), iPaaS S3-a1: a switch that is off is a 403; every other save refusal stays 400.
         return res.status(err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code) ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
@@ -25497,6 +25621,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { rule: serializeAutomationRule(updated) } })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof AutomationRuleValidationError) {
         const forbidden = err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code)
         const status = err.code === 'AUTOMATION_RULE_CHANGED' ? 409 : forbidden ? 403 : 400

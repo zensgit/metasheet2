@@ -17,7 +17,7 @@ import { buildOapiAuditContext, oapiWriteAuditBoundary } from '../multitable/oap
 import { poolManager } from '../integration/db/connection-pool'
 import { resolveRequestAccess, type ResolvedRequestAccess } from '../multitable/access'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { isApprovalProjectionBaseId } from '../multitable/approval-projection-constants'
+import { loadApprovalProjectionBaseIds } from '../multitable/approval-projection-constants'
 import { isUndefinedColumnError, isUndefinedTableError } from '../utils/database-errors'
 import {
   canAccessElearningProjectionSheet,
@@ -330,12 +330,13 @@ async function loadInboxRowDenySheetIds(query: QueryFn, sheetIds: readonly strin
       'SELECT id, row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = ANY($1::text[])',
       [ids],
     )
+    const rows = result.rows as Array<{ id?: unknown; enabled?: unknown; base_id?: unknown } | undefined>
+    const baseOf = (row: { base_id?: unknown } | undefined): string | null => (typeof row?.base_id === 'string' ? row.base_id : null)
+    const projectionBaseIds = await loadApprovalProjectionBaseIds(query, rows.map(baseOf))
     const enabled = new Set<string>()
-    for (const row of result.rows as Array<{ id?: unknown; enabled?: unknown; base_id?: unknown } | undefined>) {
+    for (const row of rows) {
       if (!row || typeof row.id !== 'string') continue
-      if (isApprovalProjectionBaseId(typeof row.base_id === 'string' ? row.base_id : null) || row.enabled === true) {
-        enabled.add(row.id)
-      }
+      if (projectionBaseIds.has(baseOf(row)) || row.enabled === true) enabled.add(row.id)
     }
     return ids.filter((id) => enabled.has(id))
   } catch (err) {
@@ -449,10 +450,6 @@ function filterDeniedRows(rowIds: string[] | undefined, context: CommentReadCont
  *  (c) NO DEPLOYMENT-WIDE COUNT. The service no longer computes one; callers report `total` as the
  *      clamped page size (the #5781 / sibling /permission-candidates convention), never a population.
  *
- * ELIGIBILITY IS UNCHANGED: who can be returned for a matching term is still every active user
- * (CommentService.listMentionCandidates's predicate is untouched). Narrowing that set — e.g. to the
- * sheet's readers — is a separate change and is NOT done here.
- *
  * #5809 — `exactEmail` (GET /api/comments/mention-candidates?match=exact-email) asks the service for
  * EMAIL EQUALITY instead of the substring search. (a)–(c) apply unchanged — a term is still required
  * and the ceiling still clamps — and the rows can only be fewer (see CommentService).
@@ -460,6 +457,7 @@ function filterDeniedRows(rowIds: string[] | undefined, context: CommentReadCont
 async function loadBoundedMentionCandidates(
   commentService: ICommentService,
   spreadsheetId: string,
+  authenticatedTenantId: string | undefined,
   rawQuery: string | undefined,
   requestedLimit: number,
   exactEmail = false,
@@ -476,10 +474,12 @@ async function loadBoundedMentionCandidates(
   if (query.length < MENTION_CANDIDATES_MIN_QUERY_LENGTH) {
     return { items: [], limit, query: '', hasMore: false, requiresQuery: true, minQueryLength: MENTION_CANDIDATES_MIN_QUERY_LENGTH }
   }
-  const result = await commentService.listMentionCandidates(
-    spreadsheetId,
-    exactEmail ? { q: query, limit: limit + 1, match: 'exact-email' } : { q: query, limit: limit + 1 },
-  )
+  const result = await commentService.listMentionCandidates(spreadsheetId, {
+    q: query,
+    limit: limit + 1,
+    ...(exactEmail ? { match: 'exact-email' } : {}),
+    ...(isMultiOrgStrict() ? { authenticatedTenantId } : {}),
+  })
   const hasMore = result.items.length > limit
   const items = hasMore ? result.items.slice(0, limit) : result.items
   return { items, limit, query, hasMore, requiresQuery: false, minQueryLength: MENTION_CANDIDATES_MIN_QUERY_LENGTH }
@@ -590,6 +590,7 @@ export function commentsRouter(injector?: Injector): Router {
       const bounded = await loadBoundedMentionCandidates(
         commentService,
         parsed.data.spreadsheetId,
+        req.authenticatedTenantId,
         parsed.data.q,
         clampLimit(parsed.data.limit),
         exactEmail,
@@ -1009,6 +1010,7 @@ export function commentsRouter(injector?: Injector): Router {
       const bounded = await loadBoundedMentionCandidates(
         commentService,
         spreadsheetId,
+        req.authenticatedTenantId,
         parsed.data.q,
         clampLimit(parsed.data.limit ?? 10),
       )

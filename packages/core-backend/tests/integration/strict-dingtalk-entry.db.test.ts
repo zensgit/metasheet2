@@ -507,6 +507,8 @@ async function install(pool: Pool, db: Kysely<unknown>, schema: string): Promise
   expect(acquire.rows).toEqual([{ schema_name: schema }])
   await pool.query(`
     CREATE TABLE audit_logs (
+      org_id text,
+      org_attribution text NOT NULL DEFAULT 'legacy',
       id bigserial,
       event_type varchar(100) NOT NULL,
       event_category varchar(50) NOT NULL,

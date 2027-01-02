@@ -25,7 +25,9 @@ import bcrypt from 'bcryptjs'
 import { Pool } from 'pg'
 import { vi } from 'vitest'
 import type { MetaSheetServerOptions } from '../../src/index'
-import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from './scratch-database'
+import {
+  assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome, scratchDatabaseProfile, type ScratchDatabaseOptions,
+} from './scratch-database'
 import { INVENTORY_ENV } from '../org-isolation/entry-points/collect-runtime'
 import { directoryAppBinding } from '../org-isolation/entry-points/directory-names'
 
@@ -54,6 +56,8 @@ export interface OrgObjects {
 export type ObjectSet = OrgKey | 'mover'
 
 export interface MultiOrgFixture {
+  /** Where the server listens, for a client that is not a request. */
+  readonly origin: string
   db: Pool
   orgs: Readonly<Record<OrgKey | 'c', string>>
   users: Readonly<Record<ActorKey, string>>
@@ -70,7 +74,7 @@ export interface MultiOrgFixture {
 }
 
 const BACKEND_DIR = path.resolve(__dirname, '../..')
-const PASSWORD = 'MoS2aFixture!2345'
+export const PASSWORD = 'MoS2aFixture!2345'
 
 /** Ordinary codes: everything the server's guards ask for that a capable non-administrator may hold. */
 export const MEMBER_PERMISSIONS: readonly string[] = [
@@ -114,15 +118,16 @@ function pluginDirectories(): string[] {
   return readdirSync(root).map(name => path.join(root, name)).filter(dir => statSync(dir).isDirectory()).sort()
 }
 
-/** `options`: what the process that starts the server hands it besides. */
+/** What the process that starts the server hands it besides, and the database some suites need. */
 export async function createMultiOrgFixture(
-  baseUrl: string, options: Pick<MetaSheetServerOptions, 'createRecoveryArchiveComposition'> = {},
+  baseUrl: string,
+  { authorizationOperations, ...options }: ScratchDatabaseOptions & Pick<MetaSheetServerOptions, 'createRecoveryArchiveComposition'> = {},
 ): Promise<MultiOrgFixture> {
   const scratchName = `ms2_s2a_${randomUUID().replace(/-/g, '').slice(0, 12)}`
   const suffix = randomUUID().slice(0, 8)
   assertSafeScratchDatabaseName(scratchName)
   const administration = new Pool({ connectionString: baseUrl, max: 2 })
-  await administration.query(`CREATE DATABASE ${scratchName}`)
+  await administration.query(`CREATE DATABASE ${scratchName}${scratchDatabaseProfile({ authorizationOperations })}`)
   const parsed = new URL(baseUrl)
   parsed.pathname = `/${scratchName}`
   const url = parsed.toString()
@@ -147,6 +152,8 @@ export async function createMultiOrgFixture(
     const migrate = spawnSync('pnpm', ['run', '--silent', 'db:migrate'], { cwd: BACKEND_DIR, env, encoding: 'utf8', timeout: 300_000 })
     if (migrate.status !== 0) throw new Error(`scratch migration failed: ${migrate.stderr.slice(-2000)}`)
     db = new Pool({ connectionString: url, max: 4 })
+    // PostgreSQL 14 lets everybody create objects in this schema; the fence of the authorization operations does not.
+    if (authorizationOperations) await db.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC')
 
     for (const key of [...Object.keys(FIXTURE_ENV), 'DATABASE_URL']) saved[key] = process.env[key]
     Object.assign(process.env, FIXTURE_ENV, { DATABASE_URL: url })
@@ -217,7 +224,9 @@ export async function createMultiOrgFixture(
     const running = server
     const pluginContext = (name: string): unknown => running.createPluginContext(
       { manifest: { name, version: '0.0.0' }, plugin: { activate: async () => undefined }, path: name, loadedAt: new Date() })
-    return { db, orgs, users, objects, targets, moveMover, freshSession, call, pluginContext, close }
+    return {
+      origin: `http://127.0.0.1:${port}`, db, orgs, users, objects, targets, moveMover, freshSession, call, pluginContext, close,
+    }
   } catch (error) {
     await close()
     throw error

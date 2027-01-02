@@ -56,7 +56,7 @@ export const REGISTRY_CLOSE_DISABLED_MESSAGE = 'Multi-organization mode is not e
 type Handler = (req: Request, res: Response) => Promise<void>
 
 /** Error class and SQLSTATE only: a driver message can repeat stored values. */
-function failureToken(error: unknown): string {
+export function failureToken(error: unknown): string {
   const name = error instanceof Error && /^[A-Za-z0-9_]{1,64}$/.test(error.name) ? error.name : 'Error'
   const code = (error as { code?: unknown } | null)?.code
   return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? `${name} ${code}` : name
@@ -120,7 +120,7 @@ async function runStatusCommand(req: Request, res: Response, adminUserId: string
   const orgId = pathOrgId(req)
   const changed = await transaction(client => changeOrganizationStatus(client, orgId, transition))
   await auditLog({
-    actorId: adminUserId, actorType: 'user', action: transition, resourceType: 'organization', resourceId: orgId,
+    orgId: null, actorId: adminUserId, actorType: 'user', action: transition, resourceType: 'organization', resourceId: orgId,
     meta: { adminUserId, orgId, from: changed.before, to: changed.after.status },
   })
   await refreshOrganizationSchedules(orgId)
@@ -152,7 +152,7 @@ export function adminOrgsRouter(): Router {
     }
     const created = await transaction(client => createOrganization(client, { orgId, name: normalized.value, actorId: adminUserId }))
     await auditLog({
-      actorId: adminUserId, actorType: 'user', action: 'create', resourceType: 'organization', resourceId: created.orgId,
+      orgId: null, actorId: adminUserId, actorType: 'user', action: 'create', resourceType: 'organization', resourceId: created.orgId,
       meta: { adminUserId, orgId: created.orgId, origin: created.origin },
     })
     res.status(201)
@@ -175,7 +175,7 @@ export function adminOrgsRouter(): Router {
     }
     const closed = await transaction(client => closeRegistry(client, adminUserId))
     await auditLog({
-      actorId: adminUserId, actorType: 'user', action: 'close', resourceType: 'organization-registry', resourceId: 'registry',
+      orgId: null, actorId: adminUserId, actorType: 'user', action: 'close', resourceType: 'organization-registry', resourceId: 'registry',
       meta: { adminUserId, revision: closed.revision },
     })
     jsonOk(res, { registry: { mode: 'closed', revision: closed.revision } })

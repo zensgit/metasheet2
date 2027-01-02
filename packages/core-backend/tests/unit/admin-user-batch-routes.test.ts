@@ -28,6 +28,7 @@ const birth = vi.hoisted(() => ({
     department: string | null
     passwordHash: string
     roleId: string | null
+    orgId?: string
   }) => undefined),
 }))
 
@@ -70,6 +71,7 @@ vi.mock('../../src/admin/admin-user-batch-birth-command', () => ({
     department: string | null
     passwordHash: string
     roleId: string | null
+    orgId?: string
   }) => birth.createAdminBatchUserCommand(input),
 }))
 
@@ -145,8 +147,10 @@ describe('admin user batch routes', () => {
       passwordHash: 'hashed',
     })
     expect(Object.keys(commandInput ?? {}).sort()).toEqual([
-      'actorId', 'department', 'email', 'name', 'passwordHash', 'roleId', 'userId',
+      'actorId', 'department', 'email', 'name', 'orgId', 'passwordHash', 'roleId', 'userId',
     ])
+    // Compatibility mode gives the account no organization.
+    expect(commandInput?.orgId).toBeUndefined()
     expect(commandInput?.userId).toBe(created.userId)
     expect(JSON.stringify(commandInput)).not.toContain('Tmp-')
     expect(pg.query.mock.calls.some((call) => String(call[0]).includes('INSERT INTO users'))).toBe(false)

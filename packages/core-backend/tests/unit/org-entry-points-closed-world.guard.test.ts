@@ -27,6 +27,7 @@ import {
 import { FAMILIES, MIDDLEWARE_LAYERS } from '../org-isolation/manifests/entry-points'
 import {
   CLOSED_SURFACE_CASES, FOCUSED_CASES, OPEN_WRITE_CASES, READ_CASES, REALTIME_CASES, SAMPLE_PLUGIN_CASES, SEALED_WRITE_CASES,
+  WEBHOOK_DELIVERY_CASES,
 } from '../org-isolation/manifests/matrix-expectations'
 import { FAMILY_ORG, ORG_OVERRIDES } from '../org-isolation/manifests/org-overrides'
 import { PENDING_OBJECT_CASES } from '../org-isolation/manifests/pending-object-cases'
@@ -494,6 +495,21 @@ describe('object-level cases: what is proven, and what is still owed', () => {
     }
   })
 
+  it('each dedicated case is in a file that runs: with a database in the job that refuses a skipped case', () => {
+    const tests = resolve(__dirname, '..')
+    const text = (file: string) => readFileSync(resolve(tests, file), 'utf8')
+    const workflow = readFileSync(resolve(tests, '../../../.github/workflows/plugin-tests.yml'), 'utf8')
+    const step = workflow.split('\n      - ').find(part => part.includes('vitest-zero-skip.mjs artifacts/approval-db/integration.json')) ?? ''
+    const listed = [...step.matchAll(/^ +tests\/(integration\/\S+\.test\.ts)/gm)].map(([, file]) => file!)
+    expect(listed.length).toBeGreaterThan(100)
+    for (const file of new Set(FOCUSED_CASES.map(entry => entry.file))) {
+      expect(text(file), file).not.toMatch(/\b(?:it|test|describe)\.(?:skip|only|todo|fails)(?:\(|\.each)/)
+      if (file.startsWith('unit/')) continue
+      const helper = `/${file.replace(/\.ts$/, '')}'`
+      expect(listed.some(ran => ran === file || text(ran).includes(helper)), file).toBe(true)
+    }
+  })
+
   /**
    * A new data row reds here until it has a case or a line in pending-object-cases.ts; the slice that seals a row writes
    * its case and deletes the line. MO-S3 needs the list empty together with every gap. Attendance rows are only
@@ -501,8 +517,11 @@ describe('object-level cases: what is proven, and what is still owed', () => {
    */
   it('the data rows without an object case are exactly the listed ones', () => {
     const realtime = Object.values(REALTIME_CASES).flatMap(group => [...group.rows])
+    for (const key of WEBHOOK_DELIVERY_CASES) {
+      expect(byKey.get(key)).toMatchObject({ kind: 'non-http', family: 'MX-68', status: 'sealed' })
+    }
     const proven = new Set([
-      ...Object.keys(cases), ...focused, ...onboarding, ...CROSSINGS.map(crossing => crossing.row), ...realtime,
+      ...Object.keys(cases), ...focused, ...onboarding, ...WEBHOOK_DELIVERY_CASES, ...CROSSINGS.map(crossing => crossing.row), ...realtime,
       ...Object.keys(CLOSED_SURFACE_CASES),
       // Both lookups use the verified claim (platform-apps-router.test.ts).
       'GET /api/platform/apps', 'GET /api/platform/apps/:appId',
@@ -510,8 +529,8 @@ describe('object-level cases: what is proven, and what is still owed', () => {
       'start src/index.ts MetaSheetServer.startOnce startWorkflowEngine()',
       'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.scheduleRecurringTimer cron.schedule(cronExpression)',
       'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.startTimerProcessor cron.schedule(* * * * *)',
-      // No closed PLM route reaches the adapter (strict-mode-closed-surfaces.db.test.ts); approvals, data sources and the
-      // integration plugin still do, each through rows of its own.
+      // No closed PLM route reaches the adapter (strict-mode-closed-surfaces.db.test.ts), nor do approvals
+      // (approval-read-org.db.test.ts); data sources and the integration plugin still do, each through rows of its own.
       'port src/data-adapters/PLMAdapter.ts PLMAdapter.connect this.setTokenProvider({ getToken: async () => this.getYuantusToken(), onAuthError: () => this.inval...)',
       // Sample plugin activation blocks readiness, including its non-HTTP registrations (strict-mode-readiness.test.ts).
       ...Object.values(SAMPLE_PLUGIN_CASES).flat(),

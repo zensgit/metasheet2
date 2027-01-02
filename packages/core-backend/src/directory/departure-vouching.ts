@@ -23,7 +23,13 @@
  *
  * Source authority (which integration is the primary source of an organization) is added here
  * as one more clause when it exists, so no caller changes.
+ *
+ * A membership does not vouch. It decides one thing, beside the global question: somebody who is
+ * still an active member of another organization keeps the account (`otherOrgMembershipExists`), and
+ * a departure ends only what belongs to the organization they left.
  */
+
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 
 type VouchingCommon = {
   /**
@@ -139,6 +145,27 @@ export function strictLoginScopeVouchExists(input: StrictLoginVouchingInput): st
     [input.connectionIdsParam],
     ([connectionIds]) => `${INTEGRATION_ALIAS}.id = ANY($${connectionIds}::uuid[])`,
   )
+}
+
+/**
+ * The person is an active member of an organization other than `orgParam`. A closed organization does
+ * not count: nobody works in it again. A suspended one does. Where everybody has one home
+ * organization only the membership there counts, as wherever a membership is read as authority.
+ */
+export function otherOrgMembershipExists(input: { user: string; orgParam: number }): string {
+  const user = userReference(input.user)
+  const org = ordinal(input.orgParam, 'scope ordinal')
+  assertDistinct([...(user.ordinal === null ? [] : [user.ordinal]), org])
+  return `EXISTS (
+         SELECT 1
+           FROM user_orgs other_membership
+           JOIN orgs other_org ON other_org.org_id = other_membership.org_id
+          WHERE other_membership.user_id = ${user.sql}
+            AND other_membership.org_id <> $${org}::text
+            AND COALESCE(other_membership.is_active, TRUE) = TRUE
+            AND other_org.status <> 'closed'
+            AND ${membershipAtHomeSql('other_membership.user_id', 'other_membership.org_id')}
+       )`
 }
 
 /**

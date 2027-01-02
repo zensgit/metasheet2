@@ -298,6 +298,7 @@ describe('mapSendEmailDeliveryOutcome — one closed token set for every consume
     expect(mapSendEmailDeliveryOutcome(r('cancelled', 'No recipients after preference filtering'))).toEqual({ outcome: 'failed', reason: 'email_no_recipients' })
     expect(mapSendEmailDeliveryOutcome(r('cancelled'))).toEqual({ outcome: 'failed', reason: 'email_no_recipients' })
     expect(mapSendEmailDeliveryOutcome(r('failed'))).toEqual({ outcome: 'outcome_unknown', reason: 'email_send_failed' })
+    expect(mapSendEmailDeliveryOutcome(r('failed', 'partly_sent'))).toEqual({ outcome: 'outcome_unknown', reason: 'email_partly_sent' })
     expect(mapSendEmailDeliveryOutcome(r('pending'))).toEqual({ outcome: 'outcome_unknown', reason: 'email_result_unrecognized' })
     expect(mapSendEmailDeliveryOutcome(r('scheduled'))).toEqual({ outcome: 'outcome_unknown', reason: 'email_result_unrecognized' })
   })
@@ -308,9 +309,10 @@ describe('mapSendEmailDeliveryOutcome — one closed token set for every consume
     }
   })
 
-  it('the token set is closed: every mapped reason is a member, and the member list is exactly the documented seven', () => {
+  it('the token set is closed: every mapped reason is a member, and the member list is exactly the documented eight', () => {
     expect(Object.values(SEND_EMAIL_OUTCOME_REASONS).sort()).toEqual([
       'email_no_recipients',
+      'email_partly_sent',
       'email_result_unrecognized',
       'email_send_failed',
       'email_send_threw',

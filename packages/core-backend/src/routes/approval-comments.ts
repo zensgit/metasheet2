@@ -38,6 +38,7 @@ import { Router } from 'express'
 import { authenticate } from '../middleware/auth'
 import { rbacGuard } from '../rbac/rbac'
 import { pool } from '../db/pg'
+import { PrincipalNotInOrgError } from '../org/principal-wall'
 import {
   createApprovalComment,
   deleteApprovalComment,
@@ -104,6 +105,7 @@ export function approvalCommentsRouter(): Router {
         const result = await listMentionCandidates(pool, {
           instanceId: req.params.id,
           viewerId,
+          authenticatedTenantId: req.authenticatedTenantId,
           q,
           limit: Number.isFinite(limit) ? limit : undefined,
         })
@@ -127,6 +129,7 @@ export function approvalCommentsRouter(): Router {
       const result = await listApprovalComments(pool, {
         instanceId: req.params.id,
         viewerId,
+        authenticatedTenantId: req.authenticatedTenantId,
         limit,
         offset,
       })
@@ -151,6 +154,7 @@ export function approvalCommentsRouter(): Router {
       const { comment } = await createApprovalComment(pool, {
         instanceId: req.params.id,
         authorId,
+        authenticatedTenantId: req.authenticatedTenantId,
         body,
         parentId,
         mentions,
@@ -185,6 +189,7 @@ export function approvalCommentsRouter(): Router {
         commentId: req.params.commentId,
         instanceId: req.params.id,
         editorId,
+        authenticatedTenantId: req.authenticatedTenantId,
         body,
         mentions,
       })
@@ -212,6 +217,7 @@ export function approvalCommentsRouter(): Router {
         commentId: req.params.commentId,
         instanceId: req.params.id,
         actorId,
+        authenticatedTenantId: req.authenticatedTenantId,
       })
       return res.json({ ok: true, data: { comment } })
     } catch (error) {
@@ -231,6 +237,9 @@ function handleApprovalCommentError(res: Response, error: unknown, fallbackCode:
   }
   if (error instanceof ApprovalCommentDeletedError) {
     return res.status(409).json(approvalCommentErrorResponse(error.code, error.message))
+  }
+  if (error instanceof PrincipalNotInOrgError) {
+    return res.status(error.statusCode).json(approvalCommentErrorResponse(error.code, error.message))
   }
   if (error instanceof ApprovalCommentValidationError) {
     return res.status(400).json(approvalCommentErrorResponse(error.code, error.message))

@@ -5,11 +5,13 @@
  * A grant is the ONLY thing that can later (A2) lift the history field mask. This module owns the data-layer
  * LOCK-2 rules — issuer != grantee, default-finite expiry (D5), and the issue/revoke self-audit (LOCK-2c) —
  * plus the active-grant lookup A2 will read. The route owns the authority gate (the platform capability) and
- * subject-existence validation.
+ * role and compatibility-mode subject validation.
  *
  * A1 does NOT wire any reveal into the history mask: `resolveHistoryFieldAuditReveal` returns an empty set
  * (no reveal), so the #2968 history mask is byte-for-byte unchanged. That byte-identity is the A1/A2 seam.
  */
+import { baseAuditOrg } from '../audit/audit-org'
+import { assertPermissionSubjects } from './permission-principals'
 import type { QueryFn } from './permission-service'
 
 /** The standalone platform capability that authorizes issuing/revoking grants. LOCK-2: it is NEVER folded
@@ -45,6 +47,8 @@ export interface IssueHistoryAuditGrantInput {
   expiresAt?: string | null
   /** D5: explicit standing (no expiry). Must be set deliberately; never the implicit default. */
   standing?: boolean
+  /** The issuer is a platform administrator. */
+  platformAdmin?: boolean
 }
 
 export type HistoryAuditGrantErrorCode = 'SELF_GRANT' | 'INVALID_EXPIRY'
@@ -104,9 +108,9 @@ async function writeGrantAudit(
     ...extra,
   })
   await query(
-    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-     VALUES ($1, 'user', $2, 'meta_history_audit_grant', $3, $4::jsonb, $4::jsonb)`,
-    [actorId, action, grant.id, meta],
+    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+     VALUES ($1, 'user', $2, 'meta_history_audit_grant', $3, $4::jsonb, $4::jsonb, ${baseAuditOrg('$5')})`,
+    [actorId, action, grant.id, meta, grant.baseId],
   )
 }
 
@@ -134,7 +138,7 @@ async function issuerBelongsTo(
 /**
  * Issue a grant. LOCK-2: issuer != grantee (a user cannot grant to themselves); D5: default-finite expiry
  * unless `standing` is explicitly set. The route MUST have already verified the issuer holds
- * `HISTORY_FIELD_AUDIT_GRANT_PERMISSION` (authority gate) and that the subject/base exist. Writes the
+ * `HISTORY_FIELD_AUDIT_GRANT_PERMISSION` (authority gate) and checked the base and any global subject. Writes the
  * issue audit record (LOCK-2c) in the same call.
  */
 export async function issueHistoryAuditGrant(
@@ -178,6 +182,7 @@ export async function issueHistoryAuditGrant(
     isStanding = false
   }
 
+  await assertPermissionSubjects(query, { baseId: input.baseId }, [input], input.platformAdmin === true)
   const res = await query(
     `INSERT INTO meta_history_audit_grants
        (base_id, subject_type, subject_id, granted_by, reason, ticket, expires_at, is_standing)

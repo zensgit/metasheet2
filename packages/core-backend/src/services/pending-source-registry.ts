@@ -51,8 +51,9 @@ export interface PendingViewer {
   roles: string[]
   permissions: string[]
   /** The authenticated session's organization, `null` when the session has none. Set by
-   *  `routes/todo.ts`; absent on a realtime push, which has no request. A source that needs it treats
-   *  absent and `null` alike. */
+   *  `routes/todo.ts`. A realtime push has no request: there it is the organization of the event in
+   *  strict organization mode and absent otherwise. A source that needs it treats absent and `null`
+   *  alike. */
   orgId?: string | null
   /** The viewer's validated IANA time zone, `null` when the request sent none or an invalid one. Same
    *  note as `orgId`. */

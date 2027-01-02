@@ -309,10 +309,13 @@ export async function checkElearningAssignmentReminderEligibility(
       orgId,
       assignmentMemberId,
     )
-    if (candidate.userId !== recipientUserId) fail('unavailable')
-    return candidate.eligible
+    return candidate.userId === recipientUserId && candidate.eligible
   } catch (error) {
-    if (error instanceof ElearningAssignmentReminderError) throw error
+    if (error instanceof ElearningAssignmentReminderError) {
+      // There is no such assignment of theirs, and there will be none: not the same as one that cannot be read now.
+      if (error.code === 'not_found') return false
+      throw error
+    }
     fail('unavailable')
   }
 }

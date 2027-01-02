@@ -11,6 +11,7 @@ const { EXISTING_ROW_CREATED_BY, EXISTING_ROW_RECORD_REF, EXISTING_ROW_AMBIGUOUS
 const { exportRowSourceOf, ROW_SOURCES } = require('./stock-preparation-manual-rows.cjs')
 const { calculateStockPreparationShortage, shortageQuantity } = require('./stock-preparation-shortage.cjs')
 const { formatDecimal } = require('./stock-preparation-quantity.cjs')
+const { inventoryBasis } = require('./stock-preparation-inventory-basis.cjs')
 
 const MAX_ROWS = 50_000
 const MAX_READS = 3
@@ -323,7 +324,7 @@ function addDemand(materials, project, row, id, code) {
   })
 }
 
-function materialResult(material, inventory, scope, warehouse) {
+function materialResult(material, inventory, scope, warehouse, warehouseInStock) {
   const { componentCode, units, lines } = material
   const [designUnit] = units
   const projects = [...material.projects.values()].slice(0, MAX_PROJECT_TARGETS_PER_TENANT).map(detail => ({
@@ -344,25 +345,38 @@ function materialResult(material, inventory, scope, warehouse) {
   if (material.unverified) return review('unverified_row')
   if (units.has(null) || inventory.some(row => !row.issueUnit)) return review('missing_unit')
   if (units.size > 1 || inventory.some(row => row.issueUnit !== designUnit)) return review('unit_mismatch')
+  if (!warehouseInStock) return review('warehouse_not_in_stock')
   if (!inventory.length) return review('code_not_in_stock')
   const { erpMaterialInternalId, issueUnit } = inventory[0]
   if (inventory.some(row => row.erpMaterialInternalId !== erpMaterialInternalId)) return review('conflicting_stock')
   const local = inventory.filter(row => row.warehouse === warehouse)
   // Another warehouse establishes identity and unit, never a balance for this warehouse.
-  if (!local.length) local.push({ warehouse, erpMaterialInternalId, issueUnit, fresh: true, netAvailable: '0', inTransit: '0' })
+  // A missing local position is zero only when the selected warehouse itself was verified.
+  if (local.length > 1) return review('conflicting_stock')
+  const absent = !local.length
+  if (absent) local.push({ warehouse, erpMaterialInternalId, issueUnit, fresh: true, netAvailable: '0', inTransit: '0' })
   const result = calculateStockPreparationShortage({
     ...scope, completeScope: true, upstream: 'ready', inventory: local,
     lines: lines.map(line => ({ ...line, warehouse, erpMaterialInternalId })),
   })
   if (result.status !== 'ready') return review(result.reason)
   const { demand, netAvailable, shortage, inTransit, inTransitReason } = result.groups[0]
-  return { ...base, status: 'ready', demand, netAvailable, shortage, inTransit, ...(inTransitReason && { inTransitReason }) }
+  const stockBasis = absent
+    ? { onHand: '0', reserved: '0', detailCount: 0, batchCount: 0, batches: [] }
+    : inventoryBasis(local[0], netAvailable)
+  if (stockBasis === null) return review('conflicting_stock')
+  return {
+    ...base, status: 'ready', demand, netAvailable, shortage, inTransit,
+    ...(inTransitReason && { inTransitReason }), ...(stockBasis && { stockBasis }),
+  }
 }
 
 function summarize(materials, snapshot, warehouseCode, projects) {
   const { tenant, ledger, inventorySnapshot, dataAsOf } = snapshot
   const stock = new Map()
+  let warehouseInStock = false
   for (const row of snapshot.inventory) {
+    if (row.warehouse === warehouseCode) warehouseInStock = true
     if (!materials.has(row.erpMaterialCode)) continue
     if (!stock.has(row.erpMaterialCode)) stock.set(row.erpMaterialCode, [])
     stock.get(row.erpMaterialCode).push(row)
@@ -373,7 +387,7 @@ function summarize(materials, snapshot, warehouseCode, projects) {
   let missingCodeRows = 0
   for (const material of materials.values()) {
     if (material.componentCode === null) missingCodeRows++
-    const item = materialResult(material, stock.get(material.componentCode) || [], scope, warehouseCode)
+    const item = materialResult(material, stock.get(material.componentCode) || [], scope, warehouseCode, warehouseInStock)
     if (item.status === 'review') reviewCount++
     items.push(item)
   }
@@ -390,8 +404,7 @@ function summarize(materials, snapshot, warehouseCode, projects) {
   const incomplete = projects.filter(p => p.sample.reason).map(p => ({ projectNo: p.projectNo, reason: p.sample.reason }))
   const summary = {
     inventorySnapshot, dataAsOf, warehouseCode,
-    // False usually means a mistyped warehouse code: every balance then counts as zero.
-    warehouseInStock: snapshot.inventory.some(row => row.warehouse === warehouseCode),
+    warehouseInStock,
     projectCount: projects.length, excludedIssuedRowCount: 0,
     complete: incomplete.length === 0, incompleteProjectCount: incomplete.length, incompleteProjects: incomplete.slice(0, 200),
     total: items.length, reviewCount, projectDetailLimit: MAX_PROJECT_TARGETS_PER_TENANT, codeMatch,
@@ -451,6 +464,7 @@ async function verifySource(deps, setting, inventorySnapshot) {
   if (current.version !== setting.version || current.warehouseCode !== setting.warehouseCode) throw conflict('warehouse_changed')
   const head = await latestInventory(deps, true)
   if (head.inventorySnapshot !== inventorySnapshot) throw conflict('inventory_changed')
+  return head
 }
 
 async function readOrgShortage(deps, { page, pageSize }) {
@@ -473,28 +487,37 @@ async function readOrgShortage(deps, { page, pageSize }) {
     const setting = await warehouse.read({ tenantId })
     if (!setting.warehouseCode) throw conflict('default_warehouse_missing')
     const { inventorySnapshot } = await latestInventory(deps, true)
+    // Each reader finishes its own access checks. Never cache a countdown or hash it into resultVersion.
+    let verifiedHead
+    function remainingMs() {
+      const ms = deps.inventory.remainingMs(verifiedHead)
+      if (!Number.isSafeInteger(ms) || ms <= 0) throw conflict('inventory_expired')
+      return ms
+    }
     const key = JSON.stringify([inventorySnapshot, setting.version, setting.warehouseCode, projects.map(p => p.signature)])
     const data = await sharedResult(context, tenantId, key, projects, async () => {
       const snapshot = await latestInventory(deps)
       if (snapshot.inventorySnapshot !== inventorySnapshot) throw conflict('inventory_changed')
       const materials = await readDemand(deps, projects)
       const result = summarize(materials, snapshot, setting.warehouseCode, projects)
-      await verifySource(deps, setting, inventorySnapshot)
+      verifiedHead = await verifySource(deps, setting, inventorySnapshot)
       await finish()
+      remainingMs() // Don't publish an expired scan to the shared cache.
       return result
     })
     if (!checked) {
       await checkWriters(deps, projects)
-      await verifySource(deps, setting, inventorySnapshot)
+      verifiedHead = await verifySource(deps, setting, inventorySnapshot)
+      await finish()
     }
     const offset = (page - 1) * pageSize
-    return { ...data, page, pageSize, items: data.items.slice(offset, offset + pageSize) }
+    return { ...data, page, pageSize, items: data.items.slice(offset, offset + pageSize), inventoryRemainingMs: remainingMs() }
   } catch (error) {
     // A later grant must never turn an earlier denial into a detailed conflict.
     if (error?.status === 403) projects = null
     throw error
   } finally {
-    // Recheck cache hits, waiting readers and failures before returning even error details.
+    // Failures before the final checks still require permission to return error details.
     if (!checked) await finish()
   }
 }

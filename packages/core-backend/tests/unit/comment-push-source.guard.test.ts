@@ -33,7 +33,7 @@ function commentPushes(file: string, text: string): Push[] {
   return found
 }
 
-const withoutSource = (pushes: readonly Push[]) => pushes.filter(push => push.handed !== '...source').map(push => `${push.file}:${push.line} ${push.event}`)
+const withoutSource = (pushes: readonly Push[]) => pushes.filter(push => push.handed !== '...organization').map(push => `${push.file}:${push.line} ${push.event}`)
 
 const service = readFileSync(join(SRC, SERVICE), 'utf8')
 
@@ -41,7 +41,7 @@ describe('events about comments', () => {
   it('are sent with the organization of their sheet, each of them', () => {
     const files = (readdirSync(SRC, { recursive: true }) as string[]).filter(path => path.endsWith('.ts'))
     const pushes = files.flatMap(path => commentPushes(relative(SRC, join(SRC, path)).split(sep).join('/'), readFileSync(join(SRC, path), 'utf8')))
-    expect(withoutSource(pushes), 'hand on the organization of the sheet: ...source').toEqual([])
+    expect(withoutSource(pushes), 'hand on the organization of the sheet: ...organization').toEqual([])
     expect(pushes.map(push => push.event).sort()).toEqual([
       'comment:activity', 'comment:created', 'comment:created', 'comment:deleted', 'comment:deleted',
       'comment:mention', 'comment:mention', 'comment:resolved', 'comment:resolved', 'comment:updated', 'comment:updated',
@@ -50,11 +50,11 @@ describe('events about comments', () => {
   })
 
   it('have it from the sheet at the moment of the change', () => {
-    const declared = [...service.matchAll(/\bsource\b(?=\s*[:=][^=])[^\n]*/g)].map(([text]) => text.replace(/\s+/g, ' ').replace(/[,)].*$/, '')).sort()
+    const declared = [...service.matchAll(/\borganization\b(?=\s*[:=][^=])[^\n]*/g)].map(([text]) => text.replace(/\s+/g, ' ').replace(/[,)].*$/, '')).sort()
     expect(new Set(declared)).toEqual(new Set([
-      'source = await this.eventSource(comment.spreadsheetId', 'source = await this.eventSource(existing.spreadsheet_id',
-      'source = await this.eventSource(data.spreadsheetId', 'source = await this.eventSource(result.spreadsheet_id',
-      'source: CommentEventSource',
+      'organization = await this.eventOrganization(comment.spreadsheetId', 'organization = await this.eventOrganization(existing.spreadsheet_id',
+      'organization = await this.eventOrganization(data.spreadsheetId', 'organization = await this.eventOrganization(result.spreadsheet_id',
+      'organization: MessageOrganization',
     ]))
   })
 

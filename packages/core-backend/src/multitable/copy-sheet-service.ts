@@ -20,10 +20,11 @@
 
 import { randomUUID } from 'crypto'
 
+import { sheetAuditOrg } from '../audit/audit-org'
 import type { EventBus } from '../integration/events/event-bus'
 import { operatorFieldPermissionCreatedBy } from '../services/stock-preparation-field-permissions'
 import { deriveCapabilities, type MultitableCapabilities, type ResolvedRequestAccess } from './access'
-import { isApprovalProjectionBaseId } from './approval-projection-constants'
+import { isApprovalProjectionBase } from './approval-projection-constants'
 import {
   acquireCanonicalSheetFencesInOrder,
   assertNoActiveWriterBlock,
@@ -47,6 +48,11 @@ import {
 } from './copy-sheet-remap'
 import { isElearningProjectionBaseIdCandidate } from './elearning-projection-constants'
 import { normalizeJson, normalizeJsonArray } from './field-codecs'
+import { extractFormulaRefs, insertResolvedFormulaDependencies } from './formula-references'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { assertPersonCells } from './person-cell-wall'
+import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
+import { assertPermissionSubjects } from './permission-principals'
 import { parseConditionalRules, type ConditionalRule } from './permission-rule-evaluator'
 import {
   canReadWithSheetGrant,
@@ -460,7 +466,7 @@ function defaultMintId(prefix: 'sheet' | 'fld' | 'view'): string {
  */
 export async function assertSourceIsNotSystemSheet(query: QueryFn, source: { id: string; baseId: string }): Promise<void> {
   if (await isSystemManagedSheet(query, source.id)
-    || isApprovalProjectionBaseId(source.baseId)
+    || await isApprovalProjectionBase(query, source.baseId)
     || isElearningProjectionBaseIdCandidate(source.baseId)) {
     throw new CopySheetError(422, COPY_SHEET_ERROR_CODES.sourceSystemSheet)
   }
@@ -752,10 +758,10 @@ async function assertLinkTargetsLive(query: QueryFn, plan: CopySheetPlan): Promi
   )
   const live = new Map((res.rows as Array<{ id: string; base_id: string | null }>).map((r) => [String(r.id), r.base_id]))
   for (const [foreign, p] of targets) {
-    if (!live.has(foreign)) throw new CopySheetError(422, COPY_SHEET_ERROR_CODES.linkTargetNotLive, { fieldId: p.sourceFieldId })
     const foreignBase = live.get(foreign)
     const declared = typeof p.property.foreignBaseId === 'string' ? p.property.foreignBaseId : ''
-    if (foreignBase !== plan.source.baseId && declared !== foreignBase) {
+    if (!live.has(foreign) || (foreignBase !== plan.source.baseId && declared !== foreignBase)) {
+      await assertConfigReferences(query, plan.source.id, { foreignSheetId: foreign, foreignBaseId: declared })
       throw new CopySheetError(422, COPY_SHEET_ERROR_CODES.linkTargetNotLive, { fieldId: p.sourceFieldId })
     }
   }
@@ -842,6 +848,7 @@ async function copyInsideTransaction(
   await assertLinkTargetsLive(query, plan)
 
   // ⑥ 新表（provenance 三列 + 行级开关 + remap 后的规则）。
+  await assertIncomingFieldReferences(query, plan.newSheetId, plan.source.baseId)
   const insertSheet = await query(
     `INSERT INTO meta_sheets
        (id, base_id, name, description, row_level_read_permissions_enabled, conditional_read_rules,
@@ -865,12 +872,16 @@ async function copyInsideTransaction(
 
   // 字段（新 id、remap 后的 property、逐条 field create 修订共用 batchId）。
   const builtPlans = plan.fieldPlans.filter((p) => p.build)
+  const pending = builtPlans.map(p => ({ id: p.newFieldId, type: p.type, property: p.property }))
   for (const p of builtPlans) {
+    const formulaReferences = await assertFieldReferences(query, plan.newSheetId, p.type, p.property, { pending, stored: p.property })
     await query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
       [p.newFieldId, plan.newSheetId, p.name, p.type, JSON.stringify(p.property), p.order],
     )
-    if (p.type === 'formula' && typeof p.property.expression === 'string' && p.property.expression) {
+    if (formulaReferences) {
+      await insertResolvedFormulaDependencies(query, plan.newSheetId, p.newFieldId, formulaReferences)
+    } else if (p.type === 'formula' && typeof p.property.expression === 'string' && p.property.expression) {
       const refs = extractFormulaRefs(p.property.expression)
       const rel = deps.relationAggregationLinkFieldId?.(p.property.expression) ?? null
       if (rel && !refs.includes(rel)) refs.push(rel)
@@ -896,6 +907,7 @@ async function copyInsideTransaction(
   // 视图（序数 created_at 保序；publicForm 已剥离；逐条 view create 修订）。
   for (let i = 0; i < plan.viewPlans.length; i += 1) {
     const v = plan.viewPlans[i]!
+    await assertConfigReferences(query, plan.newSheetId, v, v)
     await query(
       `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config, created_at)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::timestamptz + ($11::int * interval '1 microsecond'))`,
@@ -924,6 +936,7 @@ async function copyInsideTransaction(
   const newRecordIds: string[] = []
   if (request.withData && plan.records.length > 0) {
     const service = new RecordService(createTransactionBoundPool(query), deps.eventBus)
+    const personCells: Array<{ data: Record<string, unknown> }> | undefined = isMultiOrgStrict() ? [] : undefined
     const valuePlans = plan.fieldPlans.filter((p) => p.build && p.copyValues)
     for (let rowIndex = 0; rowIndex < plan.records.length; rowIndex += 1) {
       const row = plan.records[rowIndex]!
@@ -940,7 +953,7 @@ async function copyInsideTransaction(
           data,
           actorId: actor.actorId,
           capabilities: COPY_SHEET_RECORD_CAPABILITIES,
-          copy: { batchId, ordinal: rowIndex, startedAt, createdBy: row.createdBy },
+          copy: { batchId, ordinal: rowIndex, startedAt, createdBy: row.createdBy, personCells },
         })
         recordIdMap.set(row.id, created.recordId)
         newRecordIds.push(created.recordId)
@@ -948,12 +961,32 @@ async function copyInsideTransaction(
         throw rowFailure(err, rowIndex, plan.ctx)
       }
     }
+    if (personCells) await assertPersonCells(query, plan.newSheetId, personCells, pending)
   }
 
   // ⑧ 授权行逐行复制（主体照抄、id remap），逐条 permission create 修订共用 batchId。
+  const viewIdMap = new Map(plan.viewPlans.map((v) => [v.sourceViewId, v.newViewId]))
+  const inherited = [
+    ...plan.permissions.sheet,
+    ...plan.permissions.field.filter(row => !plan.ctx.unbuiltFieldIds.has(row.field_id) && plan.ctx.fieldIdMap.has(row.field_id)),
+    ...plan.permissions.view.filter(row => viewIdMap.has(row.view_id)),
+    ...plan.permissions.record.filter(row => recordIdMap.has(row.record_id)),
+  ]
+  const here = await assertPermissionSubjects(query, { sheetId: plan.newSheetId }, inherited.map(row => ({
+    subjectType: row.subject_type, subjectId: row.subject_id,
+  })), actor.access.isAdminRole, true)
+  // Nobody who has left gets a right in the copy. Their rows stay where they take something away: on fields, as 'none'
+  // on records, and on a view that has no other row and would be open to everybody without one.
+  const users = new Set(here.userIds)
+  const groups = new Set(here.groupIds)
+  const isHere = (row: { subject_type: string; subject_id: string }) =>
+    row.subject_type === 'role' || (row.subject_type === 'user' ? users : groups).has(row.subject_id)
+  const sheetRows = plan.permissions.sheet.filter(isHere)
+  const sharedViewIds = new Set(plan.permissions.view.filter(isHere).map(row => row.view_id))
+  const viewRows = plan.permissions.view.filter(row => isHere(row) || !sharedViewIds.has(row.view_id))
   let permissionRowCount = 0
   const bySubject = new Map<string, string[]>()
-  for (const row of plan.permissions.sheet) {
+  for (const row of sheetRows) {
     await query(
       `INSERT INTO spreadsheet_permissions (sheet_id, user_id, subject_type, subject_id, perm_code)
        VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
@@ -1000,8 +1033,7 @@ async function copyInsideTransaction(
       actorId: actor.actorId,
     })
   }
-  const viewIdMap = new Map(plan.viewPlans.map((v) => [v.sourceViewId, v.newViewId]))
-  for (const row of plan.permissions.view) {
+  for (const row of viewRows) {
     const newViewId = viewIdMap.get(row.view_id)
     if (!newViewId) continue
     await query(
@@ -1027,7 +1059,7 @@ async function copyInsideTransaction(
   if (request.withData) {
     for (const row of plan.permissions.record) {
       const newRecordId = recordIdMap.get(row.record_id)
-      if (!newRecordId) continue
+      if (!newRecordId || (row.access_level !== 'none' && !isHere(row))) continue
       await query(
         `INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level, created_by)
          VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (record_id, subject_type, subject_id) DO NOTHING`,
@@ -1068,35 +1100,29 @@ async function copyInsideTransaction(
     ...counts,
   })
   await query(
-    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-     VALUES ($1, 'user', 'multitable.sheet.copy', 'meta_sheet', $2, $3::jsonb, $3::jsonb)`,
-    [actor.actorId, plan.newSheetId, auditMeta],
+    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+     VALUES ($1, 'user', 'multitable.sheet.copy', 'meta_sheet', $2, $3::jsonb, $3::jsonb, ${sheetAuditOrg('$4')})`,
+    [actor.actorId, plan.newSheetId, auditMeta, plan.newSheetId],
   )
   await query(
-    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-     VALUES ($1, 'user', 'multitable.sheet.copy-source', 'meta_sheet', $2, $3::jsonb, $3::jsonb)`,
-    [actor.actorId, plan.source.id, auditMeta],
+    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+     VALUES ($1, 'user', 'multitable.sheet.copy-source', 'meta_sheet', $2, $3::jsonb, $3::jsonb, ${sheetAuditOrg('$4')})`,
+    [actor.actorId, plan.source.id, auditMeta, plan.source.id],
   )
 
   return {
     sheetId: plan.newSheetId,
     baseId: plan.source.baseId,
     name: plan.targetName,
-    summary: { ...plan.summary, rowCount: newRecordIds.length, recordPermissionRowCount },
+    summary: {
+      ...plan.summary, rowCount: newRecordIds.length, permissionRowCount: sheetRows.length,
+      viewPermissionRowCount: viewRows.length, recordPermissionRowCount,
+    },
     batchId,
     newFieldIds: builtPlans.map((p) => p.newFieldId),
     newRecordIds,
     formulaFieldIds: builtPlans.filter((p) => p.type === 'formula').map((p) => p.newFieldId),
   }
-}
-
-const FORMULA_REF = /\{(fld_[a-zA-Z0-9_-]+)\}/g
-function extractFormulaRefs(expression: string): string[] {
-  const refs: string[] = []
-  const pattern = new RegExp(FORMULA_REF.source, 'g')
-  let m: RegExpExecArray | null
-  while ((m = pattern.exec(expression)) !== null) if (!refs.includes(m[1])) refs.push(m[1])
-  return refs
 }
 
 /** 行写入失败 → 422 `{ rowIndex, fieldId, code }`（CS-18），永不转发 message。 */

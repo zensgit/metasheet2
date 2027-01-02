@@ -349,8 +349,8 @@ describe('copy-sheet remap (§5.2)', () => {
     refuse('=CONCAT("fld_title", {fld_num})') // quoted fld_ outside the family
     refuse('=RELSUMIF("fld_link", "fld_far_amount", "fld_far_status", "=", SUM({fld_num}))') // nested call + quoted ids → not parseable, refuse
 
-    // the family pinned against the product's own tables (univer-meta.ts) so a new function cannot silently bypass the remap
-    const source = readFileSync(join(__dirname, '../../src/routes/univer-meta.ts'), 'utf8')
+    // the family pinned against the product's own tables (relation-aggregation.ts) so a new function cannot silently bypass the remap
+    const source = readFileSync(join(__dirname, '../../src/multitable/relation-aggregation.ts'), 'utf8')
     const agg = [...source.match(/const RELATION_AGG_FUNCTIONS: Record<string, RollupAggregation> = \{([\s\S]*?)\}/)![1]!.matchAll(/^\s*([A-Z]+):/gm)].map((m) => m[1])
     const lookup = [...source.match(/const RELATION_LOOKUP_FUNCTIONS = new Set<string>\(\[([^\]]*)\]\)/)![1]!.matchAll(/'([A-Z]+)'/g)].map((m) => m[1])
     const array = [...source.match(/const RELATION_ARRAY_FUNCTIONS = new Set<string>\(\[([^\]]*)\]\)/)![1]!.matchAll(/'([A-Z]+)'/g)].map((m) => m[1])

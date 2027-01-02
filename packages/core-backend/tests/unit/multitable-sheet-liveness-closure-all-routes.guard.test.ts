@@ -226,10 +226,19 @@ const EGRESS_STOP_HELPERS: Record<string, { helpers: string[]; reason: string }>
 
 function optionsFor(file: string): AnalyzeOptions {
   const vetted = vettedGuardsFor(file, scan(file).sourceFile)
+  const preGateCalls = new Set(Object.keys(PRE_GATE_CALLS))
+  if (file === 'routes/multitable-record-tasks.ts' || file === 'routes/tasks.ts') {
+    // Task sources check sheet ownership first. The fence includes deleted sheets, so
+    // requireRecordReadable must still run before the record is read or linked.
+    const fence = namedImports(scan(file).sourceFile).get('isSheetInsideFence')
+    if (fence?.imported === 'isSheetInsideFence' && resolveImport(file, fence.module) === 'org/object-org.ts') {
+      preGateCalls.add('isSheetInsideFence')
+    }
+  }
   return {
     vetted,
     delegated: DELEGATED_GUARDS[file]?.delegated ?? null,
-    preGateCalls: new Set(Object.keys(PRE_GATE_CALLS)),
+    preGateCalls,
     requireOrder: true,
     gateFirst: true,
     parentLivenessTables: new Set(PARENT_LIVENESS_TABLES[file] ?? []),
@@ -1311,7 +1320,7 @@ const COVERED: Record<string, CoveredFile> = {
         'return submitBatchGroup(', 'async authorize(q, records, pinned)', 'await lockRecordLinkMultiTargetCreatePathOnQuery(q,',
         'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id), true, true)', 'UPDATE multitable_batch_push_groups'),
       'GET /batch-push-context/:instanceId': batchContextRoute(
-        'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()',
+        'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId, access))) missing()',
         'const group = await resultGroup(query, req.params.instanceId)',
         'const ids = group.records.map(record => record.id)',
         'const readableIds = ids.filter(id => !invisible.has(id))',
@@ -2879,7 +2888,8 @@ describe('sheet-liveness closure over EVERY route file', () => {
     expect(scope).not.toMatch(/\bloadRowLevelReadDenyEnabled\b/)
     const flagBatch = functionCode(file, 'loadInboxRowDenySheetIds')
     expect(flagBatch).toMatch(/'SELECT id, row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = ANY\(\$1::text\[\]\)'/)
-    expect(flagBatch).toMatch(/isApprovalProjectionBaseId\([^)]*\) \|\| row\.enabled === true/)
+    expect(flagBatch).toMatch(/const projectionBaseIds = await loadApprovalProjectionBaseIds\(query, rows\.map\(baseOf\)\);/)
+    expect(flagBatch).toMatch(/projectionBaseIds\.has\(baseOf\(row\)\) \|\| row\.enabled === true/)
     expect(flagBatch).toMatch(/throw err;/)
     expect(scope).toMatch(/await commentService\.listInboxCandidateRowIds\(userId, rowDenySheetIds\)/)
     expect(scope.match(/\bloadDeniedRecordIds\(/g)).toHaveLength(1)

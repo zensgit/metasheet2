@@ -11,6 +11,13 @@ vi.mock('../../src/multitable/permission-service', () => ({
   resolveBaseWritable: vi.fn(),
 }))
 
+const strict = vi.hoisted(() => ({ on: false }))
+vi.mock('../../src/org/multi-org-mode', async (original) => ({
+  ...await original<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => strict.on,
+}))
+
+import { CrossOrgReferenceError } from '../../src/org/reference-wall'
 import { resolveCrossBaseWriteAuthority } from '../../src/multitable/cross-base-write-authority'
 import { resolveBaseWritable } from '../../src/multitable/permission-service'
 import type { QueryFn } from '../../src/multitable/permission-service'
@@ -23,21 +30,21 @@ describe('resolveCrossBaseWriteAuthority (C1 shared primitive)', () => {
   beforeEach(() => mockWritable.mockReset())
 
   it('claim_mismatch when the claim is null — authority NOT consulted (claim checked first)', async () => {
-    const r = await resolveCrossBaseWriteAuthority({ actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: null, queryFn: qf })
+    const r = await resolveCrossBaseWriteAuthority({ sourceSheetId: 'sheetB', actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: null, queryFn: qf })
     expect(r).toEqual({ ok: false, reason: 'claim_mismatch' })
     expect(mockWritable).not.toHaveBeenCalled()
   })
 
   it('claim_mismatch when the claim != target base — authority NOT consulted', async () => {
-    const r = await resolveCrossBaseWriteAuthority({ actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: 'baseB', queryFn: qf })
+    const r = await resolveCrossBaseWriteAuthority({ sourceSheetId: 'sheetB', actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: 'baseB', queryFn: qf })
     expect(r).toEqual({ ok: false, reason: 'claim_mismatch' })
     expect(mockWritable).not.toHaveBeenCalled()
   })
 
   it('null target base → claim_mismatch up front, authority NOT consulted (a null base is never writable)', async () => {
     // Even with a claim that "matches" a null target, a null base admits no valid opt-in and is not writable.
-    const rClaimNull = await resolveCrossBaseWriteAuthority({ actorId: 'u1', targetBaseId: null, declaredBaseClaim: null, queryFn: qf })
-    const rClaimStr = await resolveCrossBaseWriteAuthority({ actorId: 'u1', targetBaseId: null, declaredBaseClaim: 'baseA', queryFn: qf })
+    const rClaimNull = await resolveCrossBaseWriteAuthority({ sourceSheetId: 'sheetB', actorId: 'u1', targetBaseId: null, declaredBaseClaim: null, queryFn: qf })
+    const rClaimStr = await resolveCrossBaseWriteAuthority({ sourceSheetId: 'sheetB', actorId: 'u1', targetBaseId: null, declaredBaseClaim: 'baseA', queryFn: qf })
     expect(rClaimNull).toEqual({ ok: false, reason: 'claim_mismatch' })
     expect(rClaimStr).toEqual({ ok: false, reason: 'claim_mismatch' })
     expect(mockWritable).not.toHaveBeenCalled()
@@ -45,20 +52,35 @@ describe('resolveCrossBaseWriteAuthority (C1 shared primitive)', () => {
 
   it('not_writable when claim==target but base-write is denied', async () => {
     mockWritable.mockResolvedValue(false)
-    const r = await resolveCrossBaseWriteAuthority({ actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: 'baseA', queryFn: qf })
+    const r = await resolveCrossBaseWriteAuthority({ sourceSheetId: 'sheetB', actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: 'baseA', queryFn: qf })
     expect(r).toEqual({ ok: false, reason: 'not_writable' })
     expect(mockWritable).toHaveBeenCalledWith('u1', qf, 'baseA')
   })
 
   it('ok when claim==target and base-write is granted', async () => {
     mockWritable.mockResolvedValue(true)
-    const r = await resolveCrossBaseWriteAuthority({ actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: 'baseA', queryFn: qf })
+    const r = await resolveCrossBaseWriteAuthority({ sourceSheetId: 'sheetB', actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: 'baseA', queryFn: qf })
     expect(r).toEqual({ ok: true })
+  })
+
+  it('strict mode refuses a base beside the organization of the source sheet, however writable it is', async () => {
+    mockWritable.mockResolvedValue(true)
+    const decide = (found: unknown[]) => resolveCrossBaseWriteAuthority({
+      sourceSheetId: 'sheetB', actorId: 'u1', targetBaseId: 'baseA', declaredBaseClaim: 'baseA', queryFn: async () => ({ rows: found }),
+    })
+    expect(await decide([])).toEqual({ ok: true })
+    strict.on = true
+    try {
+      await expect(decide([])).rejects.toBeInstanceOf(CrossOrgReferenceError)
+      expect(await decide([{ id: 'baseA' }])).toEqual({ ok: true })
+    } finally {
+      strict.on = false
+    }
   })
 
   it('forwards a null actorId through to resolveBaseWritable (fail-closed handled downstream)', async () => {
     mockWritable.mockResolvedValue(false)
-    await resolveCrossBaseWriteAuthority({ actorId: null, targetBaseId: 'baseA', declaredBaseClaim: 'baseA', queryFn: qf })
+    await resolveCrossBaseWriteAuthority({ sourceSheetId: 'sheetB', actorId: null, targetBaseId: 'baseA', declaredBaseClaim: 'baseA', queryFn: qf })
     expect(mockWritable).toHaveBeenCalledWith(null, qf, 'baseA')
   })
 })

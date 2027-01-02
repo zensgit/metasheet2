@@ -5,6 +5,7 @@
  */
 
 import type { Request, Response, NextFunction } from 'express';
+import { insertAuditRow, sessionAuditOrg } from '../audit/audit-org';
 import { pool } from '../db/pg';
 import { isAdmin } from '../rbac/service';
 import { Logger } from '../core/logger';
@@ -70,7 +71,8 @@ export async function logSafetyOperation(entry: AuditEntry): Promise<void> {
       ...entry.details
     };
 
-    await pool.query(
+    await insertAuditRow(
+      (sql, values) => pool!.query(sql, values),
       `INSERT INTO operation_audit_logs (
         actor_id,
         actor_type,
@@ -81,8 +83,10 @@ export async function logSafetyOperation(entry: AuditEntry): Promise<void> {
         meta,
         ip,
         created_at,
-        occurred_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $6, $8, $7, $7)`,
+        occurred_at,
+        org_id,
+        org_attribution
+      ) VALUES ($1, $2, $3, $4, $5, $6, $6, $8, $7, $7, $9, CASE WHEN $9::text IS NULL THEN 'platform' ELSE 'org' END)`,
       [
         entry.userId,
         'user',
@@ -91,7 +95,8 @@ export async function logSafetyOperation(entry: AuditEntry): Promise<void> {
         entry.operationType,
         JSON.stringify({ ...metadata, ip: entry.userIp }),
         entry.timestamp,
-        entry.userIp
+        entry.userIp,
+        sessionAuditOrg()
       ]
     );
 

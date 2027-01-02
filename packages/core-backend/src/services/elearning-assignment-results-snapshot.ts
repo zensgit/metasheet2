@@ -13,6 +13,8 @@ import {
 } from '../multitable/elearning-assignment-results-identity'
 import { assertInTransaction } from '../multitable/pg-transaction-guard'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { assertIncomingFieldReferences } from '../multitable/field-reference-wall'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import type { ElearningAssignmentResultRow } from './elearning-assignment-results-source'
 
 export const ASSIGNMENT_RESULTS_MAX_LEARNERS = 10_000
@@ -43,7 +45,7 @@ function fail(code: AssignmentResultSnapshotError['code']): never {
 }
 
 function handleDatabaseError(error: unknown): never {
-  if (error instanceof AssignmentResultSnapshotError) throw error
+  if (error instanceof AssignmentResultSnapshotError || error instanceof CrossOrgReferenceError) throw error
   const sqlState = (error as { code?: string } | null)?.code
   if (error instanceof SheetWriterBlockedError || ['23505', '23503', '40P01', '40001', '55P03'].includes(sqlState ?? '')) {
     fail('conflict')
@@ -123,6 +125,7 @@ async function provision(
       : `INSERT INTO meta_bases (id, name, owner_id) VALUES ($1, '学习结果分析', $2)`,
     strict ? [baseId, ASSIGNMENT_RESULTS_SYSTEM_OWNER, scope.orgId] : [baseId, ASSIGNMENT_RESULTS_SYSTEM_OWNER],
   )
+  await assertIncomingFieldReferences(tx.query.bind(tx), sheetId, baseId)
   await tx.query(
     `INSERT INTO meta_sheets (id, base_id, name, system_kind) VALUES ($1, $2, '本次指派名单的课程版本结果', $3)`,
     [sheetId, baseId, ASSIGNMENT_RESULTS_SYSTEM_KIND],

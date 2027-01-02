@@ -37,8 +37,15 @@
  *  idempotently (ON CONFLICT) on first projection, with a fixed system-authored §3 column set. The
  *  base carries a reserved system owner and no per-sheet share is minted, so it is governed by the
  *  standard multitable capability gate (per-row visibility_scope inheritance is a separate slice).
+ *
+ *  STRICT MODE — every organization has a base of its own, registered in `approval_projection_bases` with the first
+ *  approval it projects, and a row lies in the base of its approval's organization. An approval without an active
+ *  organization is left out, and so is one whose row still lies in the base of another organization, or in the sheet of a
+ *  template it stood under before: only the operator's command `scripts/move-approval-projection-rows.ts` takes it out
+ *  there.
  */
 
+import { createHash, randomBytes } from 'node:crypto'
 import type { PoolClient } from 'pg'
 
 import { Logger } from '../core/logger'
@@ -54,7 +61,7 @@ const logger = new Logger('ApprovalRecordProjection')
  *  truth lives in the side-effect-free `approval-projection-constants` (imported by the permission path);
  *  re-exported here for existing importers. */
 export { APPROVAL_PROJECTION_BASE_ID } from './approval-projection-constants'
-import { APPROVAL_PROJECTION_BASE_ID } from './approval-projection-constants'
+import { APPROVAL_PROJECTION_BASE_ID, APPROVAL_PROJECTION_SHEET_ID_PREFIX } from './approval-projection-constants'
 /**
  * Per-column projection data-key derivation, namespaced by the row's own sheet id. Single source of
  * truth lives in the side-effect-free `approval-projection-constants` (permission-service.ts /
@@ -66,8 +73,11 @@ import { APPROVAL_PROJECTION_BASE_ID } from './approval-projection-constants'
 export { deriveProjectionFieldId } from './approval-projection-constants'
 import { deriveProjectionFieldId } from './approval-projection-constants'
 import { fenceWriterEntry } from './canonical-sheet-fence'
+import { assertIncomingFieldReferences } from './field-reference-wall'
 /** Reserved owner/actor for the system-managed base + record rows (not a real user). */
 export const APPROVAL_PROJECTION_SYSTEM_OWNER = 'system:approval-projection'
+/** The organization of a deployment that has only one. */
+const DEFAULT_ORG_ID = 'default'
 
 /** Pre-migration deploy-window guard (PG 42703): the `system_kind` column may not exist yet. */
 function isUndefinedColumnError(err: unknown, columnName: string): boolean {
@@ -113,8 +123,24 @@ const PROJECTION_COLUMNS: readonly ProjectionColumn[] = [
   { key: 'currentNodeKey', name: 'Current Node Key', type: 'text' },
 ]
 
-export function deriveProjectionSheetId(templateId: string): string {
-  return `sht_apr_proj_${templateId}`
+/** The keys a projection writes into a row, of whichever projection sheet: a regular expression for Postgres. */
+export const PROJECTED_KEY_PATTERN = `^${deriveProjectionFieldId(
+  `${APPROVAL_PROJECTION_SHEET_ID_PREFIX}.*`, `(${PROJECTION_COLUMNS.map((column) => column.key).join('|')})`,
+)}$`
+
+/** The built-in template belongs to every organization, so the sheet of any but `default` is told by both ids. */
+export function deriveProjectionSheetId(templateId: string, orgId: string = DEFAULT_ORG_ID): string {
+  const family = orgId === DEFAULT_ORG_ID
+    ? templateId
+    : createHash('sha256').update(`${templateId}:${orgId}`).digest('hex').slice(0, 32)
+  return `${APPROVAL_PROJECTION_SHEET_ID_PREFIX}${family}`
+}
+
+/** The same in SQL, for the row `instance` of `approval_instances`; NULL without a template or an organization. */
+export function projectionSheetIdSql(instance: string): string {
+  const template = `${instance}.template_id::text`
+  return `'${APPROVAL_PROJECTION_SHEET_ID_PREFIX}' || CASE ${instance}.org_id WHEN '${DEFAULT_ORG_ID}' THEN ${template}
+            ELSE left(encode(sha256(convert_to(${template} || ':' || ${instance}.org_id, 'UTF8')), 'hex'), 32) END`
 }
 
 export function deriveProjectionRecordId(instanceId: string): string {
@@ -125,10 +151,15 @@ export type ProjectionOutcome =
   | { status: 'projected'; version: number }
   | { status: 'noop'; version: number; storedVersion: number }
   | { status: 'absent' }
-  | { status: 'skipped'; reason: 'no-pool' | 'no-template' | 'multi-org' }
+  | { status: 'skipped'; reason: 'no-pool' | 'no-template' | 'no-organization' | 'misplaced' }
+
+/** False when the row has to stay where it is; nothing was taken out then. */
+type VacateRow = (client: PoolClient) => Promise<boolean>
 
 interface AuthoritativeInstance {
   id: string
+  /** Null in strict mode without an active organization. */
+  orgId: string | null
   status: string
   version: number
   requestNo: string | null
@@ -219,19 +250,21 @@ export class ApprovalRecordProjectionService {
    * Reconcile ONE instance: re-derive the §3 columns from authoritative state and idempotently upsert
    * the projected record + mapping row, guarded by `projected_version`. The single core shared by the
    * create hook, the completion-event subscription, the sweep, and the on-demand path.
+   *
+   * `vacate` belongs to the operator's command alone: it takes a misplaced row out first, behind the locks and in the
+   * transaction in which the row is written anew.
    */
-  async reconcile(instanceId: string): Promise<ProjectionOutcome> {
-    // Both the projection writer and its permission checks identify a single deployment-wide base.
-    if (isMultiOrgStrict()) return { status: 'skipped', reason: 'multi-org' }
+  async reconcile(instanceId: string, vacate?: VacateRow): Promise<ProjectionOutcome> {
     if (!pool) return { status: 'skipped', reason: 'no-pool' }
 
     const instance = await this.loadAuthoritativeInstance(instanceId)
     if (!instance) return { status: 'absent' }
     if (!instance.templateId) return { status: 'skipped', reason: 'no-template' }
+    if (!instance.orgId) return { status: 'skipped', reason: 'no-organization' }
 
     const terminal = TERMINAL_STATUSES.has(instance.status)
     const decision = terminal ? await this.loadTerminalDecision(instanceId, instance.status) : null
-    const sheetId = deriveProjectionSheetId(instance.templateId)
+    const sheetId = deriveProjectionSheetId(instance.templateId, instance.orgId)
     const recordId = deriveProjectionRecordId(instanceId)
     const data = this.buildRecordData(sheetId, instance, terminal, decision)
 
@@ -250,6 +283,13 @@ export class ApprovalRecordProjectionService {
       // Serialize every reconcile for THIS instance (auto-approve create-hook↔event, sweep↔terminal).
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`approval-projection:${instanceId}`])
 
+      if (isMultiOrgStrict() && await this.liesElsewhere(client, instanceId, recordId, sheetId)) {
+        if (!vacate || !await vacate(client)) {
+          await client.query('COMMIT')
+          return { status: 'skipped', reason: 'misplaced' }
+        }
+      }
+
       const existing = await client.query<{ projected_version: number }>(
         'SELECT projected_version FROM approval_record_projection WHERE instance_id = $1',
         [instanceId],
@@ -263,8 +303,8 @@ export class ApprovalRecordProjectionService {
 
       // Provision base→sheet→fields (idempotent) BEFORE the record upsert so the meta_records→meta_sheets
       // FK is satisfied even for a concurrent first-projection of a brand-new template family.
-      await this.ensureSystemBase(client)
-      await this.ensureFamilySheet(client, sheetId, instance.templateId, instance.templateName)
+      const baseId = await this.ensureSystemBase(client, instance.orgId)
+      await this.ensureFamilySheet(client, sheetId, instance.templateId, instance.templateName, baseId)
 
       // revision-exempt: derived read-model projection into the system approval base, regenerable by
       // sweep()/reconcile(); authoritative history lives in the approval domain (OD-6 owner ruling).
@@ -290,7 +330,7 @@ export class ApprovalRecordProjectionService {
                projected_version = EXCLUDED.projected_version,
                last_projected_at = now(),
                last_error = NULL`,
-        [instanceId, APPROVAL_PROJECTION_BASE_ID, sheetId, recordId, instance.version],
+        [instanceId, baseId, sheetId, recordId, instance.version],
       )
 
       await client.query('COMMIT')
@@ -307,7 +347,7 @@ export class ApprovalRecordProjectionService {
 
   /** On-demand: reconcile every instance of a template family (best-effort per instance). */
   async reconcileTemplateFamily(templateId: string): Promise<{ scanned: number; reconciled: number }> {
-    if (isMultiOrgStrict() || !pool) return { scanned: 0, reconciled: 0 }
+    if (!pool) return { scanned: 0, reconciled: 0 }
     const rows = await pool.query<{ id: string }>(
       'SELECT id FROM approval_instances WHERE template_id = $1 ORDER BY updated_at ASC',
       [templateId],
@@ -318,12 +358,25 @@ export class ApprovalRecordProjectionService {
   /**
    * Leader-gated sweep: find instances whose authoritative version is ahead of their projection (or
    * that have no mapping row at all — a lost create write) and reconcile them. Bounded by `limit`.
+   *
+   * Strict mode: an approval that is left out is found again every time. Those come last, so that they hold up nobody,
+   * and are counted as scanned only.
    */
   async sweep(options: { limit?: number } = {}): Promise<{ scanned: number; reconciled: number }> {
-    if (isMultiOrgStrict() || !pool) return { scanned: 0, reconciled: 0 }
+    if (!pool) return { scanned: 0, reconciled: 0 }
     const limit = Math.max(1, Math.min(options.limit ?? 200, 1000))
     const rows = await pool.query<{ id: string }>(
-      `SELECT i.id
+      isMultiOrgStrict() ? `SELECT i.id
+         FROM approval_instances i
+         LEFT JOIN approval_record_projection pr ON pr.instance_id = i.id
+         LEFT JOIN meta_records r ON r.id = pr.record_id
+         LEFT JOIN orgs o ON o.org_id = i.org_id AND o.status = 'active'
+         CROSS JOIN LATERAL (SELECT ${projectionSheetIdSql('i')} AS sheet_id) own
+        WHERE i.template_id IS NOT NULL
+          AND (pr.instance_id IS NULL OR i.version > pr.projected_version)
+        ORDER BY (o.org_id IS NOT NULL AND COALESCE(pr.sheet_id = own.sheet_id, true)
+                  AND COALESCE(r.sheet_id = own.sheet_id, true)) DESC, i.updated_at ASC
+        LIMIT $1` : `SELECT i.id
          FROM approval_instances i
          LEFT JOIN approval_record_projection pr ON pr.instance_id = i.id
         WHERE i.template_id IS NOT NULL
@@ -350,13 +403,26 @@ export class ApprovalRecordProjectionService {
     return { scanned: instanceIds.length, reconciled }
   }
 
+  /** Whether the row of this instance, or the mapping, is of another sheet than the one of its template and organization. */
+  private async liesElsewhere(client: PoolClient, instanceId: string, recordId: string, sheetId: string): Promise<boolean> {
+    const { rows } = await client.query(
+      `SELECT 1 FROM meta_records WHERE id = $1 AND sheet_id <> $3
+       UNION ALL
+       SELECT 1 FROM approval_record_projection WHERE instance_id = $2 AND sheet_id <> $3`,
+      [recordId, instanceId, sheetId],
+    )
+    return rows.length > 0
+  }
+
   private async loadAuthoritativeInstance(instanceId: string): Promise<AuthoritativeInstance | null> {
     if (!pool) return null
+    const strict = isMultiOrgStrict()
     const result = await pool.query<Record<string, unknown>>(
       `SELECT i.id, i.status, i.version, i.request_no, i.template_id, i.current_node_key,
-              i.requester_snapshot, i.created_at, i.updated_at, t.name AS template_name
+              i.requester_snapshot, i.created_at, i.updated_at, t.name AS template_name${strict ? ', o.org_id' : ''}
          FROM approval_instances i
-         LEFT JOIN approval_templates t ON t.id = i.template_id
+         LEFT JOIN approval_templates t ON t.id = i.template_id${strict ? `
+         LEFT JOIN orgs o ON o.org_id = i.org_id AND o.status = 'active'` : ''}
         WHERE i.id = $1`,
       [instanceId],
     )
@@ -365,6 +431,7 @@ export class ApprovalRecordProjectionService {
     const requesterSnapshot = isRecord(row.requester_snapshot) ? row.requester_snapshot : {}
     return {
       id: String(row.id),
+      orgId: strict ? toNullableString(row.org_id) : DEFAULT_ORG_ID,
       status: String(row.status),
       version: Number(row.version ?? 0),
       requestNo: toNullableString(row.request_no),
@@ -427,13 +494,42 @@ export class ApprovalRecordProjectionService {
     return data
   }
 
-  private async ensureSystemBase(client: PoolClient): Promise<void> {
+  private async ensureSystemBase(client: PoolClient, orgId: string): Promise<string> {
+    if (isMultiOrgStrict()) return this.ensureOrganizationBase(client, orgId)
     await client.query(
       `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
        VALUES ($1, $2, 'table', '#5b8def', $3, NULL)
        ON CONFLICT (id) DO NOTHING`,
       [APPROVAL_PROJECTION_BASE_ID, 'Approval Records (system)', APPROVAL_PROJECTION_SYSTEM_OWNER],
     )
+    return APPROVAL_PROJECTION_BASE_ID
+  }
+
+  /** The projection base of the organization, made and registered in one transaction with its first projected approval. */
+  private async ensureOrganizationBase(client: PoolClient, orgId: string): Promise<string> {
+    const registered = async (): Promise<string | undefined> => (await client.query<{ base_id: string }>(
+      'SELECT base_id FROM approval_projection_bases WHERE org_id = $1', [orgId],
+    )).rows[0]?.base_id
+    const known = await registered()
+    if (known) return known
+    // Of two first approvals the second waits here for the first, and then finds its base.
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`approval-projection-base:${orgId}`])
+    const made = await registered()
+    if (made) return made
+    const baseId = orgId === DEFAULT_ORG_ID
+      ? APPROVAL_PROJECTION_BASE_ID
+      : `${APPROVAL_PROJECTION_BASE_ID}_${randomBytes(12).toString('hex')}`
+    await client.query(
+      `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id, org_id)
+       VALUES ($1, $2, 'table', '#5b8def', $3, NULL, $4)
+       ON CONFLICT (id) DO NOTHING`,
+      [baseId, 'Approval Records (system)', APPROVAL_PROJECTION_SYSTEM_OWNER, orgId],
+    )
+    // Refuses a base that is there already and is not this organization's. The first base has registered itself by now.
+    await client.query(
+      'INSERT INTO approval_projection_bases (org_id, base_id) VALUES ($1, $2) ON CONFLICT (org_id) DO NOTHING', [orgId, baseId],
+    )
+    return baseId
   }
 
   private async ensureFamilySheet(
@@ -441,6 +537,7 @@ export class ApprovalRecordProjectionService {
     sheetId: string,
     templateId: string,
     templateName: string | null,
+    baseId: string = APPROVAL_PROJECTION_BASE_ID,
   ): Promise<void> {
     // W0-1 L5 P1-a: set the server-owned, non-forgeable `system_kind` at provisioning time so the history
     // trust predicate (`isSystemSheet`) still excludes this server-regenerated read-model AFTER the forgeable
@@ -449,6 +546,7 @@ export class ApprovalRecordProjectionService {
     // (owner P1: sentinel backfills launder forged sheets). Column-tolerant: a pre-migration deploy window
     // (column absent) degrades to the legacy 4-column insert; such a sheet stays NULL fail-closed (strict-
     // checked, never excluded) until re-provisioned through this path.
+    await assertIncomingFieldReferences((sql, params) => client.query(sql, params), sheetId, baseId)
     try {
       await client.query(
         `INSERT INTO meta_sheets (id, base_id, name, description, system_kind)
@@ -456,7 +554,7 @@ export class ApprovalRecordProjectionService {
          ON CONFLICT (id) DO NOTHING`,
         [
           sheetId,
-          APPROVAL_PROJECTION_BASE_ID,
+          baseId,
           `Approval · ${templateName ?? templateId}`,
           'System-managed approval read-model projection (T3-6)',
         ],
@@ -469,11 +567,15 @@ export class ApprovalRecordProjectionService {
          ON CONFLICT (id) DO NOTHING`,
         [
           sheetId,
-          APPROVAL_PROJECTION_BASE_ID,
+          baseId,
           `Approval · ${templateName ?? templateId}`,
           'System-managed approval read-model projection (T3-6)',
         ],
       )
+    }
+    if (isMultiOrgStrict()) {
+      const { rows } = await client.query<{ base_id: string | null }>('SELECT base_id FROM meta_sheets WHERE id = $1', [sheetId])
+      if (rows[0]?.base_id !== baseId) throw new Error(`Projection sheet ${sheetId} lies in another base`)
     }
     for (let order = 0; order < PROJECTION_COLUMNS.length; order += 1) {
       const column = PROJECTION_COLUMNS[order]

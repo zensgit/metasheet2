@@ -21,7 +21,7 @@
 import { HARD_RULE_SPEC as GENERATED_SPEC } from './hard-rule-spec-generated'
 import { KIND_TABLES, OBJECT_TABLES } from './hard-rule-kinds'
 import type { ScanCheck, ScanRetired, ScanSpec, ScanTableOrg, ScanTarget } from './hard-rule-types'
-import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_KEY } from '../db/seeds/approval-cancel-round-published-definition'
+import { systemApprovalTemplateSql } from '../db/seeds/system-approval-templates'
 import { HARD_RULE_EXTRA_CHECKS, vectorsOfCheck } from './hard-rule-vectors'
 import type { IsolationRulesQuery } from './isolation-rules'
 
@@ -64,6 +64,7 @@ const TARGET_KEYS: Readonly<Record<string, string>> = {
   integration_yida_send_approvals: 'grant_id',
   integration_yida_approved_target: 'target_ref',
   integration_yida_saved_connections: 'connection_id',
+  role_home_org: 'role_id',
 }
 
 /** Approvals and onboarding share the sheet inbox (tests/org-isolation/ownership.ts). */
@@ -216,13 +217,12 @@ class Builder {
   private learningNoticeLookup(alias: string): string {
     const spec = this.spec.tables[NOTICES]
     if (spec.via !== 'parent' || !spec.learningVersionMessages?.length) throw new Error('missing learning notice variants')
-    const version = `${alias}.message IN (${spec.learningVersionMessages.map(literal).join(', ')})`
+    const names = learningNoticeTargets(alias, spec.learningVersionMessages)
     const id = `${alias}.record_id`
     const course = this.lookup([{ table: 'elearning_course_versions' }], id, 'text', true)
     const assignment = this.lookup([{ table: 'elearning_assignments' }], id, 'text', true)
-    return `${course} AND ${version}
-      UNION ALL ${assignment} AND NOT (${version})
-        AND ${alias}.message ~ ${literal('\n/(learn|admin/elearning)$')}`
+    return `${course} AND ${names.elearning_course_versions}
+      UNION ALL ${assignment} AND ${names.elearning_assignments}`
   }
 
   /**
@@ -284,7 +284,7 @@ class Builder {
   shared(table: string, alias: string, depth = 0): string | null {
     if (table === 'approval_templates') {
       this.type(table, 'key')
-      return `COALESCE(${alias}.id::text = ${literal(CANCEL_ROUND_TEMPLATE_ID)} AND ${alias}.key = ${literal(CANCEL_ROUND_TEMPLATE_KEY)}, false)`
+      return systemApprovalTemplateSql(alias)
     }
     const spec: ScanTableOrg | undefined = this.spec.tables[table]
     if (!spec || spec.via !== 'parent' || depth > 8) return null
@@ -734,7 +734,9 @@ class Builder {
         if (!table) throw new Error(`hard-rule scan: ${check.id}: unknown kind ${kind}`)
         try {
           const lookup = this.lookup([{ table }], 'x.v', 'text', true)
-          parts.push(this.countObjects(values, rowOrg, only, lookup, null, table))
+          const objects = this.countObjects(values, rowOrg, only, lookup, null, table)
+          // A role without an organization is the deployment's, or a made one that `v:V-36` counts.
+          parts.push(kind === 'role' ? `SELECT violations, 0 AS dangling, unresolved, listed FROM (${objects}) c` : objects)
         } catch (error) {
           if (!(error instanceof Pending)) throw error
           this.partial = true
@@ -797,18 +799,38 @@ class Builder {
   }
 }
 
-function isLearningNotice(alias: string): string {
+/** The notifications of a course, which live in the same table with no sheet and name what they are about as their record. */
+export function isLearningNotice(alias: string): string {
   return `COALESCE(${alias}.sheet_id = '' AND ${alias}.record_id <> '' AND ${alias}.event_type = 'notification.sent', false)`
 }
 
+/** When a learning notice names a course version, and when an assignment: its message decides. */
+export function learningNoticeTargets(
+  alias: string, versionMessages: readonly string[] = learningVersionMessages(),
+): Record<LearningNoticeTarget, string> {
+  const version = `${alias}.message IN (${versionMessages.map(literal).join(', ')})`
+  return {
+    elearning_course_versions: version,
+    elearning_assignments: `NOT (${version}) AND ${alias}.message ~ ${literal('\n/(learn|admin/elearning)$')}`,
+  }
+}
+
+export type LearningNoticeTarget = 'elearning_course_versions' | 'elearning_assignments'
+
+function learningVersionMessages(): readonly string[] {
+  const spec = HARD_RULE_SPEC.tables[NOTICES]
+  if (spec?.via !== 'parent' || !spec.learningVersionMessages?.length) throw new Error('missing learning notice variants')
+  return spec.learningVersionMessages
+}
+
 /** The notifications of an approval, which live in the sheets' notification table with no sheet and no record. */
-function isApprovalNotice(alias: string): string {
+export function isApprovalNotice(alias: string): string {
   return `${alias}.sheet_id = '' AND ${alias}.record_id = '' AND ${alias}.event_type = 'notification.sent'`
 }
 
 /** The approval a notice is about, from the internal route on its last line: the detail page, or the batch filling
  *  page of a pending task (the two forms of tests/org-isolation/ownership.ts). */
-function noticeInstance(alias: string): string {
+export function noticeInstance(alias: string): string {
   const path = `split_part(${alias}.message, E'\\n', -1)`
   const detail = literal('^/approvals/([^/[:space:]]+)$')
   const batch = literal("^/multitable/[A-Za-z0-9%._~!*'()-]+/batch\\?batchInstance=([A-Za-z0-9_-]{1,128})$")

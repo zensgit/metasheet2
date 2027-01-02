@@ -2,8 +2,9 @@ import { userHasApprovalsWriteOnQuery } from '../services/approval-record-link-t
 import { readBatchApprovalChoice } from './automation-batch-approval'
 import { parseMergeApproval } from './automation-batch-config'
 import type { AutomationDeps } from './automation-executor'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet } from '../org/object-org'
-import { isActiveMember } from '../org/org-membership'
+import { memberOrgOfSheet } from '../org/org-membership'
 import { BatchPushError, BatchStaleError, type BatchQuery } from './batch-push'
 import { evaluateWebhookOwnerSheetAccess } from './webhook-delivery-authority'
 
@@ -139,8 +140,9 @@ async function authorize(query: BatchQuery, batch: ApprovalClaim, owned: Owned) 
   })
   if (!actorId || !creator || !creator.ok || !creator.capabilities.canSubmitApproval
     || !await userHasApprovalsWriteOnQuery(query, actorId)
-    // Permissions stay with a person who moved to another organization; the approval would go there with them.
-    || (org.actingOrgId && !await isActiveMember(query, actorId, org.actingOrgId))) {
+    // Permissions stay with a person who moved to another organization; the approval would go there with them. Nor does
+    // one start for a suspended organization.
+    || (isMultiOrgStrict() && !await memberOrgOfSheet(query, batch.sheet_id, actorId))) {
     throw new BatchPushError(403, 'FORBIDDEN', '规则创建人已无权限')
   }
   const choice = await readBatchApprovalChoice(query, batch.sheet_id, actorId, merge.templateId)

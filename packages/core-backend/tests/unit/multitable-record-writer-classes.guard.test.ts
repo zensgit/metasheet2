@@ -44,12 +44,12 @@ type WriterEntry = Readonly<{ where: string; klass: WriterClass }>
 /** Keyed by the stable id of the site, not by its line. */
 const WRITERS: Readonly<Record<string, WriterEntry>> = {
   'e7b318218c8e64e9': { where: 'collab/yjs-record-incarnation.ts retire captured records', klass: 'incarnation' },
-  e4312ee11a35ae15: { where: 'multitable/record-write-service.ts patch, unset and set', klass: 'record-write' },
-  '388c3b69b4a0ee58': { where: 'multitable/record-write-service.ts patch, set only', klass: 'record-write' },
+  '43c81d5bb7b8df8b': { where: 'multitable/record-write-service.ts patch, unset and set', klass: 'record-write' },
+  '6ddb3a4b200cc121': { where: 'multitable/record-write-service.ts patch, set only', klass: 'record-write' },
   b20c252fb8612579: { where: 'multitable/automation-executor.ts update_record', klass: 'automation-update' },
   d48f36c4ef0fc5aa: { where: 'multitable/automation-executor.ts update of the record bound to a form snapshot', klass: 'automation-update' },
-  '49a36431fabf943d': { where: 'multitable/automation-executor.ts lock', klass: 'lock' },
-  f76d3d06edb4adf7: { where: 'multitable/automation-executor.ts unlock', klass: 'lock' },
+  '9f713271c3ba0d39': { where: 'multitable/automation-executor.ts lock', klass: 'lock' },
+  '1e179ab1da5d2302': { where: 'multitable/automation-executor.ts unlock', klass: 'lock' },
   d8a95d006291f703: { where: 'routes/univer-meta.ts lock', klass: 'lock' },
   '50b5ef0eef02168e': { where: 'routes/univer-meta.ts unlock', klass: 'lock' },
   '352702c1a5692567': { where: 'multitable/automation-service.ts approval result written back', klass: 'authoritative' },
@@ -59,7 +59,7 @@ const WRITERS: Readonly<Record<string, WriterEntry>> = {
   b6d67d663964cac5: { where: 'multitable/record-service.ts patchRecord', klass: 'authoritative' },
   f4656b5bf3e257be: { where: 'multitable/records.ts patchRecord', klass: 'authoritative' },
   '8c530ec786e55a1b': { where: 'routes/univer-meta.ts lossy retype rewrite', klass: 'authoritative' },
-  '41e2b805fd83694c': { where: 'routes/univer-meta.ts values of a restored field', klass: 'authoritative' },
+  '6e01b8ef1f05b110': { where: 'routes/univer-meta.ts values of a restored field', klass: 'authoritative' },
   '975206aa804ae3ab': { where: 'routes/univer-meta.ts form submit, edit', klass: 'authoritative' },
   '3dd7953baf881ebe': { where: 'routes/univer-meta.ts attachment removed from a record', klass: 'authoritative' },
   a9331d6f89c792b0: { where: 'multitable/automation-executor.ts delete_record', klass: 'delete' },
@@ -75,6 +75,7 @@ const WRITERS: Readonly<Record<string, WriterEntry>> = {
   bd624b8f017b4fc6: { where: 'routes/univer-meta.ts key of a deleted field', klass: 'field-removed' },
   a057729a0bfb582a: { where: 'services/elearning-assignment-results-snapshot.ts refresh', klass: 'system-sheet' },
   'e426edb96b3ddea6': { where: 'routes/univer-meta.ts people directory sync', klass: 'system-sheet' },
+  cb471e280f20acd0: { where: 'multitable/people-sheet-sync.ts people directory of one organization', klass: 'system-sheet' },
 }
 
 const LEAVES_THE_VERSION_ALONE: readonly WriterClass[] = ['derived', 'system-field', 'field-removed']

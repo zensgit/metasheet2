@@ -4,6 +4,9 @@
  * `packages/core-backend/src/services/approval-admin-capability.ts` for why the three admin
  * predicates in this system disagree and which one that route answers).
  *
+ * `granted` is not "sees every approval". Where the server separates organizations strictly, its
+ * lists, reads and actions stay inside the organization of the session, for an administrator too.
+ *
  * THREE STATES, NOT TWO. `unavailable` is deliberately NOT folded into `denied`. Folding it in
  * would reproduce the defect this closes at one level up: a real administrator hitting a transport
  * failure would be shown a state asserting something about their rights that the read never

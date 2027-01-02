@@ -17,6 +17,7 @@
  * (flag-gated); reconcileBucket runs on the boot runtime's flag-gated timer (dedicated-root scope).
  */
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { APPROVAL_ATTACHMENT_LIMITS } from './approval-attachment-validation'
 
 export interface BindResult {
@@ -87,7 +88,9 @@ export async function bindAttachmentsOnSubmit(
           SET status='bound', instance_id=$1, bound_at=now()
         WHERE id = ANY($2) AND field_id = $3 AND uploader_id = $4 AND org_id = $5
           AND status = 'unbound'
-          AND scan_state <> 'infected'`,
+          AND scan_state <> 'infected'${isMultiOrgStrict()
+        ? ' AND EXISTS (SELECT 1 FROM approval_instances WHERE id = $1 AND org_id = $5)'
+        : ''}`,
       [instanceId, [...ids], fieldId, submitterId, orgId],
     )
     const n = Number(res.rowCount ?? 0)

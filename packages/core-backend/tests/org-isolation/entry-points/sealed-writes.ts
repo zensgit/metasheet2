@@ -17,7 +17,7 @@ export interface SealedWrite {
   /** The rows the write changes. */
   state: StateQuery
   /** The code the organization check answers its 404 with; absent where the route has more than one word for "not there". */
-  refusal?: 'NOT_FOUND' | 'GROUP_NOT_FOUND' | 'DIRECTORY_INTEGRATION_NOT_FOUND'
+  refusal?: 'NOT_FOUND' | 'GROUP_NOT_FOUND' | 'DIRECTORY_INTEGRATION_NOT_FOUND' | 'APPROVAL_TEMPLATE_NOT_FOUND'
   /** How the route says "there is no such object" where that is neither a 403 nor a 404. */
   refusedAs?: (reply: Reply) => boolean
   /** The route takes no `orgId` from anyone: named in the query or the body it answers 400 `ORG_ID_NOT_ACCEPTED`. */
@@ -423,7 +423,91 @@ const tokenChange = (rotate: boolean): SealedWrite => ({
   },
 })
 
+const webhookBody = (fx: MultiOrgFixture, set: ObjectSet) => ({
+  name: `${fx.objects[set].marker}-hook`, url: 'https://example.invalid/hook',
+  sheetId: idOf(fx, set, 'sheet'), events: ['record.created'],
+})
+
+const deleteWebhook: SealedWrite = {
+  owner: 'aMember',
+  state: rowsOf('multitable_webhooks', 'id', 'webhook'),
+  shows: rows => rows.length === 0,
+  restore: async fx => {
+    const created = await made(fx, 'aMember', '/api/multitable/webhooks', webhookBody(fx, 'a'))
+    fx.objects.a.ids = { ...fx.objects.a.ids, webhook: created.data.id }
+  },
+}
+
+const subscription = (subscribe: boolean): SealedWrite => ({
+  owner: 'aMember',
+  state: rowsOf('meta_record_subscriptions', 'record_id', 'record'),
+  prepare: async (fx, set) => {
+    const params = [idOf(fx, set, 'sheet'), idOf(fx, set, 'record'), fx.users[creatorOf(set)]]
+    if (subscribe) {
+      await fx.db.query('DELETE FROM meta_record_subscriptions WHERE sheet_id = $1 AND record_id = $2 AND user_id = $3', params)
+    } else {
+      await fx.db.query(`INSERT INTO meta_record_subscriptions (sheet_id, record_id, user_id)
+        VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, params)
+    }
+  },
+  shows: (rows, _sent, fx) => rows.some(row => row.user_id === fx.users.aMember) === subscribe,
+})
+
+// ── Automation rules ──────────────────────────────────────────────────────────────────────────────────
+
+const ruleBody = (name: string) => (fx: MultiOrgFixture, set: ObjectSet) => ({
+  name, triggerType: 'record.created', triggerConfig: {}, enabled: false,
+  actionType: 'update_record', actionConfig: { fields: { [idOf(fx, set, 'field')]: 'value' } },
+})
+
+const ruleWrites = (sheets: string): Record<string, SealedWrite> => {
+  const deleteRule: SealedWrite = {
+    owner: 'aMember',
+    state: rowsOf('automation_rules', 'id', 'rule'),
+    shows: rows => rows.length === 0,
+    restore: async fx => {
+      const created = await made(fx, 'aMember', `/api/multitable/sheets/${idOf(fx, 'a', 'sheet')}/automations`, ruleBody(`${fx.objects.a.marker}-rule`)(fx, 'a'))
+      fx.objects.a.ids = { ...fx.objects.a.ids, rule: created.data.rule.id }
+    },
+  }
+  return {
+    [`POST ${sheets}/:sheetId/automations`]: {
+      owner: 'aMember', body: ruleBody(`added through ${sheets}`),
+      state: rowsOf('automation_rules', 'sheet_id', 'sheet'),
+      shows: (rows, sent) => rows.some(row => row.name === sent.name),
+    },
+    [`PATCH ${sheets}/:sheetId/automations/:ruleId`]: {
+      owner: 'aMember', body: () => ({ name: `renamed through ${sheets}` }),
+      state: rowsOf('automation_rules', 'id', 'rule'),
+      shows: (rows, sent) => rows.some(row => row.name === sent.name),
+    },
+    [`DELETE ${sheets}/:sheetId/automations/:ruleId`]: deleteRule,
+    [`OVERRIDE DELETE ${sheets}/:sheetId/automations/:ruleId`]: deleteRule,
+  }
+}
+
 export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
+  ...ruleWrites('/api/multitable/sheets'),
+  ...ruleWrites('/api/univer-meta/sheets'),
+  'POST /api/multitable/webhooks': {
+    owner: 'aMember', body: webhookBody,
+    refusedAs: reply => reply.status === 422 && reply.code === 'CROSS_ORG_REFERENCE',
+    state: rowsOf('multitable_webhooks', 'sheet_id', 'sheet'),
+    shows: (rows, sent, fx) => rows.some(row => row.org_id === fx.orgs.a && row.name === sent.name),
+  },
+  'PATCH /api/multitable/webhooks/:id': {
+    owner: 'aMember', body: () => ({ name: 'updated webhook' }),
+    state: rowsOf('multitable_webhooks', 'id', 'webhook'),
+    shows: (rows, sent) => rows.some(row => row.name === sent.name),
+  },
+  'DELETE /api/multitable/webhooks/:id': deleteWebhook,
+  'OVERRIDE DELETE /api/multitable/webhooks/:id': deleteWebhook,
+  'PUT /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(true),
+  'DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(false),
+  'OVERRIDE DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(false),
+  'PUT /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(true),
+  'DELETE /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(false),
+  'OVERRIDE DELETE /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(false),
   'POST /api/multitable/api-tokens': scopedToken('base'),
   'DELETE /api/multitable/api-tokens/:id': tokenChange(false),
   'OVERRIDE DELETE /api/multitable/api-tokens/:id': tokenChange(false),
@@ -440,6 +524,20 @@ export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
     owner: 'aMember',
     body: () => ({ name: 'renamed-by-owner' }),
     shows: (rows, sent) => rows.some(row => row.name === sent.name),
+  },
+  'PATCH /api/approval-templates/:id': {
+    state: rowsOf('approval_templates', 'id', 'approvalTemplate'),
+    refusal: 'APPROVAL_TEMPLATE_NOT_FOUND',
+    owner: 'aMember',
+    body: () => ({ name: 'renamed-by-owner' }),
+    shows: (rows, sent) => rows.some(row => row.name === sent.name),
+  },
+  'POST /api/approvals': {
+    state: rowsOf('approval_instances', 'template_id', 'approvalTemplate'),
+    refusedAs: reply => reply.status === 422 && reply.code === 'CROSS_ORG_REFERENCE',
+    owner: 'aMember',
+    body: (fx, set) => ({ templateId: idOf(fx, set, 'approvalTemplate'), formData: { reason: 'filed-by-owner' } }),
+    shows: (rows, sent, fx) => rows.some(row => row.form_snapshot?.reason === sent.formData.reason && row.org_id === fx.orgs.a),
   },
   'PUT /api/data-sources/:id': {
     state: rowsOf('data_sources', 'id', 'dataSource'),

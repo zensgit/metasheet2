@@ -10,6 +10,7 @@
     "packages/core-backend/src/gateway/APIGateway.ts",
     "packages/core-backend/src/plugins/event-example-plugin.example.ts",
     "packages/core-backend/src/plugins/event-example-plugin.ts",
+    "packages/core-backend/src/routes/admin-approvals.ts",
     "packages/core-backend/src/routes/admin-commercial-license.ts",
     "packages/core-backend/src/routes/admin-dingtalk-openid-review.ts",
     "packages/core-backend/src/routes/admin-directory-capabilities.ts",
@@ -1344,7 +1345,7 @@
     },
     {
       "path": "packages/core-backend/tsconfig.json",
-      "sha256": "8a389b9144569562d52964a83d79fb08559a8e5a4dc2778848bb3f0d68268377"
+      "sha256": "91b14e92881e44ba5cc51f07a84e5fb4562b9ad9b1a5f8f37a4ae04de2b3f446"
     },
     {
       "path": "packages/mssql-readonly-utils/package.json",

@@ -6,6 +6,8 @@ const { DEFAULT_READ_LIMIT, MAX_READ_LIMIT } = require('./contracts.cjs')
 const { formatDecimal, toDecimal } = require('./stock-preparation-quantity.cjs')
 const { shortageReviewReason } = require('./stock-preparation-shortage.cjs')
 
+const { BATCH_LIMIT, BATCH_COLUMNS, inventoryMode, createDetailIndex } = require('./stock-preparation-inventory-basis.cjs')
+
 const SOURCE = 'erp:k3-wise-sqlserver'
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000 // 数据库服务器的时钟可以比本机快这么多。
 const MAX_ROWS = 100_000 // 每遍保留原默认 100 页 × 1000 行的容量，限制待比对的明细数。
@@ -23,8 +25,8 @@ const DETAIL = {
   Reserved: TEXT, ReservedStatus: TEXT, InTransit: TEXT, InTransitStatus: TEXT,
 }
 const TYPES = { TenantKey: TEXT, LedgerKey: TEXT, DataAsOf: TEXT, RowNo: ['int'], TotalRows: ['int'], ...DETAIL }
-const COLUMNS = Object.keys(TYPES)
-const FIELDS = Object.keys(DETAIL)
+// The legacy view keeps its original projection. Never infer a batch from RecordKey.
+const BATCH_TYPES = { ...TYPES, ...Object.fromEntries(BATCH_COLUMNS.map(name => [name, TEXT])) }
 const text = value => typeof value === 'string' ? value.trim() : ''
 
 function timestamp(value) {
@@ -35,13 +37,18 @@ function timestamp(value) {
   return iso.length === 24 && Number.isFinite(date.getTime()) && date.toISOString() === iso ? iso : null
 }
 
-function isInventorySnapshotFresh(snapshot, { now = new Date(), ttlMs = 24 * 60 * 60 * 1000 } = {}) {
+function inventorySnapshotRemainingMs(snapshot, { now = new Date(), ttlMs = 24 * 60 * 60 * 1000 } = {}) {
   const start = Date.parse(timestamp(snapshot?.startedAt))
   const end = Date.parse(timestamp(snapshot?.finishedAt))
   const data = Date.parse(timestamp(snapshot?.dataAsOf))
   const current = Date.parse(timestamp(now))
-  return snapshot?.complete === true && Number.isSafeInteger(ttlMs) && ttlMs > 0
-    && start <= end && data <= end && end <= current && current - Math.min(start, data) < ttlMs
+  if (snapshot?.complete !== true || !Number.isSafeInteger(ttlMs) || ttlMs <= 0
+    || !(start <= end && data <= end && end <= current)) return 0
+  return Math.max(0, ttlMs - (current - Math.min(start, data)))
+}
+
+function isInventorySnapshotFresh(snapshot, options) {
+  return inventorySnapshotRemainingMs(snapshot, options) > 0
 }
 
 function inventorySnapshotAt(snapshot, options) {
@@ -59,43 +66,69 @@ function sourceIssue(name, status) {
   return name + '_read_failed'
 }
 
-function addLot(groups, row) {
+function bucket() {
+  return { places: 0, totals: [0n, 0n, 0n], detailCount: 0 }
+}
+
+function accumulate(target, amounts) {
+  const places = Math.max(target.places, ...amounts.map(a => a.places))
+  const scale = (units, from) => units * 10n ** BigInt(places - from)
+  target.totals = amounts.map((a, i) => scale(target.totals[i], target.places) + scale(a.units, a.places))
+  target.places = places
+  target.detailCount++
+}
+
+function addLot(groups, row, detailed) {
   const identity = {
     erpMaterialInternalId: String(row.FItemID).trim(), erpMaterialCode: row.MaterialCode.trim(),
     warehouse: row.Warehouse.trim(), issueUnit: text(row.InventoryUnit),
   }
   const key = JSON.stringify(identity)
-  if (!groups.has(key)) groups.set(key, { identity, places: 0, totals: [0n, 0n, 0n] })
+  if (!groups.has(key)) groups.set(key, { identity, ...bucket(), batches: detailed ? new Map() : null })
   const group = groups.get(key)
   const transit = sourceIssue('in_transit', row.InTransitStatus)
   group.inTransitReason = shortageReviewReason(group.inTransitReason, transit)
   // Once transit is unknown, no partial transit sum can be published.
   const values = [row.OnHand, row.Reserved, transit ? '0' : row.InTransit]
   const amounts = values.every(Boolean) ? values.map(toDecimal) : []
-  const places = Math.max(group.places, ...amounts.map(a => a.places))
-  const scale = (units, from) => units * 10n ** BigInt(places - from)
-  const scaled = amounts.map(a => scale(a.units, a.places))
   // A positive lot must not hide a negative lot or negative net.
+  const [gross, held] = amounts
   group.reason = shortageReviewReason(group.reason, !identity.issueUnit && 'missing_unit',
     sourceIssue('reserved', row.ReservedStatus), !amounts.length && 'invalid_quantity',
-    (scaled.some(n => n < 0n) || scaled[0] < scaled[1]) && 'negative_stock')
+    (amounts.some(a => a.units < 0n) || (gross && gross.units * 10n ** BigInt(held.places)
+      < held.units * 10n ** BigInt(gross.places))) && 'negative_stock')
   if (group.reason) return
-  group.totals = scaled.map((n, i) => scale(group.totals[i], group.places) + n)
-  group.places = places
+  accumulate(group, amounts)
+  if (!detailed || row.BatchNo === null) return
+  // Always count every batch. For large groups withhold the list instead of showing a partial sum.
+  if (!group.batches.has(row.BatchNo)) group.batches.set(row.BatchNo, group.batches.size < BATCH_LIMIT ? bucket() : null)
+  if (group.batches.size <= BATCH_LIMIT) accumulate(group.batches.get(row.BatchNo), amounts)
 }
 
-function summarize({ identity, places, totals, reason, inTransitReason }) {
-  if (reason) return { ...identity, status: 'review', reason }
-  const [onHand, reserved, inTransit] = totals
+function balances({ detailCount, places, totals: [onHand, reserved] }) {
   return {
-    ...identity, onHand: formatDecimal(onHand, places), reservedAlreadyDeducted: formatDecimal(reserved, places),
+    detailCount, onHand: formatDecimal(onHand, places), reserved: formatDecimal(reserved, places),
     netAvailable: formatDecimal(onHand - reserved, places),
-    ...(inTransitReason ? { inTransit: null, inTransitReason } : { inTransit: formatDecimal(inTransit, places) }),
   }
 }
 
-function validRow(row) {
-  return row && COLUMNS.every(c => Object.hasOwn(row, c))
+function summarize(group) {
+  const { identity, places, totals, batches, reason, inTransitReason } = group
+  if (reason) return { ...identity, status: 'review', reason }
+  const { reserved, ...amounts } = balances(group)
+  return {
+    ...identity, ...amounts, reservedAlreadyDeducted: reserved,
+    ...(batches && {
+      batchCount: batches.size,
+      batches: batches.size > BATCH_LIMIT ? null : [...batches.keys()].sort().map(batchNo =>
+        ({ batchNo, ...balances(batches.get(batchNo)) })),
+    }),
+    ...(inTransitReason ? { inTransit: null, inTransitReason } : { inTransit: formatDecimal(totals[2], places) }),
+  }
+}
+
+function validRow(row, columns) {
+  return row && columns.every(c => Object.hasOwn(row, c))
     && Number.isSafeInteger(row.RowNo) && Number.isSafeInteger(row.TotalRows)
     && [row.TenantKey, row.LedgerKey, row.ReservedStatus, row.InTransitStatus].every(v => text(v) && text(v) === v)
     && text(row.RecordKey) && text(row.MaterialCode) && text(row.Warehouse) && typeof row.DataAsOf === 'string'
@@ -110,7 +143,14 @@ async function readPages({ tenant, ledger, system, queryExecutor, pageSize = DEF
   if (!text(tenant) || !text(ledger) || system?.tenantId !== tenant || view?.ledger !== ledger) return { reason: 'scope_mismatch' }
   if (system.kind !== SOURCE || typeof queryExecutor?.select !== 'function'
     || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_READ_LIMIT) return { reason: 'source_config_invalid' }
-  const inventory = { ...view, columns: COLUMNS, orderBy: 'RowNo' }
+  const mode = inventoryMode(view)
+  if (!mode) return { reason: 'source_config_invalid' }
+  const detailed = mode === 'batch_location'
+  const types = detailed ? BATCH_TYPES : TYPES
+  const columns = Object.keys(types)
+  const fields = [...Object.keys(DETAIL), ...(detailed ? BATCH_COLUMNS : [])]
+  const acceptPosition = detailed ? createDetailIndex() : null
+  const inventory = { ...view, columns, orderBy: 'RowNo' }
   const channel = createK3WiseSqlServerChannel({
     system: { ...system, config: { ...system.config, objects: { inventory } } }, queryExecutor,
   })
@@ -134,16 +174,17 @@ async function readPages({ tenant, ledger, system, queryExecutor, pageSize = DEF
       })
       if (!records.length || records.length > pageSize || raw?.ok === false) return incomplete
       // mssql exposes the actual SQL type even when JS cannot distinguish nchar from varchar.
-      if (records.columns && COLUMNS.some(c => !TYPES[c].includes(records.columns[c]?.type?.declaration))) return invalid
+      if (records.columns && columns.some(c => !types[c].includes(records.columns[c]?.type?.declaration))) return invalid
       const offset = count
       for (const row of records) {
-        if (!validRow(row)) return invalid
+        if (!validRow(row, columns)) return invalid
         if (row.TenantKey !== tenant || row.LedgerKey !== ledger) return { reason: 'scope_mismatch' }
         const id = String(row.FItemID).trim()
         const code = row.MaterialCode.trim()
         if (!verify) {
           if ((materialById.has(id) && materialById.get(id) !== code)
             || (idByMaterial.has(code) && idByMaterial.get(code) !== id)) return invalid
+          if (acceptPosition && !acceptPosition(row)) return invalid
           materialById.set(id, code)
           idByMaterial.set(code, id)
         }
@@ -156,11 +197,11 @@ async function readPages({ tenant, ledger, system, queryExecutor, pageSize = DEF
         if (!dataAsOf || time < dataAsOf) dataAsOf = time
         if (!latest || time > latest) latest = time
         const key = row.RecordKey.trim()
-        const detail = JSON.stringify(FIELDS.map(c => row[c]))
+        const detail = JSON.stringify(fields.map(c => row[c]))
         if (verify) {
           if (pending.get(key) !== detail) return incomplete
           pending.delete(key) // The same key cannot match twice on the second pass.
-          addLot(groups, row)
+          addLot(groups, row, detailed)
         } else {
           if (pending.has(key)) return incomplete
           pending.set(key, detail)
@@ -203,4 +244,4 @@ async function readStockPreparationInventory({ now = () => new Date(), ttlMs, ..
   }, { now: finishedAt, ttlMs })
 }
 
-module.exports = { readStockPreparationInventory, isInventorySnapshotFresh, inventorySnapshotAt }
+module.exports = { readStockPreparationInventory, isInventorySnapshotFresh, inventorySnapshotAt, inventorySnapshotRemainingMs }

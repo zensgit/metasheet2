@@ -165,8 +165,9 @@ describe('AOI-12 gate placement in the approval service', () => {
   const end = service.indexOf('      await cleanup?.rollbackAfterError()', start)
   const body = service.slice(start, end)
   const GATE_CALL = `await ${HELPER}(client, instance, request)`
+  const ROW_LOCK = "await lockApprovalInstance<ApprovalInstanceRow>(client, 'platform', id, actor)"
   const offsets = {
-    rowRead: body.indexOf('FOR UPDATE`'),
+    rowRead: body.indexOf(ROW_LOCK),
     attendanceGuard: body.indexOf('await guardAttendanceCentralMutationOrThrow(client, instance)'),
     versionPrecondition: body.indexOf('request.expectedVersion !== undefined'),
     verbGate: body.indexOf('assertCancelRoundActionAllowed(instance, request.action)'),
@@ -274,7 +275,7 @@ describe('AOI-12 gate placement in the approval service', () => {
   })
 
   it('no write statement and no inline query sits between the instance row lock and the gate', () => {
-    const between = stripComments(body.slice(offsets.rowRead + 'FOR UPDATE`'.length, offsets.gate))
+    const between = stripComments(body.slice(offsets.rowRead + ROW_LOCK.length, offsets.gate))
     expect(between.match(/\b(INSERT|UPDATE|DELETE)\b/g)).toBeNull()
     expect(between).not.toMatch(/client\s*\.\s*query\b/)
   })

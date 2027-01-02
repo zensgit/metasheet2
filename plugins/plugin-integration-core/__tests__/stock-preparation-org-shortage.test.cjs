@@ -252,11 +252,53 @@ test('other warehouses establish identity and unit only, and reliable review dem
   // All matches are outside the default warehouse. Conflicting stock IDs still match by code.
   assert.deepEqual(data.codeMatch, { distinctCodes: 5, matchedCodes: 4, missingCodeRows: 0 })
   const [b, ...review] = data.items
+  assert.deepEqual(b.stockBasis, { onHand: '0', reserved: '0', detailCount: 0, batchCount: 0, batches: [] })
   assert.deepEqual([b.componentCode, b.netAvailable, b.shortage, b.inTransit], ['B', '0', '1.1', '0'])
   assert.deepEqual(review.map(i => [i.componentCode, i.reason, i.demand]), [
     ['C', 'unit_mismatch', '1.1'], ['D', 'conflicting_stock', '1.1'],
     ['E', 'code_not_in_stock', '3.10000000000000001'], ['F', 'unit_mismatch', '1.1'],
   ])
+})
+
+test('a verified warehouse exposes only its reconciled balances and complete batch counts', async h => {
+  h.project('P').add('A', '10.25')
+  const local = stock('A', '5', {
+    onHand: '6.25', reservedAlreadyDeducted: '1.25', detailCount: 3, batchCount: 2,
+    batches: [
+      { batchNo: '001', detailCount: 2, onHand: '5.5', reserved: '1', netAvailable: '4.5', extra: 'hidden' },
+      { batchNo: '002', detailCount: 1, onHand: '0.75', reserved: '0.25', netAvailable: '0.5' },
+    ],
+  })
+  h.snapshot.inventory = [local, stock('A', '100', { warehouse: 'other', batches: [{ batchNo: 'hidden' }] })]
+  const item = async () => { h.state.version++; return ok(await h.get()).items[0] }
+  const result = await item()
+  assert.equal(result.shortage, '5.25')
+  assert.doesNotMatch(JSON.stringify(result), /hidden/)
+  assert.deepEqual(result.stockBasis, {
+    onHand: '6.25', reserved: '1.25', detailCount: 3, batchCount: 2,
+    batches: [
+      { batchNo: '001', detailCount: 2, onHand: '5.5', reserved: '1', netAvailable: '4.5' },
+      { batchNo: '002', detailCount: 1, onHand: '0.75', reserved: '0.25', netAvailable: '0.5' },
+    ],
+  })
+  for (const change of [
+    { detailCount: 4 }, { batchCount: 0 }, { batches: null }, { onHand: '7' },
+    { batches: [local.batches[0], { ...local.batches[1], batchNo: '001' }] },
+    { batches: [local.batches[0], { ...local.batches[1], netAvailable: '0.51' }] },
+    { batches: [local.batches[0], { ...local.batches[1], onHand: '1.75', reserved: '1.25' }] },
+  ]) {
+    h.snapshot.inventory[0] = { ...local, ...change }
+    const pending = await item()
+    assert.equal(pending.reason, 'conflicting_stock')
+    assert.equal(pending.stockBasis, undefined)
+    assert.equal(pending.shortage, null)
+  }
+  h.snapshot.inventory[0] = stock('A', '5', { onHand: '6', reservedAlreadyDeducted: '1' })
+  assert.deepEqual((await item()).stockBasis, { onHand: '6', reserved: '1', detailCount: null, batchCount: null, batches: null })
+  h.snapshot.inventory[0] = { ...local, detailCount: 33, batchCount: 21, batches: null }
+  assert.equal((await item()).stockBasis.batchCount, 21)
+  h.snapshot.inventory[0] = { ...local, batchCount: 0, batches: [] }
+  assert.deepEqual((await item()).stockBasis.batches, [])
 })
 
 test('a material code with multiple IDs in one warehouse never uses just the first balance', async h => {
@@ -531,7 +573,7 @@ test('in-process entries stay tenant bound, and evict the oldest of 16 completed
     async refreshFacts() { return { ready: true, byProjectNo: new Map() } },
     async recheckAccess() {},
     warehouse: { async read() { return { warehouseCode: 'W', version: 1 } } },
-    inventory: { async latest({ tenantId, headOnly }) {
+    inventory: { remainingMs: () => 1000, async latest({ tenantId, headOnly }) {
       if (!headOnly) loads.push(tenantId)
       return { tenant: tenantId, ledger, inventorySnapshot: 'shared-id', dataAsOf: asOf, inventory: [] }
     } },
@@ -636,7 +678,12 @@ test('say when the default warehouse is nowhere in the stock snapshot', async h 
   h.state.version++
   const data = ok(await h.get())
   assert.equal(data.warehouseInStock, false)
-  assert.equal(data.items[0].netAvailable, '0')
+  assert.equal(data.reviewCount, 1)
+  assert.equal(data.items[0].reason, 'warehouse_not_in_stock')
+  assert.equal(data.items[0].demand, '5')
+  assert.equal(data.items[0].shortage, null)
+  assert.equal(data.items[0].netAvailable, undefined)
+  assert.equal(data.items[0].stockBasis, undefined)
 })
 
 test('incomplete list is capped at 200 and project errors at 20, with totals', async h => {
@@ -844,6 +891,67 @@ test('inventory must still be fresh after the final sheet permission check', asy
   h.project('P1').add('A', 8)
   h.state.duringAccess = n => { if (n === 2) h.state.now = '2026-01-02T00:00:00.000Z' }
   conflict(await h.get(), 'inventory_expired')
+})
+
+const lastFresh = '2026-01-01T23:59:59.999Z'
+const expired = '2026-01-02T00:00:00.000Z'
+
+test('a cold scan crossing expiry during the last project check cannot publish or cache the numbers', async h => {
+  h.project('P1').add('A', 8)
+  h.state.now = lastFresh
+  h.state.duringAccess = n => { if (n === 3) h.state.now = expired }
+  conflict(await h.get(), 'inventory_expired')
+  h.state.now = lastFresh
+  assert.equal(ok(await h.get()).inventoryRemainingMs, 1)
+  assert.equal(h.state.loads, 2)
+})
+
+test('a cache hit uses the earlier of capture start and source time and rechecks after membership', async h => {
+  h.project('P1').add('A', 8)
+  h.snapshot.data_as_of = h.snapshot.finished_at = '2026-01-01T00:05:00.000Z'
+  h.state.now = '2026-01-01T23:59:59.000Z'
+  const first = ok(await h.get())
+  assert.equal(first.inventoryRemainingMs, 1000)
+  h.state.now = lastFresh
+  const cached = ok(await h.get())
+  assert.equal(cached.inventoryRemainingMs, 1)
+  assert.equal(cached.resultVersion, first.resultVersion)
+  assert.equal(cached.computedAt, first.computedAt)
+  let calls = 0
+  h.services.tenantPrincipalDirectory.verifyTenantMembership = async () => {
+    if (++calls === 2) h.state.now = expired
+    return { member: true }
+  }
+  conflict(await h.get(), 'inventory_expired')
+  assert.equal(h.state.loads, 1)
+})
+
+test('a waiting reader can cross expiry independently of the successful scan', async h => {
+  h.project('P1').add('A', 8)
+  h.snapshot.started_at = h.snapshot.finished_at = '2026-01-01T01:00:00.000Z'
+  h.state.now = lastFresh
+  h.state.duringRead = () => new Promise(resolve => setImmediate(resolve))
+  let checks = 0
+  h.state.duringAccess = (_n, id) => { if (id === 'waiting' && ++checks === 2) h.state.now = expired }
+  const [first, waiting] = await Promise.all([h.get(), h.get({}, { user: { ...user, id: 'waiting' } })])
+  assert.equal(ok(first).inventoryRemainingMs, 1)
+  conflict(waiting, 'inventory_expired')
+  assert.equal(h.state.loads, 1)
+})
+
+test('access loss takes precedence over concurrent inventory expiry', async h => {
+  const project = h.project('P1')
+  project.add('A', 8)
+  h.state.duringAccess = n => {
+    if (n === 3) {
+      h.state.now = expired
+      project.denied = true
+    }
+  }
+  const res = await h.get()
+  assert.equal(res.statusCode, 403)
+  assert.equal(res.body.data, undefined)
+  assert.equal(res.body.error.details, undefined)
 })
 
 test('membership lost during the last inventory check withholds the answer', async h => {

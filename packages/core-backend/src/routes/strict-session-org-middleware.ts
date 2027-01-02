@@ -20,6 +20,7 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { apiPathEquals, apiPathHasPrefix, isApiPath } from '../auth/api-path-policy'
 import { authService } from '../auth/AuthService'
 import { isPublicFormSession, isSessionJwtRequest, markSessionSetAside, type SetAsideSessionRefusal } from '../auth/session-request-mark'
+import { clearAuthenticatedTenant } from '../context/request-context'
 import { query as pgQuery } from '../db/pg'
 import { actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
 import { isRequestStrict } from '../org/multi-org-mode'
@@ -97,6 +98,7 @@ export function strictSessionOrgMiddleware(
         markSessionSetAside(req, refuse)
         delete req.user
         delete req.authenticatedTenantId
+        clearAuthenticatedTenant()
       }
       return next()
     }

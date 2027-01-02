@@ -41,6 +41,8 @@
  * does not already declare — no new access, no write to N.data, no revision for N.)
  */
 
+import { andBesideSql } from '../org/reference-wall'
+
 type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>
 
 export interface InboundReplaySkips {
@@ -113,6 +115,10 @@ export async function replayInboundLinks(
     ? ''
     : `AND f.sheet_id = ANY($2::text[])
         AND n.sheet_id = ANY($2::text[])`
+  // Strict mode: a neighbour of another organization, or its field, counts as one that is gone. `t.sheet_id` is the
+  // sheet of the restored record.
+  const neighborBeside = andBesideSql('t.sheet_id', 'n.sheet_id')
+  const fieldBeside = andBesideSql('t.sheet_id', 'f.sheet_id')
   // Diagnostic pass: classify every anchor row by its FIRST failing precondition. Kept in exact
   // predicate lockstep with the INSERT below — RB12 mutations red both if they drift.
   const diag = await query(
@@ -134,8 +140,8 @@ export async function replayInboundLinks(
        END AS verdict,
        count(*)::int AS n
      FROM meta_link_tombstones t
-     LEFT JOIN meta_records n ON n.id = t.record_id
-     LEFT JOIN meta_fields f ON f.id = t.field_id
+     LEFT JOIN meta_records n ON n.id = t.record_id${neighborBeside}
+     LEFT JOIN meta_fields f ON f.id = t.field_id${fieldBeside}
      WHERE t.source_revision_id = $1 AND t.reason = 'record_delete'
      GROUP BY 1`,
     participantParams,
@@ -169,8 +175,8 @@ export async function replayInboundLinks(
     `INSERT INTO meta_links (id, field_id, record_id, foreign_record_id)
      SELECT 'lnk_' || gen_random_uuid(), t.field_id, t.record_id, t.foreign_record_id
        FROM meta_link_tombstones t
-       JOIN meta_records n ON n.id = t.record_id
-       JOIN meta_fields f ON f.id = t.field_id
+       JOIN meta_records n ON n.id = t.record_id${neighborBeside}
+       JOIN meta_fields f ON f.id = t.field_id${fieldBeside}
       WHERE t.source_revision_id = $1
         AND t.reason = 'record_delete'
         AND f.type = 'link'

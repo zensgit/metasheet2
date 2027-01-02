@@ -40,6 +40,11 @@ export interface AuditLogOptions {
   resourceType: string
   resourceId: string
   meta?: Record<string, unknown>
+  /**
+   * Whose event it is when the running session does not say: an organization, or null for the platform's own work.
+   * Left out, the organization of the session is recorded.
+   */
+  orgId?: string | null
 }
 
 export async function auditLog(options: AuditLogOptions): Promise<void> {
@@ -53,6 +58,7 @@ export async function auditLog(options: AuditLogOptions): Promise<void> {
       options.action.toUpperCase(),
       options.action,
       {
+        ...(options.orgId === undefined ? {} : { orgId: options.orgId }),
         userId,
         resourceType: options.resourceType,
         resourceId: options.resourceId,

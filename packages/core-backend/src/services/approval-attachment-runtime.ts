@@ -33,6 +33,8 @@ import * as path from 'node:path'
 
 import { authenticate } from '../middleware/auth'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { actingOrgOf } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { createApprovalAttachmentRouter, isApprovalAttachmentsEnabled } from '../routes/approval-attachments'
 import { resolveApprovalTemplateVisibilityActor } from '../routes/approvals'
 import { canReadApprovalInstance } from './approval-instance-readability'
@@ -431,9 +433,8 @@ export async function bootApprovalAttachmentRuntime(opts: ApprovalAttachmentRunt
       // OD-S1-16: the DI seam keeps its field NAME (minimizes stub churn across
       // approval-attachment-storage.test.ts / approval-attachment-routes.test.ts, which pass
       // zero-arg stubs unaffected by this) but is now backed by the ONE predicate,
-      // `canReadApprovalInstance` — no `orgId` param (OD-S1-9(f): the predicate derives org
-      // server-side; it is not threaded through this seam any more).
-      isInstanceParticipant: (viewerId, instanceId) => canReadApprovalInstance(db, viewerId, instanceId),
+      // `canReadApprovalInstance`. It reads the organization in strict organization mode only.
+      isInstanceParticipant: (viewerId, instanceId, orgId) => canReadApprovalInstance(db, viewerId, instanceId, { authenticatedTenantId: orgId }),
       isFieldHiddenAtActiveNode: (instanceId, fieldId) => isFieldHiddenAtActiveNode(db, instanceId, fieldId),
     },
     viewerId: (req) => {
@@ -441,21 +442,18 @@ export async function bootApprovalAttachmentRuntime(opts: ApprovalAttachmentRunt
       return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null
     },
     // server-derived org: the principal's tenant, defaulting to the platform's 'default' org (the same
-    // convention the directory/admin routes use) — never a body value.
+    // convention the directory/admin routes use) — never a body value. In strict organization mode it
+    // is the verified organization of the session, without a default.
     //
-    // OD-S1-16 retirement note (item 7): this resolver feeds ONLY `authorizeAttachmentDownload`'s
-    // gate 0 (`viewerOrgId !== row.orgId`, `approval-attachment-storage.ts`) and the upload/draft/
-    // refs org-scoping queries in `routes/approval-attachments.ts` — ALL of which compare against
-    // `approval_attachments.org_id` (already NOT NULL, populated at upload time), a mechanism that
-    // predates Lock-10 and is not part of the unified predicate `canReadApprovalInstance` builds
-    // (that predicate takes no `orgId` parameter at all — OD-S1-9(f)). It is NOT the "org resolver"
-    // OD-S1-17(b) refuses; that ruling governs values used INSIDE the S1 predicate itself, and this
-    // resolver never reaches it. Per the S1 implementation brief's retirement item 7 ("if it has
-    // another consumer, that consumer needs its own ruling"): it does, that consumer is this
-    // pre-existing gate, and redesigning THAT gate's org resolution is outside Lock-10's ratified
-    // scope — a decision needing its own ruling, not one this slice makes unilaterally. Left
-    // byte-identical.
+    // OD-S1-16 retirement note (item 7): outside strict organization mode this resolver feeds ONLY
+    // `authorizeAttachmentDownload`'s gate 0 (`viewerOrgId !== row.orgId`,
+    // `approval-attachment-storage.ts`) and the upload/draft/refs org-scoping queries in
+    // `routes/approval-attachments.ts` — ALL of which compare against `approval_attachments.org_id`
+    // (already NOT NULL, populated at upload time), a mechanism that predates Lock-10. It is NOT the
+    // "org resolver" OD-S1-17(b) refuses; that ruling governs values used INSIDE the S1 predicate
+    // itself, which reads this value in strict organization mode only.
     orgId: (req) => {
+      if (isMultiOrgStrict()) return actingOrgOf(req)
       const tenant = req.user?.tenantId
       return typeof tenant === 'string' && tenant.trim() ? tenant.trim() : 'default'
     },
@@ -470,7 +468,9 @@ export async function bootApprovalAttachmentRuntime(opts: ApprovalAttachmentRunt
       const candidate = req.user?.id ?? req.user?.userId ?? (req.user as { sub?: unknown } | undefined)?.sub
       const actorId = typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null
       if (!actorId) return false
-      return actorHasActiveSeatAtInstance(db, instanceId, actorId, await resolveApprovalActorRoles(req))
+      return actorHasActiveSeatAtInstance(db, instanceId, actorId, await resolveApprovalActorRoles(req), {
+        authenticatedTenantId: req.authenticatedTenantId,
+      })
     },
     resolveAttachmentField: (templateId, fieldId) => isAttachmentFieldInTemplate(db, templateId, fieldId),
     templateVisible: (req, templateId) => templateVisibleToRequester(db, req, templateId),

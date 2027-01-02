@@ -12,7 +12,7 @@ const COMMAND_NAME = 'writePlatformNamespaceAdmissionBulkCommand'
 const COMMAND_STEM = 'platform-namespace-admission-bulk-command'
 const MODULE_NAME = `../admin/${COMMAND_STEM}`
 const ROUTE = '/api/admin/users/namespaces/:namespace/admission/bulk'
-const INPUT_KEYS = ['actorId', 'enabled', 'namespace', 'userIds']
+const INPUT_KEYS = ['actorId', 'enabled', 'namespace', 'orgId', 'userIds']
 
 function unwrap(expression: ts.Expression): ts.Expression {
   while (ts.isAsExpression(expression) || ts.isTypeAssertionExpression(expression) || ts.isParenthesizedExpression(expression) || ts.isSatisfiesExpression(expression)) expression = expression.expression
@@ -77,7 +77,7 @@ function callerProblems(file: string, source: string): string[] {
 }
 
 describe('platform namespace admission bulk caller boundary', () => {
-  const baseline = `import { ${COMMAND_NAME} } from '${MODULE_NAME}';\nr.post('${ROUTE}', authenticate, async (req, res) => { await ${COMMAND_NAME}({ actorId: adminUserId, userIds, namespace, enabled }); })`
+  const baseline = `import { ${COMMAND_NAME} } from '${MODULE_NAME}';\nr.post('${ROUTE}', authenticate, async (req, res) => { await ${COMMAND_NAME}({ orgId, actorId: adminUserId, userIds, namespace, enabled }); })`
 
   it('has one static data-only caller across production and plugins', () => {
     const files = listFiles(REPO_ROOT, { roots: [SRC, 'plugins'], exclude: [`${SRC}/db/migrations`] })
@@ -128,6 +128,8 @@ describe('platform namespace admission bulk caller boundary', () => {
       baseline.replace('r.post(', 'r.patch('),
       baseline.replace(ROUTE, `${ROUTE} `),
       baseline.replace('actorId: adminUserId', 'actorId: userIds'),
+      baseline.replace('orgId, ', ''),
+      baseline.replace('orgId, ', 'orgId: req.body.orgId, '),
       baseline.replace('actorId: adminUserId', "\"'actorId'\": adminUserId"),
       baseline.replace('namespace, enabled', 'namespace, enabled: true'),
       baseline.replace('userIds, namespace', 'userIds: otherIds, namespace'),
@@ -135,8 +137,8 @@ describe('platform namespace admission bulk caller boundary', () => {
       baseline.replace('namespace, enabled', 'namespace, enabled, ...other'),
       baseline.replace('namespace, enabled', 'namespace, enabled, tx'),
       baseline.replace('namespace, enabled', 'namespace, enabled() {}'),
-      baseline.replace('{ actorId: adminUserId, userIds, namespace, enabled }', 'input'),
-      baseline.replace('{ actorId: adminUserId, userIds, namespace, enabled }', '{ actorId: adminUserId, userIds, namespace, enabled }, tx'),
+      baseline.replace('{ orgId, actorId: adminUserId, userIds, namespace, enabled }', 'input'),
+      baseline.replace('{ orgId, actorId: adminUserId, userIds, namespace, enabled }', '{ orgId, actorId: adminUserId, userIds, namespace, enabled }, tx'),
     ]) expect(callerProblems(CALLER_FILE, candidate)).not.toEqual([])
   })
 
@@ -151,6 +153,6 @@ describe('platform namespace admission bulk caller boundary', () => {
   it('requires exactly one import and one invocation in the registered caller', () => {
     expect(callerProblems(CALLER_FILE, '')).not.toEqual([])
     expect(callerProblems(CALLER_FILE, baseline + baseline)).not.toEqual([])
-    expect(callerProblems(CALLER_FILE, baseline.replace(`await ${COMMAND_NAME}({ actorId: adminUserId, userIds, namespace, enabled });`, ''))).not.toEqual([])
+    expect(callerProblems(CALLER_FILE, baseline.replace(`await ${COMMAND_NAME}({ orgId, actorId: adminUserId, userIds, namespace, enabled });`, ''))).not.toEqual([])
   })
 })

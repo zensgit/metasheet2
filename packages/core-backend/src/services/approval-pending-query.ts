@@ -49,6 +49,7 @@
  * query as the instance row instead of a second round trip.
  */
 import type { Pool } from '../db/pg'
+import { approvalInstanceOrgCondition } from '../org/object-org'
 import type { SeatedAssignment } from './approval-seat-authorization'
 import { handoffApprovalOrgCondition } from './approval-instance-readability'
 
@@ -56,6 +57,8 @@ export interface ApprovalPendingViewer {
   actorId: string
   roles: string[]
   permissions: string[]
+  /** Limits the work to approvals of this organization; `null` leaves none. Absent: no limit. */
+  organizationId?: string | null
 }
 
 export type ApprovalPendingSourceSystemFilter = 'platform' | 'plm' | null
@@ -125,7 +128,8 @@ interface ApprovalPendingConditions {
  * The five WHERE conditions (+ optional `source_system` conjunct) over `approval_assignments a
  * INNER JOIN approval_instances i ON i.id = a.instance_id`; conditions 1-4 exactly as `/pending-count`
  * built them pre-extraction. `params` is always `[actorId, rolesParam, permissionsParam]`, plus `sourceSystem`
- * appended when a filter is requested — same order the original route used.
+ * appended when a filter is requested — same order the original route used — and the viewer's
+ * organization after it when they name one.
  */
 export function buildApprovalPendingConditions(
   viewer: ApprovalPendingViewer,
@@ -148,8 +152,9 @@ export function buildApprovalPendingConditions(
     conditions.push(`COALESCE(i.source_system, 'platform') = $${params.length + 1}`)
     params.push(sourceSystem)
   }
+  const organization = approvalInstanceOrgCondition(viewer.organizationId, 'i', params)
 
-  return { whereSql: conditions.join(' AND '), params }
+  return { whereSql: conditions.join(' AND ') + organization, params }
 }
 
 export interface ApprovalPendingCountResult {
@@ -184,6 +189,56 @@ export async function countApprovalPendingForViewer(
     count: parseInt(result.rows[0]?.count || '0', 10),
     unreadCount: parseInt(result.rows[0]?.unread_count || '0', 10),
   }
+}
+
+/** Every source system together, and each on its own. */
+const COUNT_SCOPES = {
+  all: 'TRUE',
+  platform: "COALESCE(i.source_system, 'platform') = 'platform'",
+  plm: "COALESCE(i.source_system, 'platform') = 'plm'",
+} as const
+export type ApprovalPendingCounts = Record<keyof typeof COUNT_SCOPES, ApprovalPendingCountResult>
+
+/**
+ * `countApprovalPendingForViewer` for several viewers of one organization, in one statement whatever their number. The
+ * predicate is the shared one, letter for letter: only the three parameters that describe its viewer are read from a
+ * row per viewer instead.
+ */
+export async function countApprovalPendingForViewers(
+  pool: Pool,
+  viewers: ReadonlyArray<Pick<ApprovalPendingViewer, 'actorId' | 'roles' | 'permissions'>>,
+  organizationId: string | null,
+): Promise<Map<string, ApprovalPendingCounts>> {
+  if (viewers.length === 0) return new Map()
+  const shared = buildApprovalPendingConditions({ actorId: '', roles: [], permissions: [], organizationId }, null)
+  const viewerColumns = ['viewer.actor_id', 'viewer.roles', 'viewer.permissions']
+  const whereSql = shared.whereSql.replace(/\$(\d+)/g, (_parameter, n: string) =>
+    viewerColumns[Number(n) - 1] ?? `$${Number(n) - viewerColumns.length + 1}`)
+  const columns = Object.entries(COUNT_SCOPES).map(([scope, condition]) => `
+       COUNT(DISTINCT a.instance_id) FILTER (WHERE ${condition})::int AS ${scope}_count,
+       COUNT(DISTINCT a.instance_id) FILTER (WHERE ${condition} AND r.instance_id IS NULL)::int AS ${scope}_unread`)
+
+  const result = await pool.query<Record<string, unknown>>(
+    `SELECT viewer.actor_id, counted.*
+     FROM jsonb_to_recordset($1::jsonb) AS viewer(actor_id text, roles text[], permissions text[])
+     CROSS JOIN LATERAL (
+       SELECT ${columns.join(',')}
+       FROM approval_assignments a
+       INNER JOIN approval_instances i ON i.id = a.instance_id
+       LEFT JOIN approval_reads r ON r.instance_id = a.instance_id AND r.user_id = viewer.actor_id
+       WHERE ${whereSql}
+     ) counted`,
+    [
+      JSON.stringify(viewers.map(({ actorId, roles, permissions }) => ({ actor_id: actorId, roles, permissions }))),
+      ...shared.params.slice(viewerColumns.length),
+    ],
+  )
+
+  return new Map(result.rows.map((row) => {
+    const of = (scope: string): ApprovalPendingCountResult =>
+      ({ count: Number(row[`${scope}_count`]), unreadCount: Number(row[`${scope}_unread`]) })
+    return [String(row.actor_id), { all: of('all'), platform: of('platform'), plm: of('plm') }]
+  }))
 }
 
 export interface ApprovalPendingRow {

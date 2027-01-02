@@ -31,9 +31,12 @@
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 
+import { insertAuditRow, sessionAuditOrg } from '../audit/audit-org'
 import { Logger } from '../core/logger'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
+import { PrincipalNotInOrgError } from '../org/principal-wall'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { rbacGuard } from '../rbac/rbac'
 import { deriveSheetAccessLevel, resolveCopyTargetWritable, resolveSheetCapabilities, type QueryFn } from '../multitable/permission-service'
 import { SheetWriterBlockedError } from '../multitable/canonical-sheet-fence'
@@ -165,10 +168,12 @@ async function auditRefusal(
   mode: 'copy' | 'dry-run',
 ): Promise<void> {
   try {
-    await query(
-      `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-       VALUES ($1, 'user', 'multitable.sheet.copy', 'meta_sheet', $2, $3::jsonb, $3::jsonb)`,
-      [actorId, sourceSheetId, JSON.stringify({ sourceSheetId, ok: false, statusCode, errorCode, mode })],
+    await insertAuditRow(
+      query,
+      `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+       VALUES ($1, 'user', 'multitable.sheet.copy', 'meta_sheet', $2, $3::jsonb, $3::jsonb, $4, CASE WHEN $4::text IS NULL THEN 'legacy' ELSE 'org' END)`,
+      // The organization of the session: the refused sheet can be another one's.
+      [actorId, sourceSheetId, JSON.stringify({ sourceSheetId, ok: false, statusCode, errorCode, mode }), sessionAuditOrg()],
     )
   } catch (err) {
     logger.warn('[multitable.sheet.copy] refusal audit write failed', { errorName: err instanceof Error ? err.name : 'unknown' })
@@ -248,6 +253,7 @@ function parseRequest(req: Request, res: Response): { sheetId: string; body: Cop
 const RETRYABLE_LOCK_SQLSTATES: ReadonlySet<string> = new Set(['40P01', '55P03', '40001'])
 
 function mapError(res: Response, err: unknown): Response | null {
+  if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return res.status(err.statusCode).json({ ok: false, error: { code: err.code, message: err.message } })
   if (err instanceof CopySheetError) return fail(res, err.statusCode, err.code, err.details)
   if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
   if (err instanceof SheetWriterBlockedError) return fail(res, 409, 'RECOVERY_IN_PROGRESS')
@@ -415,8 +421,9 @@ export function createMultitableCopySheetRoutes(): Router {
       const data = (outcome.body as { data: Record<string, unknown> }).data
       return res.status(201).json({ ok: true, data: { ...data, ...(formulaRecompute ? { formulaRecompute } : {}) } })
     } catch (err) {
-      const statusCode = err instanceof CopySheetError ? err.statusCode : err instanceof SheetWriterBlockedError ? 409 : null
-      const errorCode = err instanceof CopySheetError ? err.code : err instanceof SheetWriterBlockedError ? 'RECOVERY_IN_PROGRESS' : null
+      const refusal = err instanceof CopySheetError || err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError
+      const statusCode = refusal ? err.statusCode : err instanceof SheetWriterBlockedError ? 409 : null
+      const errorCode = refusal ? err.code : err instanceof SheetWriterBlockedError ? 'RECOVERY_IN_PROGRESS' : null
       if (err instanceof CopySheetLedgerUnavailableError) {
         // 去重账本不可用 → 复制 fail-closed（CS-16，决策登记册 R-20；copy-sheet-service.ts executeCopySheet）。
         // 带 SQLSTATE 分诊：42P01 缺表 = 迁移没跑；42703 缺列 = 通常是 intent_kind 迁移没跑，迁移已跑仍出现则是

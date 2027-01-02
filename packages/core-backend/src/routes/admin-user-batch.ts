@@ -31,6 +31,10 @@ import {
   supersedeDeprovisionEvidenceForAccessGraphWrite,
 } from '../directory/access-graph-mutex'
 import { authenticate } from '../middleware/auth'
+import { requireActingOrg } from '../org/acting-org'
+import { assertOwnAccounts, GrantTargetOutsideOrgError, keepOwnAccounts, ownAccountSql } from '../org/grant-target'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { orgRoleCondition } from '../org/role-home-org'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_WRITE_DEADLINE_MS } from '../auth/user-access-lock'
 import { hasLegacyAdminClaim } from '../rbac/platform-admin'
 import {
@@ -119,11 +123,21 @@ async function loadKnownUsers(ids: string[], emails: string[]): Promise<KnownBat
   }))
 }
 
-async function loadRoleIds(roleIds: string[]): Promise<Set<string>> {
+/** In strict mode the accounts another organization looks after are as unknown as an id or an address nobody has. */
+async function loadOwnUsers(orgId: string | undefined, ids: string[], emails: string[] = []): Promise<KnownBatchUser[]> {
+  const known = await loadKnownUsers(ids, emails)
+  const own = new Set(await keepOwnAccounts(query, orgId, known.map((user) => user.id)))
+  return known.filter((user) => own.has(user.id))
+}
+
+/** In strict mode a role that another organization made is as unknown as one that does not exist. */
+async function loadRoleIds(orgId: string | undefined, roleIds: string[]): Promise<Set<string>> {
   if (roleIds.length === 0) return new Set()
+  const params: unknown[] = [roleIds]
+  const ofOrg = orgRoleCondition({ actingOrgId: orgId, isAdminRole: true }, 'id', params)
   const result = await query<{ id: string }>(
-    'SELECT id FROM roles WHERE id = ANY($1::text[])',
-    [roleIds],
+    `SELECT id FROM roles WHERE id = ANY($1::text[])${ofOrg}`,
+    params,
   )
   return new Set(result.rows.map((row) => row.id))
 }
@@ -145,6 +159,8 @@ async function auditItem(
 }
 
 export async function handleAdminUserBatchCreate(req: Request, res: Response, adminUserId: string): Promise<void> {
+  const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+  if (orgId === null) return
   try {
     const rawItems = Array.isArray(req.body?.items) ? req.body.items as unknown[] : []
     if (rawItems.length > ADMIN_USER_BATCH_LIMIT) {
@@ -159,14 +175,17 @@ export async function handleAdminUserBatchCreate(req: Request, res: Response, ad
       .map((roleId) => roleId.trim())
       .filter(Boolean)
 
+    // An address is taken wherever the account is. That it waits in the recycle bin is said of the own people only: nobody
+    // else can be restored here, and it would tell whom another organization has just deleted.
+    const ownInBin = orgId === undefined ? '' : ` AND ${ownAccountSql('users', '$2::text')}`
     const [existing, knownRoleIds] = await Promise.all([
       emails.length
         ? query<{ email: string; in_recycle: boolean }>(
-          `SELECT lower(email) AS email, (deleted_at IS NOT NULL AND purged_at IS NULL) AS in_recycle FROM users WHERE lower(email) = ANY($1::text[])`,
-          [emails],
+          `SELECT lower(email) AS email, (deleted_at IS NOT NULL AND purged_at IS NULL${ownInBin}) AS in_recycle FROM users WHERE lower(email) = ANY($1::text[])`,
+          orgId === undefined ? [emails] : [emails, orgId],
         )
         : Promise.resolve({ rows: [] as Array<{ email: string; in_recycle: boolean }> }),
-      loadRoleIds(roleIds),
+      loadRoleIds(orgId, roleIds),
     ])
     const plan = planCreateBatch({
       body: req.body,
@@ -178,7 +197,7 @@ export async function handleAdminUserBatchCreate(req: Request, res: Response, ad
 
     const created: BatchItemResult[] = []
     for (const row of plan.rows) {
-      created.push(await createOne(adminUserId, row))
+      created.push(await createOne(adminUserId, row, orgId))
     }
     const results = [...plan.failures, ...created].sort((left, right) => left.index - right.index)
     await auditLog({
@@ -202,6 +221,8 @@ export async function handleAdminUserBatchCreate(req: Request, res: Response, ad
 }
 
 export async function handleAdminUserBatchUpdate(req: Request, res: Response, adminUserId: string): Promise<void> {
+  const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+  if (orgId === null) return
   try {
     const rawItems = Array.isArray(req.body?.items) ? req.body.items as Array<Record<string, unknown>> : []
     if (rawItems.length > ADMIN_USER_BATCH_LIMIT) {
@@ -210,14 +231,14 @@ export async function handleAdminUserBatchUpdate(req: Request, res: Response, ad
     const ids = rawItems.map((item) => (typeof item?.userId === 'string' ? item.userId.trim() : '')).filter(Boolean)
     const emails = rawItems.map((item) => (typeof item?.email === 'string' ? item.email.trim().toLowerCase() : '')).filter(Boolean)
     const roleIds = rawItems.map((item) => (typeof item?.roleId === 'string' ? item.roleId.trim() : '')).filter(Boolean)
-    const known = await loadKnownUsers(ids, emails)
+    const known = await loadOwnUsers(orgId, ids, emails)
     const usersById = new Map(known.map((user) => [user.id, user]))
     const usersByEmail = new Map(known.filter((user) => user.email).map((user) => [String(user.email).toLowerCase(), user]))
     const plan = planUpdateBatch({
       body: req.body,
       usersById,
       usersByEmail,
-      knownRoleIds: await loadRoleIds(roleIds),
+      knownRoleIds: await loadRoleIds(orgId, roleIds),
     })
     if (plan.ok === false) return jsonError(res, plan.status, plan.code, plan.message)
 
@@ -240,7 +261,7 @@ export async function handleAdminUserBatchUpdate(req: Request, res: Response, ad
           })
         continue
       }
-      applied.push(await applyUpdate(adminUserId, row))
+      applied.push(await applyUpdate(adminUserId, row, orgId) ?? unknownItem(rawItems[row.index], row.index))
     }
     const results = [...plan.failures, ...applied].sort((left, right) => left.index - right.index)
     if (!dryRun) {
@@ -264,8 +285,10 @@ export async function handleAdminUserBatchUpdate(req: Request, res: Response, ad
 }
 
 export async function handleAdminUserBatchDisable(req: Request, res: Response, adminUserId: string): Promise<void> {
+  const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+  if (orgId === null) return
   try {
-    const payload = await applyStatus(adminUserId, req.body?.userIds, req.body?.isActive)
+    const payload = await applyStatus(adminUserId, req.body?.userIds, req.body?.isActive, orgId)
     if ('error' in payload) return jsonError(res, payload.error.status, payload.error.code, payload.error.message)
     return jsonOk(res, payload)
   } catch {
@@ -274,11 +297,13 @@ export async function handleAdminUserBatchDisable(req: Request, res: Response, a
 }
 
 export async function handleAdminUserBatchDelete(req: Request, res: Response, adminUserId: string): Promise<void> {
+  const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+  if (orgId === null) return
   try {
     const ids = Array.isArray(req.body?.userIds)
       ? req.body.userIds.filter((value: unknown): value is string => typeof value === 'string')
       : []
-    const known = await loadKnownUsers(ids.map((id) => id.trim()).filter(Boolean), [])
+    const known = await loadOwnUsers(orgId, ids.map((id) => id.trim()).filter(Boolean))
     const knownUsers = new Map(known.map((user) => [user.id, user]))
     const livePlatformAdminCount = req.body?.mode === 'hard' ? await countLivePlatformAdmins() : undefined
     const plan = planDeleteBatch({
@@ -298,11 +323,12 @@ export async function handleAdminUserBatchDelete(req: Request, res: Response, ad
         actorId: adminUserId,
         rows: plan.rows,
         retentionDays: resolveUserRecycleRetentionDays(),
+        actingOrgId: orgId,
       })
       : []
     if (mode === 'disable') {
       for (const row of plan.rows) {
-        applied.push(await setActive(adminUserId, row.userId, false, row.index))
+        applied.push(await setActive(adminUserId, row.userId, false, row.index, orgId))
       }
     }
     const results = [...plan.failures, ...applied].sort((left, right) => left.index - right.index)
@@ -349,7 +375,8 @@ export function registerAdminUserBatchRoutes(router: Router): void {
   })
 }
 
-async function createOne(adminUserId: string, row: PlannedCreateRow): Promise<BatchItemResult> {
+/** In strict mode the account is made in the organization of the session: at home there, a member, and with a role of it. */
+async function createOne(adminUserId: string, row: PlannedCreateRow, orgId: string | undefined): Promise<BatchItemResult> {
   const userId = crypto.randomUUID()
   const temporaryPassword = generateTemporaryPassword()
   const index = row.index
@@ -367,6 +394,7 @@ async function createOne(adminUserId: string, row: PlannedCreateRow): Promise<Ba
       department,
       passwordHash,
       roleId,
+      orgId,
     })
     invalidateUserPerms(userId)
     await auditItem(adminUserId, 'create', userId, {
@@ -391,12 +419,21 @@ async function createOne(adminUserId: string, row: PlannedCreateRow): Promise<Ba
       email,
       userId: null,
       code,
-      message: '创建失败',
+      // The role of another organization is answered in the words the plan has for one that does not exist.
+      message: orgId && code === 'ROLE_NOT_FOUND' ? '角色不存在' : '创建失败',
     }
   }
 }
 
-async function applyUpdate(adminUserId: string, row: PlannedUpdate): Promise<BatchItemResult> {
+/** What an item is answered that names nobody, by the plan itself so that the two cannot differ. */
+function unknownItem(raw: unknown, index: number): BatchItemResult {
+  const plan = planUpdateBatch({ body: { items: [raw] }, usersById: new Map(), usersByEmail: new Map(), knownRoleIds: new Set() })
+  if (plan.ok === false) throw new Error(plan.code)
+  return { ...plan.failures[0], index }
+}
+
+/** Null: the item names an account that turned out to be another organization's, and nothing is written. */
+async function applyUpdate(adminUserId: string, row: PlannedUpdate, orgId: string | undefined): Promise<BatchItemResult | null> {
   try {
     if (row.isActive === false && row.userId === adminUserId) {
       return {
@@ -414,7 +451,7 @@ async function applyUpdate(adminUserId: string, row: PlannedUpdate): Promise<Bat
     const deadlineAt = Date.now() + USER_ACCESS_WRITE_DEADLINE_MS
     if (row.revokeSessions && row.changes.length === 0 && row.roleId === undefined) {
       // The account is already disabled and nothing else is asked for: only the watermark is written.
-      const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(row.userId, { updatedBy: adminUserId, reason: 'user-disabled', deadlineAt }))
+      const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(row.userId, { updatedBy: adminUserId, reason: 'user-disabled', deadlineAt, actingOrgId: orgId }))
       if (!watermark.written) {
         await auditItem(adminUserId, 'update', row.userId, { changes: row.changes, ...sessionRevocationFailureMeta(watermark.outcomeUnknown) })
         return { index: row.index, email: row.email, userId: row.userId, ...sessionRevocationFailedItem({ isActive: false }, watermark.outcomeUnknown), changes: row.changes }
@@ -430,6 +467,8 @@ async function applyUpdate(adminUserId: string, row: PlannedUpdate): Promise<Bat
       }
       await lockNamespaceAdmissionWrites(client, row.userId)
       const lockedUser = (await lockUsersForAccessGraphWrite(client, [row.userId])).get(row.userId)
+      // The plan left out whoever is another organization's; asked again, since the home may have moved during the wait.
+      await assertOwnAccounts(client.query, orgId, [row.userId])
       if (!lockedUser) throw Object.assign(new Error('找不到该用户'), { code: 'USER_NOT_FOUND' })
       if (lockedUser.deletedAt || lockedUser.purgedAt) {
         throw Object.assign(new Error('该用户在回收站中'), { code: 'USER_IN_RECYCLE_BIN' })
@@ -512,6 +551,7 @@ async function applyUpdate(adminUserId: string, row: PlannedUpdate): Promise<Bat
       changes: row.changes,
     }
   } catch (error) {
+    if (error instanceof GrantTargetOutsideOrgError) return null
     if (isUserAccessBusyError(error)) return { index: row.index, ok: false, email: row.email, userId: row.userId, ...userAccessBusyItem(), changes: row.changes }
     if (error instanceof UserAccessOutcomeUnknownError) {
       if (row.roleId) invalidateUserPerms(row.userId)
@@ -541,9 +581,10 @@ async function applyStatus(
   adminUserId: string,
   userIds: unknown,
   isActive: unknown,
+  orgId: string | undefined,
 ): Promise<{ successCount: number; failureCount: number; results: BatchItemResult[] } | { error: { status: number; code: string; message: string } }> {
   const ids = Array.isArray(userIds) ? userIds.filter((value): value is string => typeof value === 'string') : []
-  const known = await loadKnownUsers(ids.map((id) => id.trim()).filter(Boolean), [])
+  const known = await loadOwnUsers(orgId, ids.map((id) => id.trim()).filter(Boolean))
   const plan = planStatusBatch({
     userIds,
     isActive,
@@ -554,7 +595,7 @@ async function applyStatus(
   if (plan.ok === false) return { error: { status: plan.status, code: plan.code, message: plan.message } }
   const applied: BatchItemResult[] = []
   for (const row of plan.rows) {
-    applied.push(await setActive(adminUserId, row.userId, isActive === true, row.index))
+    applied.push(await setActive(adminUserId, row.userId, isActive === true, row.index, orgId))
   }
   const results = [...plan.failures, ...applied].sort((left, right) => left.index - right.index)
   await auditLog({
@@ -582,12 +623,14 @@ function userAccessOutcomeUnknownItem() {
   return { ok: false, code: USER_ACCESS_OUTCOME_UNKNOWN_CODE, message: USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, retryable: false }
 }
 
-async function setActive(adminUserId: string, userId: string, isActive: boolean, index = 0): Promise<BatchItemResult> {
+async function setActive(adminUserId: string, userId: string, isActive: boolean, index: number, orgId: string | undefined): Promise<BatchItemResult> {
   const deadlineAt = Date.now() + USER_ACCESS_WRITE_DEADLINE_MS
   const updated = await transaction(async (client) => {
     await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
     if (!isActive) await lockPlatformAdminInvariant(client)
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [userId])
+    // The plan left out whoever is another organization's; asked again, since the home may have moved during the wait.
+    await assertOwnAccounts(client.query, orgId, [userId])
     const lockedUser = lockedUsers.get(userId)
     if (!lockedUser) return null
     if (lockedUser.deletedAt || lockedUser.purgedAt) return { email: null, recycled: true as const }
@@ -615,6 +658,7 @@ async function setActive(adminUserId: string, userId: string, isActive: boolean,
     }
     return { email: lockedUser.email }
   }).catch((error: unknown) => {
+    if (error instanceof GrantTargetOutsideOrgError) return null
     if (isUserAccessBusyError(error)) return { busy: true as const }
     if (error instanceof UserAccessOutcomeUnknownError) return { outcomeUnknown: true as const }
     throw error

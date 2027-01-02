@@ -326,7 +326,7 @@ export async function getParentCandidates(input: {
 // ---------------------------------------------------------------------------
 
 export async function addAssignee(input: { orgId: string; actorId: string; taskId: string; body: unknown }): Promise<MembershipResponse> {
-  const counts = taskCountsSignal()
+  const counts = taskCountsSignal().forOrganization(input.orgId)
   const response = await withOrgStructure(input.orgId, async (db) => {
     const task = await loadTask(db, input.taskId, input.orgId)
     const { assignees: rows } = await loadMembersForChange(db, task, input)
@@ -374,7 +374,7 @@ export async function addAssignee(input: { orgId: string; actorId: string; taskI
 }
 
 export async function removeAssignee(input: { orgId: string; actorId: string; taskId: string; userId: string }): Promise<MembershipResponse> {
-  const counts = taskCountsSignal()
+  const counts = taskCountsSignal().forOrganization(input.orgId)
   const response = await withOrgStructure(input.orgId, async (db) => {
     const task = await loadTask(db, input.taskId, input.orgId)
     const { assignees: rows } = await loadMembersForChange(db, task, input)
@@ -415,7 +415,7 @@ export async function replaceAssignee(input: {
   userId: string
   body: unknown
 }): Promise<MembershipResponse> {
-  const counts = taskCountsSignal()
+  const counts = taskCountsSignal().forOrganization(input.orgId)
   const response = await withOrgStructure(input.orgId, async (db) => {
     const task = await loadTask(db, input.taskId, input.orgId)
     const { assignees: rows } = await loadMembersForChange(db, task, input)
@@ -493,7 +493,7 @@ async function writeCompletionModeState(db: Db, taskId: string, opts: { mode: Ta
  * `UPDATE` and one version bump cover both — never two.
  */
 export async function switchCompletionMode(input: { orgId: string; actorId: string; taskId: string; body: unknown }): Promise<MembershipResponse> {
-  const counts = taskCountsSignal()
+  const counts = taskCountsSignal().forOrganization(input.orgId)
   const response = await withOrgStructure(input.orgId, async (db) => {
     const task = await loadTask(db, input.taskId, input.orgId)
     await assertRowAbility(db, { taskId: input.taskId, actorId: input.actorId, createdBy: task.createdBy, ability: 'edit' })
@@ -922,7 +922,7 @@ async function precheckDeleteAbility(input: { orgId: string; actorId: string; ta
 
 export async function deleteTaskById(input: { orgId: string; actorId: string; taskId: string }): Promise<{ id: string; deleted: true }> {
   await precheckDeleteAbility(input)
-  const counts = taskCountsSignal()
+  const counts = taskCountsSignal().forOrganization(input.orgId)
   const response = await withOrgStructure<{ id: string; deleted: true }>(input.orgId, async (db) => {
     await lockTaskRowForDelete(db, input.taskId, input.orgId)
     const task = await loadTask(db, input.taskId, input.orgId)

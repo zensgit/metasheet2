@@ -1167,6 +1167,7 @@ const {
   exportStockPreparationPrepLines,
   stockPreparationProjectHasMainRows,
 } = require('./stock-preparation-prep-line-export.cjs')
+const { createBomReconciliation } = require('./stock-preparation-bom-reconciliation.cjs')
 // 通知下一步: the pure half of the 备料 handoff — the closed step vocabulary, the deploy-config parse,
 // the compare-and-set advance decision, and the values-free notification bodies. No I/O of its own.
 const {
@@ -3583,6 +3584,7 @@ const VALID_STOCK_PREPARATION_PREP_LINE_LIST_QUERY_KEYS = new Set([
 // scopes on (VALID_STOCK_PREPARATION_CONFIRMATION_DECISION_LIST_QUERY_KEYS above), not the confirm-
 // reads family's MVP-ledger `projectId`.
 const VALID_STOCK_PREPARATION_PREP_LINE_EXPORT_QUERY_KEYS = new Set([
+  'layout',
   'tenantId',
   'workspaceId',
   'projectNo',
@@ -16356,8 +16358,8 @@ function requireStockPreparationAudit() {
     // reads or writes anything. The plugin gate is therefore necessary and never sufficient: a
     // `stock-prep:admin` code holder who is not the delegated admin passes here and is refused there.
     //
-    // Roles and memberships are platform-global. The read and the project-sheet grant carry the
-    // verified session tenant for sheet decisions. The grant also resolves the caller's tenant
+    // Every call carries the verified session tenant: a custom role belongs to the organization that
+    // made it, and the sheets are the organization's too. The grant also resolves the caller's tenant
     // (the host-vouched operator scope, like every project-target route) because it names project
     // sheets, and only the caller's OWN tenant's registered, active sheets can be named.
 
@@ -16380,7 +16382,12 @@ function requireStockPreparationAudit() {
       return withMembersFailures(async () => {
         const body = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREP_MEMBERS_CUSTOM_ROLE_CREATE_KEYS, STOCK_PREP_MEMBERS_REQUEST_INVALID_CODE)
         const members = requireStockPreparationMembers()
-        const created = await members.createCustomRole({ actorId: user.id, name: body.name, permissionCodes: body.permissionCodes })
+        const created = await members.createCustomRole({
+          actorId: user.id,
+          ...(req.authenticatedTenantId ? { authenticatedTenantId: req.authenticatedTenantId } : {}),
+          name: body.name,
+          permissionCodes: body.permissionCodes,
+        })
         return sendOk(res, created, 201)
       })
     },
@@ -16397,6 +16404,7 @@ function requireStockPreparationAudit() {
         const members = requireStockPreparationMembers()
         const updated = await members.updateCustomRole({
           actorId: user.id,
+          ...(req.authenticatedTenantId ? { authenticatedTenantId: req.authenticatedTenantId } : {}),
           roleId,
           ...(Object.prototype.hasOwnProperty.call(body, 'name') ? { name: body.name } : {}),
           ...(Object.prototype.hasOwnProperty.call(body, 'permissionCodes') ? { permissionCodes: body.permissionCodes } : {}),
@@ -16822,6 +16830,10 @@ function requireStockPreparationAudit() {
         VALID_STOCK_PREPARATION_PREP_LINE_EXPORT_QUERY_KEYS,
         'STOCK_PREPARATION_PREP_LINE_EXPORT_REQUEST_INVALID',
       )
+      const reconcile = input.layout === 'reconciliation'
+      if (Object.hasOwn(input, 'layout') && !reconcile) {
+        throw new HttpRouteError(400, 'STOCK_PREPARATION_PREP_LINE_EXPORT_REQUEST_INVALID', 'invalid export layout', { field: 'layout' })
+      }
       const projectNo = firstString(input.projectNo)
       if (!projectNo) {
         throw new HttpRouteError(400, 'STOCK_PREPARATION_PREP_LINE_EXPORT_REQUEST_INVALID', 'projectNo is required', { field: 'projectNo' })
@@ -16909,6 +16921,9 @@ function requireStockPreparationAudit() {
         // unwired host answers its 501 with no audit row, like an unwired governance / lock / xlsx (XR-07). An object
         // lookup, not a read — G0 still precedes every read.
         const exportRecordsApi = getMultitableRecordsApi()
+        const reconciliation = reconcile ? createBomReconciliation({
+          context, operatorId: user.id, tenantId, projectNo, target: action.target,
+        }) : null
         let gate
         try {
           gate = await runFormalExportGate({
@@ -16928,7 +16943,8 @@ function requireStockPreparationAudit() {
               // Read printed rows and their grid dates inside the same export gate.
               const exportResult = await exportStockPreparationPrepLines({
                 recordsApi: exportRecordsApi,
-                dates: stockPreparationXlsxExport.datesFor?.(req, exportScope),
+                reconciliation,
+                dates: reconcile ? undefined : stockPreparationXlsxExport.datesFor?.(req, exportScope),
                 target: action.target,
                 projectNo,
                 permission: 'admin',
@@ -16943,11 +16959,16 @@ function requireStockPreparationAudit() {
               const machineFieldIds = machineBandFieldIds({ template: action.template, installedFieldProperties: planningInputs.installedFieldProperties })
               return { exportResult, sheetMachineDigest: sheetMachineDigest(existingRows, { machineFieldIds }) }
             },
-            buildFile: ({ exportResult }) => stockPreparationXlsxExport.buildWorkbookBuffer({
-              sheetName: stockPreparationExportSheetName(projectNo),
-              headers: exportResult.headers,
-              rows: exportResult.rows,
-            }),
+            buildFile: async ({ exportResult }) => {
+              const file = await stockPreparationXlsxExport.buildWorkbookBuffer({
+                sheetName: reconcile ? 'BOM对账-' + projectNo : stockPreparationExportSheetName(projectNo),
+                headers: exportResult.headers,
+                rows: exportResult.rows,
+              })
+              // Include time spent rechecking column access in the final state and generation checks.
+              if (reconciliation) await reconciliation.authorize()
+              return file
+            },
           })
         } catch (error) {
           // EVERY failure of the gate call leaves ONE values-free `export_refused` row (step-4 review follow-ups,
@@ -16973,12 +16994,13 @@ function requireStockPreparationAudit() {
           projectId: projectNo,
           action: 'prep_line_export',
           actor: user.id || user.email,
-          mode: exportResult.activeRowCount > 0 ? 'export' : 'export_empty',
+          mode: reconcile ? 'bom_reconciliation' : exportResult.activeRowCount > 0 ? 'export' : 'export_empty',
           detail: {
             operation: 'prep_line_export',
             totalRowCount: exportResult.totalRowCount,
             activeRowCount: exportResult.activeRowCount,
             columnCount: exportResult.headers.length,
+            ...(reconcile ? { reviewCount: exportResult.reviewCount } : {}),
             // PR-5, GOVERNED projects only (a not-governed row is byte-identical to before this change): the state
             // the gate passed on, the live relationships and the rows the 沿用说明 column names — counts and tokens.
             ...(gate.governed ? {
@@ -17001,7 +17023,8 @@ function requireStockPreparationAudit() {
         return gate
       })
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-      res.setHeader('Content-Disposition', `attachment; filename="${stockPreparationExportFilename(projectNo)}"`)
+      const filename = stockPreparationExportFilename(projectNo)
+      res.setHeader('Content-Disposition', `attachment; filename="${reconcile ? 'bom-reconciliation-' : ''}${filename}"`)
       // Lets the front end tell "downloaded, but this project has zero active material rows right now"
       // apart from a normally populated export, without parsing the binary body — see the UI notice.
       res.setHeader('X-Stock-Prep-Export-Row-Count', String(gate.data.exportResult.activeRowCount))

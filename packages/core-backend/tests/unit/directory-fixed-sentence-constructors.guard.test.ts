@@ -56,7 +56,7 @@
  *     `Object.assign(x, { message })`, `Reflect.set` / `Reflect.defineProperty(x, 'message', …)` — is pinned in
  *     ALLOWED_MESSAGE_REWRITES with a reason; a new one is red whatever the target (a caught, instanceof-narrowed
  *     listed instance enriched in place is the realistic case). Every `this.message` / `this.stack` write outside a
- *     listed class is pinned the same way in ALLOWED_THIS_MESSAGE_REWRITES (none today). A fresh listed instance
+ *     listed class is pinned the same way in ALLOWED_THIS_MESSAGE_REWRITES. A fresh listed instance
  *     handed to Object.assign / defineProperty / Reflect.set is red outright. Inside a listed class, a
  *     `this.message` / `this.stack` write in the constructor has its value held to rules (a)–(c); anywhere else in
  *     the class, and a `message` / `stack` / `toString` member, is red.
@@ -143,6 +143,7 @@ const EXPECTED_LISTS: readonly string[] = [
  * from a list is red until pinned or unpinned here. Lower a count in the same change that removes sites.
  */
 const EXPECTED_CONSTRUCTION_COUNTS: Readonly<Record<string, number>> = {
+  AccountLinkRefusedError: 5,
   DingTalkConfigValidationError: 13,
   DingTalkCorpNotAllowedError: 2,
   // Listed by the work-notification verification module's inline list; its five constructions (the
@@ -188,9 +189,14 @@ const ALLOWED_MESSAGE_REWRITES: Readonly<Record<string, RewriteAllowance>> = {
 
 /**
  * `this.message` / `this.stack` writes OUTSIDE the listed classes (whose own writes the construction rules hold):
- * `<file> :: this.<prop> in <class>` → count + why. Empty today — exact, so a new one is red.
+ * `<file> :: this.<prop> in <class>` → count + why. Exact, so a new one is red.
  */
-const ALLOWED_THIS_MESSAGE_REWRITES: Readonly<Record<string, RewriteAllowance>> = {}
+const ALLOWED_THIS_MESSAGE_REWRITES: Readonly<Record<string, RewriteAllowance>> = {
+  [`${CORE_SRC}/multitable/automation-send-authority.ts :: this.message in RuleMayNotSendError`]: {
+    count: 1,
+    reason: 'DirectoryConnectionError takes its code as the message; the step of the run shows the exported constant RULE_MAY_NOT_SEND_MESSAGE instead. No caught or provider text reaches it.',
+  },
+}
 
 /** Problems of found construction counts against the pins: an exact class set, each count a lower bound. */
 function constructionPinProblems(found: Readonly<Record<string, number>>, pinned: Readonly<Record<string, number>>): string[] {
@@ -1237,7 +1243,7 @@ describe('R-41 fixed-sentence allow-lists: every construction of a listed class 
     expect(actual).toEqual(Object.fromEntries(Object.entries(ALLOWED_MESSAGE_REWRITES).map(([k, v]) => [k, v.count])))
   }, 60_000)
 
-  it('every this.message / this.stack write outside the listed classes is a pinned, reasoned site (rule d; none today)', () => {
+  it('every this.message / this.stack write outside the listed classes is a pinned, reasoned site (rule d)', () => {
     const listed = new Set(real().classes)
     const outside = [...censusThisMessageRewrites(tree())].filter(([, v]) => !listed.has(v.cls)).map(([k, v]) => [k, v.count])
     expect(Object.fromEntries(outside)).toEqual(Object.fromEntries(Object.entries(ALLOWED_THIS_MESSAGE_REWRITES).map(([k, v]) => [k, v.count])))

@@ -39,6 +39,7 @@ export const SYN_PROJECT_A = 'SYN-PROJ-0001'
 export const SYN_PROJECT_B = 'SYN-PROJ-0002'
 export const SYN_PROJECT_A_NAME = '示例项目 A'
 export const SYN_PROJECT_B_NAME = '示例项目 B'
+export const SYN_INVENTORY_REMAINING_MS = 23 * 60 * 60 * 1000
 export const SYN_DECISION_ID = 'syn-decision-0001'
 export const SYN_DISPATCH_RECORD_ID = 'syn-record:0003'
 export const SYN_INDEPENDENT_INCREMENT_RECORD_ID = 'syn-record:0010'
@@ -1804,6 +1805,7 @@ const ROUTES: Array<{ method: string; path: string; respond: Responder }> = [
     path: '/api/integration/stock-preparation/shortage',
     respond: ({ route, url }) => json(route, 200, envelope({
       inventorySnapshot: 'syn-inventory-0001', dataAsOf: '2026-12-30T01:00:00.000Z', warehouseCode: 'SYN-W01',
+      inventoryRemainingMs: SYN_INVENTORY_REMAINING_MS,
       warehouseInStock: true, projectCount: 2, excludedIssuedRowCount: 0, complete: true,
       incompleteProjectCount: 0, incompleteProjects: [], computedAt: '2026-12-30T02:00:00.000Z',
       total: 1, reviewCount: 0, projectDetailLimit: 200,

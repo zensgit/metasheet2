@@ -19,6 +19,6 @@ export type CommentInboxRoomScope = {
   userId: string
 }
 
-export function buildCommentInboxRoom(scope: CommentInboxRoomScope): string {
+export function buildCommentInboxRoom(scope: CommentInboxRoomScope): `comments-inbox:${string}` {
   return `comments-inbox:${scope.userId}`
 }

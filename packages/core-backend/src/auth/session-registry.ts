@@ -194,9 +194,11 @@ export async function revokeUserSession(
     revokedBy: string
     reason: string
   },
+  executor?: { query: typeof query },
 ): Promise<UserSessionRecord | null> {
+  const execute: typeof query = executor === undefined ? query : executor.query.bind(executor)
   try {
-    const result = await query<UserSessionRow>(
+    const result = await execute<UserSessionRow>(
       `UPDATE user_sessions
        SET revoked_at = NOW(),
            revoked_by = $2,
@@ -209,7 +211,7 @@ export async function revokeUserSession(
     const row = result.rows[0]
     return row ? mapRow(row) : null
   } catch (error) {
-    if (isDatabaseSchemaError(error)) {
+    if (executor === undefined && isDatabaseSchemaError(error)) {
       return null
     }
     throw error

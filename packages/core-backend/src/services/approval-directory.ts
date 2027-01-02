@@ -1,4 +1,7 @@
 import { query } from '../db/pg'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { orgGroupCondition, orgPeopleCondition } from '../org/org-directory-search'
+import { orgRoleCondition } from '../org/role-home-org'
 
 /**
  * Minimal-exposure directory lookups for the approval-authoring assignee picker.
@@ -105,7 +108,7 @@ export async function listApprovalDepartments(
  * is candidate convenience only; `validateAndFreezeRequesterChoices` re-validates the actual
  * submitted choice server-side at create.
  */
-export interface DirectoryUserSearchScope {
+export interface DirectoryUserSearchScope extends OrgBoundAccess {
   userIds?: string[]
   roleIds?: string[]
 }
@@ -135,11 +138,12 @@ export async function searchDirectoryUsers(
     params.push(scopeRoleIds)
     conditions.push(`EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role_id = ANY($${params.length}::varchar[]))`)
   }
+  const people = orgPeopleCondition(scope, 'users.id', params)
   params.push(safeLimit)
   const sql = `
     SELECT id, name, COALESCE(email, '') AS email
     FROM users
-    WHERE ${conditions.join(' AND ')}
+    WHERE ${conditions.join(' AND ')}${people}
     ORDER BY name ASC
     LIMIT $${params.length}
   `
@@ -184,14 +188,15 @@ function sanitizeResolveIds(ids: readonly string[]): string[] {
  * scope-narrowing cap on the participant directory search route) so a hostile query cannot smuggle
  * an unbounded `id = ANY(...)` array. An empty/all-blank input short-circuits to `[]` with no query.
  */
-export async function resolveDirectoryUsersByIds(ids: readonly string[]): Promise<DirectoryUserOption[]> {
+export async function resolveDirectoryUsersByIds(ids: readonly string[], access: OrgBoundAccess = {}): Promise<DirectoryUserOption[]> {
   const safeIds = sanitizeResolveIds(ids)
   if (safeIds.length === 0) return []
+  const params: unknown[] = [safeIds]
   const result = await query<{ id: string; name: string | null; email: string }>(
     `SELECT id, name, COALESCE(email, '') AS email
      FROM users
-     WHERE id = ANY($1::varchar[]) AND is_active = TRUE AND deleted_at IS NULL`,
-    [safeIds],
+     WHERE id = ANY($1::varchar[]) AND is_active = TRUE AND deleted_at IS NULL${orgPeopleCondition(access, 'users.id', params)}`,
+    params,
   )
   return result.rows
     .filter((row) => typeof row.name === 'string' && row.name.trim().length > 0)
@@ -202,9 +207,12 @@ export async function resolveDirectoryUsersByIds(ids: readonly string[]): Promis
  * List roles as id/name options. Deliberately leaner than admin-users' fetchRoleCatalog
  * (which also computes permissions + member counts); the picker only needs id + label.
  */
-export async function listDirectoryRoles(): Promise<DirectoryRoleOption[]> {
+export async function listDirectoryRoles(access: OrgBoundAccess): Promise<DirectoryRoleOption[]> {
+  const params: unknown[] = []
+  const org = orgRoleCondition(access, 'r.id', params)
   const result = await query<{ id: string; name: string }>(
-    `SELECT r.id, r.name FROM roles r ORDER BY r.id ASC`,
+    `SELECT r.id, r.name FROM roles r${org && ` WHERE TRUE${org}`} ORDER BY r.id ASC`,
+    ...(org ? [params] : []),
   )
   return result.rows.map((row) => ({ id: row.id, name: row.name ?? '' }))
 }
@@ -216,9 +224,12 @@ export async function listDirectoryRoles(): Promise<DirectoryRoleOption[]> {
  * The publish/dry-run HARD GATE re-validates against the same curated set, so the picker is convenience,
  * not the security boundary.
  */
-export async function listFormulaConditionRoles(): Promise<DirectoryRoleOption[]> {
+export async function listFormulaConditionRoles(access: OrgBoundAccess): Promise<DirectoryRoleOption[]> {
+  const params: unknown[] = []
+  const org = orgRoleCondition(access, 'r.id', params)
   const result = await query<{ id: string; name: string }>(
-    `SELECT r.id, r.name FROM roles r WHERE r.approval_usable = true ORDER BY r.id ASC`,
+    `SELECT r.id, r.name FROM roles r WHERE r.approval_usable = true${org} ORDER BY r.id ASC`,
+    ...(org ? [params] : []),
   )
   return result.rows.map((row) => ({ id: row.id, name: row.name ?? '' }))
 }
@@ -248,18 +259,20 @@ export interface DirectoryMemberGroupOption {
  * (unlike the publish gate, which defaults it) so a caller can never accidentally list an
  * unscoped/every-org view through this endpoint.
  */
-export async function listBoundMemberGroups(orgId: string): Promise<DirectoryMemberGroupOption[]> {
+export async function listBoundMemberGroups(orgId: string, access: OrgBoundAccess = {}): Promise<DirectoryMemberGroupOption[]> {
   const scopedOrgId = orgId.trim()
-  if (!scopedOrgId) return []
+  const actingOrg = fenceOrgOf(access)
+  if (!scopedOrgId || (actingOrg !== undefined && actingOrg !== scopedOrgId)) return []
+  const params: unknown[] = [scopedOrgId]
   const result = await query<{ id: string; name: string; member_count: string }>(
     `SELECT g.id, g.name, COUNT(m.user_id)::text AS member_count
      FROM approval_usable_member_groups b
      JOIN platform_member_groups g ON g.id = b.group_id
-     LEFT JOIN platform_member_group_members m ON m.group_id = g.id
-     WHERE b.org_id = $1
+     LEFT JOIN platform_member_group_members m ON m.group_id = g.id${orgPeopleCondition(access, 'm.user_id', params)}
+     WHERE b.org_id = $1${orgGroupCondition(access, 'g.org_id', params)}
      GROUP BY g.id, g.name
      ORDER BY g.name ASC`,
-    [scopedOrgId],
+    params,
   )
   return result.rows.map((row) => ({
     id: row.id,
@@ -301,22 +314,29 @@ export async function fetchCuratedApprovalMemberGroupIds(
  * makes the freeze real). A group id with no rows (deleted after publish, or genuinely empty)
  * simply contributes `[]` — NOT an error; §K1 fail-closes a foreign/dangling reference only at
  * publish, never at dispatch.
+ *
+ * In strict mode a group stands for its active members in the organization of the access, as many as
+ * `listBoundMemberGroups` counts, and a group of another organization for nobody.
  */
 export async function fetchMemberGroupSnapshot(
   groupIds: Iterable<string>,
   queryFn?: CuratedQueryFn,
+  access: OrgBoundAccess = {},
 ): Promise<Record<string, string[]>> {
   const ids = Array.from(new Set(Array.from(groupIds).map((id) => id.trim()).filter((id) => id.length > 0)))
   const snapshot: Record<string, string[]> = {}
   if (ids.length === 0) return snapshot
   for (const id of ids) snapshot[id] = []
   const run: CuratedQueryFn = queryFn ?? (query as unknown as CuratedQueryFn)
+  const params: unknown[] = [ids]
+  const here = orgPeopleCondition(access, 'user_id', params)
+    + orgGroupCondition(access, '(SELECT g.org_id FROM platform_member_groups g WHERE g.id = group_id)', params)
   const result = await run<{ group_id: string; user_id: string }>(
     `SELECT group_id, user_id
      FROM platform_member_group_members
-     WHERE group_id = ANY($1::uuid[])
+     WHERE group_id = ANY($1::uuid[])${here}
      ORDER BY group_id ASC, created_at ASC, user_id ASC`,
-    [ids],
+    params,
   )
   for (const row of result.rows) {
     const groupId = typeof row.group_id === 'string' ? row.group_id.trim() : ''
@@ -361,11 +381,12 @@ export async function unbindApprovalUsableMemberGroup(orgId: string, groupId: st
  * RA-1b CURATED-VOCABULARY: the curated set of role ids approved for formula `requester.role` routing —
  * `SELECT id FROM roles WHERE approval_usable = true`. This is THE source of truth for the publish + dry-run
  * HARD GATE (independent of any picker). Pass a transaction-scoped query fn at publish; defaults to the
- * pooled `query` for the dry-run route.
+ * pooled `query` for the dry-run route. In strict mode a role another organization made is not among them.
  */
-export async function fetchCuratedApprovalRoleIds(queryFn?: CuratedQueryFn): Promise<Set<string>> {
+export async function fetchCuratedApprovalRoleIds(queryFn?: CuratedQueryFn, access: OrgBoundAccess = {}): Promise<Set<string>> {
   const run: CuratedQueryFn = queryFn ?? (query as unknown as CuratedQueryFn)
-  const result = await run<{ id: string }>(`SELECT id FROM roles WHERE approval_usable = true`, [])
+  const params: unknown[] = []
+  const result = await run<{ id: string }>(`SELECT id FROM roles WHERE approval_usable = true${orgRoleCondition(access, 'id', params)}`, params)
   const curated = new Set<string>()
   for (const row of result.rows) {
     const id = typeof row.id === 'string' ? row.id.trim() : ''

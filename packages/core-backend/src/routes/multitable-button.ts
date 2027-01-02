@@ -16,7 +16,7 @@
  * that are SERVER-VALIDATED against the sheet member set at dispatch (§3.1, the
  * #1 control). Side-effecting actions REQUIRE a requestId, REQUIRE server-side
  * confirmation when the button declares confirm.enabled, and HARD-REJECT the
- * whole run if ANY configured recipient is not a member.
+ * whole run if any recipient remaining after the organization filter is not a sheet member.
  *
  * The durable delivery is a ROUTE-LEVEL DEDICATED SIDE-EFFECT TRANSACTION (it does
  * NOT live in the shared AutomationExecutor). All-succeed-or-all-fail in ONE DB
@@ -49,6 +49,8 @@ import {
 import type { AutomationActionType } from '../multitable/automation-actions'
 import { AutomationLogService } from '../multitable/automation-log-service'
 import { loadSheetMemberUserIdSet } from '../multitable/permission-service'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { keepPrincipals } from '../org/principal-wall'
 import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
 import { normalizeJson, normalizeMultiSelectValue } from '../multitable/field-codecs'
 import { ensureRecordWriteAllowed } from '../multitable/sheet-capabilities'
@@ -228,12 +230,7 @@ export function createMultitableButtonRoutes(): Router {
         ))
         const message = typeof actionConfig.message === 'string' ? actionConfig.message.trim() : ''
 
-        // §3.1 RECIPIENT HARD-REJECT (the #1 control, NO write). config.userIds MUST
-        // ALL be sheet members. If ANY configured recipient is not a member, REJECT
-        // the entire run (validation-failed) and write NOTHING — no silent partial
-        // delivery. Reuses the SAME member set the Person field write-validator uses
-        // (single resolver, no drift). This runs BEFORE the transaction so a rejected
-        // run never consumes the requestId.
+        // A rejected recipient list must never consume the requestId.
         if (requestedUserIds.length === 0) {
           return res.status(400).json({ ok: false, error: { code: 'NO_RECIPIENTS', message: 'No recipients configured' } })
         }
@@ -241,13 +238,12 @@ export function createMultitableButtonRoutes(): Router {
           return res.status(400).json({ ok: false, error: { code: 'MESSAGE_REQUIRED', message: 'Notification message is required' } })
         }
         const memberSet = await loadSheetMemberUserIdSet(query, sheetId)
-        const nonMembers = requestedUserIds.filter((u) => !memberSet.has(u))
-        if (nonMembers.length > 0) {
-          return res.status(400).json({
-            ok: false,
-            error: { code: 'RECIPIENT_NOT_AUTHORIZED', message: 'One or more recipients are not members of this sheet' },
-          })
-        }
+        const unauthorized = () => res.status(400).json({
+          ok: false,
+          error: { code: 'RECIPIENT_NOT_AUTHORIZED', message: 'One or more recipients are not members of this sheet' },
+        })
+        const strict = isMultiOrgStrict()
+        if (!strict && requestedUserIds.some(id => !memberSet.has(id))) return unauthorized()
 
         // §6 + §4: dedup + notification + audit in ONE transaction (all-or-nothing).
         // The dedup INSERT inside the transaction means a rolled-back run (e.g. a
@@ -255,7 +251,12 @@ export function createMultitableButtonRoutes(): Router {
         // Structured (JSON array) key, NOT a '|'-joined string: requestId is client
         // input and could contain the delimiter, which would risk a false replay.
         const dedupKey = JSON.stringify([actorId, sheetId, recordId, fieldId, requestIdValue])
-        const txResult = await pool.transaction<{ deduplicated: boolean; executionId: string }>(async ({ query: txq }) => {
+        let recipients = requestedUserIds
+        const txResult = await pool.transaction<{ deduplicated: boolean; executionId: string } | null>(async ({ query: txq }) => {
+          if (strict) {
+            recipients = (await keepPrincipals(txq, { sheetId }, { userIds: requestedUserIds })).userIds
+            if (recipients.some(id => !memberSet.has(id))) return null
+          }
           const dedup = await txq(
             `INSERT INTO multitable_button_run_dedup
                (id, dedup_key, actor_id, sheet_id, record_id, field_id, request_id, execution_id)
@@ -276,16 +277,16 @@ export function createMultitableButtonRoutes(): Router {
             return { deduplicated: true, executionId: originalExecutionId }
           }
 
-          // Durable notification write — the route owns recipient policy (already
-          // hard-rejected above); this seam writes exactly the validated recipients.
-          await insertRecordSubscriptionNotifications(txq, {
-            userIds: requestedUserIds,
+          const written = await insertRecordSubscriptionNotifications(txq, {
+            userIds: recipients,
             sheetId,
             recordId,
             eventType: 'notification.sent',
             message,
             actorId,
           })
+          // Somebody may have left since the check above: the insert names those it wrote to.
+          recipients = written.userIds ?? recipients
 
           // §2 HARD DURABLE AUDIT — the redacted triggered_by='button' row is written
           // on the SAME transaction client. If it throws, the whole transaction rolls
@@ -293,7 +294,7 @@ export function createMultitableButtonRoutes(): Router {
           const step: AutomationStepResult = {
             actionType: 'send_notification',
             status: 'success',
-            output: { notifiedUsers: requestedUserIds.length },
+            output: { notifiedUsers: recipients.length },
           }
           await writeButtonAudit(logService, txq, {
             executionId, sheetId, fieldId, actorId, requestId: requestIdValue, step,
@@ -304,14 +305,15 @@ export function createMultitableButtonRoutes(): Router {
         // Post-commit: emit the legacy realtime event so any live in-memory subscriber
         // still fires. Emitted AFTER commit (never inside the tx) so a rolled-back run
         // can never emit a phantom notification. Skipped on a replay (no new effect).
-        if (!txResult.deduplicated) {
-          eventBus.emit('automation.notification', { userIds: requestedUserIds, message, sheetId, recordId, actorId })
+        if (!txResult) return unauthorized()
+        if (!txResult.deduplicated && recipients.length) {
+          eventBus.emit('automation.notification', { userIds: recipients, message, sheetId, recordId, actorId })
         }
 
         logger.info('[multitable.button.run]', {
           executionId, sheetId, recordId, fieldId, actionType,
           actorId, status: 'success', requestId: requestIdValue,
-          recipients: requestedUserIds.length, deduplicated: txResult.deduplicated,
+          recipients: recipients.length, deduplicated: txResult.deduplicated,
         })
         return res.json({ ok: true, data: { status: 'succeeded', executionId: txResult.executionId, ...(txResult.deduplicated ? { deduplicated: true } : {}) } })
       }

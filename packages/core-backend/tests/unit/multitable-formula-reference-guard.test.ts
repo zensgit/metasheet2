@@ -23,7 +23,10 @@
  *     formula→non-formula conversion (cleanup does not run on that path), because
  *     those edges no longer point at a live formula consumer.
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it, vi, afterEach } from 'vitest'
+import { listRuntimeTsFiles, stripComments } from './lib/multitable-revision-disposition-scanner'
 import express from 'express'
 import request from 'supertest'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -369,5 +372,29 @@ describe('A2-defense — formula reference guard', () => {
 
     expect(res.status).toBe(200)
     expect(fields.get('fld_x')?.type).toBe('formula')
+  })
+})
+
+it('records resolved formula dependency sheets on both ordinary saves and copies', () => {
+  const src = join(__dirname, '../../src')
+  const writers: Record<string, number> = {}
+  for (const file of listRuntimeTsFiles(src)) {
+    const text = readFileSync(join(src, file), 'utf8')
+    if (!text.includes('formula_dependencies')) continue
+    const code = stripComments(text)
+    const inserts = [...code.matchAll(/INSERT\s+INTO\s+formula_dependencies\b/gi)]
+    if (!inserts.length) continue
+    writers[file] = inserts.length
+    if (file === 'multitable/formula-references.ts') {
+      expect(code).toContain('await assertSheetReferences(')
+      expect(code).toContain('depends_on_sheet_id')
+    } else {
+      expect(code.includes('insertResolvedFormulaDependencies('), file).toBe(true)
+    }
+  }
+  expect(writers).toEqual({
+    'routes/univer-meta.ts': 1,
+    'multitable/copy-sheet-service.ts': 1,
+    'multitable/formula-references.ts': 1,
   })
 })

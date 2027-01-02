@@ -81,6 +81,8 @@ import {
 } from '../core/attendance-cancellation-execution-port'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { Logger } from '../core/logger'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import type { OrgBoundAccess } from '../org/object-org'
 import { listUserPermissions } from '../rbac/service'
 import { resolveApprovalPushRecipientRoles } from '../services/approval-actor-roles'
 import { grantCancelRoundEntryPortDispatchV1 } from './approval-cancel-round-central-decision-gate'
@@ -96,11 +98,13 @@ const logger = new Logger('ApprovalCancelRoundEntryPort')
  *
  * `permissions` is the per-user permission context the count is computed on (the shared query's
  * permission-queue arm). The approval-side routes do not pass it; this entry does (see
- * `publishCancelRoundCounts`).
+ * `publishCancelRoundCounts`). `instanceId` is the round's engine instance: the push comes from its
+ * organization.
  */
 export type CancelRoundCountPublisherV1 = (
   users: Array<{ userId: string; roles?: string[]; permissions?: string[] }>,
   reason: string,
+  instanceId: string,
 ) => Promise<void>
 
 export interface CancelRoundEntryPortDepsV1 {
@@ -206,6 +210,7 @@ async function publishCancelRoundCounts(
   actor: { readonly userId: string; readonly roles?: readonly string[]; readonly permissions?: readonly string[] },
   otherUserIds: Array<string | null | undefined>,
   reason: string,
+  instanceId: string,
 ): Promise<void> {
   if (!publishCounts) return
   try {
@@ -232,7 +237,7 @@ async function publishCancelRoundCounts(
       ...otherEntries,
     ]
     if (users.length === 0) return
-    await publishCounts(users, reason)
+    await publishCounts(users, reason, instanceId)
   } catch (error) {
     try {
       logger.warn(`cancel-round todo count publish failed (${reason})`, error instanceof Error ? error : undefined)
@@ -881,6 +886,7 @@ export async function dispatchOnLatestCancelRound(
     : []
   try {
     const service = new ApprovalProductService()
+    const { actingOrgId } = await requestOrganization(query, documentInstanceId)
     // AOI-12: this very object, for this round's own instance, is what the service's cancel-round
     // gate recognises as coming from the entry port. Registered here and nowhere else; the object
     // carries no mark of it, so a copy of it (or a request built by any other door) is not recognised.
@@ -891,6 +897,7 @@ export async function dispatchOnLatestCancelRound(
       dispatchRequest,
       {
         userId: actor.userId,
+        ...(actingOrgId ? { actingOrgId } : {}),
         userName: actor.userName || actor.userId,
         roles: [...CANCEL_ROUND_DISPATCH_ROLE_CLAIMS],
         ip: actor.ip ?? null,
@@ -906,7 +913,9 @@ export async function dispatchOnLatestCancelRound(
   const round = await readActedRoundOutcome(query, row.round_id,row.document_request_type)
   if (publishCounts) {
     const seatsAfter = await listActiveUserSeatIds(query, row.engine_instance_id).catch(() => [] as string[])
-    await publishCancelRoundCounts(publishCounts, actor, [...seatsBefore, ...seatsAfter], `cancel-round:${action}`)
+    await publishCancelRoundCounts(
+      publishCounts, actor, [...seatsBefore, ...seatsAfter], `cancel-round:${action}`, row.engine_instance_id,
+    )
   }
   return { ok: true, round }
 }
@@ -1051,13 +1060,21 @@ export async function listSeatedPendingCancelRoundsV1(
   return seated
 }
 
+/** The attendance side found the document through a request of its organization: that is the one it is read and decided for. */
+async function requestOrganization(query: Queryable, documentInstanceId: string): Promise<OrgBoundAccess> {
+  if (!isMultiOrgStrict()) return {}
+  const { rows } = await query.query('SELECT DISTINCT org_id FROM attendance_requests WHERE approval_instance_id = $1', [documentInstanceId])
+  return rows.length === 1 ? { actingOrgId: (rows[0] as { org_id: string }).org_id } : {}
+}
+
 export function buildApprovalCancelRoundEntryPort(deps: CancelRoundEntryPortDepsV1 = {}): ApprovalCancelRoundEntryPort {
   const db = (): Queryable => {
     if (!pool) throw new Error('Database not available')
     return pool as unknown as Queryable
   }
   return {
-    canReadDocument: (viewerId, documentInstanceId) => canReadApprovalInstance(db(), viewerId, documentInstanceId),
+    canReadDocument: async (viewerId, documentInstanceId) =>
+      canReadApprovalInstance(db(), viewerId, documentInstanceId, await requestOrganization(db(), documentInstanceId)),
     readRoundSummary: (documentInstanceId, viewerId) =>
       readCancelRoundSummaryForDocumentV1(db(), documentInstanceId, viewerId),
     launch: async (documentInstanceId, actor, options = {}) => {
@@ -1067,7 +1084,10 @@ export function buildApprovalCancelRoundEntryPort(deps: CancelRoundEntryPortDeps
         // the count push below.
         await service.createCancelRoundInstance(
           documentInstanceId,
-          { userId: actor.userId, ...(actor.userName !== undefined ? { userName: actor.userName } : {}) },
+          {
+            userId: actor.userId, ...(actor.userName !== undefined ? { userName: actor.userName } : {}),
+            ...await requestOrganization(db(), documentInstanceId),
+          },
           { reason: options.reason ?? null },
         )
       } catch (error) {
@@ -1082,7 +1102,7 @@ export function buildApprovalCancelRoundEntryPort(deps: CancelRoundEntryPortDeps
       const summary = await readCancelRoundSummaryForDocumentV1(db(), documentInstanceId, actor.userId)
       if (deps.publishCounts && summary.round?.engineInstanceId) {
         const seats = await listActiveUserSeatIds(db(), summary.round.engineInstanceId).catch(() => [] as string[])
-        await publishCancelRoundCounts(deps.publishCounts, actor, seats, 'cancel-round:launch')
+        await publishCancelRoundCounts(deps.publishCounts, actor, seats, 'cancel-round:launch', summary.round.engineInstanceId)
       }
       return { ok: true, summary }
     },

@@ -17,6 +17,9 @@
  * Any failed check refuses. A refusal is logged with its enum reason only (no ids, no values).
  */
 import { actingForSheet, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { activeMemberInOrgSql } from '../org/org-membership'
+import { ORG_OF_SHEET } from '../org/reference-wall'
 import { Logger } from '../core/logger'
 import type { Kysely } from 'kysely'
 import type { Database } from '../db/types'
@@ -292,9 +295,18 @@ export async function authorizeWebhookDelivery(
 ): Promise<WebhookDeliveryDecision> {
   let decision: WebhookDeliveryDecision
   try {
-    decision = await runWebhookDeliveryCheck(db, (query) =>
-      authorizeWebhookDeliveryWithQuery(query, webhook, event, payload),
-    )
+    decision = await runWebhookDeliveryCheck(db, async (query) => {
+      if (isMultiOrgStrict()) {
+        // Re-read the binding with the owner's current membership on every attempt, including a leased retry.
+        const { rows } = await query(`SELECT 1 FROM multitable_webhooks w
+          JOIN orgs o ON o.org_id = w.org_id AND o.status = 'active'
+          WHERE w.id = $1 AND w.sheet_id = $2 AND w.created_by = $3 AND w.active
+            AND w.org_id = ${ORG_OF_SHEET}
+            AND ${activeMemberInOrgSql('w.created_by', 'w.org_id')}`, [webhook.id, webhook.sheetId, webhook.createdBy])
+        if (!rows.length) return refuse('sheet_not_readable')
+      }
+      return authorizeWebhookDeliveryWithQuery(query, webhook, event, payload)
+    })
   } catch (err) {
     logger.warn(`webhook delivery check failed (code=${describeCheckErrorCode(err)})`)
     decision = refuse(WEBHOOK_CHECK_FAILED)

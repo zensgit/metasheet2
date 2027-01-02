@@ -62,7 +62,7 @@ const QUALIFIERS: ReadonlySet<string> = new Set(['qualify', 'qualified', 'quoteI
 
 export const PENDING_COLUMN = '(to add)'
 /** The unreadable part of a statement. */
-const HOLE = '\u0000'
+export const HOLE = '\u0000'
 
 export interface InsertSite {
   /** `<table> | <file> | <enclosing declaration> | <digest>`, `~2`… for identical statements in one declaration. */
@@ -107,17 +107,17 @@ export function readSource(row: TableClassEntry, columns: ReadonlySet<string>): 
 const printer = ts.createPrinter({ removeComments: true })
 const collapse = (text: string) => text.replace(/\s+/g, ' ').trim()
 
-function unwrap(node: ts.Expression): ts.Expression {
+export function unwrap(node: ts.Expression): ts.Expression {
   let at = node
   while (ts.isAsExpression(at) || ts.isTypeAssertionExpression(at) || ts.isParenthesizedExpression(at)
     || ts.isSatisfiesExpression(at) || ts.isNonNullExpression(at)) at = at.expression
   return at
 }
 
-const isPlus = (node: ts.Node): node is ts.BinaryExpression =>
+export const isPlus = (node: ts.Node): node is ts.BinaryExpression =>
   ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
 
-function plusOperands(node: ts.Expression): ts.Expression[] {
+export function plusOperands(node: ts.Expression): ts.Expression[] {
   return isPlus(node) ? [...plusOperands(node.left), ...plusOperands(node.right)] : [node]
 }
 
@@ -206,7 +206,7 @@ function bindingOf(name: string, from: ts.Node): Binding {
   return { kind: 'opaque' }
 }
 
-class Sources {
+export class Sources {
   private readonly parsed = new Map<string, ts.SourceFile | null>()
   constructor(readonly root: string, readonly overrides: Overrides) {}
 
@@ -547,7 +547,7 @@ function builderColumns(sources: Sources, call: ts.CallExpression, deps: ts.Node
 /* ───────────────────────────── the census ───────────────────────────── */
 
 /** `Class.method` / `function` / `const` names from the outermost declaration in. */
-function enclosingName(node: ts.Node, source: ts.SourceFile): string {
+export function enclosingName(node: ts.Node, source: ts.SourceFile): string {
   const names: string[] = []
   for (let at: ts.Node | undefined = node; at; at = at.parent) {
     if ((ts.isFunctionDeclaration(at) || ts.isMethodDeclaration(at) || ts.isPropertyDeclaration(at) || ts.isFunctionExpression(at))
@@ -629,12 +629,12 @@ function censusOfFile(sources: Sources, file: string, classes: TableClasses, sco
 export interface Census { files: string[]; sites: InsertSite[] }
 
 /** `only` limits the files read (the guard's negative controls re-read just the file they change). */
-export function insertCensus(root: string, classes: TableClasses, overrides: Overrides = {}, only?: readonly string[]): Census {
+export function insertCensus(root: string, classes: TableClasses, overrides: Overrides = {}, only?: readonly string[], roots = CENSUS_ROOTS): Census {
   const sources = new Sources(root, overrides)
   const scope = censusScope(classes)
-  const listed = listFiles(root, { roots: CENSUS_ROOTS, exclude: CENSUS_EXCLUDED })
+  const listed = listFiles(root, { roots, exclude: CENSUS_EXCLUDED })
   const added = Object.keys(overrides).filter(file => !listed.includes(file)
-    && CENSUS_ROOTS.some(dir => file.startsWith(`${dir}/`)) && !CENSUS_EXCLUDED.some(dir => file.startsWith(`${dir}/`)))
+    && roots.some(dir => file.startsWith(`${dir}/`)) && !CENSUS_EXCLUDED.some(dir => file.startsWith(`${dir}/`)))
   const files = [...listed, ...added].filter(file => !only || only.includes(file)).sort()
   const found: Array<InsertSite & { base: string }> = []
   for (const file of files) {

@@ -82,6 +82,16 @@ describe('attendance approval inbox access', () => {
   })
 })
 
+describe('keepOrgMembers is scoped to plugin-after-sales', () => {
+  it('keeps everybody in compatibility mode, without a statement, and no other plugin receives it', async () => {
+    const keep = contextFor('plugin-after-sales').services?.keepOrgMembers
+    expect(await keep!('org:after-sales', 'another', ['one', 'two'])).toEqual(['one', 'two'])
+    for (const name of ['plugin-attendance', 'plugin-integration-core', 'plugin-some-other']) {
+      expect(contextFor(name).services?.keepOrgMembers).toBeUndefined()
+    }
+  })
+})
+
 describe('S7-2 precursor — approvalAssigneeResolver port is scoped to plugin-attendance', () => {
   it('plugin-attendance receives the port (positive control, host-resolved max present, direct_manager implemented)', () => {
     const services = contextFor('plugin-attendance').services as {

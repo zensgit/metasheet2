@@ -13,12 +13,48 @@
  * inheritance is a separate, later slice.
  */
 
-/** The system-owned base that holds every per-template-family approval projection sheet (T3-6 §5). */
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+
+/** The system-owned base that holds every per-template-family approval projection sheet (T3-6 §5) of `default`. */
 export const APPROVAL_PROJECTION_BASE_ID = 'base_apr_projection'
 
-/** True iff `baseId` is the approval projection system base. */
-export function isApprovalProjectionBaseId(baseId: string | null | undefined): boolean {
-  return baseId === APPROVAL_PROJECTION_BASE_ID
+/** Every projection sheet's id starts with this. */
+export const APPROVAL_PROJECTION_SHEET_ID_PREFIX = 'sht_apr_proj_'
+
+/** The only ids the table of projection bases takes (migration zzzz20261229239000). */
+const APPROVAL_PROJECTION_BASE_ID_PATTERN = /^base_apr_projection(_[0-9a-f]{24})?$/
+
+type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+
+/**
+ * Whether `baseId` can be the id of an approval projection base. Outside strict mode there is one such base and its id
+ * says it. In strict mode every organization has one of its own, and `approval_projection_bases` alone says which bases
+ * these are: ask `isApprovalProjectionBase`.
+ */
+export function isApprovalProjectionBaseIdCandidate(baseId: string | null | undefined): boolean {
+  if (!isMultiOrgStrict()) return baseId === APPROVAL_PROJECTION_BASE_ID
+  return typeof baseId === 'string' && APPROVAL_PROJECTION_BASE_ID_PATTERN.test(baseId)
+}
+
+/** Of the given bases, the approval projection bases. One statement in strict mode, and none if no id can be one. */
+export async function loadApprovalProjectionBaseIds(
+  query: QueryFn, baseIds: ReadonlyArray<string | null | undefined>,
+): Promise<ReadonlySet<string>> {
+  const candidates = new Set(baseIds.filter(isApprovalProjectionBaseIdCandidate) as string[])
+  if (!isMultiOrgStrict() || candidates.size === 0) return candidates
+  const { rows } = await query('SELECT base_id FROM approval_projection_bases WHERE base_id = ANY($1::text[])', [[...candidates]])
+  return new Set((rows as Array<{ base_id: string }>).map((row) => row.base_id))
+}
+
+export async function isApprovalProjectionBase(query: QueryFn, baseId: string | null | undefined): Promise<boolean> {
+  return typeof baseId === 'string' && (await loadApprovalProjectionBaseIds(query, [baseId])).has(baseId)
+}
+
+/** The same as a condition on `column` in a larger statement, whose parameters it adds to. */
+export function approvalProjectionBaseCondition(column: string, params: unknown[]): string {
+  if (isMultiOrgStrict()) return `${column} IN (SELECT base_id FROM approval_projection_bases)`
+  params.push(APPROVAL_PROJECTION_BASE_ID)
+  return `${column} = $${params.length}`
 }
 
 /**

@@ -15,12 +15,16 @@ import {
   selectCredentialLegs,
   shareIntegrations,
 } from '../auth/strict-credential-chain'
+import { sessionAuditOrg } from '../audit/audit-org'
 import { Logger } from '../core/logger'
 import { ADMIN_USER_BATCH_LIMIT, type BatchItemResult } from './user-batch-plan'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE } from '../auth/user-access-lock'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite, supersedeDeprovisionEvidenceForAccessGraphWrite } from '../directory/access-graph-mutex'
+import { assertOwnAccounts, GrantTargetOutsideOrgError } from '../org/grant-target'
+import type { OrgBoundAccess } from '../org/object-org'
+import { orgRosterCondition } from '../org/org-directory-search'
 import { lockNamespaceAdmissionWrites, disableNamespaceAdmissionsWithoutRoles, listRoleNamespaces } from '../rbac/namespace-admission'
 import { unassignUserRoles } from '../rbac/role-assignment'
 import { invalidateUserPerms } from '../rbac/service'
@@ -298,9 +302,19 @@ async function yidaOwnerRefusal(client: RecycleClient, input: { userId: string; 
   return item(input.index, input.userId, null, false, YIDA_OWNER_PROTECTED, '此账号为宜搭固定登记账号，请保留，不要删除。已在回收站的请先恢复。')
 }
 
+/**
+ * Strict mode, for a request: an account is moved here and back, purged and cleaned again only by the organization that
+ * looks after it, asked once the account is locked. The refusal is thrown, so that the locks leave nothing behind, and
+ * answered like an account that does not exist. Before the wait the plan of a move has left the others out; the others have
+ * no plan and ask themselves. The sweep names no organization: it works through the accounts of all of them.
+ */
+async function refuseOutsideOrg(client: RecycleClient, input: { userId: string; actingOrgId?: string }): Promise<void> {
+  if (input.actingOrgId !== undefined) await assertOwnAccounts(client.query, input.actingOrgId, [input.userId])
+}
+
 export async function applyRecycleMove(
   client: RecycleClient,
-  input: { userId: string; actorId: string; retentionDays: number; index: number; now?: Date },
+  input: { userId: string; actorId: string; retentionDays: number; index: number; now?: Date; actingOrgId?: string },
 ): Promise<BatchItemResult> {
   const now = input.now ?? new Date()
   // The account is declared before any other lock of the transaction.
@@ -308,6 +322,7 @@ export async function applyRecycleMove(
   await lockPlatformAdminInvariant(client)
   await lockNamespaceAdmissionWrites(client, input.userId)
   await lockUsersForAccessGraphWrite(client, [input.userId])
+  await refuseOutsideOrg(client, input)
   const locked = await client.query(
     `SELECT id, email, deleted_at, purged_at
      FROM users
@@ -359,13 +374,15 @@ export async function applyRecycleMove(
 
 export async function applyRecycleRestore(
   client: RecycleClient,
-  input: { userId: string; actorId: string; index: number; now?: Date },
+  input: { userId: string; actorId: string; index: number; now?: Date; actingOrgId?: string },
 ): Promise<BatchItemResult> {
   const now = input.now ?? new Date()
+  await refuseOutsideOrg(client, input)
   // The account is declared before any other lock of the transaction.
   await declareUsersForAccessGraphWrite(client, [input.userId])
   await lockNamespaceAdmissionWrites(client, input.userId)
   await lockUsersForAccessGraphWrite(client, [input.userId])
+  await refuseOutsideOrg(client, input)
   const locked = await client.query(
     `SELECT id, email, deleted_at, purged_at
      FROM users
@@ -404,13 +421,15 @@ export async function applyRecycleRestore(
 
 export async function applyRecyclePurge(
   client: RecycleClient,
-  input: { userId: string; actorId: string; index: number; now?: Date; passwordHash?: string; expectedDeletedAt?: string; dueBefore?: Date },
+  input: { userId: string; actorId: string; index: number; now?: Date; passwordHash?: string; expectedDeletedAt?: string; dueBefore?: Date; actingOrgId?: string },
 ): Promise<BatchItemResult> {
   const now = input.now ?? new Date()
+  await refuseOutsideOrg(client, input)
   // The account is declared before any other lock of the transaction.
   await declareUsersForAccessGraphWrite(client, [input.userId])
   await lockNamespaceAdmissionWrites(client, input.userId)
   await lockUsersForAccessGraphWrite(client, [input.userId])
+  await refuseOutsideOrg(client, input)
   const locked = await client.query(
     `SELECT id, email, username, mobile, deleted_at, purged_at, deleted_at::text AS deletion_version, purge_after
      FROM users
@@ -527,6 +546,17 @@ export async function applyRecyclePurge(
   return item(input.index, input.userId, null, true, null, '已清除个人身份，历史记录仍保留')
 }
 
+/** A cleaning that names nobody the request may act on: its receipt says so without the id. */
+async function nobodyToRescrub(client: RecycleClient, input: { userId: string; actorId: string; index: number }): Promise<BatchItemResult> {
+  await insertRescrubReceipt(client, {
+    resourceId: null,
+    outcome: 'USER_NOT_FOUND',
+    auditRowsUpdated: 0,
+    actorId: input.actorId,
+  })
+  return item(input.index, input.userId, null, false, 'USER_NOT_FOUND', '找不到该用户')
+}
+
 /**
  * Re-apply the current audit identity scrub to an account that is already purged.
  * Does not change the users row, directory links, or sessions. Safe to run again.
@@ -534,12 +564,14 @@ export async function applyRecyclePurge(
  */
 export async function applyRecycleRescrub(
   client: RecycleClient,
-  input: { userId: string; actorId: string; index: number; now?: Date },
+  input: { userId: string; actorId: string; index: number; now?: Date; actingOrgId?: string },
 ): Promise<BatchItemResult> {
+  await refuseOutsideOrg(client, input)
   // The account is declared before any other lock of the transaction.
   await declareUsersForAccessGraphWrite(client, [input.userId])
   await lockNamespaceAdmissionWrites(client, input.userId)
   await lockUsersForAccessGraphWrite(client, [input.userId])
+  await refuseOutsideOrg(client, input)
   const locked = await client.query(
     `SELECT id, email, username, mobile, deleted_at, purged_at
      FROM users
@@ -548,15 +580,7 @@ export async function applyRecycleRescrub(
     [input.userId],
   )
   const row = locked.rows[0]
-  if (!row) {
-    await insertRescrubReceipt(client, {
-      resourceId: null,
-      outcome: 'USER_NOT_FOUND',
-      auditRowsUpdated: 0,
-      actorId: input.actorId,
-    })
-    return item(input.index, input.userId, null, false, 'USER_NOT_FOUND', '找不到该用户')
-  }
+  if (!row) return nobodyToRescrub(client, input)
   const confirmedId = String(row.id)
   if (!textOrNull(row.purged_at)) {
     const inBin = Boolean(textOrNull(row.deleted_at))
@@ -995,12 +1019,13 @@ async function insertRescrubReceipt(
   if (!Number.isInteger(input.auditRowsUpdated) || input.auditRowsUpdated < 0) throw new RescrubReceiptError()
   if (input.outcome === 'USER_NOT_FOUND' && input.resourceId !== null) throw new RescrubReceiptError()
   if (operatorId.length === 0 || operatorId.length > 255) throw new RescrubReceiptError()
+  const orgId = sessionAuditOrg()
   try {
     const inserted = await client.query(
       `INSERT INTO audit_logs (
          event_type, event_category, event_severity,
          resource_type, resource_id, action, action_details,
-         resource_name, user_name
+         resource_name, user_name, org_id, org_attribution
        ) VALUES (
          'UPDATE', 'USER', 'INFO',
          'user', $1::text, 'rescrub',
@@ -1010,10 +1035,11 @@ async function insertRescrubReceipt(
            'adminUserId', $4::text
          ),
          CASE WHEN $2::text = 'rescrubbed' THEN '${USER_TOMBSTONE_NAME}' ELSE NULL END,
-         CASE WHEN $2::text = 'rescrubbed' THEN '${USER_TOMBSTONE_NAME}' ELSE NULL END
+         CASE WHEN $2::text = 'rescrubbed' THEN '${USER_TOMBSTONE_NAME}' ELSE NULL END,
+         ${orgId ? "$5, 'org'" : "NULL, 'platform'"}
        )
        RETURNING id`,
-      [input.resourceId, input.outcome, input.auditRowsUpdated, operatorId],
+      [input.resourceId, input.outcome, input.auditRowsUpdated, operatorId, ...(orgId ? [orgId] : [])],
     )
     if (!inserted.rows[0]) throw new RescrubReceiptError()
   } catch (error) {
@@ -1059,6 +1085,8 @@ async function auditRecycle(
     resourceType: 'user',
     resourceId: userId,
     meta: { adminUserId: actorId, ...meta },
+    // The sweep works through the accounts of the whole platform.
+    ...(actorType === 'system' ? { orgId: null } : {}),
   })
 }
 
@@ -1076,6 +1104,7 @@ export async function moveUsersToRecycleBin(input: {
   rows: Array<{ index: number; userId: string }>
   retentionDays?: number
   now?: Date
+  actingOrgId?: string
 }): Promise<BatchItemResult[]> {
   const retentionDays = input.retentionDays ?? resolveUserRecycleRetentionDays()
   const results: BatchItemResult[] = []
@@ -1088,8 +1117,14 @@ export async function moveUsersToRecycleBin(input: {
         retentionDays,
         index: row.index,
         now: input.now,
+        actingOrgId: input.actingOrgId,
       }))
     } catch (error) {
+      if (error instanceof GrantTargetOutsideOrgError) {
+        // Not audited either: the plan of a move lists an unknown account without one.
+        results.push(item(row.index, row.userId, null, false, 'USER_NOT_FOUND', '找不到该用户'))
+        continue
+      }
       if (!isUserAccessBusyError(error)) throw error
       results.push(recycleBusyItem(row))
       continue
@@ -1116,6 +1151,7 @@ export async function restoreRecycleUsers(input: {
   actorId: string
   rows: Array<{ index: number; userId: string }>
   now?: Date
+  actingOrgId?: string
 }): Promise<BatchItemResult[]> {
   const results: BatchItemResult[] = []
   for (const row of input.rows) {
@@ -1126,11 +1162,15 @@ export async function restoreRecycleUsers(input: {
         actorId: input.actorId,
         index: row.index,
         now: input.now,
+        actingOrgId: input.actingOrgId,
       }))
     } catch (error) {
-      if (!isUserAccessBusyError(error)) throw error
-      results.push(recycleBusyItem(row))
-      continue
+      if (error instanceof GrantTargetOutsideOrgError) {
+        outcome = item(row.index, row.userId, null, false, 'USER_NOT_FOUND', '找不到该用户')
+      } else if (isUserAccessBusyError(error)) {
+        results.push(recycleBusyItem(row))
+        continue
+      } else throw error
     }
     await auditRecycle(input.actorId, 'user', 'restore', row.userId, {
       outcome: outcome.ok ? 'restored' : outcome.code,
@@ -1146,6 +1186,7 @@ export async function purgeRecycleUsers(input: {
   rows: Array<{ index: number; userId: string; expectedDeletedAt?: string }>
   now?: Date
   dueBefore?: Date
+  actingOrgId?: string
 }): Promise<BatchItemResult[]> {
   const actorType = input.actorType ?? 'user'
   const results: BatchItemResult[] = []
@@ -1161,12 +1202,16 @@ export async function purgeRecycleUsers(input: {
         passwordHash,
         expectedDeletedAt: row.expectedDeletedAt,
         dueBefore: input.dueBefore,
+        actingOrgId: input.actingOrgId,
       }))
     } catch (error) {
-      // The sweep takes the account up again on its next round.
-      if (!isUserAccessBusyError(error)) throw error
-      results.push(recycleBusyItem(row))
-      continue
+      if (error instanceof GrantTargetOutsideOrgError) {
+        outcome = item(row.index, row.userId, null, false, 'USER_NOT_FOUND', '找不到该用户')
+      } else if (isUserAccessBusyError(error)) {
+        // The sweep takes the account up again on its next round.
+        results.push(recycleBusyItem(row))
+        continue
+      } else throw error
     }
     if (actorType === 'system' && outcome.code === YIDA_OWNER_PROTECTED) {
       recycleLogger.logWithoutRequestContext('info', 'User recycle sweeper skipped an account', { code: YIDA_OWNER_PROTECTED })
@@ -1194,16 +1239,17 @@ export async function rescrubPurgedUsers(input: {
   actorId: string
   rows: Array<{ index: number; userId: string }>
   now?: Date
+  actingOrgId?: string
 }): Promise<BatchItemResult[]> {
   const results: BatchItemResult[] = []
   for (const row of input.rows) {
     try {
-      const outcome = await transaction((client) => applyRecycleRescrub(client, {
-        userId: row.userId,
-        actorId: input.actorId,
-        index: row.index,
-        now: input.now,
-      }))
+      const named = { userId: row.userId, actorId: input.actorId, index: row.index }
+      const outcome = await transaction((client) => applyRecycleRescrub(client, { ...named, now: input.now, actingOrgId: input.actingOrgId }))
+        .catch((error: unknown) => {
+          if (!(error instanceof GrantTargetOutsideOrgError)) throw error
+          return transaction((client) => nobodyToRescrub(client, named))
+        })
       results.push(outcome)
     } catch (error) {
       if (error instanceof RescrubReceiptError) {
@@ -1220,24 +1266,26 @@ export async function rescrubPurgedUsers(input: {
   return results
 }
 
-export async function listRecycleBin(input: { q?: string; limit: number; offset: number }): Promise<{ total: number; items: RecycleBinUser[] }> {
+export async function listRecycleBin(input: { q?: string; limit: number; offset: number; access: OrgBoundAccess }): Promise<{ total: number; items: RecycleBinUser[] }> {
   const term = input.q?.trim() ? `%${escapeLikePattern(input.q.trim())}%` : ''
-  const where = term
+  const params: unknown[] = term ? [term] : []
+  const roster = orgRosterCondition(input.access, 'users.id', params)
+  const where = (term
     ? `WHERE deleted_at IS NOT NULL AND purged_at IS NULL AND (
         COALESCE(email, '') ILIKE $1 ESCAPE E'\\\\' OR COALESCE(name, '') ILIKE $1 ESCAPE E'\\\\' OR COALESCE(department, '') ILIKE $1 ESCAPE E'\\\\' OR id ILIKE $1 ESCAPE E'\\\\'
       )`
-    : 'WHERE deleted_at IS NOT NULL AND purged_at IS NULL'
+    : 'WHERE deleted_at IS NOT NULL AND purged_at IS NULL') + roster
   const count = await query<{ c: number }>(
     `SELECT COUNT(*)::int AS c FROM users ${where}`,
-    term ? [term] : undefined,
+    params.length ? params : undefined,
   )
   const list = await query<Record<string, unknown>>(
     `SELECT id, email, name, department, deleted_at, deleted_by, purge_after, active_before_delete
      FROM users
      ${where}
      ORDER BY deleted_at DESC
-     LIMIT $${term ? 2 : 1} OFFSET $${term ? 3 : 2}`,
-    term ? [term, input.limit, input.offset] : [input.limit, input.offset],
+     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, input.limit, input.offset],
   )
   return {
     total: count.rows[0]?.c ?? 0,

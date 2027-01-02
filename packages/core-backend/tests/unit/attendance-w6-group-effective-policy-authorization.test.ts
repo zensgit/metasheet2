@@ -1127,8 +1127,8 @@ describe('the real app assembly (index.ts) registers this route behind the globa
  */
 describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', () => {
   const SCOPE = new Set(['setupMiddleware', 'constructor'])
-  const FROZEN_SAFE_COUNT = 70
-  const FROZEN_SAFE_HASH = 'f64ce5ed53f926e272a47186eed3145c291d74ba92f16e2be2d510105094e095'
+  const FROZEN_SAFE_COUNT = 71
+  const FROZEN_SAFE_HASH = '6d5f78986aa1c4290c921747f0a574d05bfb8c8affdaa6c5ae9ccc339290d2ba'
   // Frozen census as a LITERAL (owner + gate P2): deriving it live from the
   // same source it partitions makes UNKNOWN-empty vacuous (a novel this-use is
   // auto-added to SAFE). With the literal, a novel this-use lands in UNKNOWN.
@@ -1199,6 +1199,8 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>ObjectLiteralExpression>PropertyAssignment>PropertyAccessExpression//.pluginStatus//#0",
       "setupMiddleware//Block>IfStatement>Block>IfStatement>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#0",
       "setupMiddleware//Block>IfStatement>Block>IfStatement>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#1",
+      // The strict task-count callback resolves the collab service to broadcast to an org's room. It never mounts a router.
+      "constructor//Block>IfStatement>Block>ExpressionStatement>CallExpression>ArrowFunction>CallExpression>PropertyAccessExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.injector//#0",
       // MO-A2b: the multi-organization fence (constructor field and its stop-on-latch callback; the setupMiddleware mount).
       "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#0",
       "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#1",

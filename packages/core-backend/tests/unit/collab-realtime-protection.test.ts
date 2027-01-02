@@ -26,6 +26,12 @@ import {
   type ProtectionHarness,
 } from '../helpers/realtime-protection-harness'
 
+const strict = vi.hoisted(() => ({ on: false }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => strict.on,
+}))
+
 const quietLogger = { info() {}, warn() {}, error() {}, debug() {} }
 
 interface Stage {
@@ -95,6 +101,7 @@ async function joinSheet(socket: ClientSocket, sheetId: string): Promise<void> {
 beforeEach(() => { current = null })
 
 afterEach(async () => {
+  strict.on = false
   if (!current) return
   for (const socket of current.clients) socket.close()
   current.harness.connections.dispose()
@@ -586,6 +593,26 @@ describe('switch on: pushes addressed to a user and the plugin bridge pass the s
     expect(revokedAny).toEqual([])
   })
 
+  it('checks plugin socket rooms in strict mode', async () => {
+    strict.on = true
+    // Strict mode admits only a session that names an organization, and only while sessions are read again.
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const seen: ConstrainedPluginSocket[] = []
+    s.collab.onConnection(socket => { seen.push(socket as unknown as ConstrainedPluginSocket) })
+    const kept = await connected(s, 'strict:kept:9999999999')
+    await until(() => seen.length === 1)
+    const socket = seen[0]!
+    expect(() => socket.join('auth-user:other')).toThrow('Plugin WebSocket room is not registered')
+    expect(() => socket.to('other').emit('update', {})).toThrow('Plugin WebSocket room is not registered')
+    socket.join('gantt:view')
+    await until(async () => (await s.collab.getRoomMembers('gantt:view')).includes('kept'))
+    const update = once(kept, 'update')
+    s.collab.broadcastTo('gantt:view', 'update', { n: 1 })
+    expect(await update).toEqual({ n: 1 })
+  })
+
   it('hands a plugin connection handler a constrained connection, only after admission, and re-checks its inbound events', async () => {
     const s = await open()
     const seen: ConstrainedPluginSocket[] = []
@@ -847,8 +874,17 @@ describe('strict organization admission', () => {
     const check = vi.fn(async ({ authenticatedTenantId, sheetId }: { authenticatedTenantId?: string; sheetId: string }) =>
       authenticatedTenantId === 'org-1' && sheetId === 'local')
     s.collab.setSheetRoomAuthChecker(check)
-    s.collab.onConnection(socket => { socket.join('sheet:foreign') })
+    // The connection port takes registered plugin rooms only; the service port asks the room's own check.
+    const refusals: unknown[] = []
+    s.collab.onConnection(socket => {
+      try {
+        socket.join('sheet:foreign')
+      } catch (error) {
+        refusals.push((error as Error).message)
+      }
+    })
     const socket = await connected(s, 'strict:a:9999999999')
+    await until(() => refusals.length === 1)
     await s.collab.join('sheet:other', { userId: 'a' })
     // The check of a room is told the organization of the session; without it nobody gets in.
     const [joined, denied] = [collect(socket, 'joined'), collect(socket, 'join-denied')]
@@ -856,9 +892,11 @@ describe('strict organization admission', () => {
     await allow(() => joined.length + denied.length > 0)
     expect([joined.length, denied]).toEqual([1, []])
     const rooms = s.collab.getIO()!.sockets.sockets.get(socket.id!)!.rooms
+    expect(refusals).toEqual(['Plugin WebSocket room is not registered'])
     expect(rooms.has('sheet:foreign')).toBe(false)
     expect(rooms.has('sheet:other')).toBe(false)
-    expect(check).toHaveBeenCalledWith(expect.objectContaining({ sheetId: 'foreign', authenticatedTenantId: 'org-1' }))
+    // A connection handler may join registered plugin rooms only: a sheet room is refused before anybody is asked.
+    expect(check).not.toHaveBeenCalledWith(expect.objectContaining({ sheetId: 'foreign' }))
     expect(check).toHaveBeenCalledWith(expect.objectContaining({ sheetId: 'other', authenticatedTenantId: 'org-1' }))
     const events = collect(socket, 'later')
     s.harness.facts.installation = { strictScope: { state: 'never-installed' }, enablement: { state: 'never-installed', definedInThisBuild: false } }

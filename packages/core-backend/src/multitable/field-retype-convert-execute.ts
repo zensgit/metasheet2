@@ -19,6 +19,7 @@
  */
 import { randomUUID } from 'node:crypto'
 
+import { sheetAuditOrg } from '../audit/audit-org'
 import { bumpSheetPermissionVersions } from './authz-version-protocol'
 import {
   acquireCanonicalSheetFence,
@@ -26,6 +27,9 @@ import {
   isWriterFenceEnabled,
 } from './canonical-sheet-fence'
 import { recordConfigRevision } from './config-revision-recorder'
+import { mapFieldType } from './field-codecs'
+import { assertFieldReferences } from './field-reference-wall'
+import { assertPersonCells } from './person-cell-wall'
 import {
   canonicalFieldRetypeConvertPlanInput,
   classifyFieldRetypeConvertCell,
@@ -278,8 +282,8 @@ async function writeAuditRow(
   metadata: Record<string, unknown>,
 ): Promise<void> {
   await query(
-    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-     VALUES ($1, 'user', $2, 'meta_field', $3, $4::jsonb, $4::jsonb)`,
+    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+     VALUES ($1, 'user', $2, 'meta_field', $3, $4::jsonb, $4::jsonb, ${sheetAuditOrg("($4::jsonb->>'sheetId')")})`,
     [actorId, action, fieldId, JSON.stringify(metadata)],
   )
 }
@@ -424,6 +428,8 @@ export async function executeFieldRetypeConvert(
   // 前镜像先于任何改写，无条件（不看 capture 开关）；超上限抛 422，失败即整体回滚。
   await captureRetypeConvertPreImageRows(query, preImages, { sheetId, fieldId, configRevisionId: convertRevisionId }, env)
 
+  await assertFieldReferences(query, sheetId, String(rawType), fieldRow.property, { stored: fieldRow.property })
+  await assertFieldReferences(query, sheetId, targetType, plan.targetProperty, { stored: fieldRow.property })
   const fieldUpdate = await query(
     'UPDATE meta_fields SET type = $2, property = $3::jsonb, updated_at = now() WHERE id = $1 AND sheet_id = $4 RETURNING id',
     [fieldId, targetType, JSON.stringify(plan.targetProperty), sheetId],
@@ -731,6 +737,7 @@ export async function undoFieldRetypeConvert(
   const undoRevisionId = randomUUID()
   const operation = await mintOperation(query, sheetId)
 
+  await assertFieldReferences(query, sheetId, String(job.source_type ?? ''), job.source_property, { stored: job.source_property })
   const fieldUpdate = await query(
     'UPDATE meta_fields SET type = $2, property = $3::jsonb, updated_at = now() WHERE id = $1 AND sheet_id = $4 RETURNING id',
     [fieldId, String(job.source_type ?? ''), JSON.stringify(job.source_property ?? null), sheetId],
@@ -740,6 +747,11 @@ export async function undoFieldRetypeConvert(
   // 只碰「原值 ≠ 后态」的行——正是转换碰过的那些（③ 已证当前值 == 后态）。
   const expectedTouched = preImages.filter((row) => !(row.hasKey && typeof row.value === 'string' && row.value === row.post))
   if (expectedTouched.length > 0) {
+    if (mapFieldType(String(job.source_type ?? '')) === 'person') {
+      await assertPersonCells(query, sheetId,
+        expectedTouched.filter(row => row.hasKey).map(row => ({ data: { [fieldId]: row.value } })),
+        [{ id: fieldId, type: 'person' }])
+    }
     // lock-exempt: field retype undo — schema op restoring the converted field's key sheet-wide from its pre-image under canManageFields + the full-table-read gate; not a per-record user edit.
     // revision-emitted: one record revision per restored row at its new version — recordRecordRevisionsBatch below, same txn.
     const restored = await query(

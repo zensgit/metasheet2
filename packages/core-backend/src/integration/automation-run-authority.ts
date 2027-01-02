@@ -60,6 +60,14 @@ async function lockMemberRows(trx: { query: RbacPermissionQueryFn }, binding: Bi
   return { users, memberships }
 }
 
+/** The error of a run without an owner in the organization it acts for, and the refusal of a retry or resume of it. */
+export const RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE =
+  'RULE_OWNER_NOT_IN_ORGANIZATION: the owner of this rule is not an active member of the active organization of its sheet. Nothing was sent or written.'
+
+/** The error of a run whose owner could not be looked up. */
+export const RULE_OWNER_UNAVAILABLE_MESSAGE =
+  'RULE_OWNER_UNAVAILABLE: whether the owner of this rule is an active member of the organization of its sheet could not be checked. Nothing was sent or written.'
+
 type MemberRows = Awaited<ReturnType<typeof lockMemberRows>>
 
 function activeMember({ users, memberships }: MemberRows, binding: Binding, isAdmin: boolean) {

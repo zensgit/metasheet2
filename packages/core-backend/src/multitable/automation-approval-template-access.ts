@@ -1,7 +1,9 @@
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   applyTemplateVisibilityFilter,
   type ApprovalTemplateVisibilityActor,
 } from '../services/ApprovalProductService'
+import { actingForSheet, approvalTemplateOrgCondition, type OrgBoundAccess } from '../org/object-org'
 import {
   hasPermissionCode,
 } from './automation-approval-bridge-service'
@@ -38,6 +40,28 @@ export async function automationUserHasApprovalRead(
   } catch {
     return false
   }
+}
+
+/**
+ * Does this approval template belong to the organization that acts, or to everybody? Asked in strict mode only. With
+ * `stored`, one that is gone counts too: what is stored names it already.
+ */
+export async function approvalTemplateInOrg(
+  query: QueryFn, templateId: string, access: OrgBoundAccess, stored = false,
+): Promise<boolean> {
+  if (!isMultiOrgStrict()) return true
+  const found = 'SELECT 1 FROM approval_templates WHERE id::text = lower($1)'
+  const params: unknown[] = [templateId]
+  const inside = approvalTemplateOrgCondition(access, params)
+  if ((await query(found + inside, params)).rows.length > 0) return true
+  return stored && (await query(found, [templateId])).rows.length === 0
+}
+
+/** The same for the organization of the sheet. */
+export async function approvalTemplateInSheetOrg(
+  query: QueryFn, templateId: string, sheetId: string, stored = false,
+): Promise<boolean> {
+  return !isMultiOrgStrict() || approvalTemplateInOrg(query, templateId, await actingForSheet(query, sheetId), stored)
 }
 
 /** One user's template-visibility actor plus the `approvals:read` verdict from the SAME code fetch. */
@@ -107,6 +131,7 @@ export async function automationTemplateVisibleToUser(
   query: QueryFn,
   templateId: string,
   userId: string | null | undefined,
+  org: OrgBoundAccess = {},
 ): Promise<boolean> {
   const normalizedTemplateId = templateId.trim()
   const normalizedUserId = typeof userId === 'string' ? userId.trim() : ''
@@ -117,7 +142,9 @@ export async function automationTemplateVisibleToUser(
     if (!reader) return false
     const conditions: string[] = ['id = $1']
     const params: unknown[] = [normalizedTemplateId]
-    applyTemplateVisibilityFilter(conditions, params, 2, reader.actor)
+    applyTemplateVisibilityFilter(conditions, params, 2, {
+      ...reader.actor, authenticatedTenantId: org.authenticatedTenantId, actingOrgId: org.actingOrgId,
+    })
     const visible = await query(
       `SELECT 1 FROM approval_templates WHERE ${conditions.join(' AND ')} LIMIT 1`,
       params,
@@ -153,6 +180,7 @@ export async function loadReadableApprovalTemplateNames(
   query: QueryFn,
   templateIds: Array<string | null | undefined>,
   userId: string | null | undefined,
+  org: OrgBoundAccess = {},
 ): Promise<Map<string, string>> {
   const names = new Map<string, string>()
   const ids = [
@@ -171,7 +199,9 @@ export async function loadReadableApprovalTemplateNames(
 
   const conditions: string[] = ['lower(id::text) = ANY($1::text[])']
   const params: unknown[] = [ids]
-  applyTemplateVisibilityFilter(conditions, params, 2, reader.actor)
+  applyTemplateVisibilityFilter(conditions, params, 2, {
+    ...reader.actor, authenticatedTenantId: org.authenticatedTenantId, actingOrgId: org.actingOrgId,
+  })
   const result = await query(
     `SELECT id::text AS id, name FROM approval_templates WHERE ${conditions.join(' AND ')}`,
     params,
@@ -188,7 +218,8 @@ export async function canReadApprovalTemplateForAutomation(
   query: QueryFn,
   templateId: string,
   userId: string | null | undefined,
+  org: OrgBoundAccess = {},
 ): Promise<boolean> {
   if (!(await automationUserHasApprovalRead(query, userId))) return false
-  return automationTemplateVisibleToUser(query, templateId, userId)
+  return automationTemplateVisibleToUser(query, templateId, userId, org)
 }

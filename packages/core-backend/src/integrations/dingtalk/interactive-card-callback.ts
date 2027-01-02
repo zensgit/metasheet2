@@ -57,6 +57,10 @@ import { checkCardConnectionBeforeDispatch } from '../../auth/dingtalk-legacy-re
 import { createHmac } from 'crypto'
 
 import { Logger } from '../../core/logger'
+import { deriveEntryOrg } from '../../org/acting-org'
+import { DIRECTORY_OWNER_SQL } from '../../org/directory-acting-org'
+import { isMultiOrgStrict } from '../../org/multi-org-mode'
+import { activeMemberInOrgSql } from '../../org/org-membership'
 
 import { findDingTalkApprovalCardDeliveryById } from './approval-card-deliveries'
 import { resolveApprovalCardLinkSecretForIntegration } from './approval-card-config'
@@ -388,8 +392,16 @@ type ResolvedOperator =
   | { ok: true; userId: string; userName: string }
   | { ok: false; reason: 'unlinked' | 'inactive' | 'ambiguous' | 'integration_unpinned' }
 
+/** There is no session here: in strict mode the callback acts for the organization of the integration it came through, while that is active. */
+async function actingForIntegration(query: QueryFn, integrationId: string): Promise<{ actingOrgId?: string }> {
+  if (!isMultiOrgStrict()) return {}
+  const { rows } = await query(DIRECTORY_OWNER_SQL.integration, [integrationId])
+  return await deriveEntryOrg(query, (rows[0] as { org_id?: string | null } | undefined)?.org_id) ?? {}
+}
+
 /**
- * DingTalk operator → ACTIVE linked local user, fail-closed. Same predicate set as the A-chain
+ * DingTalk operator → ACTIVE linked local user, fail-closed. In strict mode that is an active member of the
+ * integration's organization, as it is for a session. Same predicate set as the A-chain
  * send lateral (automation-executor recipient mapping), inverted, and pinned to the delivery's
  * integration (DT-R2). One external id resolving to MORE than one local user is refused as
  * ambiguous — identity is never a freshest-wins pick on this surface.
@@ -409,7 +421,7 @@ async function resolveOperatorLocalUser(
   const result = await query(
     `SELECT DISTINCT u.id AS local_user_id,
             COALESCE(u.name, u.id) AS local_user_name,
-            u.is_active AS local_user_active
+            u.is_active${isMultiOrgStrict() ? ` AND ${activeMemberInOrgSql('u.id', 'i.org_id')}` : ''} AS local_user_active
        FROM directory_accounts a
        JOIN directory_integrations i
          ON i.id = a.integration_id
@@ -594,7 +606,8 @@ async function resolveDingTalkApprovalCardCallbackOutcome(
   }
   const token = createHmac('sha256', linkSecret).update(delivery.id).digest('hex').slice(0, 32)
 
-  const dispatch = (query: QueryFn) => executeApprovalActionFromCardDelivery(
+  const connectionId = delivery.integration_id
+  const dispatch = async (query: QueryFn) => executeApprovalActionFromCardDelivery(
     { query, approvals: deps.approvals },
     {
       deliveryId: delivery.id,
@@ -602,6 +615,7 @@ async function resolveDingTalkApprovalCardCallbackOutcome(
       decision: 'approve',
       actor: {
         userId: operator.userId,
+        ...await actingForIntegration(query, connectionId),
         userName: operator.userName,
         // Card callbacks never carry role elevation: the engine's assignee gate decides, and an
         // operator who is not the assignee is rejected there (zero bypass, lock §2).
@@ -612,7 +626,6 @@ async function resolveDingTalkApprovalCardCallbackOutcome(
     },
   )
 
-  const connectionId = delivery.integration_id
   const disposition = await checkCardConnectionBeforeDispatch(deps.query, connectionId, false)
   // On an installed schema, hold the exact connection through the engine's decision and commit.
   let outcome: Awaited<ReturnType<typeof dispatch>> | null = null

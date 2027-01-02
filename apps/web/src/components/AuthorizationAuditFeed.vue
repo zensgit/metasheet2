@@ -42,10 +42,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { apiFetch } from '../utils/api'
 
 type Item = { created_at: string; actor_id: string | null; resource_type: string; action: string; resource_id: string | null; action_details: unknown; source: string; source_id: string }
+const props = defineProps<{ orgAttribution?: '' | 'platform' }>()
 const query = ref(''), resourceType = ref(''), action = ref(''), from = ref(''), to = ref('')
 const items = ref<Item[]>([]), page = ref(1), total = ref(0), loading = ref(false), error = ref(''), loaded = ref(false), exportError = ref('')
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / 20)))
@@ -64,39 +65,52 @@ function onResourceTypeChange(event: Event): void {
   if (action.value && !actionsFor(next).includes(action.value)) action.value = ''
 }
 let opened = false
+watch(() => props.orgAttribution, () => {
+  if (!opened) return
+  items.value = []
+  total.value = 0
+  void load(1)
+})
 function params(extra: Record<string, string> = {}): URLSearchParams {
   const result = new URLSearchParams()
+  if (props.orgAttribution) result.set('orgAttribution', props.orgAttribution)
   for (const [key, value] of Object.entries({ q: query.value, resourceType: resourceType.value, action: action.value, from: from.value, to: to.value, ...extra })) if (value) result.set(key, value)
   return result
 }
 async function load(nextPage: number): Promise<void> {
+  const scope = props.orgAttribution
   loading.value = true; error.value = ''
   try {
     const response = await apiFetch(`/api/admin/audit-activity?${params({ page: String(nextPage), pageSize: '20' })}`)
     const payload = await response.json()
+    if (scope !== props.orgAttribution) return
     if (!response.ok || payload.ok !== true) throw new Error(payload.error?.message || '加载权限审计失败')
     items.value = Array.isArray(payload.data?.items) ? payload.data.items : []
     total.value = Number(payload.data?.total || 0); page.value = Number(payload.data?.page || nextPage)
     loaded.value = true
   } catch (reason) {
+    if (scope !== props.orgAttribution) return
     items.value = []
     loaded.value = false
     error.value = reason instanceof Error ? reason.message : '加载权限审计失败'
   }
-  finally { loading.value = false }
+  finally { if (scope === props.orgAttribution) loading.value = false }
 }
 function onToggle(event: Event): void {
   if ((event.target as HTMLDetailsElement).open && !opened) { opened = true; void load(1) }
 }
 async function exportCsv(): Promise<void> {
+  const scope = props.orgAttribution
   loading.value = true; exportError.value = ''
   try {
     const response = await apiFetch(`/api/admin/audit-activity/export.csv?${params({ limit: '5000' })}`)
     if (!response.ok) throw new Error('导出权限审计失败')
-    const url = URL.createObjectURL(await response.blob())
+    const blob = await response.blob()
+    if (scope !== props.orgAttribution) return
+    const url = URL.createObjectURL(blob)
     const link = document.createElement('a'); link.href = url; link.download = 'admin-authorization-audit.csv'; document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url)
   } catch (reason) { exportError.value = reason instanceof Error ? reason.message : '导出权限审计失败' }
-  finally { loading.value = false }
+  finally { if (scope === props.orgAttribution) loading.value = false }
 }
 </script>
 

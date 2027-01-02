@@ -27,11 +27,14 @@
     "scripts/encrypt-dingtalk-destination-secrets.ts",
     "scripts/encrypt-dingtalk-integration-secrets.ts",
     "scripts/backfill-dingtalk-person-delivery-orgs.ts",
+    "scripts/backfill-file-orgs.ts",
     "scripts/attendance-timezone-legacy-repair.ts",
     "scripts/directory-controlled-handover.ts",
     "scripts/dingtalk-login-repair.ts",
     "scripts/dingtalk-login-repair-main.ts",
-    "scripts/bootstrap-yida-initialization-owner.ts"
+    "scripts/bootstrap-yida-initialization-owner.ts",
+    "scripts/copy-shared-approval-templates.ts",
+    "scripts/move-approval-projection-rows.ts"
   ],
   "exclude": ["node_modules", "dist", "**/*.test.ts", "**/__tests__/**"]
 }

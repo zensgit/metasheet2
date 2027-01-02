@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { FAMILIES } from '../org-isolation/manifests/entry-points'
 import { isFnNode, resolveIdentifier } from '../utils/sheet-liveness-route-scan'
 
-type Review = 'platform' | `behind the fence: ${string}` | `open: ${'MO-H6a' | 'MO-H15'} ${string}`
+type Review = 'platform' | `behind the fence: ${string}` | `open: ${'MO-H10'} ${string}`
 type Inventory = Record<string, Record<string, Review[]>>
 type Counts = Record<string, Record<string, number>>
 
@@ -18,8 +18,7 @@ const behind = (call: string): Review => `behind the fence: ${call}`
 const platform = 'platform'
 const rooms = behind('resolveSheetCapabilitiesForUser → isSheetInsideFence (session organization before role)')
 const yjs = behind('resolveSheetCapabilitiesForUser → isSheetInsideFence (session or Yjs contribution organization)')
-const approvals = 'open: MO-H6a MX-12'
-const pending = 'open: MO-H6a MX-15'
+const approval = behind('canReadApprovalInstance')
 const sheet = behind('isSheetInsideFence')
 const sheets = behind('sheetsInsideFence')
 const base = behind('isBaseInsideFence')
@@ -127,13 +126,13 @@ const shortcuts: Inventory = {
   'routes/dashboard.ts': { loadChartRecords: [behind('requireSheetRead')] },
   'routes/multitable-batch-push.ts': {
     'POST /batch-push-context/:instanceId/results → preWriteGuard': [behind('resultAuthority → loadBatchSources')],
-    'GET /batch-push-context/:instanceId': [approvals, sheet, behind('loadBatchSources')],
+    'GET /batch-push-context/:instanceId': [approval, sheet, behind('loadBatchSources')],
   },
   'routes/multitable-button.ts': { 'POST /sheets/:sheetId/records/:recordId/fields/:fieldId/button/run': [behind('requireRecordReadable')] },
   'routes/stock-preparation-row-handoffs.ts': {
     readFillProgress: [readable, readable],
     inspectRecords: [snapshot],
-    'GET /stock-prep-flow-context/:instanceId': [approvals],
+    'GET /stock-prep-flow-context/:instanceId': [approval],
   },
   'routes/univer-meta.ts': {
     resolveRelationAggregation: [readableSet],
@@ -202,7 +201,6 @@ const omissions: Inventory = {
   'index.ts': {
     'setSheetRoomAuthChecker → loadSheetLiveness': [rooms],
     'setCommentRoomAuthChecker → loadSheetLiveness': [rooms],
-    'setCommentTargetReadChecker → resolveSheetCapabilitiesForUser (conditional)': [compatibility('resolveSessionTenantId')],
     'setCommentTargetReadChecker → loadSheetLiveness': [user],
     'setAuthChecker → loadSheetLiveness': [yjs],
     'YjsRecordBridge → assertSheetLive (conditional)': [compatibility('contributionOrganization')],
@@ -210,7 +208,6 @@ const omissions: Inventory = {
   },
   'integration/yida-sheet-source-host.ts': { 'loadFields → loadFieldsForSheet': [readable] },
   'integration/yida-source-reauthorization-host.ts': { 'loadFields → loadFieldsForSheet': [snapshot] },
-  'integrations/dingtalk/interactive-card-callback.ts': { 'dispatch → executeApprovalActionFromCardDelivery': [approvals] },
   'multitable/automation-executor.ts': {
     'evaluateCrossBaseWriteGate → resolveCrossBaseWriteAuthority (conditional)': [behind('resolveCrossBaseWriteTarget → sheetsInsideFence')],
     'evaluateCrossBaseWriteGate → resolveCrossBaseWriteTarget (conditional)': [behind('actingForSheet → sheetsInsideFence')],
@@ -267,9 +264,20 @@ const omissions: Inventory = {
     'GET /api/multitable/dingtalk-groups/:id/deliveries → getDestinationById (conditional)': [destination],
     'GET /api/multitable/dingtalk-groups/:id/deliveries → listDeliveries (conditional)': [destination],
     'POST /api/multitable/dingtalk-groups/:id/test-send → testSend (conditional)': [destination],
+    'GET /api/multitable/webhooks → listWebhooks (conditional)': [destination],
+    'POST /api/multitable/webhooks → createWebhook (conditional)': [destination],
+    'PATCH /api/multitable/webhooks/:id → getWebhookById (conditional)': [destination],
+    'PATCH /api/multitable/webhooks/:id → updateWebhook (conditional)': [destination],
+    'DELETE /api/multitable/webhooks/:id → deleteWebhook (conditional)': [destination],
+    'GET /api/multitable/webhooks/:id/deliveries → getWebhookById (conditional)': [destination],
+    'GET /api/multitable/webhooks/:id/deliveries → listDeliveries (conditional)': [destination],
     'GET /api/multitable/webhooks/:id/deliveries → authorizeWebhookOwnerCurrentAccess (conditional)': [compatibility('authorizeWebhookOwnerCurrentAccess')],
   },
-  'routes/approvals.ts': { 'GET /api/approvals/directory/departments → resolveApprovalRequesterOrgRelations': [approvals] },
+  'routes/approvals.ts': {
+    'GET /api/approvals/directory/departments → resolveApprovalRequesterOrgRelations (conditional)': [compatibility('requireActingOrg')],
+    'POST /api/approvals/:id/actions → isTemplateRuntimeInstance (conditional)': [compatibility('isTemplateRuntimeInstance')],
+    'POST /api/approvals/:id/remind → canReadApprovalInstance (conditional)': [compatibility('canReadApprovalInstance')],
+  },
   'routes/automation-test-run-sample.ts': {
     'withoutAttendanceMirrorWithheldFields → loadFieldsForSheet': [recordRead],
   },
@@ -278,6 +286,12 @@ const omissions: Inventory = {
     'listReadableExecutions → listExecutions (conditional)': [executionScope, executionScope],
     'GET /sheets/:sheetId/automations/:ruleId/logs → getByRule (conditional)': [behind('authorizeRuleScopedRead → resolveSheetCapabilities')],
     'GET /sheets/:sheetId/automations/:ruleId/stats → getStats (conditional)': [behind('authorizeRuleScopedRead → resolveSheetCapabilities')],
+    // Strict mode always passes the session organization, and without one the service finds no run.
+    'POST /automation-executions/:executionId/retry → retryExecution (conditional)': [executionScope],
+    'POST /automation/resume → resumeExecution (conditional)': [behind('suspensionInsideFence → isSheetInsideFence')],
+  },
+  'routes/comments.ts': {
+    'loadBoundedMentionCandidates → listMentionCandidates (conditional)': [compatibility('listMentionCandidates')],
   },
   'routes/dashboard.ts': {
     'loadAllowedFieldIds → loadFieldsForSheet': [behind('requireSheetRead')],
@@ -351,11 +365,9 @@ const omissions: Inventory = {
     'GET /sheets/:sheetId/automations/:ruleId/dingtalk-person-deliveries → listAutomationDingTalkPersonDeliveries (conditional)': [compatibility('listAutomationDingTalkPersonDeliveries')],
     'GET /sheets/:sheetId/automations/:ruleId/dingtalk-person-deliveries → listAutomationDingTalkPersonDeliveries': [compatibility('listAutomationDingTalkPersonDeliveries')],
   },
-  'services/AfterSalesApprovalBridgeService.ts': { 'loadApprovalSummaryForPlugin → getApproval': [approvals] },
+  'services/AfterSalesApprovalBridgeService.ts': { 'loadApprovalSummaryForPlugin → getApproval': ['open: MO-H10 MX-42'] },
   'services/ApprovalProductService.ts': {
-    'resolveAndFreezeFieldDerivedAssignees → resolveApprovalRequesterOrgRelations': [approvals],
-    'assembleCreationContext → resolveApprovalRequesterOrgRelations': [approvals],
-    'applyApprovalDepartureTransfer → resolveApprovalRequesterOrgRelations': [approvals],
+    'applyApprovalDepartureTransfer → resolveApprovalRequesterOrgRelations': [behind('isMultiOrgStrict → the manager the departure names, a member of its organization (looked up here only in compatibility mode)')],
   },
   'services/CollabService.ts': { 'emitSheetPresence → sheetPresenceSnapshot': [compatibility('deliverToRoom → sheetPresenceSnapshot')] },
   'services/ai-bulk-job-service.ts': { 'jobSheetIsLive → loadSheetLiveness': [behind('runGeneratePhase → isSheetInsideFence')] },
@@ -365,7 +377,6 @@ const omissions: Inventory = {
     ],
     'describe → deps.resolveReadableSheetIds': [compatibility('resolveReadableSheetIds')],
   },
-  'services/todo-realtime.ts': { 'publishTodoCountsUpdate → countPendingForUser': [pending, pending] },
 }
 
 function counts(inventory: Inventory): Counts {
@@ -1046,8 +1057,8 @@ describe('multitable administrator decisions and optional organization arguments
   })
 
   it('rejects an open review when its family is sealed', () => {
-    const entry = { [sample]: { review: [approvals] } } satisfies Inventory
-    expect(() => checkReviews(entry, { 'MX-12': { ...FAMILIES['MX-12'], status: 'sealed' } })).toThrow('routes/sample.ts review')
+    const entry = { [sample]: { review: ['open: MO-H10 MX-42'] } } satisfies Inventory
+    expect(() => checkReviews(entry, { 'MX-42': { ...FAMILIES['MX-42'], status: 'sealed' } })).toThrow('routes/sample.ts review')
   })
 
   it('matches the reviewed sites in both directions', () => {

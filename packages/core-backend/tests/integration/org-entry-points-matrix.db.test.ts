@@ -37,6 +37,7 @@ import { RECOVERY_READS, RECOVERY_WRITES } from '../org-isolation/entry-points/r
 import { entryRows, httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
 import { SEALED_WRITES as FIRST_WRITES, type SealedWrite } from '../org-isolation/entry-points/sealed-writes'
 import { gone, snapshot } from '../org-isolation/entry-points/state'
+import { REFERENCE_READS, REFERENCE_WRITES } from '../org-isolation/entry-points/reference-cases'
 import { TABLE_TOOL_WRITES } from '../org-isolation/entry-points/table-tool-writes'
 import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
 
@@ -128,18 +129,17 @@ const sessionRows = rows.filter(row => (row.kind === 'route' || row.kind === 'ov
 const gatedRows = sessionRows.filter(row => !gateExempt(row))
 const platformRows = rows.filter(row => (row.kind === 'route' || row.kind === 'override') && row.status === 'platform' && reachable(row))
 
-/** Platform rows with cases of their own below: each needs a request the route takes before it can refuse the caller. */
+/** Each needs a request the route takes before it can refuse the caller. Whom a delegate decides about: org-grant-writers.db.test.ts. */
 const PREVIEW = 'POST /api/admin/authorization-operations/preview'
 const COMMIT = 'POST /api/admin/authorization-operations'
 const RECEIPT = 'GET /api/admin/authorization-operations/:clientOperationId'
-const AUTHORIZATION_OPERATIONS: readonly string[] = [PREVIEW, COMMIT, RECEIPT]
 
 const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
-  ...FIRST_WRITES, ...MULTITABLE_WRITES, ...TABLE_TOOL_WRITES, ...RECOVERY_WRITES, ...CONNECTION_WRITES,
+  ...FIRST_WRITES, ...MULTITABLE_WRITES, ...TABLE_TOOL_WRITES, ...RECOVERY_WRITES, ...CONNECTION_WRITES, ...REFERENCE_WRITES,
 }
 const WRITE_LEAKS = ['b', 'injected', 'admin', 'moved'] as const
 const leaksOf = ({ leaks }: SealedWrite) => WRITE_LEAKS.filter(leak => !leaks || leaks.includes(leak === 'injected' ? 'b' : leak))
-const READS: Readonly<Record<string, MultitableRead>> = { ...MULTITABLE_READS, ...RECOVERY_READS, ...CONNECTION_READS }
+const READS: Readonly<Record<string, MultitableRead>> = { ...MULTITABLE_READS, ...RECOVERY_READS, ...CONNECTION_READS, ...REFERENCE_READS }
 const readOf = (row: EntryRow): MultitableRead | undefined => READS[row.aliasOf ?? row.key]
 
 const ok = (reply: Reply): boolean => reply.status >= 200 && reply.status < 300
@@ -158,7 +158,7 @@ const ABSENT_IN_OTHER_WORDS: ReadonlyArray<readonly [path: RegExp, answer: Absen
   [/^\/api\/elearning\/admin\/analytics\/.*\/multitable$/, [404, 'not_found']],
 ]
 /** What a row of these slices answers about an object of another organization; undefined for the rows of others. */
-const ABSENT_IS_ABSENT: ReadonlySet<string> = new Set(['MO-H1', 'MO-H14'])
+const ABSENT_IS_ABSENT: ReadonlySet<string> = new Set(['MO-H1', 'MO-H2', 'MO-H14', 'MO-H16'])
 const absentAnswerOf = (row: EntryRow): AbsentAnswer | undefined =>
   ABSENT_IS_ABSENT.has(row.owner) ? ABSENT_IN_OTHER_WORDS.find(([path]) => path.test(row.path!))?.[1] ?? ABSENT : undefined
 /** E-learning says `{ error: CODE }`. */
@@ -258,16 +258,15 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   })
 
   describe('platform rows refuse a member who is not a platform administrator', () => {
-    const plain = platformRows.filter(row => !AUTHORIZATION_OPERATIONS.includes(row.key))
-    it.each(plain.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
+    it.each(platformRows.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
       const { method, headers } = writeRequest(row)
-      const body = method === 'GET' ? undefined : await platformBody(row.key)
+      const body = method === 'GET' ? undefined : {}
       const reply = await fx.call('bMember', method, concretePath(row.path!), { headers, body })
       expect([401, 403], describeReply(reply)).toContain(reply.status)
     })
 
     // Preview, commit and receipt of one operation, in that order: each needs what the one before produced.
-    describe('authorization operations', () => {
+    describe('authorization operations refuse a member who gives no rights', () => {
       const clientOperationId = randomUUID()
       const operation = (): Record<string, unknown> => ({
         targetUserId: fx.targets.users.localAccount, action: { kind: 'role.assign', roleId: 'user' }, admissionChanges: [], reason: 'mo-s2a',
@@ -278,9 +277,8 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
       const refused = (reply: Reply): void => expect([reply.status, reply.code], describeReply(reply)).toEqual([403, 'FORBIDDEN'])
 
       it(rowOf(PREVIEW).caseId, async () => {
-        expect(rowOf(PREVIEW).status).toBe('platform')
         refused(await fx.call('bMember', 'POST', '/api/admin/authorization-operations/preview', { body: operation() }))
-        const control = await fx.call('aAdmin', 'POST', '/api/admin/authorization-operations/preview', { body: operation() })
+        const control = await fx.call('bAdmin', 'POST', '/api/admin/authorization-operations/preview', { body: operation() })
         expect(control.status, describeReply(control)).toBe(200)
         expectedVersion = control.data.expectedVersion
       })
@@ -290,7 +288,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
         const before = await assigned()
         refused(await fx.call('bMember', 'POST', '/api/admin/authorization-operations', { body }))
         expect(await assigned(), 'refused, yet the role was given').toBe(before)
-        const control = await fx.call('aAdmin', 'POST', '/api/admin/authorization-operations', { body })
+        const control = await fx.call('bAdmin', 'POST', '/api/admin/authorization-operations', { body })
         expect(control.status, describeReply(control)).toBe(200)
         expect(await assigned()).toBe(1)
       })
@@ -298,24 +296,11 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
       it(rowOf(RECEIPT).caseId, async () => {
         const route = `/api/admin/authorization-operations/${clientOperationId}`
         refused(await fx.call('bMember', 'GET', route))
-        const control = await fx.call('aAdmin', 'GET', route)
+        const control = await fx.call('bAdmin', 'GET', route)
         expect([control.status, control.data?.status], describeReply(control)).toEqual([200, 'committed'])
       })
     })
   })
-
-  /** A body the permission writes accept, so the answer comes from authorization and not from validation. */
-  async function platformBody(key: string): Promise<unknown> {
-    if (/^POST \/api\/permissions\/(grant|revoke|legacy\/revoke)$/.test(key)) {
-      return { userId: fx.users.aMember, permission: 'multitable:read' }
-    }
-    if (key === 'POST /api/admin/permission-templates/apply') {
-      const listed = await fx.call('aAdmin', 'GET', '/api/admin/permission-templates')
-      const templates = listed.data?.data?.items ?? listed.data?.items ?? listed.data?.data ?? []
-      return { userId: fx.users.aMember, templateId: templates[0]?.id }
-    }
-    return {}
-  }
 
   it('every other word for an absent object belongs to a row', () => {
     for (const [path] of ABSENT_IN_OTHER_WORDS) expect(rows.some(row => row.owner === 'MO-H1' && path.test(row.path!)), String(path)).toBe(true)

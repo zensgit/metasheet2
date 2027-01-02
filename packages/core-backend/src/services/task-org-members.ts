@@ -25,6 +25,8 @@
  * worker skip anyone it leaves out. Membership rows already written are never cleaned up
  * when a user leaves the org.
  */
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { ACTIVE_ORG_MEMBERS } from '../org/org-membership'
 import { fail, type Db } from './task-records'
 
@@ -37,7 +39,8 @@ export function listPersonNameSql(userColumn: 'task_list_members.user_id' | 'tas
 export async function findActiveOrgMembers(db: Db, orgId: string, userIds: string[]): Promise<Set<string>> {
   if (userIds.length === 0) return new Set()
   const result = await db.query(
-    `SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $1 AND uo.user_id = ANY($2::text[])`,
+    `SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $1 AND uo.user_id = ANY($2::text[])${
+      isMultiOrgStrict() ? ` AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}` : ''}`,
     [orgId, userIds],
   )
   return new Set(result.rows.map((row) => String(row.user_id)))

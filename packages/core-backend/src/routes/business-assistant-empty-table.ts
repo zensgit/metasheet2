@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { resolveRequestAccess } from '../multitable/access'
 import { commitEmptyTable, EmptyTableError, emptyTableSchema, previewEmptyTable, type EmptyTablePlatform } from '../multitable/business-assistant-empty-table'
 import { assistantSessionUser, isBusinessAssistantEnabled } from '../multitable/business-assistant-policy'
@@ -17,6 +18,7 @@ export async function assistantTableSession(req: Request) {
 }
 
 export function assistantTableErrorResponse(res: Response, error: unknown) {
+  if (error instanceof CrossOrgReferenceError) return fail(res, error.statusCode, error.code, error.message)
   if (error instanceof EmptyTableError) return fail(res, error.status, error.code, error.message)
   const code = (error as { code?: string })?.code
   if (error instanceof SheetWriterBlockedError || ['55P03', '40001', '40P01', '23505'].includes(code ?? '')) {

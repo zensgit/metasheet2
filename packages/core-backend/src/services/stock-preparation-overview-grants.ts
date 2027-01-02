@@ -40,6 +40,7 @@ import {
   STOCK_PREPARATION_OVERVIEW_GRANT_PERM_CODE,
   STOCK_PREPARATION_PROJECT_OVERVIEW_SYSTEM_KIND,
 } from '../multitable/stock-preparation-overview-contract'
+import { sheetRoleLookup } from '../org/role-home-org'
 
 export type StockPreparationOverviewGrantQueryFn = (
   sql: string,
@@ -115,7 +116,7 @@ export async function grantStockPreparationOverviewRoleRead(
     )
   }
 
-  const existing = await query('SELECT id FROM roles WHERE id = ANY($1::text[])', [roleIds])
+  const existing = await query(...sheetRoleLookup(sheetId, roleIds))
   const found = new Set(
     (existing.rows as Array<{ id?: unknown }>).map((row) => (typeof row.id === 'string' ? row.id : '')).filter(Boolean),
   )

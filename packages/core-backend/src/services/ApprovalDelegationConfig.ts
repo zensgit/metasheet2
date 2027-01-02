@@ -9,6 +9,10 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { assertPrincipals } from '../org/principal-wall'
+import type { ListPage } from '../util/response'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { ServiceError } from './ApprovalBridgeService'
 
 type QueryFn = <Row>(text: string, params?: unknown[]) => Promise<{ rows: Row[] }>
@@ -61,6 +65,25 @@ function rowToRecord(row: DelegationRow): DelegationRecord {
   }
 }
 
+/** Limits a statement to the delegations of the organization of the access; nothing is added in compatibility mode. */
+function inOrganization(access: OrgBoundAccess, params: unknown[]): string {
+  const org = fenceOrgOf(access)
+  if (org === undefined) return ''
+  params.push(org)
+  return ` AND org_id = $${params.length}`
+}
+
+/** In strict mode people are active members of the organization of the access, and a template is its own or a system one. */
+async function assertInOrganization(query: QueryFn, access: OrgBoundAccess, userIds: string[], templateId: string | null): Promise<void> {
+  const org = fenceOrgOf(access)
+  if (org === undefined) return
+  await assertPrincipals(query, { orgId: org ?? '' }, { userIds })
+  if (!templateId) return
+  const params: unknown[] = [templateId]
+  const { rows } = await query(`SELECT 1 FROM approval_templates WHERE id::text = lower($1)${approvalTemplateOrgCondition(access, params)}`, params)
+  if (rows.length === 0) throw new CrossOrgReferenceError()
+}
+
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: string }).code === '23505'
 }
@@ -71,7 +94,13 @@ function isUniqueViolation(error: unknown): boolean {
  * defense. An overlapping active row (unique index) surfaces as a 409 — the v1 rule
  * is one active delegation per scope target.
  */
-export async function createDelegation(query: QueryFn, input: CreateDelegationInput): Promise<DelegationRecord> {
+export async function createDelegation(
+  query: QueryFn,
+  input: CreateDelegationInput,
+  access: OrgBoundAccess = {},
+): Promise<DelegationRecord> {
+  const org = fenceOrgOf(access)
+  if (org === null) throw new ServiceError('An authenticated session organization is required', 403, 'SESSION_ORG_REQUIRED')
   const delegator = input.delegatorUserId?.trim()
   const delegatee = input.delegateeUserId?.trim()
   if (!delegator) throw new ServiceError('delegatorUserId is required', 400, 'VALIDATION_ERROR')
@@ -92,16 +121,20 @@ export async function createDelegation(query: QueryFn, input: CreateDelegationIn
   if (end.getTime() <= start.getTime()) {
     throw new ServiceError('endAt must be after startAt', 400, 'VALIDATION_ERROR')
   }
+  await assertInOrganization(query, access, [delegator, delegatee], scopeTemplateId)
 
   const id = randomUUID()
   try {
     const row = (
       await query<DelegationRow>(
-        `INSERT INTO approval_delegations
+        org === undefined ? `INSERT INTO approval_delegations
            (id, delegator_user_id, delegatee_user_id, scope, scope_template_id, start_at, end_at, active)
          VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
+         RETURNING *` : `INSERT INTO approval_delegations
+           (id, delegator_user_id, delegatee_user_id, scope, scope_template_id, start_at, end_at, active, org_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $8)
          RETURNING *`,
-        [id, delegator, delegatee, input.scope, scopeTemplateId, start.toISOString(), end.toISOString()],
+        [id, delegator, delegatee, input.scope, scopeTemplateId, start.toISOString(), end.toISOString(), ...(org === undefined ? [] : [org])],
       )
     ).rows[0]
     return rowToRecord(row)
@@ -123,11 +156,13 @@ export async function createDelegation(query: QueryFn, input: CreateDelegationIn
  * Default is active-only (the shipped admin/list behavior — unchanged). Pass
  * `includeInactive: true` for the audit/history view (also returns disabled/expired rows);
  * pass `delegatorUserId` to scope to one delegator (the self-service `/mine` list forces
- * this to the actor). Admin-managed unless the caller scopes it to their own id.
+ * this to the actor). Admin-managed unless the caller scopes it to their own id. `page` bounds the list (strict mode).
  */
 export async function listDelegations(
   query: QueryFn,
   filter: { delegatorUserId?: string; includeInactive?: boolean } = {},
+  access: OrgBoundAccess = {},
+  page?: ListPage,
 ): Promise<DelegationRecord[]> {
   const delegator = filter.delegatorUserId?.trim()
   const conditions: string[] = []
@@ -137,8 +172,12 @@ export async function listDelegations(
     params.push(delegator)
     conditions.push(`delegator_user_id = $${params.length}`)
   }
+  const ofOrganization = inOrganization(access, params)
+  if (ofOrganization) conditions.push(`TRUE${ofOrganization}`)
   const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
-  const rows = (await query<DelegationRow>(`SELECT * FROM approval_delegations ${where} ORDER BY start_at DESC`, params)).rows
+  // One row more than the page holds says that there is a next one (pageOf).
+  const order = page ? `start_at DESC, id LIMIT ${page.limit + 1} OFFSET ${page.offset}` : 'start_at DESC'
+  const rows = (await query<DelegationRow>(`SELECT * FROM approval_delegations ${where} ORDER BY ${order}`, params)).rows
   return rows.map(rowToRecord)
 }
 
@@ -155,11 +194,20 @@ export type DisableOwnResult = { status: 'ok' } | { status: 'not_found' } | { st
  * The SELECT-then-check is load-bearing: a scoped `UPDATE ... WHERE id AND delegator=actor`
  * would affect 0 rows for another user's delegation and leak as a 404 — hiding the越权 attempt.
  */
-export async function disableOwnDelegation(query: QueryFn, id: string, delegatorUserId: string): Promise<DisableOwnResult> {
+export async function disableOwnDelegation(
+  query: QueryFn,
+  id: string,
+  delegatorUserId: string,
+  access: OrgBoundAccess = {},
+): Promise<DisableOwnResult> {
   const owner = delegatorUserId?.trim()
   if (!owner) return { status: 'forbidden' }
+  const params: unknown[] = [id]
   const existing = (
-    await query<{ delegator_user_id: string }>(`SELECT delegator_user_id FROM approval_delegations WHERE id = $1`, [id])
+    await query<{ delegator_user_id: string }>(
+      `SELECT delegator_user_id FROM approval_delegations WHERE id = $1${inOrganization(access, params)}`,
+      params,
+    )
   ).rows[0]
   if (!existing) return { status: 'not_found' }
   if (existing.delegator_user_id !== owner) return { status: 'forbidden' }
@@ -180,24 +228,32 @@ export async function disableOwnDelegation(query: QueryFn, id: string, delegator
 export async function countDelegatedApprovals(
   query: QueryFn,
   filter: { delegatorUserId?: string } = {},
+  access: OrgBoundAccess = {},
 ): Promise<Record<string, number>> {
   const delegator = filter.delegatorUserId?.trim()
+  const params: unknown[] = delegator ? [delegator] : []
+  const ofOrganization = inOrganization(access, params)
+  const approvals = ofOrganization
+    ? `
+              AND EXISTS (SELECT 1 FROM approval_instances i WHERE i.id = instance_id${ofOrganization})`
+    : ''
   const rows = delegator
     ? (
         await query<{ delegator: string | null; cnt: string | number }>(
           `SELECT metadata->>'delegatedFrom' AS delegator, COUNT(DISTINCT instance_id) AS cnt
              FROM approval_assignments
-            WHERE metadata->>'delegatedFrom' = $1
+            WHERE metadata->>'delegatedFrom' = $1${approvals}
             GROUP BY metadata->>'delegatedFrom'`,
-          [delegator],
+          params,
         )
       ).rows
     : (
         await query<{ delegator: string | null; cnt: string | number }>(
           `SELECT metadata->>'delegatedFrom' AS delegator, COUNT(DISTINCT instance_id) AS cnt
              FROM approval_assignments
-            WHERE metadata->>'delegatedFrom' IS NOT NULL
+            WHERE metadata->>'delegatedFrom' IS NOT NULL${approvals}
             GROUP BY metadata->>'delegatedFrom'`,
+          ...(approvals ? [params] : []),
         )
       ).rows
   const map: Record<string, number> = {}
@@ -214,10 +270,11 @@ export async function countDelegatedApprovals(
  * Disable (soft-delete) a delegation by id. Admin-managed (gated by
  * the template-admin guard at the route); returns false for an unknown/already-inactive id.
  */
-export async function disableDelegation(query: QueryFn, id: string): Promise<boolean> {
+export async function disableDelegation(query: QueryFn, id: string, access: OrgBoundAccess = {}): Promise<boolean> {
+  const params: unknown[] = [id]
   const res = await query<{ id: string }>(
-    `UPDATE approval_delegations SET active = FALSE, updated_at = NOW() WHERE id = $1 AND active RETURNING id`,
-    [id],
+    `UPDATE approval_delegations SET active = FALSE, updated_at = NOW() WHERE id = $1 AND active${inOrganization(access, params)} RETURNING id`,
+    params,
   )
   return res.rows.length > 0
 }
@@ -237,8 +294,17 @@ export interface UpdateDelegationInput {
  * is immutable (re-create to change it). Returns null for an unknown id; a unique-active
  * conflict (e.g. re-activating a duplicate scope target) surfaces as 409.
  */
-export async function updateDelegation(query: QueryFn, id: string, patch: UpdateDelegationInput): Promise<DelegationRecord | null> {
-  const existing = (await query<DelegationRow>(`SELECT * FROM approval_delegations WHERE id = $1`, [id])).rows[0]
+export async function updateDelegation(
+  query: QueryFn,
+  id: string,
+  patch: UpdateDelegationInput,
+  access: OrgBoundAccess = {},
+): Promise<DelegationRecord | null> {
+  const params: unknown[] = [id]
+  const existing = (await query<DelegationRow>(
+    `SELECT * FROM approval_delegations WHERE id = $1${inOrganization(access, params)}`,
+    params,
+  )).rows[0]
   if (!existing) return null
 
   const delegatee = (patch.delegateeUserId ?? existing.delegatee_user_id).trim()
@@ -256,6 +322,12 @@ export async function updateDelegation(query: QueryFn, id: string, patch: Update
   const end = new Date(patch.endAt ?? toIso(existing.end_at))
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) throw new ServiceError('startAt and endAt must be valid dates', 400, 'VALIDATION_ERROR')
   if (end.getTime() <= start.getTime()) throw new ServiceError('endAt must be after startAt', 400, 'VALIDATION_ERROR')
+  // What stays as it is may have left: the delegation can still be ended.
+  await assertInOrganization(
+    query, access,
+    delegatee === existing.delegatee_user_id ? [] : [delegatee],
+    scopeTemplateId === existing.scope_template_id ? null : scopeTemplateId,
+  )
 
   const active = patch.active ?? existing.active
   try {

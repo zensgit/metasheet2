@@ -17,7 +17,7 @@ export type JsonKind =
   | 'taskList' | 'taskGroup' | 'exportJob' | 'exam' | 'question' | 'questionRevision' | 'changePlan'
   | 'refreshHold' | 'continuation' | 'scopeTemplate' | 'loginGrant' | 'identity' | 'evidence' | 'attachment'
   | 'file' | 'comment' | 'approvalComment' | 'chart' | 'historyGrant' | 'projectHandle'
-  | 'assignment' | 'assignmentMember' | 'courseVersion' | 'learningSession' | 'adminScope' | 'connectionShare'
+  | 'assignment' | 'assignmentMember' | 'courseVersion' | 'learningSession' | 'adminScope' | 'connectionShare' | 'role'
   // A key that joins a role and a person, `JSON.stringify([role, person])`: the person is its second string.
   | 'pairUser'
 
@@ -29,30 +29,36 @@ export type JsonScanDecl =
   | { none: string }
 
 const approvalGraph: ReadonlyArray<readonly [string, JsonKind]> = [
-  // ApprovalAssigneeType is 'user' | 'role': a role node's assigneeIds are role ids of the global catalog.
+  // ApprovalAssigneeType is 'user' | 'role': a role node's assigneeIds are role ids.
   ['$.nodes[*].config ? (!(exists(@.assigneeType)) || @.assigneeType != "role").assigneeIds[*]', 'user'],
+  ['$.nodes[*].config ? (@.assigneeType == "role").assigneeIds[*]', 'role'],
   ['$.nodes[*].config.assigneeSources[*].userIds[*]', 'user'],
   ['$.nodes[*].config.assigneeSources[*].groupIds[*]', 'group'],
+  ['$.nodes[*].config.assigneeSources[*].roleIds[*]', 'role'],
   ['$.nodes[*].config.assigneeSources[*].scope.userIds[*]', 'user'],
+  ['$.nodes[*].config.assigneeSources[*].scope.roleIds[*]', 'role'],
   ['$.nodes[*].config.emptyAssigneeFallback.userIds[*]', 'user'],
-  // CC targets are users, roles or member groups by targetType; a role id matches nothing (the catalog is global).
+  ['$.nodes[*].config.emptyAssigneeFallback.roleIds[*]', 'role'],
+  ['$.nodes[*].config.timeout.transferToUserId', 'user'],
+  // CC targets are users, roles or member groups by targetType.
   ['$.nodes[*].config.targetIds[*]', 'any'],
 ]
-const roleCatalog = 'role ids of the deployment-global catalog'
-const approvalGraphSkips: Readonly<Record<string, string>> = {
-  '$.nodes[*].config.assigneeSources[*].roleIds[*]': roleCatalog,
-  '$.nodes[*].config.assigneeSources[*].scope.roleIds[*]': roleCatalog,
-  '$.nodes[*].config.emptyAssigneeFallback.roleIds[*]': roleCatalog,
-}
 
 const fieldProperty: ReadonlyArray<readonly [string, JsonKind]> = [
   ['$.foreignSheetId', 'sheet'], ['$.foreignDatasheetId', 'sheet'], ['$.datasheetId', 'sheet'], ['$.foreignBaseId', 'base'],
   ['$.linkFieldId', 'field'], ['$.relatedLinkFieldId', 'field'], ['$.linkedFieldId', 'field'], ['$.sourceFieldId', 'field'],
-  ['$.targetFieldId', 'field'], ['$.lookupFieldId', 'field'], ['$.mirrorFieldId', 'field'], ['$.filters[*].fieldId', 'field'],
+  // Every spelling the readers of a field take (relationReferences, src/multitable/relation-field-references.ts).
+  ['$.targetFieldId', 'field'], ['$.lookUpTargetFieldId', 'field'], ['$.lookupTargetFieldId', 'field'], ['$.lookupFieldId', 'field'],
+  ['$.mirrorFieldId', 'field'], ['$.mirrorOf', 'field'], ['$.filters[*].fieldId', 'field'],
   ['$.conditions[*].fieldId', 'field'], ['$.filterConditions[*].fieldId', 'field'], ['$.visibilityRule.fieldId', 'field'],
   ['$.requiredWhen.fieldId', 'field'], ['$.aiShortcut.sourceFieldIds[*]', 'field'],
   ['$.restrictToMemberGroupIds[*]', 'group'], ['$.actionConfig.userIds[*]', 'user'], ['$.assistantAuthoringViewId', 'view'],
+  // What a new record starts with: people in a person field, a literal in any other.
+  ['$.defaultValue[*]', 'any'], ['$.defaultUserIds[*]', 'user'],
 ]
+
+/** A formula is text: `v:V-04.expression` and, for the settings a conversion keeps, `v:V-04.expression-of-conversion` read the ids out of it. */
+const formulaText: Readonly<Record<string, string>> = { '$.expression': 'field ids in the text of a formula, compared by v:V-04.expression and v:V-04.expression-of-conversion' }
 
 const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKind]> => [
   [`${root}.targetSheetId`, 'sheet'], [`${root}.targetBaseId`, 'base'], [`${root}.targetRecordId`, 'record'],
@@ -72,7 +78,11 @@ const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKin
 const stepConfig = (root: string): ReadonlyArray<readonly [string, JsonKind]> => [
   ...automationConfig(root),
   [`${root}.resultWriteback.targetBaseId`, 'base'], [`${root}.resultWriteback.targetSheetId`, 'sheet'],
-  [`${root}.resultWriteback.targetRecordId`, 'record'], [`${root}.publicFormViewId`, 'view'], [`${root}.internalViewId`, 'view'],
+  [`${root}.resultWriteback.targetRecordId`, 'record'], [`${root}.resultWriteback.statusField`, 'field'],
+  [`${root}.resultWriteback.approverField`, 'field'], [`${root}.resultWriteback.completedAtField`, 'field'],
+  [`${root}.publicFormViewId`, 'view'], [`${root}.internalViewId`, 'view'],
+  // What a rule writes, by the field it goes to: people in a person field, records in a link field, a literal in any other.
+  [`${root}.fields.keyvalue().key`, 'field'], [`${root}.data.keyvalue().key`, 'field'], [`${root}.fields.**`, 'any'], [`${root}.data.**`, 'any'],
 ]
 
 /**
@@ -86,7 +96,7 @@ const ruleActionConfig = (config: string): ReadonlyArray<readonly [string, JsonK
   ...[`${config}.branches[*]`, `${config}.defaultBranch`].flatMap((branch): ReadonlyArray<readonly [string, JsonKind]> => [
     ...stepConfig(`${branch}.actions[*].config`), [`${branch}.actions[*].config.**`, 'any'],
   ]),
-  [`${config}.branches[*].conditions.**`, 'any'],
+  [`${config}.branches[*].conditions.**.fieldId`, 'field'], [`${config}.branches[*].conditions.**`, 'any'],
 ]
 
 const triggerEvent: ReadonlyArray<readonly [string, JsonKind]> = [
@@ -126,13 +136,12 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'approval_form_field_revisions.before_value': { paths: [['$.**', 'anyHistory']] },
   'approval_instances.form_snapshot': { paths: [['$.**', 'anyHistory'], ['$.orgId', 'org'], ['$.userId', 'actor']] },
   'approval_instances.metadata': { paths: [
-    ['$.designatedFallbackEligibility.userIds[*]', 'user'], ['$.ticketId', 'record'], ['$.multitableBatchGroupId', 'any'],
+    ['$.designatedFallbackEligibility.userIds[*]', 'user'], ['$.designatedFallbackEligibility.roleIds[*]', 'role'], ['$.ticketId', 'record'], ['$.multitableBatchGroupId', 'any'],
     ['$.stockPreparationHandoffId', 'any'], ['$.stockPreparationFlowId', 'any'], ['$.projectId', 'projectHandle'],
     ['$.orgId', 'org'], ['$.userId', 'actor'], ['$.approvalFlow.steps[*].approverUserIds[*]', 'user'],
+    ['$.approvalFlow.steps[*].approverRoleIds[*]', 'role'],
     ['$.cancelRoundDocumentId', 'instance'],
   ], skip: {
-    '$.designatedFallbackEligibility.roleIds[*]': roleCatalog,
-    '$.approvalFlow.steps[*].approverRoleIds[*]': roleCatalog,
     '$.requestId': attendance,
     '$.approvalFlow.id': 'an attendance approval flow, owned by the attendance isolation plan',
   } },
@@ -146,7 +155,7 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     skip: { '$.requestId': attendance },
   },
   'approval_metrics.node_breakdown': { paths: [['$[*].approverIds[*]', 'actor']] },
-  'approval_published_definitions.runtime_graph': { paths: approvalGraph, skip: approvalGraphSkips },
+  'approval_published_definitions.runtime_graph': { paths: approvalGraph },
   'approval_records.metadata': { paths: [
     ['$.targetUserId', 'actor'], ['$.fromUserId', 'actor'], ['$.toUserId', 'actor'], ['$.removedUserId', 'actor'],
     ['$.addedUserIds[*]', 'actor'], ['$.addedBy', 'actor'], ['$.originalApprover.id', 'actor'],
@@ -159,17 +168,19 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     '$.changedFieldIds[*]': 'fields of the instance\'s own form, not objects',
     '$.cardDeliveryId': 'a card delivery of the same instance',
   } },
-  'approval_template_versions.approval_graph': { paths: approvalGraph, skip: approvalGraphSkips },
+  'approval_template_versions.approval_graph': { paths: approvalGraph },
   'approval_template_versions.form_schema': { paths: [
     ['$.fields[*].props.baseId', 'base'], ['$.fields[*].props.sheetId', 'sheet'],
     ['$.fields[*].defaultValue.**', 'any'], ['$.fields[*].columns[*].defaultValue.**', 'any'],
+    ['$.fields[*].props.defaultUserIds[*]', 'user'], ['$.fields[*].columns[*].props.defaultUserIds[*]', 'user'],
+    ['$.fields[*].props.defaultDepartmentIds[*]', 'department'],
   ] },
   'approval_templates.visibility_scope': { paths: [['$.ids[*]', 'any']] },
   'audit_logs.action_details': { open: 'anyHistory' },
   'audit_logs_archive.action_details': { open: 'anyHistory' },
   'authorization_operation_audit.impact': { paths: [['$.scopeCleanup[*].id', 'any'], ['$.sourceChanges[*].id', 'any']] },
   'authorization_operation_receipts.action': { paths: [['$.targetUserId', 'actor'], ['$.action.templateId', 'scopeTemplate']],
-    skip: { '$.action.roleId': roleCatalog } },
+    skip: { '$.action.roleId': 'the role an operation gave or took: history of the person it names' } },
   'authorization_operation_receipts.receipt': { paths: [
     ['$.targetUserId', 'actor'], ['$.action.templateId', 'scopeTemplate'], ['$.impact.scopeCleanup[*].id', 'any'],
   ] },
@@ -181,10 +192,10 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     paths: ruleActionConfig('$[*].config'),
     skip: { '$[*].config.operation.workspaceId': workspaceHandle, '$[*].config.recordLinkFieldId': formField },
   },
-  'automation_rules.conditions': { paths: [['$[*].value', 'any'], ['$.**.value', 'any'], ['$.**.value[*]', 'any']] },
+  'automation_rules.conditions': { paths: [['$.**.fieldId', 'field'], ['$[*].value', 'any'], ['$.**.value', 'any'], ['$.**.value[*]', 'any']] },
   'automation_rules.trigger_config': { paths: [
-    ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.job.pipelineId', 'pipeline'],
-    ['$.binding.principalId', 'user'], ['$.binding.tenantId', 'org'],
+    ['$.fieldId', 'field'], ['$.dateFieldId', 'field'], ['$.templateId', 'template'], ['$.job.pipelineId', 'pipeline'],
+    ['$.binding.principalId', 'user'], ['$.binding.tenantId', 'org'], ['$.value', 'any'], ['$.value[*]', 'any'],
   ] },
   'bpmn_user_tasks.candidate_groups': { paths: [['$[*]', 'group']] },
   'bpmn_user_tasks.candidate_users': { paths: [['$[*]', 'user']] },
@@ -209,8 +220,7 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.memberships[*].directory_account_id', 'account'],
   ] },
   'directory_integrations.config': {
-    paths: [['$.identityVerification.checkedBy', 'actor']],
-    skip: { '$.memberGroupDefaultRoleIds[*]': roleCatalog },
+    paths: [['$.identityVerification.checkedBy', 'actor'], ['$.memberGroupDefaultRoleIds[*]', 'role']],
   },
   'directory_member_contacts.phone_rule': { paths: [['$.viewers[*].id', 'user']] },
   // Role selectors name roles of the global catalog; departments and the confirmed people are an organization's.
@@ -300,10 +310,10 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'meta_comments.mentions': { paths: [['$[*]', 'user']] },
   'meta_config_revisions.after': { open: 'anyHistory' },
   'meta_config_revisions.before': { open: 'anyHistory' },
-  'meta_field_retype_conversions.source_property': { paths: fieldProperty },
-  'meta_field_retype_conversions.target_property': { paths: fieldProperty },
+  'meta_field_retype_conversions.source_property': { paths: fieldProperty, skip: formulaText },
+  'meta_field_retype_conversions.target_property': { paths: fieldProperty, skip: formulaText },
   'meta_field_value_tombstones.value': { paths: [['$.**', 'anyHistory']] },
-  'meta_fields.property': { paths: fieldProperty },
+  'meta_fields.property': { paths: fieldProperty, skip: formulaText },
   'meta_history_baselines.data': { paths: [['$.**', 'anyHistory']] },
   'meta_multitable_custom_templates.definition': { paths: installedBatchWorkflow('$.sheets[*]') },
   'meta_multitable_template_installs.response': { paths: [

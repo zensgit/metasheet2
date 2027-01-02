@@ -5,7 +5,8 @@
  * keeping PLM as the source of truth.
  */
 
-import type { OrgBoundAccess } from '../org/object-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { approvalInstanceOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { attachBatchPostSummaries } from '../multitable/batch-posts'
 import { Logger } from '../core/logger'
 import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
@@ -39,7 +40,8 @@ import type {
 } from './approval-bridge-types'
 import { APPROVAL_ERROR_CODES } from './approval-bridge-types'
 import { collectRoutingDriverFieldIds } from './approval-routing-fields'
-import { canAccessBoundHandoffOrg, handoffApprovalOrgCondition, isOrgPinEnabled, viewerActiveOrgIds, viewerRolesFailClosed } from './approval-instance-readability'
+import { lockApprovalInstance } from './approval-instance-org-loader'
+import { canAccessBoundHandoffOrg, handoffApprovalOrgCondition, isOrgPinEnabled, viewerActiveOrgIds, viewerRoles, viewerRolesFailClosed } from './approval-instance-readability'
 import { approvalCcTabConditionSql, approvalCcUnreadConditionSql } from './approval-cc-predicate'
 import { attendanceRequestPartyExclusionCondition } from './approval-pending-query'
 import { approvalMineOutcomeUnseenConditionSql } from './approval-mine-outcome-predicate'
@@ -466,6 +468,11 @@ function toBridgeSource(raw: {
   }
 }
 
+// The legacy PLM adapter cannot prove which organization owns an approval. Its mirrors have no organization.
+function assertPlmCompatibility(): void {
+  if (isMultiOrgStrict()) throw new ServiceError('PLM approvals are disabled in multi-organization mode', 404, 'SURFACE_DISABLED_IN_MULTI_ORG')
+}
+
 export class ApprovalBridgeService {
   constructor(private readonly plmAdapter: ApprovalBridgePlmAdapter | null = null) {}
 
@@ -489,6 +496,8 @@ export class ApprovalBridgeService {
       return approval.id
     })
 
+    // A late refusal must not expose the remote identifiers through the per-approval error list.
+    assertPlmCompatibility()
     syncResults.forEach((settledResult, index) => {
       if (settledResult.status === 'fulfilled') {
         synced += 1
@@ -511,7 +520,7 @@ export class ApprovalBridgeService {
    * appended, never a second hand-built copy that can drift from the list it counts. Text and
    * placeholder push order are unchanged by the extraction.
    */
-  private async buildListWhere(options?: ApprovalQueryOptions): Promise<ApprovalListWhere> {
+  private async buildListWhere(options?: ApprovalQueryOptions & OrgBoundAccess): Promise<ApprovalListWhere> {
     if (!pool) throw new Error('Database not available')
 
     const conditions: string[] = []
@@ -801,7 +810,10 @@ export class ApprovalBridgeService {
     // below is NOT wrapped: it is reached only while the dormant pin flag is on, so its failure
     // path is unreachable on the shipped default and adding an untested branch there would be a
     // behaviour change with no gate. Disclosed rather than silently differing.)
-    const scopeRoles = scopeActorId ? await viewerRolesFailClosed(pool, scopeActorId) : []
+    // An export is the exception (`requireActorRoles`): it fails.
+    const scopeRoles = scopeActorId
+      ? await (options?.requireActorRoles ? viewerRoles : viewerRolesFailClosed)(pool, scopeActorId)
+      : []
     const scopeRolesParamValue = scopeRoles.length > 0 ? scopeRoles : [APPROVAL_LIST_SCOPE_NO_MATCH]
     const scopePermissions = scopeActorId && options?.actorPermissions && options.actorPermissions.length > 0
       ? options.actorPermissions
@@ -812,12 +824,16 @@ export class ApprovalBridgeService {
     params.push(scopeRolesParamValue)
     const scopePermissionsParam = paramIndex++
     params.push(scopePermissions)
+    // Strict organization mode: every arm of the scope, the administrator's and the external one too, holds only
+    // for the organization of the session.
+    const organization = fenceOrgOf(options ?? {})
     conditions.push(buildApprovalListScopeCondition({
       actorParam: scopeActorParam,
       rolesParam: scopeRolesParam,
       permissionsParam: scopePermissionsParam,
       actorResolved: scopeActorId !== null,
-    }))
+    }) + approvalInstanceOrgCondition(organization, 'approval_instances', params))
+    paramIndex = params.length + 1
 
     // ORG PIN — the SAME `APPROVAL_S1_ORG_PIN_ENABLED` gate `canReadApprovalInstance` reads, and
     // the same `viewerActiveOrgIds` definition of "the viewer's orgs". Enforcing the org column
@@ -840,7 +856,8 @@ export class ApprovalBridgeService {
     // would ever fix it. The alternative shape — exempting every row whose `org_id` is NULL —
     // is REJECTED: that would also exempt platform rows awaiting Migration B's backfill, and
     // OD-S1-9(e) rules a NULL `org_id` false for everyone, admin included.
-    if (isOrgPinEnabled()) {
+    // Strict organization mode has no such exemption: the condition above holds whatever the pin says.
+    if (organization === undefined && isOrgPinEnabled()) {
       const scopeOrgIds = scopeActorId ? await viewerActiveOrgIds(pool, scopeActorId) : []
       const scopeOrgParam = paramIndex++
       params.push(scopeOrgIds.length > 0 ? scopeOrgIds : [APPROVAL_LIST_SCOPE_NO_MATCH])
@@ -870,9 +887,10 @@ export class ApprovalBridgeService {
    * tab may also carry (search, status, template, date window) are deliberately not applied: a
    * badge counts the tab, not the current search — the same convention as the 待我处理 badge.
    */
-  async countCcUnreadForViewer(options: ApprovalTabBadgeCountOptions): Promise<number> {
+  async countCcUnreadForViewer(options: ApprovalTabBadgeCountOptions, org: OrgBoundAccess = {}): Promise<number> {
     if (!pool) throw new Error('Database not available')
     const listWhere = await this.buildListWhere({
+      ...org,
       sourceSystem: options.sourceSystem,
       includeExternalTabSources: options.includeExternalTabSources,
       tab: 'cc',
@@ -904,9 +922,10 @@ export class ApprovalBridgeService {
    * Same contract as `countCcUnreadForViewer`: never above the tab's total for the same
    * `sourceSystem`, equal to the rows that tab marks `outcomeUnseen`, client filters not applied.
    */
-  async countMineOutcomesUnseenForViewer(options: ApprovalTabBadgeCountOptions): Promise<number> {
+  async countMineOutcomesUnseenForViewer(options: ApprovalTabBadgeCountOptions, org: OrgBoundAccess = {}): Promise<number> {
     if (!pool) throw new Error('Database not available')
     const listWhere = await this.buildListWhere({
+      ...org,
       sourceSystem: options.sourceSystem,
       includeExternalTabSources: options.includeExternalTabSources,
       tab: 'mine',
@@ -1116,6 +1135,7 @@ export class ApprovalBridgeService {
     if (!pool) throw new Error('Database not available')
 
     if (isPlmId(id)) {
+      if (fenceOrgOf(org) !== undefined) return null
       try {
         await this.refreshPlmInstance(id)
       } catch (error) {
@@ -1126,7 +1146,7 @@ export class ApprovalBridgeService {
       }
     }
 
-    const row = await this.loadApprovalInstance(id)
+    const row = await this.loadApprovalInstance(id, org)
     if (!row || !(await canAccessBoundHandoffOrg(pool,row,viewerUserId))) return null
 
     const assignmentsByInstance = await this.loadAssignments([id])
@@ -1332,6 +1352,7 @@ export class ApprovalBridgeService {
     if (!pool) throw new Error('Database not available')
 
     if (isPlmId(id)) {
+      if (fenceOrgOf(actor) !== undefined) throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       try {
         await this.refreshPlmInstance(id)
       } catch (error) {
@@ -1347,13 +1368,7 @@ export class ApprovalBridgeService {
     try {
       await client.query('BEGIN')
 
-      const lockedResult = await client.query<ApprovalInstanceRow>(
-        `SELECT * FROM approval_instances
-         WHERE id = $1
-         FOR UPDATE`,
-        [id],
-      )
-      const instance = lockedResult.rows[0]
+      const instance = await lockApprovalInstance<ApprovalInstanceRow>(client, 'bridge', id, actor)
       if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
@@ -1419,7 +1434,7 @@ export class ApprovalBridgeService {
       )
 
       if (updateResult.rowCount !== 1) {
-        const latest = await this.loadApprovalInstance(id)
+        const latest = await this.loadApprovalInstance(id, actor)
         throw new ServiceError(
           latest
             ? `Cannot ${request.action}: current status is ${latest.status}`
@@ -1540,6 +1555,7 @@ export class ApprovalBridgeService {
   }
 
   private requirePlmAdapter(): ApprovalBridgePlmAdapter {
+    assertPlmCompatibility()
     if (!this.plmAdapter) {
       throw new ServiceError(
         'PLM approval bridge is not configured',
@@ -1566,12 +1582,13 @@ export class ApprovalBridgeService {
     return results
   }
 
-  private async loadApprovalInstance(id: string): Promise<ApprovalInstanceRow | null> {
+  private async loadApprovalInstance(id: string, access: OrgBoundAccess): Promise<ApprovalInstanceRow | null> {
     if (!pool) throw new Error('Database not available')
-
+    const params: unknown[] = [id]
+    const condition = approvalInstanceOrgCondition(fenceOrgOf(access), 'approval_instances', params)
     const result = await pool.query<ApprovalInstanceRow>(
-      'SELECT * FROM approval_instances WHERE id = $1',
-      [id],
+      `SELECT * FROM approval_instances WHERE id = $1${condition}`,
+      params,
     )
 
     return result.rows[0] || null
@@ -1682,6 +1699,7 @@ export class ApprovalBridgeService {
   }
 
   private async upsertPlmMirror(source: PlmApprovalBridgeSource): Promise<void> {
+    assertPlmCompatibility()
     if (!pool) throw new Error('Database not available')
 
     const bridge = toPlatformApprovalBridgeRecord(source)

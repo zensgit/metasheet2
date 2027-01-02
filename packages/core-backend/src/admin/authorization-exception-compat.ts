@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { assertOwnAccounts } from '../org/grant-target'
 import { withAuthorizationInputTransaction } from '../rbac/authorization-input-lock'
 import { invalidateUserPerms, listUserPermissions } from '../rbac/service'
 import { hasLiveRbacAdmin } from '../rbac/strict-principal'
@@ -18,8 +19,12 @@ type CompatibilityAction =
   | Exclude<AuthorizationExceptionAction, { kind: 'template.grant' }>
   | { kind: 'template.apply'; templateId: string; codes: string[] }
 
-/** Old clients do not send a preview or operation ID. They share the locked writer and audit transaction. */
+/**
+ * Old clients do not send a preview or operation ID. They share the locked writer and audit transaction.
+ * `orgId`: the organization the request acts in; strict mode refuses everybody without one.
+ */
 export async function writeLegacyAuthorizationException(input: {
+  orgId?: string
   actorId: string
   userId: string
   action: CompatibilityAction
@@ -43,6 +48,8 @@ export async function writeLegacyAuthorizationException(input: {
     witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),
   })
   const result = await withAuthorizationInputTransaction(plan, async (tx) => {
+    // Strict mode: asked before the wait by the route and again here; a move of the home takes the same locks.
+    await assertOwnAccounts(tx.query, input.orgId, [userId])
     const { changedCodes } = await writeAuthorizationException(tx, Object.freeze({
       actorId, userId, plan,
       action: action.kind === 'template.apply' ? { kind: 'template.grant' as const, codes: action.codes } : action,

@@ -72,6 +72,8 @@ const ADR_DISCOVERY_FILES = [
 // MO-H1: the member settings of stock preparation take the verified session organization as a parameter, and the sheet
 // scope of plugins asks for it.
 const MOH1_DISCOVERY_FILES = ['multitable/plugin-scope.ts', 'services/stock-preparation-members.ts']
+// MO-H4: somebody given a role of attendance is looked up among the people of the verified organization.
+const MOH4_DISCOVERY_FILES = ['admin/attendance-role-target-read.ts']
 const ROUND3_DISCOVERY_FILES = ['attendance/w4c0-operation-registry.ts', 'attendance/w4c3a-import-rollback-boundary.ts', 'attendance/w4c3b-central-approval-hooks.ts']
 const IX = 'plugins/plugin-attendance/index.cjs'
 
@@ -143,7 +145,7 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
   })
 
   it('discovery: the 15 ADR-classified core files, the 3 the round-3 request-shaped rule adds and the 2 of MO-H1', () => {
-    expect(measured.discovery).toEqual([...ADR_DISCOVERY_FILES, ...ROUND3_DISCOVERY_FILES, ...MOH1_DISCOVERY_FILES].sort())
+    expect(measured.discovery).toEqual([...ADR_DISCOVERY_FILES, ...ROUND3_DISCOVERY_FILES, ...MOH1_DISCOVERY_FILES, ...MOH4_DISCOVERY_FILES].sort())
     expect(measured.discovery).toEqual(pins.discovery)
     expect(Object.keys(pins.core).sort()).toEqual(pins.discovery)
     for (const file of ROUND3_DISCOVERY_FILES) expect(pins.coreForms[file]['request-org-member'], file).toBeGreaterThan(0)
@@ -182,6 +184,16 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
       expect.objectContaining({ cell: 'core|multitable/plugin-scope.ts|authenticatedTenantId', from: 0, to: 1 }),
       // MO-H14: the acting organization of the role-delegation page before the claim the route already read.
       expect.objectContaining({ cell: 'core|routes/admin-users.ts|orgId ??', from: 1, to: 2 }),
+      // MO-H4: the organization a caller verified, handed on to the condition on people; no new source of it.
+      expect.objectContaining({ cell: 'discovery|admin/attendance-role-target-read.ts', from: 'absent', to: 'present' }),
+      expect.objectContaining({ cell: 'core|admin/attendance-role-target-read.ts|authenticatedTenantId', from: 0, to: 1 }),
+      expect.objectContaining({ cell: 'core|routes/admin-users.ts|authenticatedTenantId', from: 1, to: 3 }),
+      expect.objectContaining({ cell: 'core|services/stock-preparation-members.ts|authenticatedTenantId', from: 11, to: 12 }),
+      // MO-A3b: the same organization handed on to the condition on roles.
+      expect.objectContaining({ cell: 'core|routes/admin-users.ts|authenticatedTenantId', from: 3, to: 6 }),
+      expect.objectContaining({ cell: 'core|services/stock-preparation-members.ts|authenticatedTenantId', from: 12, to: 36 }),
+      // MO-H7a: the same organization handed on to the reads of templates and approvals.
+      expect.objectContaining({ cell: 'core|services/ApprovalProductService.ts|authenticatedTenantId', from: 4, to: 10 }),
     ])
     expect(measured.plugin.ix[DISPLAY_RULE_OPTION]).toBe(3)
     expect(measured.plugin.ix[LENIENT_RULE_MODE]).toBe(6)

@@ -51,6 +51,13 @@ export interface ILogger {
   debug(message: string, ...args: unknown[]): void;
 }
 
+/**
+ * The organization a message comes from. A room of one person requires it, because their connections
+ * can be for several. Outside strict organization mode a message names none (`fromOrganization`).
+ */
+export type MessageOrganization<Room extends string = string> =
+  Room extends `auth-user:${string}` | `comments-inbox:${string}` ? [organizationId: string] : [organizationId?: string];
+
 export interface ICollabService {
   initialize(httpServer: HttpServer): void;
   setTokenVerifier(verifier: (token: string) => Promise<string | null>): void;
@@ -62,12 +69,9 @@ export interface ICollabService {
     connections: import('../realtime-authz/protected-connections').ProtectedConnections,
   ): void;
   broadcast(event: string, data: unknown): void;
-  /**
-   * `source` names whose event it is. In strict mode it waits with the event and only connections of that organization
-   * get it. An event about a comment (`comment:…`) goes to nobody without one.
-   */
-  broadcastTo(room: string, event: string, data: unknown, source?: { readonly organizationId: string }): void;
-  sendTo(userId: string, event: string, data: unknown, source?: { readonly organizationId: string }): void;
+  /** In strict mode an event about a comment (`comment:…`) goes to nobody unless it names its organization, in any room. */
+  broadcastTo<Room extends string>(room: Room, event: string, data: unknown, ...organization: MessageOrganization<Room>): void;
+  sendTo(userId: string, event: string, data: unknown, organizationId: string): void;
   join(room: string, options?: { userId?: string; socketId?: string }): Promise<void>;
   leave(room: string, options?: { userId?: string; socketId?: string }): Promise<void>;
   onConnection(handler: (socket: Socket) => void): void;
@@ -471,7 +475,7 @@ export interface CommentInboxScope {
 }
 
 export interface ICommentService {
-    setCommentTargetReadChecker(checker: (input: { spreadsheetId: string; rowId: string; userId: string }) => Promise<boolean>): void;
+    setCommentTargetReadChecker(checker: (input: { spreadsheetId: string; rowId: string; userId: string; actingOrgId?: string }) => Promise<boolean>): void;
     /**
      * Create a comment.
      *
@@ -498,7 +502,7 @@ export interface ICommentService {
      */
     listMentionCandidates(
       spreadsheetId: string,
-      options?: { q?: string; limit?: number; match?: 'exact-email' },
+      options?: { q?: string; limit?: number; match?: 'exact-email'; authenticatedTenantId?: string },
     ): Promise<{ items: CommentMentionCandidate[] }>;
     /**
      * #5831 part B — the distinct sheets holding a comment the caller's inbox would list (by someone

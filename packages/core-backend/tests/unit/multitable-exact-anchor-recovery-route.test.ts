@@ -594,6 +594,8 @@ describe('HTTP mapping — every current ExactAnchorApplyRefusal is values-free'
     'preview-drift',
     'schema-drift',
     'inbound-unprovable',
+    'cross-org-reference',
+    'principal-not-in-org',
     'link-integrity',
     'value-invalid',
     'record-locked',
@@ -622,6 +624,7 @@ describe('HTTP mapping — every current ExactAnchorApplyRefusal is values-free'
   test('database deadlock/serialization failures become retryable typed refusals; FK-shaped errors are not classified', () => {
     expect(classifyExactAnchorDatabaseConflict({ code: '40P01' })).toBe('preview-drift')
     expect(classifyExactAnchorDatabaseConflict({ code: '40001' })).toBe('preview-drift')
+    expect(classifyExactAnchorDatabaseConflict({ code: 'LINK_WRITER_FENCE_PLAN_CHANGED' })).toBeNull()
     expect(classifyExactAnchorDatabaseConflict({ code: '23503', constraint: 'some_other_fk' })).toBeNull()
     expect(classifyExactAnchorDatabaseConflict(new Error('not postgres'))).toBeNull()
   })

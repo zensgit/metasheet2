@@ -279,7 +279,13 @@ export default defineConfig({
       'tests/integration/org-home.db.test.ts',
       'tests/integration/org-home-isolation.db.test.ts',
       'tests/integration/org-member-groups.db.test.ts',
+      'tests/integration/org-people-candidates.db.test.ts',
       'tests/integration/org-root-tables.db.test.ts',
+      // First admission and linking of people through a directory: a scratch database of their own; approval-db lane of plugin-tests.yml.
+      'tests/integration/identity-first-admission-org.db.test.ts',
+      'tests/integration/identity-link-existing-org.db.test.ts',
+      // The account of a person, administered from their own organization: its own scratch database; approval-db lane of plugin-tests.yml.
+      'tests/integration/admin-account-own-org.db.test.ts',
       // MO-S1 strict sessions: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/strict-session.db.test.ts',
       // MO-S2a entry matrix (own scratch database); approval-db lane of plugin-tests.yml.
@@ -290,16 +296,37 @@ export default defineConfig({
       'tests/integration/multitable-org-fence-resolvers.db.test.ts',
       // Background work on sheets of two organizations (own scratch database).
       'tests/integration/multitable-org-fence-background.db.test.ts',
+      // Departures of a member of several organizations, and what is left to them there (own scratch databases).
+      'tests/integration/deprovision-other-org-membership.db.test.ts',
+      'tests/integration/departed-member-abilities.db.test.ts',
+      'tests/integration/lost-rights-org.db.test.ts',
       // Multitable API token organizations (own scratch database).
       'tests/integration/multitable-api-token-org.db.test.ts',
+      'tests/integration/multitable-webhook-org.db.test.ts',
+      'tests/integration/record-subscription-org.db.test.ts',
+      // Approval templates, starts and delegations of two organizations, and whom they may name (own scratch databases).
+      'tests/integration/approval-template-org.db.test.ts',
+      'tests/integration/approval-principals-org.db.test.ts',
       // MO-H0 hard-rule scan: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-hard-rule-scanner.db.test.ts',
       // Multitable base ownership and inherited sheet isolation (own scratch database).
       'tests/integration/org-multitable-bases.db.test.ts',
       'tests/integration/multitable-org-fence-bases.db.test.ts',
+      'tests/integration/multitable-cross-org-reference-wall.db.test.ts',
       'tests/integration/multitable-org-fence.db.test.ts',
       'tests/integration/dingtalk-outbound-org.db.test.ts',
+      'tests/integration/audit-files-org.db.test.ts',
       'tests/integration/strict-mode-closed-surfaces.db.test.ts',
+      'tests/integration/multitable-cross-org-values-wall.db.test.ts',
+      'tests/integration/approval-projection-org.db.test.ts',
+      'tests/integration/approval-breach-org.db.test.ts',
+      'tests/integration/automation-org-rules.db.test.ts',
+      'tests/integration/org-people-grants.db.test.ts',
+      'tests/integration/org-people-cells.db.test.ts',
+      'tests/integration/org-grant-writers.db.test.ts',
+      'tests/integration/org-role-owners.db.test.ts',
+      'tests/integration/approval-read-org.db.test.ts',
+      'tests/integration/approval-action-org.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.

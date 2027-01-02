@@ -26,6 +26,9 @@ export const NOTIFICATION_RECIPIENTS_NOT_BOUND_REASON = 'recipients_not_bound' a
 /** The same channel: the allow-set for the event and its recipients was empty. */
 export const NOTIFICATION_RECIPIENTS_NOT_ALLOWED_REASON = 'recipients_not_allowed' as const
 
+/** Strict organization mode sends an email to several one by one: some of them were accepted, and then it ended. */
+export const NOTIFICATION_PARTLY_SENT_REASON = 'partly_sent' as const
+
 /** The closed set of send_email outcome reasons (step output `reason` and ledger `last_error`). */
 export const SEND_EMAIL_OUTCOME_REASONS = Object.freeze({
   sent: 'sent',
@@ -33,6 +36,7 @@ export const SEND_EMAIL_OUTCOME_REASONS = Object.freeze({
   disabled: 'email_transport_disabled',
   noRecipients: 'email_no_recipients',
   sendFailed: 'email_send_failed',
+  partlySent: 'email_partly_sent',
   sendThrew: 'email_send_threw',
   unrecognized: 'email_result_unrecognized',
 } as const)
@@ -56,7 +60,10 @@ export type SendEmailDeliveryOutcome =
   /** Not provable either way; fail closed, never auto-resent. */
   | {
       outcome: 'outcome_unknown'
-      reason: typeof SEND_EMAIL_OUTCOME_REASONS.sendFailed | typeof SEND_EMAIL_OUTCOME_REASONS.unrecognized
+      reason:
+        | typeof SEND_EMAIL_OUTCOME_REASONS.sendFailed
+        | typeof SEND_EMAIL_OUTCOME_REASONS.partlySent
+        | typeof SEND_EMAIL_OUTCOME_REASONS.unrecognized
     }
 
 const SEND_EMAIL_OUTCOME_REASON_SET: ReadonlySet<string> = new Set(Object.values(SEND_EMAIL_OUTCOME_REASONS))
@@ -87,7 +94,9 @@ export function mapSendEmailDeliveryOutcome(
         ? { outcome: 'failed', reason: SEND_EMAIL_OUTCOME_REASONS.disabled }
         : { outcome: 'failed', reason: SEND_EMAIL_OUTCOME_REASONS.noRecipients }
     case 'failed':
-      return { outcome: 'outcome_unknown', reason: SEND_EMAIL_OUTCOME_REASONS.sendFailed }
+      return metadataReason(result) === NOTIFICATION_PARTLY_SENT_REASON
+        ? { outcome: 'outcome_unknown', reason: SEND_EMAIL_OUTCOME_REASONS.partlySent }
+        : { outcome: 'outcome_unknown', reason: SEND_EMAIL_OUTCOME_REASONS.sendFailed }
     default:
       // `pending` / `scheduled` (deferred) and any literal this module does not know: fail closed.
       return { outcome: 'outcome_unknown', reason: SEND_EMAIL_OUTCOME_REASONS.unrecognized }

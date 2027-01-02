@@ -13,13 +13,17 @@ import {
   type CommentReactionSummary,
   type CommentUnreadSummary,
   type CommentUpdateInput,
+  type MessageOrganization,
 } from '../di/identifiers'
 import type { CollabService } from './CollabService'
 import { db } from '../db/db'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet, fenceOrgOf } from '../org/object-org'
+import { ACTIVE_ORG_MEMBERS } from '../org/org-membership'
+import { keepPrincipals } from '../org/principal-wall'
 import { nowTimestamp } from '../db/type-helpers'
 import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } from './commentRooms'
+import { commentPushRecipients, fromOrganization } from './comment-push-recipients'
 import { insertCommittedAuditKysely, type OapiWriteAuditContext } from '../multitable/oapi-write-audit'
 import { notifyRecordSubscribersWithKysely } from '../multitable/record-subscription-service'
 import { JS_TRIM_WHITESPACE } from '../utils/js-trim-whitespace'
@@ -297,10 +301,13 @@ export type CommentTargetReadChecker = (input: {
   spreadsheetId: string
   rowId: string
   userId: string
+  actingOrgId?: string
 }) => Promise<boolean>
 
-/** The last argument of a push; empty in compatibility mode, so that the push is made as before. */
-type CommentEventSource = [] | [{ readonly organizationId: string }]
+async function memberMentions(tx: typeof db, sheetId: string, userIds: string[]): Promise<string[]> {
+  const kept = await keepPrincipals((text, params) => tx.executeQuery(CompiledQuery.raw(text, params)), { sheetId }, { userIds })
+  return kept.userIds
+}
 
 export class CommentService {
   static inject = [ICollabService, ILogger]
@@ -310,7 +317,7 @@ export class CommentService {
     private logger: ILogger,
   ) {}
 
-  private commentTargetReadChecker: CommentTargetReadChecker = async () => true
+  private commentTargetReadChecker: CommentTargetReadChecker = async () => !isMultiOrgStrict()
 
   setCommentTargetReadChecker(checker: CommentTargetReadChecker): void {
     this.commentTargetReadChecker = checker
@@ -319,43 +326,47 @@ export class CommentService {
   /**
    * Update a comment's content and optionally its mentions.
    *
-   * Mention precedence: if `data.mentions` is provided, those user IDs are
-   * stored directly. Otherwise, mentions are auto-parsed from `data.content`
-   * using the `@[Display Name](user-id)` format.
+   * Explicit mentions take precedence over `@[Display Name](user-id)` tokens in the text.
    */
   async updateComment(commentId: string, userId: string, data: CommentUpdateInput): Promise<Comment> {
-    const existing = await this.getRequiredCommentRow(commentId)
-    const normalizedUserId = this.normalizeUserId(userId)
-    this.assertCommentAuthor(existing, normalizedUserId, 'Only the author can edit this comment')
-    if (existing.resolved) {
-      throw new CommentConflictError('Resolved comments cannot be edited')
+    const write = async (tx: typeof db) => {
+      const existing = await this.getRequiredCommentRow(commentId, tx)
+      const normalizedUserId = this.normalizeUserId(userId)
+      this.assertCommentAuthor(existing, normalizedUserId, 'Only the author can edit this comment')
+      if (existing.resolved) {
+        throw new CommentConflictError('Resolved comments cannot be edited')
+      }
+
+      const previous = new Set(this.parseMentionList(existing.mentions))
+      const requested = this.normalizeMentions(data.mentions ?? this.parseMentions(data.content))
+      const added = await memberMentions(tx, existing.spreadsheet_id, requested.filter(id => !previous.has(id)))
+      const allowed = new Set([...previous, ...added])
+      await tx
+        .updateTable('meta_comments')
+        .set({
+          content: data.content,
+          mentions: JSON.stringify(requested.filter(id => allowed.has(id))),
+          updated_at: nowTimestamp(),
+        })
+        .where('id', '=', commentId)
+        .execute()
+      return { normalizedUserId, added }
     }
-
-    const previousMentions = this.parseMentionList(existing.mentions)
-    const mentions = this.normalizeMentions(data.mentions ?? this.parseMentions(data.content))
-
-    await db
-      .updateTable('meta_comments')
-      .set({
-        content: data.content,
-        mentions: JSON.stringify(mentions),
-        updated_at: nowTimestamp(),
-      })
-      .where('id', '=', commentId)
-      .execute()
+    const { normalizedUserId, added } = await (isMultiOrgStrict() ? db.transaction().execute(write) : write(db))
 
     const comment = await this.getComment(commentId)
     if (!comment) {
       throw new Error('Updated comment could not be reloaded')
     }
 
-    const source = await this.eventSource(comment.spreadsheetId)
-    if (source === null) return this.writeResponse(comment, data.includeAuthorNames)
-    await this.publishCommentUpdated(comment, normalizedUserId, source)
+    const organization = await this.eventOrganization(comment.spreadsheetId)
+    if (organization === null) return this.writeResponse(comment, data.includeAuthorNames)
+    await this.publishCommentUpdated(comment, normalizedUserId, organization)
 
-    for (const mentionUserId of mentions) {
-      if (!mentionUserId || mentionUserId === normalizedUserId || previousMentions.includes(mentionUserId)) continue
-      if (!(await this.canNotifyUserAboutCommentTarget(comment.spreadsheetId, comment.rowId, mentionUserId))) continue
+    const others = added.filter(id => id !== normalizedUserId)
+    for (const recipient of await commentPushRecipients({ sheetId: comment.spreadsheetId }, others)) {
+      if (!(await this.canNotifyUserAboutCommentTarget(comment.spreadsheetId, comment.rowId, recipient))) continue
+      const mentionUserId = recipient.userId
       this.collabService.sendTo(mentionUserId, 'comment:mention', {
         containerId: comment.containerId,
         targetId: comment.targetId,
@@ -364,7 +375,7 @@ export class CommentService {
         rowId: comment.rowId,
         fieldId: comment.fieldId,
         comment,
-      }, ...source)
+      }, ...organization)
     }
 
     return this.writeResponse(comment, data.includeAuthorNames)
@@ -392,23 +403,21 @@ export class CommentService {
       await trx.deleteFrom('meta_comments').where('id', '=', commentId).execute()
     })
 
-    const source = await this.eventSource(existing.spreadsheet_id)
-    if (source !== null) await this.publishCommentDeleted(existing, normalizedUserId, source)
+    const organization = await this.eventOrganization(existing.spreadsheet_id)
+    if (organization !== null) await this.publishCommentDeleted(existing, normalizedUserId, organization)
   }
 
   /**
    * Create a new comment, optionally as a reply to an existing thread.
    *
-   * Mention precedence: if `data.mentions` is provided, those user IDs are
-   * stored directly. Otherwise, mentions are auto-parsed from `data.content`
-   * using the `@[Display Name](user-id)` format.
+   * Explicit mentions take precedence over `@[Display Name](user-id)` tokens in the text.
    */
   async createComment(data: CommentCreateInput & {
     /** OAPI-2a (§6): present only for a token comment-create → committed audit row inserted atomically with the comment (fail-closed). No-op for session. */
     oapiAudit?: OapiWriteAuditContext
   }): Promise<Comment> {
     const id = `cmt_${randomUUID()}`
-    const mentions = this.normalizeMentions(data.mentions ?? this.parseMentions(data.content))
+    let mentions = this.normalizeMentions(data.mentions ?? this.parseMentions(data.content))
     let effectiveFieldId = data.fieldId?.trim() || undefined
 
     if (data.parentId) {
@@ -465,13 +474,14 @@ export class CommentService {
       resolved: false,
       mentions: JSON.stringify(mentions),
     }
-    if (data.oapiAudit) {
-      // OAPI-2a §6: a token comment-create + its committed audit row are atomic (fail-closed) — a failed
-      // audit insert rolls back the comment. Session creates take the unchanged bare insert below.
+    if (data.oapiAudit || (isMultiOrgStrict() && mentions.length > 0)) {
+      // The membership check, insert and any token audit must share the transaction.
       const auditCtx = data.oapiAudit
       await db.transaction().execute(async (trx) => {
+        mentions = await memberMentions(trx, data.spreadsheetId, mentions)
+        commentValues.mentions = JSON.stringify(mentions)
         await trx.insertInto('meta_comments').values(commentValues).execute()
-        await insertCommittedAuditKysely(trx, auditCtx, { detail: { commentId: id } })
+        if (auditCtx) await insertCommittedAuditKysely(trx, auditCtx, { detail: { commentId: id } })
       })
     } else {
       await db.insertInto('meta_comments').values(commentValues).execute()
@@ -494,19 +504,19 @@ export class CommentService {
       fieldId: effectiveFieldId,
       comment,
     }
-    const source = await this.eventSource(data.spreadsheetId)
-    if (source !== null) {
+    const organization = await this.eventOrganization(data.spreadsheetId)
+    if (organization !== null) {
       this.collabService.broadcastTo(
         buildCommentRecordRoom({ spreadsheetId: data.spreadsheetId, rowId: data.rowId }),
         'comment:created',
         createdPayload,
-        ...source,
+        ...organization,
       )
       this.collabService.broadcastTo(
         buildCommentSheetRoom({ spreadsheetId: data.spreadsheetId }),
         'comment:created',
         createdPayload,
-        ...source,
+        ...organization,
       )
       await this.publishCommentActivity({
         kind: 'created',
@@ -518,12 +528,12 @@ export class CommentService {
         fieldId: effectiveFieldId,
         commentId: comment.id,
         authorId: data.authorId,
-      }, source)
-      for (const mentionUserId of mentions) {
-        if (mentionUserId && mentionUserId !== data.authorId) {
-          if (!(await this.canNotifyUserAboutCommentTarget(data.spreadsheetId, data.rowId, mentionUserId))) continue
-          this.collabService.sendTo(mentionUserId, 'comment:mention', createdPayload, ...source)
-        }
+      }, organization)
+      const others = mentions.filter(id => id && id !== data.authorId)
+      for (const recipient of await commentPushRecipients({ sheetId: data.spreadsheetId }, others)) {
+        if (!(await this.canNotifyUserAboutCommentTarget(data.spreadsheetId, data.rowId, recipient))) continue
+        const mentionUserId = recipient.userId
+        this.collabService.sendTo(mentionUserId, 'comment:mention', createdPayload, ...organization)
       }
     }
     try {
@@ -641,7 +651,7 @@ export class CommentService {
    *    by the G-8 sheet-read gate and the row-level read deny;
    *  - only on comments AUTHORED BY `authorId` (the only comments the UI lets that user edit), and
    *    each comment gets labels for its OWN mentions only;
-   *  - only ACTIVE users (`is_active = true`, the same set the mention search returns). A deactivated
+   *  - only ACTIVE users (`is_active = true`), even after they leave the organization. A deactivated
    *    or deleted user gets no entry, deterministically — the client shows a neutral placeholder;
    *  - at most MENTION_LABELS_MAX_IDS distinct ids per page (first appearance in page order), the
    *    mention search's own per-request ceiling. Later ids get no entry.
@@ -691,9 +701,7 @@ export class CommentService {
   /**
    * @-mention candidates: active users matching `q` (name / email / id substring).
    *
-   * #5795 — BOUNDED DISCLOSURE, ELIGIBILITY UNCHANGED. The candidate set is still "every active user
-   * in the deployment" (the predicate below is untouched: `is_active = true` plus the term); what
-   * changed is how much of it one call can see:
+   * In strict mode the membership filter precedes the page limit and its extra probe row.
    *  - no term ⇒ no rows. A term-less call used to return the first active users of the deployment
    *    (50 by default, up to 100 on request; label + email subtitle); it now returns an empty list
    *    WITHOUT issuing any query. The routes answer such a
@@ -724,7 +732,7 @@ export class CommentService {
    */
   async listMentionCandidates(
     spreadsheetId: string,
-    options?: { q?: string; limit?: number; match?: 'exact-email' },
+    options?: { q?: string; limit?: number; match?: 'exact-email'; authenticatedTenantId?: string },
   ): Promise<{ items: CommentMentionCandidate[] }> {
     const normalizedSheetId = spreadsheetId.trim()
     if (!normalizedSheetId) return { items: [] }
@@ -742,9 +750,15 @@ export class CommentService {
     const startsWithQuery = `${escapedQuery}%`
     const exactEmail = options?.match === 'exact-email'
 
-    const rows = await db
+    const orgId = fenceOrgOf(options ?? {})
+    if (orgId === null) return { items: [] }
+    let candidates = db
       .selectFrom('users')
       .where('is_active', '=', true)
+    if (orgId !== undefined) {
+      candidates = candidates.where(sql<boolean>`id IN (SELECT uo.user_id ${sql.raw(ACTIVE_ORG_MEMBERS)} AND uo.org_id = ${orgId})`)
+    }
+    const rows = await candidates
       .where((eb) => eb.or(exactEmail
         ? [sql<boolean>`lower(btrim(coalesce(email, ''), ${JS_TRIM_WHITESPACE})) = ${normalizedQuery}`]
         : [
@@ -1389,19 +1403,19 @@ export class CommentService {
         fieldId: result.field_id ?? undefined,
         commentId,
       }
-      const source = await this.eventSource(result.spreadsheet_id)
-      if (source !== null) {
+      const organization = await this.eventOrganization(result.spreadsheet_id)
+      if (organization !== null) {
         this.collabService.broadcastTo(
           buildCommentRecordRoom({ spreadsheetId: result.spreadsheet_id, rowId: result.row_id }),
           'comment:resolved',
           resolvedPayload,
-          ...source,
+          ...organization,
         )
         this.collabService.broadcastTo(
           buildCommentSheetRoom({ spreadsheetId: result.spreadsheet_id }),
           'comment:resolved',
           resolvedPayload,
-          ...source,
+          ...organization,
         )
         await this.publishCommentActivity({
           kind: 'resolved',
@@ -1412,7 +1426,7 @@ export class CommentService {
           rowId: result.row_id,
           fieldId: result.field_id ?? undefined,
           commentId,
-        }, source)
+        }, organization)
       }
     }
   }
@@ -1425,12 +1439,10 @@ export class CommentService {
     return normalized
   }
 
-  private async getRequiredCommentRow(commentId: string): Promise<CommentRow> {
-    const row = await db
-      .selectFrom('meta_comments')
-      .selectAll()
-      .where('id', '=', commentId)
-      .executeTakeFirst()
+  private async getRequiredCommentRow(commentId: string, tx: typeof db = db): Promise<CommentRow> {
+    const lookup = tx.selectFrom('meta_comments').selectAll().where('id', '=', commentId)
+    // Compare against the mentions of the row this edit will replace, even if another edit races it.
+    const row = await (tx.isTransaction ? lookup.forUpdate() : lookup).executeTakeFirst()
 
     if (!row) {
       throw new CommentNotFoundError('Comment not found')
@@ -1449,9 +1461,11 @@ export class CommentService {
     return [...new Set((rowIds ?? []).map((rowId) => rowId.trim()).filter((rowId) => rowId.length > 0))]
   }
 
-  private async canNotifyUserAboutCommentTarget(spreadsheetId: string, rowId: string, userId: string): Promise<boolean> {
+  private async canNotifyUserAboutCommentTarget(
+    spreadsheetId: string, rowId: string, recipient: { userId: string; actingOrgId?: string },
+  ): Promise<boolean> {
     try {
-      return await this.commentTargetReadChecker({ spreadsheetId, rowId, userId })
+      return await this.commentTargetReadChecker({ spreadsheetId, rowId, ...recipient })
     } catch (error) {
       this.logger.warn('Comment mention read-target check failed', error instanceof Error ? error : undefined)
       return false
@@ -1463,11 +1477,11 @@ export class CommentService {
    * because a push may wait while the person it is for changes organization. Null where the sheet belongs to nobody:
    * then nobody is told. Compatibility mode names no organization.
    */
-  private async eventSource(spreadsheetId: string): Promise<CommentEventSource | null> {
+  private async eventOrganization(spreadsheetId: string): Promise<MessageOrganization | null> {
     if (!isMultiOrgStrict()) return []
     try {
       const { actingOrgId } = await actingForSheet((text, params) => db.executeQuery(CompiledQuery.raw(text, params ?? [])), spreadsheetId)
-      return actingOrgId ? [{ organizationId: actingOrgId }] : null
+      return actingOrgId ? fromOrganization(actingOrgId) : null
     } catch (error) {
       // The comment itself is stored: not knowing whom to tell must not make the request fail.
       this.logger.warn('Comment event organization lookup failed', error instanceof Error ? error : undefined)
@@ -1475,23 +1489,24 @@ export class CommentService {
     }
   }
 
-  private async publishCommentActivity(payload: CommentActivityPayload, source: CommentEventSource): Promise<void> {
+  private async publishCommentActivity(payload: CommentActivityPayload, organization: MessageOrganization): Promise<void> {
     const getSubscriberIds = (this.collabService as { getCommentInboxSubscriberIds?: () => string[] })
       .getCommentInboxSubscriberIds
     if (!getSubscriberIds) return
     const subscriberIds = getSubscriberIds.call(this.collabService)
-    for (const userId of subscriberIds) {
-      if (!(await this.canNotifyUserAboutCommentTarget(payload.spreadsheetId, payload.rowId, userId))) continue
+    for (const recipient of await commentPushRecipients({ sheetId: payload.spreadsheetId }, subscriberIds)) {
+      if (!(await this.canNotifyUserAboutCommentTarget(payload.spreadsheetId, payload.rowId, recipient))) continue
+      const { userId } = recipient
       this.collabService.broadcastTo(
         buildCommentInboxRoom({ userId }),
         'comment:activity',
         payload,
-        ...source,
+        ...organization,
       )
     }
   }
 
-  private async publishCommentUpdated(comment: Comment, authorId: string, source: CommentEventSource): Promise<void> {
+  private async publishCommentUpdated(comment: Comment, authorId: string, organization: MessageOrganization): Promise<void> {
     const payload = {
       containerId: comment.containerId,
       targetId: comment.targetId,
@@ -1505,13 +1520,13 @@ export class CommentService {
       buildCommentRecordRoom({ spreadsheetId: comment.spreadsheetId, rowId: comment.rowId }),
       'comment:updated',
       payload,
-      ...source,
+      ...organization,
     )
     this.collabService.broadcastTo(
       buildCommentSheetRoom({ spreadsheetId: comment.spreadsheetId }),
       'comment:updated',
       payload,
-      ...source,
+      ...organization,
     )
     await this.publishCommentActivity({
       kind: 'updated',
@@ -1523,10 +1538,10 @@ export class CommentService {
       fieldId: comment.fieldId,
       commentId: comment.id,
       authorId,
-    }, source)
+    }, organization)
   }
 
-  private async publishCommentDeleted(row: CommentRow, authorId: string, source: CommentEventSource): Promise<void> {
+  private async publishCommentDeleted(row: CommentRow, authorId: string, organization: MessageOrganization): Promise<void> {
     const payload = {
       containerId: row.container_id,
       targetId: row.target_id,
@@ -1540,13 +1555,13 @@ export class CommentService {
       buildCommentRecordRoom({ spreadsheetId: row.spreadsheet_id, rowId: row.row_id }),
       'comment:deleted',
       payload,
-      ...source,
+      ...organization,
     )
     this.collabService.broadcastTo(
       buildCommentSheetRoom({ spreadsheetId: row.spreadsheet_id }),
       'comment:deleted',
       payload,
-      ...source,
+      ...organization,
     )
     await this.publishCommentActivity({
       kind: 'deleted',
@@ -1558,7 +1573,7 @@ export class CommentService {
       fieldId: row.field_id ?? undefined,
       commentId: row.id,
       authorId,
-    }, source)
+    }, organization)
   }
 
   private async getComment(id: string): Promise<Comment | undefined> {

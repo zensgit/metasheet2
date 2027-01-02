@@ -1,17 +1,25 @@
-import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { fenceOrgOf, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import type { QueryFn } from './permission-service'
 
 type LiveLinkRecord = { data: Record<string, unknown> }
 
-// Link values are record ids. Check their actual sheet even when the field definition came from storage.
-export function loadLinkTargetRows(query: QueryFn, sheetId: string, recordIds: string[], access: OrgBoundAccess) {
+/**
+ * Link values are record ids. Check their actual sheet even when the field definition came from storage.
+ *
+ * A field that links to a sheet outside the organization, or to none, is refused as a reference whatever record is named.
+ * A record that is missing from a sheet inside it is left to the caller, in the same words wherever the record is.
+ */
+export async function loadLinkTargetRows(query: QueryFn, sheetId: string, recordIds: string[], access: OrgBoundAccess) {
   const orgId = fenceOrgOf(access)
   const sql = 'SELECT id FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])'
   if (orgId === undefined) return query(sql, [sheetId, recordIds])
-  return query(
+  const found = await query(
     `${sql} AND sheet_id IN (SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE b.org_id = $3)`,
     [sheetId, recordIds, orgId],
   )
+  if (found.rows.length < recordIds.length && !await isSheetInsideFence(query, sheetId, access)) throw new CrossOrgReferenceError()
+  return found
 }
 
 export function isRetryableLiveLinkDatabaseConflict(error: unknown): boolean {

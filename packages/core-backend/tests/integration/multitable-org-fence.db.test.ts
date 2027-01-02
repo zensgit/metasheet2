@@ -175,19 +175,167 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     }
   })
 
+  it('delivers comment mentions and inbox activity only to readers in the sheet organization', async () => {
+    const { CollabService } = await import('../../src/services/CollabService')
+    const { poolManager } = await import('../../src/integration/db/connection-pool')
+    const { aAdmin, bAdmin, aMember, bMember, noOrg, moved } = fx.users
+    const recipients = [aAdmin, bAdmin, bMember, noOrg]
+    const subscribers = vi.spyOn(CollabService.prototype, 'getCommentInboxSubscriberIds').mockReturnValue(recipients)
+    const sends = vi.spyOn(CollabService.prototype, 'sendTo')
+    const broadcasts = vi.spyOn(CollabService.prototype, 'broadcastTo')
+    const queries = vi.spyOn(poolManager.get(), 'query')
+    try {
+      const { sheet, record } = fx.objects.a.ids
+      const body = { spreadsheetId: sheet, rowId: record, content: 'new', mentions: recipients }
+      const create = await request('aMember', 'POST', '/api/comments', body)
+      expect(create.status).toBe(201)
+      const edit = await request('aMember', 'PATCH', '/api/comments/' + create.data.data.comment.id, {
+        content: 'edited', mentions: [...recipients, aMember, moved],
+      })
+      expect(edit.status).toBe(200)
+      const activity = broadcasts.mock.calls.filter(([, event]) => event === 'comment:activity')
+      expect.soft(activity.map(([room, , , org]) => [room, org])).toEqual([
+        ['comments-inbox:' + aAdmin, fx.orgs.a], ['comments-inbox:' + aAdmin, fx.orgs.a],
+      ])
+      expect.soft(sends.mock.calls.filter(([, event]) => event === 'comment:mention').map(([id, , , org]) => [id, org]))
+        .toEqual([[aAdmin, fx.orgs.a], [moved, fx.orgs.a]])
+      const batches = queries.mock.calls.filter(([sql, args]) =>
+        sql.includes('user_orgs') && Array.isArray(args?.[0]) && args[1] === sheet)
+      // A comment keeps the mentions of members only, so nobody else is asked about when they are sent.
+      expect(batches.map(([, args]) => args?.[0])).toEqual([recipients, [aAdmin], recipients, [moved]])
+      vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+      sends.mockClear()
+      broadcasts.mockClear()
+      queries.mockClear()
+      expect((await request('aMember', 'POST', '/api/comments', body)).status).toBe(201)
+      expect(sends.mock.calls).toContainEqual([bAdmin, 'comment:mention', expect.anything()])
+      expect(broadcasts.mock.calls).toContainEqual(['comments-inbox:' + bAdmin, 'comment:activity', expect.anything()])
+      expect(queries.mock.calls.some(([sql, args]) =>
+        sql.includes('user_orgs') && Array.isArray(args?.[0]) && args[1] === sheet)).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+      subscribers.mockRestore()
+      sends.mockRestore()
+      broadcasts.mockRestore()
+      queries.mockRestore()
+    }
+  })
+
+  it('filters approval mentions in one batch by the active organization of the instance', async () => {
+    const { CollabService } = await import('../../src/services/CollabService')
+    const { notifyApprovalCommentMentions } = await import('../../src/services/approval-comment-service')
+    const { poolManager } = await import('../../src/integration/db/connection-pool')
+    const { aAdmin, bAdmin, bMember, noOrg } = fx.users
+    const input = {
+      instanceId: fx.objects.b.ids.approval!, commentId: randomUUID(), authorId: bMember,
+      mentions: [aAdmin, bAdmin, noOrg, fx.targets.users.bind],
+    }
+    const sends = vi.spyOn(CollabService.prototype, 'sendTo')
+    const queries = vi.spyOn(poolManager.get(), 'query')
+    try {
+      vi.stubEnv('APPROVAL_S1_ORG_PIN_ENABLED', 'false')
+      await notifyApprovalCommentMentions(input)
+      expect.soft(sends.mock.calls.map(([id, , , org]) => [id, org])).toEqual([[bAdmin, fx.orgs.b]])
+      const batches = () => queries.mock.calls.filter(([sql, args]) =>
+        sql.includes('user_orgs') && Array.isArray(args?.[0]) && args[1] === input.instanceId)
+      expect.soft(batches()).toHaveLength(1)
+      sends.mockClear()
+      await fx.db.query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [fx.orgs.b])
+      try {
+        await notifyApprovalCommentMentions(input)
+        expect.soft(sends).not.toHaveBeenCalled()
+      } finally {
+        await fx.db.query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [fx.orgs.b])
+      }
+      vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+      sends.mockClear()
+      queries.mockClear()
+      await notifyApprovalCommentMentions(input)
+      expect(sends.mock.calls.map(([id]) => id)).toEqual([aAdmin, bAdmin])
+      expect(batches()).toHaveLength(0)
+    } finally {
+      vi.unstubAllEnvs()
+      sends.mockRestore()
+      queries.mockRestore()
+    }
+  })
+
+  it('fences bulk preview and cached commits before reading fields or cached values', async () => {
+    const { sheet, field, record } = fx.objects.b.ids
+    const check = (actor: ActorKey, id: string) => {
+      const path = root + '/sheets/' + id + '/ai/shortcut/'
+      return Promise.all([
+        request(actor, 'POST', path + 'bulk-preview', { fieldId: field, scope: 'sheet' }),
+        request(actor, 'POST', path + 'bulk-commit', { runId: 'absent', recordIds: [record] }),
+      ])
+    }
+    for (const actor of outsiders) {
+      const absent = await check(actor, randomUUID())
+      const foreign = await check(actor, sheet!)
+      for (const [i, reply] of foreign.entries()) {
+        expect(reply.status).toBe(actor === 'noOrg' ? 403 : 404)
+        sameResponse(reply, absent[i]!, actor)
+      }
+    }
+    const [preview, commit] = await check('bMember', sheet!)
+    expect(preview.text).toContain('no persisted aiShortcut config')
+    expect(commit.data.outcomes).toEqual([{ recordId: record, outcome: 'not_in_cache' }])
+  })
+
+  it('fences single-record shortcuts and formula prompts before provider preflight', async () => {
+    const { AiProviderClient } = await import('../../src/services/ai-provider-client')
+    const preflight = vi.spyOn(AiProviderClient.prototype, 'preflight').mockReturnValue({ ok: false, message: 'offline' })
+    const { sheet, field, record } = fx.objects.b.ids
+    const check = (actor: ActorKey, id: string) => {
+      const path = root + '/sheets/' + id + '/ai/'
+      return Promise.all([
+        request(actor, 'POST', path + 'shortcut/preview', { fieldId: field, recordId: record }),
+        request(actor, 'POST', path + 'shortcut/run', { fieldId: field, recordId: record }),
+        request(actor, 'POST', path + 'suggest-formula', { instruction: 'Sum the amounts' }),
+      ])
+    }
+    try {
+      for (const actor of outsiders) {
+        const absent = await check(actor, randomUUID())
+        const foreign = await check(actor, sheet!)
+        for (const [i, reply] of foreign.entries()) {
+          expect(reply.status).toBe(actor === 'noOrg' ? 403 : 404)
+          sameResponse(reply, absent[i]!, actor)
+        }
+      }
+      expect(preflight).not.toHaveBeenCalled()
+      const [preview, run, formula] = await check('bMember', sheet!)
+      expect(preview.text).toContain('no persisted aiShortcut config')
+      expect(run.text).toContain('no persisted aiShortcut config')
+      expect(formula.text).toContain('AI_BLOCKED')
+      expect(preflight).toHaveBeenCalledOnce()
+    } finally {
+      preflight.mockRestore()
+    }
+  })
+
   it('looks up earlier entries for a sheet of another organization as for one that is not there', async () => {
-    const { sheet, record } = fx.objects.b.ids
+    const { base, sheet, record } = fx.objects.b.ids
+    const id = `sheet-${randomUUID()}`
     const lookup = (actor: ActorKey, sheetId: string) =>
       request(actor, 'POST', `${root}/sheets/${sheetId}/stock-prep-fill-history`, { recordIds: [record] })
-    for (const actor of outsiders) {
-      // The refusal names the sheet that was asked for.
-      const [missing, foreign] = [await lookup(actor, 'absent-sheet'), await lookup(actor, sheet!)]
-      // A session without an organization is told so before any sheet is looked up.
-      expect.soft(missing.status, actor).toBe(actor === 'noOrg' ? 403 : 404)
-      expect.soft([foreign.status, foreign.text.replaceAll(sheet!, 'absent-sheet')], actor).toEqual([missing.status, missing.text])
+    // The refusal names the sheet that was asked for: one id, before and after the other organization has a sheet with it.
+    const answers = async () => Promise.all(outsiders.map(async actor => {
+      const { status, code, text } = await lookup(actor, id)
+      return { actor, status, code, text }
+    }))
+    const missing = await answers()
+    // A session without an organization is told so before any sheet is looked up.
+    expect(missing.map(({ actor, status, code }) => [actor, status, code]))
+      .toEqual(outsiders.map(actor => actor === 'noOrg' ? [actor, 403, 'SESSION_ORG_REQUIRED'] : [actor, 404, 'NOT_FOUND']))
+    await fx.db.query('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [id, base])
+    try {
+      expect(await answers()).toEqual(missing)
+      // The sheets are there for their own organization, and are no stock-preparation sheets.
+      for (const own of [id, sheet!]) expect((await lookup('bMember', own)).status).toBe(403)
+    } finally {
+      await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [id])
     }
-    // The sheet is there for its own organization, and is no stock-preparation sheet.
-    expect((await lookup('bMember', sheet!)).status).toBe(403)
   })
 
   it('applies the sheet limit after the fence', async () => {
@@ -360,20 +508,21 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     expect((await query('SELECT name FROM meta_fields WHERE id = $1', [fieldId])).rows[0].name).not.toBe('replacement')
   })
 
-  it('starts one approval for merged rows in the organization of their sheet, and none for a rule whose creator left it or moved to another', async () => {
+  it('starts one approval for merged rows in the organization of their sheet, and none for a suspended one or a rule whose creator left it or moved to another', async () => {
     const { eventBus } = await import('../../src/integration/events/event-bus')
     const { poolManager } = await import('../../src/integration/db/connection-pool')
     const { AutomationBatchWorker } = await import('../../src/multitable/automation-batch-worker')
     const { readBatchApprovalChoice } = await import('../../src/multitable/automation-batch-approval')
     const query = fx.db.query.bind(fx.db)
-    const { sheet, record } = await ownSheet(fx, 'a')
-    const creator = fx.users.aMember
-    const made = await request('aMember', 'POST', '/api/approval-templates', {
+    // The first organization of an installation is never suspended, so this happens in the other one.
+    const { sheet, record } = await ownSheet(fx, 'b')
+    const creator = fx.users.bMember
+    const made = await request('bMember', 'POST', '/api/approval-templates', {
       key: 'merged-' + randomUUID(), name: 'merged', formSchema: { fields: [] },
       approvalGraph: {
         nodes: [
           { key: 'start', type: 'start', config: {} },
-          { key: 'approve', type: 'approval', config: { assigneeType: 'user', assigneeIds: [fx.users.aAdmin] } },
+          { key: 'approve', type: 'approval', config: { assigneeType: 'user', assigneeIds: [fx.users.bAdmin] } },
           { key: 'end', type: 'end', config: {} },
         ],
         edges: [{ key: 'e1', source: 'start', target: 'approve' }, { key: 'e2', source: 'approve', target: 'end' }],
@@ -381,7 +530,7 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     })
     expect(made.status, made.text).toBeLessThan(300)
     const templateId = made.data.id as string
-    const published = await request('aMember', 'POST', `/api/approval-templates/${templateId}/publish`, { policy: { allowRevoke: true } })
+    const published = await request('bMember', 'POST', `/api/approval-templates/${templateId}/publish`, { policy: { allowRevoke: true } })
     expect(published.status, published.text).toBe(200)
     await query(`INSERT INTO multitable_batch_result_configs (sheet_id, updated_by, workflow) VALUES ($1, $2, $3)`,
       [sheet, creator, JSON.stringify({ templateId })])
@@ -412,7 +561,7 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
 
     const sent = await deliver(record!)
     expect(sent).toEqual({ status: 'sent', reason: null, approval: expect.any(String) })
-    const started = [{ id: sent.approval, org_id: fx.orgs.a, requester: creator }]
+    const started = [{ id: sent.approval, org_id: fx.orgs.b, requester: creator }]
     expect(await approvals()).toEqual(started)
 
     const another = async () => {
@@ -420,17 +569,25 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
       await query("INSERT INTO meta_records (id, sheet_id, version, data) VALUES ($1, $2, 1, '{}')", [id, sheet])
       return id
     }
-    await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+    const waiting = await another()
+    await query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [fx.orgs.b])
+    try {
+      expect.soft(await deliver(waiting)).toEqual({ status: 'failed', reason: 'creator_unauthorized', approval: null })
+      expect.soft(await approvals()).toEqual(started)
+    } finally {
+      await query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [fx.orgs.b])
+    }
+    await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.b])
     try {
       expect.soft(await deliver(await another())).toEqual({ status: 'failed', reason: 'creator_unauthorized', approval: null })
       expect.soft(await approvals()).toEqual(started)
       // The permissions of the creator are still there, and an approval goes to the one organization its requester is in.
-      await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [creator, fx.orgs.b])
+      await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [creator, fx.orgs.a])
       expect.soft(await deliver(await another())).toEqual({ status: 'failed', reason: 'creator_unauthorized', approval: null })
       expect(await approvals()).toEqual(started)
     } finally {
-      await query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.b])
-      await query('UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+      await query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+      await query('UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.b])
     }
   }, 60_000)
 
@@ -458,17 +615,23 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     expect(published.status, published.text).toBe(200)
     const definitionId = (await query(`SELECT d.id FROM approval_published_definitions d JOIN approval_templates t
       ON t.active_version_id = d.template_version_id WHERE t.id = $1 AND d.is_active`, [templateId])).rows[0].id as string
-    const send = async (org: { authenticatedTenantId?: string; actingOrgId?: string }, before = async () => {}) => {
+    const send = async (org: { authenticatedTenantId?: string; actingOrgId?: string }, before = async () => {}, by = product) => {
       const access = { userId, ...org }
       const plan = await previewBatchPush(access, sheet!, { operationId: randomUUID(), recordIds: [record!], groupFieldIds: [] })
       await before()
-      return sendBatchPushGroup(query, product, access, plan.id, plan.groups[0]!.id, { templateId, definitionId, formData: { linked: { recordId: record } } })
+      return sendBatchPushGroup(query, by, access, plan.id, plan.groups[0]!.id, { templateId, definitionId, formData: { linked: { recordId: record } } })
     }
     const approvals = async () => (await query('SELECT id, org_id FROM approval_instances WHERE template_id = $1 ORDER BY id', [templateId])).rows
 
     // With a session, and as work without one that acts for the organization of the sheet.
     const sent = [await send({ authenticatedTenantId: fx.orgs.a }), await send({ actingOrgId: fx.orgs.a })].map(group => group!.instance_id as string)
     const started = sent.sort().map(id => ({ id, org_id: fx.orgs.a }))
+    expect(await approvals()).toEqual(started)
+
+    // One that says it came out in another organization than the sheet's.
+    const elsewhere = Object.create(product, { createApproval: { value: (...[request, requester, binding]: Parameters<typeof product.createApproval>) =>
+      product.createApproval(request, requester, { ...binding!, bind: (q, created) => binding!.bind(q, { ...created, orgId: fx.orgs.b }) }) } }) as typeof product
+    await expect(send({ authenticatedTenantId: fx.orgs.a }, undefined, elsewhere)).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' })
     expect(await approvals()).toEqual(started)
 
     try {

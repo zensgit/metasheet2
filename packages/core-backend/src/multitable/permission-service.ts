@@ -29,7 +29,9 @@ import { isAssignmentResultsStorageId } from './assignment-results-identity-prot
 import type { Request } from 'express'
 import { visibleUserPredicate } from '../admin/user-visibility'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { isBaseInsideFence, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { orgGroupCondition, orgPeopleCondition } from '../org/org-directory-search'
+import { orgRoleCondition } from '../org/role-home-org'
+import { actingForSheet, isBaseInsideFence, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
 
 import {
   deriveCapabilities,
@@ -56,9 +58,10 @@ import {
   restrictAttendanceMirrorCapabilities,
 } from './attendance-mirror-access'
 import {
-  APPROVAL_PROJECTION_BASE_ID,
+  approvalProjectionBaseCondition,
   restrictApprovalProjectionCapabilitiesPerRow,
-  isApprovalProjectionBaseId,
+  isApprovalProjectionBase,
+  isApprovalProjectionBaseIdCandidate,
   approvalProjectionParticipantPredicateSql,
 } from './approval-projection-constants'
 import {
@@ -448,6 +451,7 @@ export async function listSheetPermissionCandidates(
   query: QueryFn,
   sheetId: string,
   params: { q?: string; limit: number },
+  access: OrgBoundAccess = {},
 ): Promise<MultitableSheetPermissionCandidate[]> {
   const limit = Math.max(0, Math.floor(params.limit))
   const pageSize = Math.max(limit, CANDIDATE_SCAN_PAGE_SIZE)
@@ -455,7 +459,7 @@ export async function listSheetPermissionCandidates(
   const eligible: MultitableSheetPermissionCandidate[] = []
   let offset = 0
   while (eligible.length < limit && offset < scanCeiling) {
-    const page = await readSheetPermissionCandidatePage(query, sheetId, params.q, pageSize, offset)
+    const page = await readSheetPermissionCandidatePage(query, sheetId, params.q, pageSize, offset, access)
     eligible.push(...page.eligible)
     offset += page.rowCount
     if (page.rowCount < pageSize) break
@@ -469,9 +473,15 @@ async function readSheetPermissionCandidatePage(
   rawQ: string | undefined,
   pageSize: number,
   offset: number,
+  access: OrgBoundAccess,
 ): Promise<{ eligible: MultitableSheetPermissionCandidate[]; rowCount: number }> {
   const q = rawQ?.trim() ?? ''
   const term = q ? `%${q}%` : '%'
+  const params: unknown[] = [sheetId, q, term, pageSize, offset]
+  const users = orgPeopleCondition(access, 'u.id', params)
+  const members = orgPeopleCondition(access, 'gm.user_id', params)
+  const groups = orgGroupCondition(access, 'g.org_id', params)
+  const roles = orgRoleCondition(access, 'r.id', params)
   const result = await query(
     `WITH user_candidates AS (
         SELECT
@@ -494,7 +504,7 @@ async function readSheetPermissionCandidatePage(
           ON sp.sheet_id = $1
          AND sp.subject_type = 'user'
          AND sp.subject_id = u.id
-        WHERE ${visibleUserPredicate('u')}
+        WHERE ${visibleUserPredicate('u')}${users}
           AND ($2 = '' OR u.id ILIKE $3 OR u.email ILIKE $3 OR COALESCE(u.name, '') ILIKE $3 OR COALESCE(u.username, '') ILIKE $3)
         GROUP BY u.id, u.name, u.email, u.username, u.is_active
       ),
@@ -509,19 +519,19 @@ async function readSheetPermissionCandidatePage(
           NULL::text AS role_name,
           g.name AS group_name,
           g.description AS group_description,
-          COUNT(gm.user_id)::integer AS member_count,
+          COUNT(${members ? 'DISTINCT ' : ''}gm.user_id)::integer AS member_count,
           COALESCE(
             ARRAY_AGG(sp.perm_code ORDER BY sp.perm_code) FILTER (WHERE sp.perm_code IS NOT NULL),
             ARRAY[]::text[]
           ) AS permission_codes
         FROM platform_member_groups g
         LEFT JOIN platform_member_group_members gm
-          ON gm.group_id = g.id
+          ON gm.group_id = g.id${members}
         LEFT JOIN spreadsheet_permissions sp
           ON sp.sheet_id = $1
          AND sp.subject_type = 'member-group'
          AND sp.subject_id = g.id::text
-        WHERE ($2 = '' OR g.id::text ILIKE $3 OR COALESCE(g.name, '') ILIKE $3 OR COALESCE(g.description, '') ILIKE $3)
+        WHERE ($2 = '' OR g.id::text ILIKE $3 OR COALESCE(g.name, '') ILIKE $3 OR COALESCE(g.description, '') ILIKE $3)${groups}
         GROUP BY g.id, g.name, g.description
       ),
       role_candidates AS (
@@ -545,7 +555,7 @@ async function readSheetPermissionCandidatePage(
           ON sp.sheet_id = $1
          AND sp.subject_type = 'role'
          AND sp.subject_id = r.id
-        WHERE ($2 = '' OR r.id ILIKE $3 OR COALESCE(r.name, '') ILIKE $3)
+        WHERE ($2 = '' OR r.id ILIKE $3 OR COALESCE(r.name, '') ILIKE $3)${roles}
         GROUP BY r.id, r.name
       )
       SELECT *
@@ -566,7 +576,7 @@ async function readSheetPermissionCandidatePage(
         COALESCE(NULLIF(user_name, ''), NULLIF(user_email, ''), NULLIF(user_username, ''), NULLIF(group_name, ''), NULLIF(role_name, ''), subject_id) ASC,
         subject_id ASC
       LIMIT $4 OFFSET $5`,
-    [sheetId, q, term, pageSize, offset],
+    params,
   )
 
   const rowCount = result.rows.length
@@ -675,7 +685,7 @@ export async function loadSheetMemberUserIdSet(
   sheetId: string,
 ): Promise<Set<string>> {
   // Bounded but generous; person fields validate against the full eligible-member roster.
-  const candidates = await listSheetPermissionCandidates(query, sheetId, { limit: 10000 })
+  const candidates = await listSheetPermissionCandidates(query, sheetId, { limit: 10000 }, await actingForSheet(query, sheetId))
   const members = new Set<string>()
   for (const candidate of candidates) {
     if (candidate.subjectType !== 'user') continue
@@ -1004,9 +1014,9 @@ export async function loadFieldPermissionScopeMap(
   }
 }
 
-/** Also used when the sheet metadata was read in a single batch. */
-export function rowLevelReadDenyEnabledForSheet(row?: { enabled?: boolean; base_id?: string }): boolean {
-  return isApprovalProjectionBaseId(row?.base_id) || row?.enabled === true
+/** For sheets whose metadata was read in a single batch, with the projection bases among theirs (`loadApprovalProjectionBaseIds`). */
+export function rowLevelReadDenyEnabledForSheet(row: { enabled?: boolean; base_id?: string } | undefined, projectionBases: ReadonlySet<string>): boolean {
+  return row?.enabled === true || (row?.base_id !== undefined && projectionBases.has(row.base_id))
 }
 
 /**
@@ -1028,7 +1038,8 @@ export async function loadRowLevelReadDenyEnabled(query: QueryFn, sheetId: strin
       [sheetId],
     )
     const row = r.rows[0] as { enabled?: boolean; base_id?: string } | undefined
-    return rowLevelReadDenyEnabledForSheet(row)
+    if (isApprovalProjectionBaseIdCandidate(row?.base_id) && await isApprovalProjectionBase(query, row?.base_id)) return true
+    return row?.enabled === true
   } catch (err) {
     if (
       isUndefinedTableError(err, 'meta_sheets')
@@ -1061,14 +1072,17 @@ export async function loadApprovalProjectionParticipantSheetIds(
 ): Promise<Set<string>> {
   if (sheetIds.length === 0 || !userId) return new Set()
   try {
+    const params: unknown[] = [sheetIds]
+    const inProjectionBase = approvalProjectionBaseCondition('s.base_id', params)
+    params.push(userId)
     const result = await query(
       `SELECT DISTINCT s.id
          FROM meta_sheets s
          JOIN meta_records r ON r.sheet_id = s.id
         WHERE s.id = ANY($1::text[])
-          AND s.base_id = $2
-          AND ${approvalProjectionParticipantPredicateSql('r.data', 'r.sheet_id', '$3')}`,
-      [sheetIds, APPROVAL_PROJECTION_BASE_ID, userId],
+          AND ${inProjectionBase}
+          AND ${approvalProjectionParticipantPredicateSql('r.data', 'r.sheet_id', `$${params.length}`)}`,
+      params,
     )
     return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
   } catch {
@@ -1872,14 +1886,15 @@ export async function filterReadableSheetRowsForAccess<T extends { id: string }>
 }
 
 /**
- * A (2026-07-03): of the given sheet ids, which belong to the admin-only approval projection base. Only
+ * A (2026-07-03): of the given sheet ids, which belong to an admin-only approval projection base. Only
  * queried for non-admins (admins bypass the guard), so the extra lookup never touches the admin hot path.
  */
 export async function loadApprovalProjectionSheetIds(query: QueryFn, sheetIds: string[]): Promise<Set<string>> {
   if (sheetIds.length === 0) return new Set()
+  const params: unknown[] = [sheetIds]
   const result = await query(
-    `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2`,
-    [sheetIds, APPROVAL_PROJECTION_BASE_ID],
+    `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND ${approvalProjectionBaseCondition('base_id', params)}`,
+    params,
   )
   return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
 }
@@ -2285,7 +2300,7 @@ async function resolveBaseWritableInsideFence(
  *
  * FAIL-CLOSED, for the admin too:
  *   - no identity / empty base id → false;
- *   - the approval projection base and any e-learning projection base id (id shape, stricter than the registry
+ *   - an approval projection base and any e-learning projection base id (id shape, stricter than the registry
  *     lookup `resolveBaseWritable` performs) → false, no matter who asks;
  *   - a missing / soft-deleted base → false (the same existence read `resolveBaseWritable` starts with — NIT-1).
  * Other callers of `resolveBaseWritable` keep the owner-or-code policy without the role arm.
@@ -2299,7 +2314,7 @@ export async function resolveCopyTargetWritable(
   if (!normalizedUserId) return false // fail-closed: no identity → no write (admin flag alone is not an identity)
   const normalizedBaseId = typeof baseId === 'string' ? baseId.trim() : ''
   if (!normalizedBaseId || isAssignmentResultsStorageId(normalizedBaseId)) return false
-  if (isApprovalProjectionBaseId(normalizedBaseId) || isElearningProjectionBaseIdCandidate(normalizedBaseId)) return false
+  if (await isApprovalProjectionBase(query, normalizedBaseId) || isElearningProjectionBaseIdCandidate(normalizedBaseId)) return false
 
   if (isMultiOrgStrict() && !(await isBaseInsideFence(query, normalizedBaseId, access))) return false
   if (!access.isAdminRole) return resolveBaseWritableInsideFence(normalizedUserId, query, normalizedBaseId)

@@ -4,7 +4,9 @@ const { createHash } = require('node:crypto')
 const {
   assertB2aReadAuthorization, B2aReadAuthorizationError, B2A_PURPOSE_STOCK_PREPARATION_INVENTORY_REFRESH,
 } = require('./b2a-trial-registry.cjs')
+const { inventoryMode } = require('./stock-preparation-inventory-basis.cjs')
 const { createStockPreparationInventoryStore } = require('./stock-preparation-inventory-store.cjs')
+const { inventorySnapshotRemainingMs } = require('./stock-preparation-inventory-snapshot.cjs')
 const { StockPreparationOperatorScopeError } = require('./stock-preparation-operator-scope.cjs')
 const { AUDIT_TABLE } = require('./stock-preparation-audit-store.cjs')
 const { StockPreparationProjectWriteLockError, PROJECT_WRITE_ERROR_CODES } = require('./stock-preparation-project-write-lock.cjs')
@@ -22,11 +24,16 @@ const iso = date => date == null ? null : new Date(date).toISOString()
 function binding(system, tenant) {
   const config = system?.config
   const { ledger, table } = config?.objects?.inventory || {}
+  const mode = inventoryMode(config?.objects?.inventory)
+  if (!mode) return null
   if (system?.tenantId !== tenant || system.kind !== KIND || system.role !== 'source' || system.status !== 'active'
     || ![system.id, ledger, table].every(v => typeof v === 'string' && v.trim() && v.trim() === v)) return null
   const { id, workspaceId, createdAt } = system
   // A binding can be repointed in place. Neither a connection test nor password rotation changes the source.
-  const sourceKey = digest([tenant, ledger, id, workspaceId, createdAt, config.server, config.port, config.database, table])
+  // Keep existing view ids intact. A change in grain requires a new verified capture.
+  const fields = [tenant, ledger, id, workspaceId, createdAt, config.server, config.port, config.database, table]
+  if (mode !== 'legacy') fields.push(mode)
+  const sourceKey = digest(fields)
   return { tenant, ledger, id, workspaceId, sourceKey }
 }
 
@@ -45,7 +52,7 @@ function summary(source, snapshot) {
   }
 }
 
-function createStockPreparationInventoryRefresh({ db, lock, audit, externalSystems, queryExecutor, now }) {
+function createStockPreparationInventoryRefresh({ db, lock, audit, externalSystems, queryExecutor, now = () => new Date() }) {
   const snapshots = createStockPreparationInventoryStore({ db, now })
 
   async function latest({ tenantId, headOnly = false }) {
@@ -157,7 +164,7 @@ function createStockPreparationInventoryRefresh({ db, lock, audit, externalSyste
     return refusal.reason === 'not_configured' ? { data: summary(refusal) } : refusal
   }
 
-  return { status, refresh, latest }
+  return { status, refresh, latest, remainingMs: head => inventorySnapshotRemainingMs(head, { now: now() ?? null }) }
 }
 
 module.exports = { createStockPreparationInventoryRefresh }

@@ -137,7 +137,10 @@ import { randomBytes } from 'node:crypto'
 import { filterEnabledDelegationNamespaces } from '../admin/delegated-scope-activation'
 import type { AuditLogOptions } from '../audit/audit'
 import { classifyRecoveryConflict, RECOVERY_CONFLICT_HTTP_CODE, RECOVERY_CONFLICT_HTTP_MESSAGE } from '../db/recovery-conflict'
+import { atHomeSql } from '../org/grant-target'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { orgRosterCondition } from '../org/org-directory-search'
+import { MADE_ROLE_ID, orgRoleCondition, storeRoleHomeOrg } from '../org/role-home-org'
 import { deriveDelegatedAdminNamespace, lockNamespaceAdmissionReads, roleIdMatchesNamespace } from '../rbac/namespace-admission'
 
 // ── vocabulary ─────────────────────────────────────────────────────────────────────────────────
@@ -189,7 +192,7 @@ export const STOCK_PREP_RESERVED_PLATFORM_ROLE_DISPLAY_NAMES = Object.freeze([
   '审批与提交',
 ] as const)
 export const STOCK_PREP_CUSTOM_ROLE_ID_PREFIX = 'stock-prep_c_'
-export const STOCK_PREP_CUSTOM_ROLE_ID_PATTERN = /^stock-prep_c_[0-9a-f]{8}$/
+export const STOCK_PREP_CUSTOM_ROLE_ID_PATTERN = MADE_ROLE_ID
 
 export const STOCK_PREP_READ_CODE = 'stock-prep:read'
 export const STOCK_PREP_OPERATE_CODE = 'stock-prep:operate'
@@ -562,8 +565,8 @@ export interface StockPrepMembersGrantTarget {
 
 export interface StockPrepMembersPort {
   describe(input: { actorId: unknown; authenticatedTenantId?: string }): Promise<Record<string, unknown>>
-  createCustomRole(input: { actorId: unknown; name: unknown; permissionCodes: unknown }): Promise<Record<string, unknown>>
-  updateCustomRole(input: { actorId: unknown; roleId: unknown; name?: unknown; permissionCodes?: unknown; expectedPermissionCodes?: unknown }): Promise<Record<string, unknown>>
+  createCustomRole(input: { actorId: unknown; authenticatedTenantId?: string; name: unknown; permissionCodes: unknown }): Promise<Record<string, unknown>>
+  updateCustomRole(input: { actorId: unknown; authenticatedTenantId?: string; roleId: unknown; name?: unknown; permissionCodes?: unknown; expectedPermissionCodes?: unknown }): Promise<Record<string, unknown>>
   grantCustomRoleProjectSheets(input: {
     actorId: unknown
     authenticatedTenantId?: string
@@ -661,6 +664,10 @@ export const STOCK_PREP_MEMBERS_CUSTOM_ROLE_STATE_SQL = `SELECT r.id, r.name,
        COALESCE((SELECT array_agg(rp.permission_code ORDER BY rp.permission_code) FROM role_permissions rp WHERE rp.role_id = r.id), ARRAY[]::text[]) AS permissions
   FROM roles r
  WHERE r.id = $1`
+
+function withoutOrganizationError(): StockPrepMembersError {
+  return new StockPrepMembersError(403, 'SESSION_ORG_REQUIRED', 'a custom role belongs to the organization of the session')
+}
 
 function membersBusyError(): StockPrepMembersError {
   return new StockPrepMembersError(409, STOCK_PREP_MEMBERS_BUSY_CODE, 'another change to stock-prep members is in progress; retry shortly', { retryable: true })
@@ -800,11 +807,15 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
     }
   }
 
-  /** AT MOST 100 custom roles. Inside a write it runs under the advisory lock, so creates are counted serially. */
-  async function assertCustomRoleCapacity(query: StockPrepMembersQueryFn): Promise<void> {
+  /**
+   * AT MOST 100 custom roles, in strict mode of the acting organization. Inside a write it runs under the advisory lock,
+   * so creates are counted serially.
+   */
+  async function assertCustomRoleCapacity(query: StockPrepMembersQueryFn, authenticatedTenantId?: string): Promise<void> {
+    const params: unknown[] = [`${STOCK_PREP_CUSTOM_ROLE_ID_PREFIX.replace(/_/g, '\\_')}%`]
     const existing = await query(
-      `SELECT COUNT(*)::int AS c FROM roles WHERE id LIKE $1 ESCAPE '\\'`,
-      [`${STOCK_PREP_CUSTOM_ROLE_ID_PREFIX.replace(/_/g, '\\_')}%`],
+      `SELECT COUNT(*)::int AS c FROM roles WHERE id LIKE $1 ESCAPE '\\'${orgRoleCondition({ authenticatedTenantId }, 'id', params)}`,
+      params,
     )
     const existingCount = Number((existing.rows as Array<{ c?: unknown }>)[0]?.c ?? 0)
     if (!Number.isFinite(existingCount) || existingCount >= STOCK_PREP_CUSTOM_ROLE_MAX) {
@@ -813,12 +824,17 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
   }
 
   /**
-   * One custom role's current name and codes; 404 when absent; 409 STOCK_PREP_CUSTOM_ROLE_HAS_PLATFORM_CODES
+   * One custom role's current name and codes; 404 when absent, in strict mode also when another organization made it;
+   * 409 STOCK_PREP_CUSTOM_ROLE_HAS_PLATFORM_CODES
    * when it carries a code outside the selectable list (S1) — such a role is changed only on the
    * platform role editor, never here, whoever asks.
    */
-  async function loadWritableCustomRole(query: StockPrepMembersQueryFn, roleId: string): Promise<{ name: string; codes: string[] }> {
-    const result = await query(STOCK_PREP_MEMBERS_CUSTOM_ROLE_STATE_SQL, [roleId])
+  async function loadWritableCustomRole(
+    query: StockPrepMembersQueryFn, roleId: string, caller: StockPrepMembersCaller, authenticatedTenantId?: string,
+  ): Promise<{ name: string; codes: string[] }> {
+    const params: unknown[] = [roleId]
+    const org = orgRoleCondition({ authenticatedTenantId, isAdminRole: caller.isPlatformAdmin }, 'r.id', params)
+    const result = await query(`${STOCK_PREP_MEMBERS_CUSTOM_ROLE_STATE_SQL}${org}`, params)
     const row = (result.rows as Array<{ id?: unknown; name?: unknown; permissions?: unknown }>)[0]
     if (!row) {
       throw new StockPrepMembersError(404, 'STOCK_PREP_CUSTOM_ROLE_NOT_FOUND', 'custom role not found', { field: 'roleId' })
@@ -829,6 +845,13 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       throw new StockPrepMembersError(409, 'STOCK_PREP_CUSTOM_ROLE_HAS_PLATFORM_CODES', 'this role carries permissions outside the stock-prep custom-role list; only a platform administrator can change it, on the platform role editor', { foreignCodeCount: foreign.length })
     }
     return { name: typeof row.name === 'string' ? row.name : '', codes }
+  }
+
+  async function assertCustomRoleOfOrg(roleId: string, caller: StockPrepMembersCaller, authenticatedTenantId?: string): Promise<void> {
+    const params: unknown[] = [roleId]
+    const org = orgRoleCondition({ authenticatedTenantId, isAdminRole: caller.isPlatformAdmin }, 'r.id', params)
+    const found = await deps.query(`SELECT r.id FROM roles r WHERE r.id = $1${org}`, params)
+    if (found.rows.length === 0) throw new StockPrepMembersError(404, 'STOCK_PREP_CUSTOM_ROLE_NOT_FOUND', 'custom role not found', { field: 'roleId' })
   }
 
   async function assertSheetsWritable(
@@ -934,16 +957,17 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
     }
   }
 
-  async function loadNamespaceRoles(): Promise<RoleRow[]> {
+  async function loadNamespaceRoles(caller: StockPrepMembersCaller, authenticatedTenantId?: string): Promise<RoleRow[]> {
+    const params: unknown[] = [STOCK_PREP_MEMBERS_NAMESPACE, `${STOCK_PREP_MEMBERS_NAMESPACE}\\_%`]
     const result = await deps.query(
       `SELECT r.id, r.name,
               COALESCE(array_remove(array_agg(DISTINCT rp.permission_code), NULL), ARRAY[]::text[]) AS permissions
          FROM roles r
          LEFT JOIN role_permissions rp ON rp.role_id = r.id
-        WHERE r.id = $1 OR r.id LIKE $2 ESCAPE '\\'
+        WHERE r.id = $1 OR r.id LIKE $2 ESCAPE '\\'${orgRoleCondition({ authenticatedTenantId, isAdminRole: caller.isPlatformAdmin }, 'r.id', params)}
         GROUP BY r.id, r.name
         ORDER BY r.id ASC`,
-      [STOCK_PREP_MEMBERS_NAMESPACE, `${STOCK_PREP_MEMBERS_NAMESPACE}\\_%`],
+      params,
     )
     return (result.rows as Array<{ id?: unknown; name?: unknown; permissions?: unknown }>)
       .filter((row) => typeof row.id === 'string' && roleIdMatchesNamespace(row.id, STOCK_PREP_MEMBERS_NAMESPACE))
@@ -987,23 +1011,27 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
     }
   }
 
-  async function loadAudit(): Promise<{ available: boolean; entries: Array<Record<string, unknown>> }> {
+  /** In strict mode the entries about a role another organization made, or about a person at home elsewhere, are left out. */
+  async function loadAudit(caller: StockPrepMembersCaller, authenticatedTenantId?: string): Promise<{ available: boolean; entries: Array<Record<string, unknown>> }> {
     try {
+      const params: unknown[] = [
+        STOCK_PREP_MEMBERS_NAMESPACE,
+        `${STOCK_PREP_MEMBERS_NAMESPACE}\\_%`,
+        `%:${STOCK_PREP_MEMBERS_NAMESPACE}\\_%`,
+        `%:${STOCK_PREP_MEMBERS_NAMESPACE}`,
+        STOCK_PREP_MEMBERS_AUDIT_LIMIT,
+      ]
+      const ofRole = orgRoleCondition({ authenticatedTenantId, isAdminRole: caller.isPlatformAdmin }, "substring(resource_id from '[^:]*$')", params)
       const result = await deps.query(
         `SELECT id, created_at, action, resource_type, resource_id, action_details
            FROM audit_logs
-          WHERE (resource_type = 'role' AND (resource_id = $1 OR resource_id LIKE $2 ESCAPE '\\'))
+          WHERE ${ofRole && '('}(resource_type = 'role' AND (resource_id = $1 OR resource_id LIKE $2 ESCAPE '\\'))
              OR (resource_type = 'user-role' AND (resource_id LIKE $3 ESCAPE '\\' OR resource_id LIKE $4))
-             OR (resource_type = 'user-namespace-admission' AND resource_id LIKE $4)
+             OR (resource_type = 'user-namespace-admission' AND resource_id LIKE $4)${ofRole && `)${ofRole}
+            AND (resource_type = 'role' OR ${atHomeSql("regexp_replace(resource_id, ':[^:]*$', '')", `$${params.length}::text`)})`}
           ORDER BY created_at DESC
           LIMIT $5`,
-        [
-          STOCK_PREP_MEMBERS_NAMESPACE,
-          `${STOCK_PREP_MEMBERS_NAMESPACE}\\_%`,
-          `%:${STOCK_PREP_MEMBERS_NAMESPACE}\\_%`,
-          `%:${STOCK_PREP_MEMBERS_NAMESPACE}`,
-          STOCK_PREP_MEMBERS_AUDIT_LIMIT,
-        ],
+        params,
       )
       return { available: true, entries: (result.rows as Array<Record<string, unknown>>).map(auditEntryProjection) }
     } catch {
@@ -1018,8 +1046,9 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       assertEnabled()
       const caller = await resolveCaller(actorId)
       const grantableCodes = await grantorSelectableCodes(caller)
-      const roles = await loadNamespaceRoles()
+      const roles = await loadNamespaceRoles(caller, authenticatedTenantId)
       const roleIds = roles.map((role) => role.id)
+      const memberParams: unknown[] = [STOCK_PREP_MEMBERS_NAMESPACE, roleIds]
       const membersResult = roleIds.length === 0
         ? { rows: [] as unknown[] }
         : await deps.query(
@@ -1029,12 +1058,12 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
              JOIN users u ON u.id = ur.user_id
              LEFT JOIN user_namespace_admissions una
                ON una.user_id = ur.user_id AND una.namespace = $1
-            WHERE ur.role_id = ANY($2::text[])
+            WHERE ur.role_id = ANY($2::text[])${orgRosterCondition({ authenticatedTenantId }, 'u.id', memberParams)}
             ORDER BY ur.role_id ASC, u.name ASC NULLS LAST, u.id ASC`,
-          [STOCK_PREP_MEMBERS_NAMESPACE, roleIds],
+          memberParams,
         )
       const memberRows = membersResult.rows as MemberRow[]
-      const audit = await loadAudit()
+      const audit = await loadAudit(caller, authenticatedTenantId)
       const auditUserIds = audit.entries.map((entry) => entry.userId).filter((id): id is string => typeof id === 'string')
       const inScope = await loadScopedUserIds(caller, Array.from(new Set([...memberRows.map((row) => row.user_id), ...auditUserIds])))
 
@@ -1142,23 +1171,27 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       }
     },
 
-    async createCustomRole({ actorId, name, permissionCodes }) {
+    async createCustomRole({ actorId, authenticatedTenantId, name, permissionCodes }) {
       assertEnabled()
       const roleName = normalizeStockPrepCustomRoleName(name)
       const codes = normalizeStockPrepCustomRoleCodes(permissionCodes)
       const precheck = await resolveCaller(actorId)
+      if (isMultiOrgStrict() && !authenticatedTenantId) throw withoutOrganizationError()
       await assertCodesWithinGrantor(precheck, codes)
-      await assertCustomRoleCapacity(deps.query)
+      await assertCustomRoleCapacity(deps.query, authenticatedTenantId)
       // The generated ids run the role-id fence BEFORE any transaction opens.
       const candidates = Array.from({ length: CUSTOM_ROLE_ID_ATTEMPTS }, () => assertStockPrepCustomRoleIdWritable(`${STOCK_PREP_CUSTOM_ROLE_ID_PREFIX}${randomSuffix()}`))
       const { caller, roleId } = await runLockedWrite(precheck.actorId, { kind: 'create' }, async (query, lockedCaller) => {
         // Decided again under the locks, on the transaction's connection: the grantor's codes and the cap.
         await assertCodesWithinGrantor(lockedCaller, codes, query)
-        await assertCustomRoleCapacity(query)
+        await assertCustomRoleCapacity(query, authenticatedTenantId)
         await assertCodesInCatalog(query, codes)
         for (const candidate of candidates) {
           const row = await query('INSERT INTO roles (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING RETURNING id', [candidate, roleName])
           if ((row.rows as unknown[]).length === 0) continue
+          // Whose role it is: stored with the role, also while nobody asks for it.
+          const stored = await storeRoleHomeOrg(query, candidate, authenticatedTenantId ?? null, lockedCaller.actorId)
+          if (!stored && isMultiOrgStrict()) throw withoutOrganizationError()
           for (const code of codes) {
             await query('INSERT INTO role_permissions (role_id, permission_code) VALUES ($1, $2) ON CONFLICT DO NOTHING', [candidate, code])
           }
@@ -1177,7 +1210,7 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       return { roleId, name: roleName, permissionCodes: codes }
     },
 
-    async updateCustomRole({ actorId, roleId, name, permissionCodes, expectedPermissionCodes }) {
+    async updateCustomRole({ actorId, authenticatedTenantId, roleId, name, permissionCodes, expectedPermissionCodes }) {
       assertEnabled()
       const id = assertStockPrepCustomRoleIdWritable(roleId)
       const nextName = name === undefined ? undefined : normalizeStockPrepCustomRoleName(name)
@@ -1187,13 +1220,13 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
         throw new StockPrepMembersError(400, 'STOCK_PREP_CUSTOM_ROLE_PATCH_EMPTY', 'name or permissionCodes is required')
       }
       const precheck = await resolveCaller(actorId)
-      if (nextCodes !== undefined) {
-        await assertCodesWithinGrantor(precheck, nextCodes)
-        await assertRoleMembersWithinScope(precheck, id, deps.query)
-      }
+      if (nextCodes !== undefined) await assertCodesWithinGrantor(precheck, nextCodes)
+      // Before anything the role answers for itself: another organization's is an unknown one.
+      if (isMultiOrgStrict()) await assertCustomRoleOfOrg(id, precheck, authenticatedTenantId)
+      if (nextCodes !== undefined) await assertRoleMembersWithinScope(precheck, id, deps.query)
       const outcome = await runLockedWrite(precheck.actorId, { kind: 'role', roleId: id }, async (query, caller) => {
         // Read AFTER the role row lock was granted: the committed state, not a pre-wait snapshot.
-        const current = await loadWritableCustomRole(query, id)
+        const current = await loadWritableCustomRole(query, id, caller, authenticatedTenantId)
         let added: string[] = []
         let removed: string[] = []
         let after: string[] = []
@@ -1254,7 +1287,7 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
         throw new StockPrepMembersError(500, 'STOCK_PREP_MEMBERS_INTERNAL', 'grant targets resolver is required')
       }
       const precheck = await resolveCaller(actorId)
-      await loadWritableCustomRole(deps.query, id)
+      await loadWritableCustomRole(deps.query, id, precheck, authenticatedTenantId)
       await assertRoleMembersWithinScope(precheck, id, deps.query)
       const targets = await resolveTargets()
       if (!Array.isArray(targets) || targets.length === 0 || targets.length > STOCK_PREP_CUSTOM_ROLE_MAX_SHEETS_PER_CALL) {
@@ -1284,7 +1317,7 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
             // role row (no delegated appointment to it can land), the grantor's rows and their
             // EXISTING grant rows on these sheets (no delete of them can land; an insert-only
             // downgrade is not held off — see the header) — each bounded.
-            await loadWritableCustomRole(query, id)
+            await loadWritableCustomRole(query, id, caller, authenticatedTenantId)
             await assertRoleMembersWithinScope(caller, id, query)
             await assertSheetsWritable(caller, sheetIds, authenticatedTenantId, query)
             const deadline = Date.now() + grantBudgetMs

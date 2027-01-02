@@ -219,6 +219,18 @@ async function requestDingTalkJson(
     signal: options?.signal,
     logUpstreamMessage: options?.logUpstreamMessage,
   })
+  return requestOnConnection(kind, perform, options)
+}
+
+/** What counts against a connection runs while it is held, and a send after the last look of whoever asked for it. */
+function requestOnConnection<T>(kind: DingTalkCallKind, perform: () => Promise<T>, options?: DingTalkRequestOptions): Promise<T> {
+  const beforeSend = options?.beforeWorkNotificationSend
+  if (kind === 'send' && beforeSend) {
+    return withDingTalkConnectionOperation(options.connectionAppKey, async query => {
+      await beforeSend(query)
+      return perform()
+    }, options.connectionIntegrationId, options.connectionOrgId)
+  }
   return kind === 'send' || options?.connectionAppKey !== undefined
     ? withDingTalkConnectionOperation(options?.connectionAppKey, perform, options?.connectionIntegrationId, options?.connectionOrgId)
     : perform()
@@ -248,16 +260,7 @@ async function requestDingTalkDirectoryJson(
     signal: options?.signal,
     logUpstreamMessage: options?.logUpstreamMessage,
   })
-  const beforeSend = options?.beforeWorkNotificationSend
-  if (kind === 'send' && beforeSend) {
-    return withDingTalkConnectionOperation(options.connectionAppKey, async query => {
-      await beforeSend(query)
-      return perform()
-    }, options.connectionIntegrationId, options.connectionOrgId)
-  }
-  return kind === 'send' || options?.connectionAppKey !== undefined
-    ? withDingTalkConnectionOperation(options?.connectionAppKey, perform, options?.connectionIntegrationId, options?.connectionOrgId)
-    : perform()
+  return requestOnConnection(kind, perform, options)
 }
 
 export function readDingTalkOauthConfig(): DingTalkOauthConfig {

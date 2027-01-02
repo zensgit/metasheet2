@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, ref, useId, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import {
   addCivilDays,
@@ -12,6 +12,7 @@ import {
   parseCivilDate,
   shiftCivilMonth,
 } from './calendarDate'
+import { calendarDayMarksKey } from './calendarDayMarks'
 
 const props = defineProps<{
   selected?: string
@@ -28,6 +29,7 @@ const emit = defineEmits<{
 }>()
 
 const { isZh } = useLocale()
+const dayMarks = inject(calendarDayMarksKey, undefined)
 const root = ref<HTMLElement | null>(null)
 const titleId = useId()
 const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -74,16 +76,24 @@ const title = computed(() => (
 ))
 
 const weeks = computed(() => {
+  const marks = dayMarks?.value
   const cells = monthGrid(year.value, month.value, weekStartsOn.value).map((iso, index) => {
     const parsed = iso ? parseCivilDate(iso) : null
+    const label = parsed
+      ? (isZh.value ? `${parsed.year}年${parsed.month}月${parsed.day}日` : `${monthNames[parsed.month - 1]} ${parsed.day}, ${parsed.year}`)
+      : (isZh.value ? '不可选' : 'Unavailable')
+    const mark = iso ? marks?.get(iso) : undefined
+    const markLabel = mark
+      ? (isZh.value ? (mark === 'work' ? '班' : '休') : (mark === 'work' ? 'Work' : 'Rest'))
+      : ''
     return {
       // Keep the focused button mounted until focusCursor moves focus across months.
       key: index,
       iso,
       day: parsed ? String(parsed.day) : '',
-      label: parsed
-        ? (isZh.value ? `${parsed.year}年${parsed.month}月${parsed.day}日` : `${monthNames[parsed.month - 1]} ${parsed.day}, ${parsed.year}`)
-        : (isZh.value ? '不可选' : 'Unavailable'),
+      label: markLabel ? `${label} ${markLabel}` : label,
+      mark,
+      markLabel,
       outside: !parsed || parsed.year !== year.value || parsed.month !== month.value,
       disabled: !iso || !isWithinCivilRange(iso, props.min, props.max),
       selected: Boolean(iso && iso === civilIso(props.selected || '')),
@@ -221,10 +231,11 @@ defineExpose({ focus: focusCursor })
           :aria-disabled="cell.disabled ? 'true' : undefined"
           :disabled="nativeRangeDisabled ? cell.disabled : undefined"
           :aria-current="cell.today ? 'date' : undefined"
-          :class="{ 'is-outside': cell.outside, 'is-selected': cell.selected, 'is-today': cell.today, 'is-disabled': cell.disabled }"
+          :class="{ 'has-mark': cell.mark, 'is-outside': cell.outside, 'is-selected': cell.selected, 'is-today': cell.today, 'is-disabled': cell.disabled }"
           @click="choose(cell.iso, cell.disabled)"
         >
           {{ cell.day }}
+          <span v-if="cell.mark" class="ms-cal__mark" aria-hidden="true">{{ cell.markLabel }}</span>
         </button>
       </div>
     </div>
@@ -278,6 +289,21 @@ defineExpose({ focus: focusCursor })
 .ms-cal button:focus-visible {
   outline: 2px solid var(--ms-color-primary, #2563eb);
   outline-offset: 1px;
+}
+
+.ms-cal__day.has-mark {
+  line-height: 1.1;
+}
+
+.ms-cal__mark {
+  display: block;
+  font-size: 0.625rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.ms-cal__day:not(.is-selected):not(.is-disabled) .ms-cal__mark {
+  color: var(--ms-text-2, #4b5563);
 }
 
 .ms-cal__day.is-outside {

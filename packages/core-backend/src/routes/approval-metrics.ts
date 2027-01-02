@@ -13,6 +13,7 @@ import { authenticate } from '../middleware/auth'
 import { rbacGuard } from '../rbac/rbac'
 import { Logger } from '../core/logger'
 import { pool } from '../db/pg'
+import { approvalInstancesInsideFence } from '../org/object-org'
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
 import {
   ApprovalMetricsService,
@@ -64,6 +65,7 @@ export function approvalMetricsRouter(options?: ApprovalMetricsRouterOptions): R
       try {
         const summary = await metricsService.getMetricsSummary({
           tenantId: resolveTenantId(req),
+          authenticatedTenantId: req.authenticatedTenantId,
           since: parseDate(req.query.since),
           until: parseDate(req.query.until),
         })
@@ -82,6 +84,7 @@ export function approvalMetricsRouter(options?: ApprovalMetricsRouterOptions): R
       try {
         const report = await metricsService.getMetricsReport({
           tenantId: resolveTenantId(req),
+          authenticatedTenantId: req.authenticatedTenantId,
           since: parseDate(req.query.since),
           until: parseDate(req.query.until),
           limit: parseLimit(req.query.limit),
@@ -106,6 +109,7 @@ export function approvalMetricsRouter(options?: ApprovalMetricsRouterOptions): R
       try {
         const data = await metricsService.getMetricsByRequester({
           tenantId: resolveTenantId(req),
+          authenticatedTenantId: req.authenticatedTenantId,
           since: parseDate(req.query.since),
           until: parseDate(req.query.until),
           limit: parseLimit(req.query.limit),
@@ -125,6 +129,7 @@ export function approvalMetricsRouter(options?: ApprovalMetricsRouterOptions): R
       try {
         const data = await metricsService.getMetricsByDepartment({
           tenantId: resolveTenantId(req),
+          authenticatedTenantId: req.authenticatedTenantId,
           since: parseDate(req.query.since),
           until: parseDate(req.query.until),
           limit: parseLimit(req.query.limit),
@@ -145,6 +150,7 @@ export function approvalMetricsRouter(options?: ApprovalMetricsRouterOptions): R
         const limit = Number.parseInt(String(req.query.limit ?? '50'), 10)
         const breaches = await metricsService.listActiveBreaches({
           tenantId: resolveTenantId(req),
+          authenticatedTenantId: req.authenticatedTenantId,
           limit: Number.isFinite(limit) ? limit : 50,
         })
         return res.json({ ok: true, data: breaches })
@@ -182,8 +188,14 @@ export function approvalMetricsRouter(options?: ApprovalMetricsRouterOptions): R
         if (!pool) {
           return res.status(503).json({ ok: false, error: { code: 'DB_UNAVAILABLE', message: 'Database not available' } })
         }
-        const readable = await canReadApprovalInstance(pool, actorId, instanceId)
+        const access = { authenticatedTenantId: req.authenticatedTenantId }
+        const readable = await canReadApprovalInstance(pool, actorId, instanceId, access)
         if (!readable) {
+          // Strict organization mode: outside the organization there is no such approval. The 403 is for one inside it.
+          const inside = await approvalInstancesInsideFence(pool.query.bind(pool), [instanceId], access)
+          if (!inside.has(instanceId)) {
+            return res.status(404).json({ ok: false, error: { code: 'APPROVAL_NOT_FOUND', message: 'Approval instance not found' } })
+          }
           return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Not a participant of this approval' } })
         }
 

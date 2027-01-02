@@ -160,7 +160,7 @@ export async function loadBatchRowIds(
   if (!await isSheetInsideFence(query, sheetId, access)) return null
   if (!access.userId || (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read'))) return null
   const db = { query: query as Parameters<typeof canReadApprovalInstance>[0]['query'] }
-  if (!(await canReadApprovalInstance(db, access.userId, instanceId))) return null
+  if (!(await canReadApprovalInstance(db, access.userId, instanceId, access))) return null
   const { capabilities, sheetLiveness } = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
   if (!capabilities.canRead || sheetLiveness !== 'live') return null
   const group = (await query(`SELECT g.records, g.handler_results, p.actor_id

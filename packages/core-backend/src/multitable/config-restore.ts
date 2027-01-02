@@ -10,8 +10,12 @@
  * a sheet_config create/delete/unknown-key stays gated. No record-data is ever touched (T9-W-L2).
  */
 import { createHash } from 'node:crypto'
-
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { CrossOrgReferenceError } from '../org/reference-wall'
+import { assertFormSharePrincipals } from './form-share-principals'
+import { lockViewOnSheet } from './permission-principals'
+import { assertConfigReferences, assertFieldReferences } from './field-reference-wall'
+
 import { carryHumanWriteLock, humanWriteLockKindOfProperty } from './human-write-lock'
 import { carryManualRowPolicy, manualRowsPolicyValueOf } from './stock-preparation-manual-rows'
 import { carryPullBatchBandMarker, hasPullBatchBandMarkerKey } from './stock-preparation-pull-batch-band'
@@ -401,8 +405,15 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   // Human write lock: a field-property revert keeps the STORED lock (fieldRevertPropertyKeepingLock). Read inside
   // the caller's (fenced) transaction, so it is the same row the preview's drift/baseline checks just compared.
   let storedFieldProperty: unknown = null
+  let targetProperty: unknown
   const revertsFieldProperty = rev.entity_type === 'field' && rev.changed_keys.includes('property')
-  if (revertsFieldProperty) {
+  let field: { sheet_id: string; type: string; property: unknown } | undefined
+  if (rev.entity_type === 'field' && isMultiOrgStrict()) {
+    const { rows } = await query('SELECT sheet_id, type, property FROM meta_fields WHERE id = $1 FOR NO KEY UPDATE', [rev.entity_id])
+    field = rows[0] as typeof field
+    if (!field) throw new CrossOrgReferenceError()
+    storedFieldProperty = field.property
+  } else if (revertsFieldProperty) {
     const scope = revisionEntityScope(rev.entity_id, rev.sheet_id)
     const stored = await query(FIELD_REVERT_STORED_PROPERTY_SQL + scope.clause, scope.params)
     storedFieldProperty = (stored.rows[0] as { property?: unknown } | undefined)?.property ?? null
@@ -415,10 +426,25 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
     const value = revertsFieldProperty && k === 'property'
       ? fieldRevertPropertyKeepingLock(storedFieldProperty, before[k])
       : before[k]
+    if (k === 'property') targetProperty = value
     params.push(m.jsonb ? JSON.stringify(value ?? null) : value)
     sets.push(`${m.col} = $${params.length}${m.jsonb ? '::jsonb' : ''}`)
   }
   if (sets.length === 0) return
+  if (field) {
+    const type = rev.changed_keys.includes('type') ? String(before.type) : field.type
+    const previous = revertsFieldProperty || rev.changed_keys.includes('type') ? undefined : field
+    const property = revertsFieldProperty ? targetProperty : field.property
+    await assertFieldReferences((sql, args = []) => query(sql, args), field.sheet_id, type, property, { previous, stored: property })
+  }
+  if (isMultiOrgStrict() && rev.entity_type === 'view' && rev.changed_keys.includes('config')) {
+    await lockViewOnSheet((sql, args = []) => query(sql, args), rev.sheet_id, rev.entity_id)
+    await assertFormSharePrincipals((sql, args = []) => query(sql, args), rev.sheet_id, before.config, { restored: true })
+  }
+  if (isMultiOrgStrict() && (rev.entity_type === 'view' || rev.entity_type === 'sheet_config')) {
+    const changes = Object.fromEntries(rev.changed_keys.map(key => [key, before[key]]))
+    await assertConfigReferences((sql, args = []) => query(sql, args), rev.sheet_id, changes, changes)
+  }
   params.push(rev.entity_id)
   const update = `UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${params.length}`
   if (isMultiOrgStrict() && rev.entity_type !== 'sheet_config') {

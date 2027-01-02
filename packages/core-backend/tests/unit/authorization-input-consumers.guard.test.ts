@@ -60,6 +60,7 @@ const CALL_SITE_KEYS: readonly string[] = [
   `${SRC}/admin/authorization-operation-service.ts|callback:consistentRead|readActorOnly`,
   `${SRC}/admin/authorization-operation-service.ts|callback:withAuthorizationInputTransaction|evaluateAuthorizationOperationAccess`,
   `${SRC}/admin/authorization-operation-service.ts|callback:withAuthorizationInputTransaction|evaluateAuthorizationOperationAccess`,
+  `${SRC}/admin/authorization-operation-service.ts|commitAuthorizationOperationWithinDeadline|readActorOnly`,
   `${ROLE_PLAN_MODULE}|revalidatePrivilegeRolePlan|readPrivilegeInputs`,
   `${RECEIVING_MODULE}|readPreparedTarget|assessSecurityActionPrivilege`,
   `${RECEIVING_MODULE}|resolveAdminGrantTargetSet|assessSecurityActionPrivilege`,
@@ -67,6 +68,7 @@ const CALL_SITE_KEYS: readonly string[] = [
   `${SRC}/auth/admin-grant-proof.ts|readIssueSnapshot|assessSecurityActionPrivilege`,
   `${SRC}/auth/strict-dingtalk-entry.ts|callback:withAuthorizationInputTransaction|assessSecurityActionPrivilege`,
   `${SRC}/auth/strict-dingtalk-entry.ts|currentPrivilegeRemainsEligible|assessSecurityActionPrivilege`,
+  `${SRC}/directory/directory-sync.ts|assertExistingAccountLinkable|assessSecurityActionPrivilege`,
 ]
 /** Decision points not yet inside a contract transaction. An item leaves this list only by becoming a locked decision; none may be added. */
 const PENDING_CONSUMER_KEYS: readonly string[] = [`${PROOF_MODULE}|consume|assessSecurityActionPrivilege`]

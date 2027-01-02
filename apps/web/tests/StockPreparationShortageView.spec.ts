@@ -52,6 +52,7 @@ function materialItems(count: number, prefix = 'MAT'): Record<string, unknown>[]
 function page(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     inventorySnapshot: 'snapshot-1',
+    inventoryRemainingMs: 23 * 60 * 60 * 1000,
     dataAsOf: '2026-12-30T01:00:00.000Z',
     warehouseCode: 'W-01',
     warehouseInStock: true,
@@ -123,6 +124,7 @@ describe('StockPreparationShortageView', () => {
     app = null
     container?.remove()
     container = null
+    vi.useRealTimers()
     vi.restoreAllMocks()
     vi.clearAllMocks()
   })
@@ -139,6 +141,164 @@ describe('StockPreparationShortageView', () => {
     await flush()
     return mounted
   }
+
+  async function tick(ms = 0) {
+    await vi.advanceTimersByTimeAsync(ms)
+    await nextTick()
+  }
+
+  it.each([undefined, null, '100', 0, -1, 0.5, 86_400_001])('hides numbers without a valid inventory lifetime (%s)', async value => {
+    const { root } = await mounted(page({ inventoryRemainingMs: value }))
+    expect(root.querySelector('[data-testid="stock-prep-shortage-table"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-error"]')).not.toBeNull()
+  })
+
+  it('does not paint a response that expired in transit, even if the wall clock moved back', async () => {
+    vi.useFakeTimers()
+    const monotonic = vi.spyOn(performance, 'now').mockReturnValue(100)
+    let finish!: (response: Response) => void
+    h.apiFetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    const { root } = mount()
+    monotonic.mockReturnValue(1100)
+    vi.setSystemTime(new Date(Date.now() - 60_000))
+    finish(ok(page({ inventoryRemainingMs: 1000 })))
+    await tick()
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('3.2500')
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['visibilitychange', 'focus', 'pageshow'])('rechecks a suspended timer on %s without fetching', async event => {
+    vi.useFakeTimers()
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 1000 })))
+    const { root } = mount()
+    await tick()
+    expect(root.textContent).toContain('3.2500')
+    vi.setSystemTime(new Date(Date.now() + 1000))
+    const target = event === 'visibilitychange' ? document : window
+    target.dispatchEvent(new Event(event))
+    await nextTick()
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('3.2500')
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['timer', 'expand', 'next'])('detects sleep without a browser resume event on %s', async action => {
+    vi.useFakeTimers()
+    h.apiFetch.mockResolvedValueOnce(ok(page({
+      inventoryRemainingMs: 3_600_000, total: 51, items: materialItems(50, 'SLEEP'),
+    })))
+    const { root } = mount()
+    await tick()
+    expect(root.textContent).toContain('SLEEP-0')
+    vi.setSystemTime(new Date(Date.now() + 7_200_000))
+    if (action === 'timer') await tick(1000)
+    else {
+      const button = action === 'expand' ? 'expand-0' : 'next'
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-shortage-${button}"]`)!.click()
+      await nextTick()
+    }
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('SLEEP-0')
+    expect(root.querySelector('[data-testid="stock-prep-shortage-project-details"]')).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the visible page while waiting and cannot restore expired figures from a late second page', async () => {
+    vi.useFakeTimers()
+    let finish!: (response: Response) => void
+    h.apiFetch.mockResolvedValueOnce(ok(page({
+      total: 51, inventoryRemainingMs: 1000, items: materialItems(50, 'OLD'),
+    }))).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    const { root } = mount()
+    await tick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-next"]')!.click()
+    await tick(1000)
+    expect(root.textContent).not.toContain('OLD-0')
+    finish(ok(page({ total: 51, page: 2, inventoryRemainingMs: 500 })))
+    await tick()
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('3.2500')
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('removes the last-valid-snapshot notice but keeps the refresh failure when the rechecked page expires', async () => {
+    vi.useFakeTimers()
+    h.permissions = ['integration:admin']
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 500 })))
+      .mockRejectedValueOnce(new Error('failed'))
+      .mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 200 })))
+    const { root } = mount()
+    await tick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await tick()
+    expect(root.textContent).toContain('下方显示最近一次有效的库存快照')
+    await tick(200)
+    expect(root.textContent).toContain('库存刷新失败')
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('最近一次有效')
+    expect(root.textContent).not.toContain('MAT-A')
+    expect(h.apiFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('retires the old timer on scope change and unmount', async () => {
+    vi.useFakeTimers()
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 100 })))
+      .mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 1000, items: [item({ componentCode: 'NEW' })] })))
+    const { root, scope } = mount()
+    await tick()
+    scope.tenantId = 'org-b'
+    await tick()
+    await tick(100)
+    expect(root.textContent).toContain('NEW')
+    expect(vi.getTimerCount()).toBe(1)
+    app!.unmount()
+    app = null
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('hides old numbers while refresh is pending and accepts only the fresh replacement', async () => {
+    vi.useFakeTimers()
+    h.permissions = ['integration:admin']
+    let finish!: (response: Response) => void
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 100 })))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(ok(page({ inventorySnapshot: 'new', inventoryRemainingMs: 500, items: [item({ componentCode: 'NEW' })] })))
+    const { root } = mount()
+    await tick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await tick(100)
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('MAT-A')
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    finish(ok(inventoryResult()))
+    await tick()
+    expect(root.textContent).toContain('NEW')
+    expect(root.textContent).toContain('库存已刷新。')
+    expect(root.textContent).not.toContain('库存快照已过期')
+    await tick(500)
+    expect(root.textContent).not.toContain('库存已刷新。')
+    expect(root.textContent).not.toContain('NEW')
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(h.apiFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('replaces the local expiry notice when a refresh reports an unconfigured source', async () => {
+    vi.useFakeTimers()
+    h.permissions = ['integration:admin']
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 100 })))
+      .mockResolvedValueOnce(ok(inventoryResult({
+        configured: false, reason: 'not_configured', hasSnapshot: false, dataAsOf: null, finishedAt: null, count: 0,
+      })))
+    const { root } = mount()
+    await tick(100)
+    expect(root.textContent).toContain('库存快照已过期')
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await tick()
+    expect(root.textContent).toContain('请先配置库存来源')
+    expect(root.textContent).not.toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('MAT-A')
+  })
 
   it('shows summary, exact large and fractional decimal strings, and bounded project details', async () => {
     const large = '999999999999999999999999.00000000000000001'
@@ -318,10 +478,91 @@ describe('StockPreparationShortageView', () => {
     expect(root.querySelector('[data-testid="stock-prep-shortage-code-match"]')).toBeNull()
   })
 
-  it('warns when the default warehouse is absent from inventory', async () => {
+  const batchBasis = {
+    onHand: '6.25', reserved: '1.25', detailCount: 3, batchCount: 2,
+    batches: [
+      { batchNo: '001', detailCount: 2, onHand: '5.5', reserved: '1', netAvailable: '4.5' },
+      { batchNo: '002', detailCount: 1, onHand: '0.75', reserved: '0.25', netAvailable: '0.5' },
+    ],
+  }
+
+  it('groups records by batch and clears expanded balances when the snapshot expires', async () => {
+    vi.useFakeTimers()
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 1000, items: [item({
+      demand: '10.25', netAvailable: '5', shortage: '5.25', inTransit: '12',
+      projects: [{ projectNo: 'P1', quantity: '10.25' }],
+      stockBasis: { ...batchBasis, source: 'do-not-display' },
+    })] })))
+    const { root } = mount()
+    await tick()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-stock-basis"]')).toBeNull()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-expand-0"]')!.click()
+    await nextTick()
+    const detail = root.querySelector('[data-testid="stock-prep-shortage-stock-basis"]')!
+    expect(detail.textContent).toContain('3 条库存明细，合计 2 批')
+    expect(detail.textContent).toContain('现存 6.25')
+    expect(detail.textContent).toContain('已预留 1.25')
+    expect(detail.textContent).toContain('可用 5 kg')
+    expect(detail.textContent).not.toContain('do-not-display')
+    expect(Array.from(detail.querySelectorAll('th[scope="row"]'), cell => cell.textContent)).toEqual(['001', '002'])
+    expect(detail.querySelectorAll('tbody > tr')).toHaveLength(2)
+
+    await tick(999)
+    expect(root.contains(detail)).toBe(true)
+    await tick(1)
+    expect(root.querySelector('[data-testid="stock-prep-shortage-stock-basis"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-batches"]')).toBeNull()
+    expect(root.textContent).not.toContain('已预留 1.25')
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['库存来源未提供批次口径', { detailCount: null, batchCount: null, batches: null }],
+    ['该物料不按批次管理', { detailCount: 3, batchCount: 0, batches: [] }],
+    ['超过 20 批，仅显示完整汇总', { detailCount: 31, batchCount: 21, batches: null }],
+  ] as const)('explains unavailable batch details · %s', async (message, counts) => {
+    const { root } = await mounted(page({ items: [item({ stockBasis: { onHand: '1.3', reserved: '0.30', ...counts } })] }))
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-expand-0"]')!.click()
+    await nextTick()
+    expect(root.textContent).toContain(message)
+    expect(root.querySelector('[data-testid="stock-prep-shortage-batches"]')).toBeNull()
+  })
+
+  it('explains a confirmed empty balance when only the other warehouse has this material', async () => {
+    const { root } = await mounted(page({ items: [item({
+      netAvailable: '0', shortage: '4.2500', inTransit: '0',
+      stockBasis: { onHand: '0', reserved: '0', detailCount: 0, batchCount: 0, batches: [] },
+    })] }))
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-expand-0"]')!.click()
+    await nextTick()
+    expect(root.textContent).toContain('仅在其他仓库找到该物料，默认仓可用量为 0')
+  })
+
+  it.each([
+    ['gross balance', { onHand: '6.250000000000000000001' }],
+    ['duplicate batch', { batches: [batchBasis.batches[0], { ...batchBasis.batches[1], batchNo: '001' }] }],
+    ['partial list', { batches: batchBasis.batches.slice(0, 1) }],
+    ['counts', { detailCount: 2 }],
+    ['wrong reservation', { reserved: '0.25', onHand: '5.25' }],
+    ['inconsistent batch', { batches: [batchBasis.batches[0], { ...batchBasis.batches[1], netAvailable: '1.5' }] }],
+    ['false empty', { detailCount: 0, batchCount: 0, batches: [] }],
+  ] as const)('refuses contradictory stock breakdowns · %s', async (_name, change) => {
+    const { root } = await mounted(page({ items: [item({
+      demand: '10.25', netAvailable: '5', shortage: '5.25', stockBasis: { ...batchBasis, ...change },
+    })] }))
+    expect(root.querySelector('[data-testid="stock-prep-shortage-error"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-table"]')).toBeNull()
+  })
+
+  it('holds the shortage even when an older server reports zero for an absent warehouse', async () => {
     const { root } = await mounted(page({ warehouseInStock: false, items: [item({ netAvailable: '0', shortage: '4.2500' })] }))
     expect(root.querySelector('[data-testid="stock-prep-shortage-warehouse-missing"]')?.textContent)
-      .toContain('库存里没有这个默认仓库的数据，可用库存都按 0 计算。请核对仓库代码。')
+      .toContain('库存快照里找不到默认仓，暂不计算可用量和缺口。请核对仓库代码。')
+    expect(root.querySelector('[data-testid="stock-prep-shortage-review-row"]')?.textContent).toContain('默认仓未核实')
+    expect(root.querySelector('[data-testid="stock-prep-shortage-row"]')).toBeNull()
+    expect(root.textContent).toContain('共 1 项，待核 1 项')
+    expect(root.textContent).not.toContain('有缺口')
   })
 
   it('does not present an unfinished first pull as a confirmed empty result', async () => {

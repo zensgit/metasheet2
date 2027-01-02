@@ -27,6 +27,7 @@
 import express, { Router, type Request, type Response } from 'express'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { sheetAuditOrg } from '../audit/audit-org'
 import {
   AutomationTestRunRejectedError,
   runAutomationPreviewTransaction,
@@ -315,9 +316,10 @@ function shouldUsePersistedJobs(
 async function safeGetPersistedExecution(
   svc: AutomationService,
   executionId: string,
+  req: Request,
 ): Promise<AutomationExecution | undefined> {
   try {
-    return await svc.logs.getById(executionId)
+    return await svc.logs.getById(executionId, ...runScope(runsSessionOrgId(req)))
   } catch {
     return undefined
   }
@@ -674,6 +676,7 @@ export function createAutomationRoutes(
         pool.query.bind(pool),
         templateId,
         authoringUserId,
+        { authenticatedTenantId: runsSessionOrgId(req) },
       )
       if (!canReadSource) {
         return res.status(404).json({
@@ -835,9 +838,9 @@ export function createAutomationRoutes(
       }
       await pool.query(
         `INSERT INTO operation_audit_logs
-           (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-         VALUES ($1, 'user', 'automation.fwb_confirm', 'automation_fwb_confirmation', $2, $3::jsonb, $3::jsonb)`,
-        [authoringUserId, sheetId, JSON.stringify(auditMetadata)],
+           (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+         VALUES ($1, 'user', 'automation.fwb_confirm', 'automation_fwb_confirmation', $2, $3::jsonb, $3::jsonb, ${sheetAuditOrg('$4')})`,
+        [authoringUserId, sheetId, JSON.stringify(auditMetadata), sheetId],
       )
 
       // Values-free response: identifiers + server hash only (Q6: 审计只记标识不记值).
@@ -1553,7 +1556,7 @@ export function createAutomationRoutes(
     if (!svc) return undefined
 
     try {
-      const execution = await svc.logs.getById(executionId)
+      const execution = await svc.logs.getById(executionId, ...runScope(runsSessionOrgId(req)))
       // AOI-13: an execution on a mirror this session may not read answers exactly like an absent one, before any
       // job read or view.
       if (!execution || !(await runsSheetReadCheck(req)(execution.sheetId))) {
@@ -1596,7 +1599,7 @@ export function createAutomationRoutes(
 
     try {
       // AOI-13: the mirror fence runs inside, right after the execution is loaded (an absent execution's answer).
-      const result = await svc.retryExecution(executionId, initiatedBy, runsSheetReadCheck(req))
+      const result = await svc.retryExecution(executionId, initiatedBy, runsSheetReadCheck(req), ...runScope(runsSessionOrgId(req)))
       if ('status' in result) {
         return res.status(result.status).json({ ok: false, error: { code: result.code, message: result.message } })
       }
@@ -1607,7 +1610,7 @@ export function createAutomationRoutes(
       // equals what is stored — same contract as the detail GET (no raw-secret leak).
       // safeGet: a log-read failure must not 500 a retry whose side effects already ran →
       // fall through to the minimal safe body below (never a 500 that hides the completed run).
-      const persisted = await safeGetPersistedExecution(svc, result.execution.id)
+      const persisted = await safeGetPersistedExecution(svc, result.execution.id, req)
       if (persisted) {
         return res.json(toRunView(persisted, { includeSnapshot: true }))
       }
@@ -1650,12 +1653,12 @@ export function createAutomationRoutes(
 
     try {
       // AOI-13: the mirror fence runs inside, right after the suspension is loaded (an unknown token's answer).
-      const result = await svc.resumeExecution(resumeToken, initiatedBy, runsSheetReadCheck(req))
+      const result = await svc.resumeExecution(resumeToken, initiatedBy, runsSheetReadCheck(req), ...runScope(runsSessionOrgId(req)))
       if ('status' in result) {
         return res.status(result.status).json({ ok: false, error: { code: result.code, message: result.message } })
       }
       // Same as retry: serialize the PERSISTED (redacted) row, never the raw in-memory execution.
-      const persisted = await safeGetPersistedExecution(svc, result.execution.id)
+      const persisted = await safeGetPersistedExecution(svc, result.execution.id, req)
       if (persisted) {
         return res.json(toRunView(persisted, { includeSnapshot: true }))
       }

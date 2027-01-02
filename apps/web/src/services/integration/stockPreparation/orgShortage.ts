@@ -29,6 +29,7 @@ export const STOCK_PREP_SHORTAGE_REVIEW_REASONS = [
   'missing_component_code',
   'unverified_row',
   'code_not_in_stock',
+  'warehouse_not_in_stock',
   'missing_unit',
   'stale_stock',
   'reserved_not_configured',
@@ -64,7 +65,24 @@ export interface StockPrepShortageProject {
   designUnit: string | null
 }
 
+export interface StockPrepBatchBalance {
+  batchNo: string
+  detailCount: number
+  onHand: string
+  reserved: string
+  netAvailable: string
+}
+
+export interface StockPrepInventoryBasis {
+  onHand: string
+  reserved: string
+  detailCount: number | null
+  batchCount: number | null
+  batches: StockPrepBatchBalance[] | null
+}
+
 export interface StockPrepShortageItem {
+  stockBasis?: StockPrepInventoryBasis
   componentCode: string | null
   designUnit: string | null
   projects: StockPrepShortageProject[]
@@ -91,6 +109,7 @@ interface StockPrepCodeMatch {
 
 export interface StockPrepOrgShortagePage {
   inventorySnapshot: string
+  inventoryRemainingMs: number
   dataAsOf: string
   warehouseCode: string
   warehouseInStock: boolean
@@ -190,6 +209,45 @@ function clampProject(raw: unknown): StockPrepShortageProject | null {
   return { projectNo: raw.projectNo, quantity: raw.quantity, designUnit }
 }
 
+// Keep the source's decimal strings throughout. A rounded or incomplete breakdown
+// beside an exact shortage is misleading, even if the top-level figures look plausible.
+function sumMatches(total: string, values: string[]): boolean {
+  const split = [total, ...values].map(value => value.split('.'))
+  const places = Math.max(...split.map(([, part = '']) => part.length))
+  const [expected, ...terms] = split.map(([whole, part = '']) => BigInt(whole + part.padEnd(places, '0')))
+  return expected === terms.reduce((sum, n) => sum + n, 0n)
+}
+
+function clampBasis(raw: unknown, net: string): StockPrepInventoryBasis | null {
+  if (!isRecord(raw)) return null
+  const { onHand, reserved, detailCount, batchCount, batches } = raw
+  if (!isDecimal(onHand) || !isDecimal(reserved) || !sumMatches(onHand, [reserved, net])
+    || (detailCount !== null && (!isCount(detailCount) || detailCount > 100_000))) return null
+  if (batchCount === null) {
+    return batches === null && detailCount !== 0 ? { onHand, reserved, detailCount, batchCount, batches } : null
+  }
+  if (!isCount(batchCount) || detailCount === null || batchCount > detailCount) return null
+  if (batchCount > 20) return batches === null ? { onHand, reserved, detailCount, batchCount, batches } : null
+  if (!Array.isArray(batches) || batches.length !== batchCount) return null
+  if (!detailCount && (onHand !== '0' || reserved !== '0' || net !== '0')) return null
+  const rows: StockPrepBatchBalance[] = []
+  const seen = new Set<string>()
+  for (const row of batches) {
+    if (!isRecord(row) || !isText(row.batchNo) || row.batchNo.length > 128 || /\p{Cc}/u.test(row.batchNo)
+      || seen.has(row.batchNo) || !isCount(row.detailCount) || !row.detailCount || row.detailCount > detailCount
+      || !isDecimal(row.onHand) || !isDecimal(row.reserved) || !isDecimal(row.netAvailable)
+      || !sumMatches(row.onHand, [row.reserved, row.netAvailable])) return null
+    seen.add(row.batchNo)
+    rows.push({
+      batchNo: row.batchNo, detailCount: row.detailCount, onHand: row.onHand,
+      reserved: row.reserved, netAvailable: row.netAvailable,
+    })
+  }
+  if (batchCount && (rows.reduce((n, row) => n + row.detailCount, 0) !== detailCount
+    || !sumMatches(onHand, rows.map(row => row.onHand)) || !sumMatches(reserved, rows.map(row => row.reserved)))) return null
+  return { onHand, reserved, detailCount, batchCount, batches: rows }
+}
+
 function clampItem(raw: unknown): StockPrepShortageItem | null {
   if (!isRecord(raw) || !isNullableText(raw.componentCode) || !isNullableUnit(raw.designUnit)
     || !Array.isArray(raw.projects) || !isCount(raw.projectCount)) return null
@@ -203,12 +261,15 @@ function clampItem(raw: unknown): StockPrepShortageItem | null {
     if (inTransitReason !== null && (typeof inTransitReason !== 'string'
       || !['in_transit_not_configured', 'in_transit_permission_denied', 'in_transit_read_failed'].includes(inTransitReason))) return null
     if ((raw.inTransit === null) !== (inTransitReason !== null)) return null
+    const stockBasis = raw.stockBasis === undefined ? undefined : clampBasis(raw.stockBasis, raw.netAvailable)
+    if (stockBasis === null) return null
     return {
       componentCode: raw.componentCode,
       designUnit: raw.designUnit,
       projects: projects as StockPrepShortageProject[],
       projectCount: raw.projectCount,
       status: 'ready',
+      ...(stockBasis && { stockBasis }),
       reason: null,
       demand: raw.demand,
       netAvailable: raw.netAvailable,
@@ -236,7 +297,9 @@ function clampItem(raw: unknown): StockPrepShortageItem | null {
 }
 
 function clampPage(raw: unknown, requestedPage: number): StockPrepOrgShortagePage | null {
+  // dataAsOf alone cannot prove freshness: the capture may have started earlier.
   if (!isRecord(raw) || !isText(raw.inventorySnapshot) || !isDate(raw.dataAsOf) || !isText(raw.warehouseCode)
+    || !isCount(raw.inventoryRemainingMs) || raw.inventoryRemainingMs < 1 || raw.inventoryRemainingMs > 86_400_000
     || typeof raw.warehouseInStock !== 'boolean' || !isCount(raw.projectCount) || !isCount(raw.excludedIssuedRowCount)
     || typeof raw.complete !== 'boolean' || !isCount(raw.incompleteProjectCount) || !Array.isArray(raw.incompleteProjects)
     || (raw.resultVersion !== undefined && (typeof raw.resultVersion !== 'string' || !/^[a-f0-9]{64}$/.test(raw.resultVersion)))
@@ -273,8 +336,20 @@ function clampPage(raw: unknown, requestedPage: number): StockPrepOrgShortagePag
       || matchedCodes < raw.total - raw.reviewCount) return null
     codeMatch = { distinctCodes, matchedCodes, missingCodeRows }
   }
+  // Earlier servers returned an artificial zero for every item when the warehouse
+  // could not be verified. Keep reliable demand, and withhold all derived figures.
+  if (!raw.warehouseInStock) {
+    for (const item of typedItems) {
+      if (item.status !== 'ready') continue
+      item.status = 'review'
+      item.reason = 'warehouse_not_in_stock'
+      item.netAvailable = item.shortage = item.inTransit = item.inTransitReason = null
+      delete item.stockBasis
+    }
+  }
   return {
     inventorySnapshot: raw.inventorySnapshot,
+    inventoryRemainingMs: raw.inventoryRemainingMs,
     dataAsOf: raw.dataAsOf,
     warehouseCode: raw.warehouseCode,
     warehouseInStock: raw.warehouseInStock,
@@ -286,7 +361,7 @@ function clampPage(raw: unknown, requestedPage: number): StockPrepOrgShortagePag
     computedAt: raw.computedAt,
     resultVersion: raw.resultVersion,
     total: raw.total,
-    reviewCount: raw.reviewCount,
+    reviewCount: raw.warehouseInStock ? raw.reviewCount : raw.total,
     codeMatch,
     projectDetailLimit: raw.projectDetailLimit,
     page: raw.page,

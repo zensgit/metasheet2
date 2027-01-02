@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App } from 'vue'
 import AdminAuditView from '../src/views/AdminAuditView.vue'
+import { refreshAdminAccessCapabilities, resetAdminAccessCapabilities } from '../src/composables/adminAccessCapabilities'
 
 const apiFetchMock = vi.fn()
 
@@ -85,6 +86,16 @@ function getLastFetchUrl(): string {
   return typeof last?.[0] === 'string' ? String(last[0]) : ''
 }
 
+async function readCapabilities(isPlatformAdmin: boolean, multiOrgStrict?: unknown) {
+  localStorage.setItem('jwt', 'audit-session')
+  apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+    ok: true,
+    data: { isPlatformAdmin, multiOrgStrict, canManageScope: isPlatformAdmin, delegableNamespaces: [] },
+  }))
+  await refreshAdminAccessCapabilities()
+  await flushUi()
+}
+
 describe('AdminAuditView', () => {
   let app: App<Element> | null = null
   let container: HTMLDivElement | null = null
@@ -103,6 +114,8 @@ describe('AdminAuditView', () => {
 
   afterEach(() => {
     if (app) app.unmount()
+    resetAdminAccessCapabilities()
+    localStorage.removeItem('jwt')
     if (container) container.remove()
     app = null
     container = null
@@ -110,6 +123,92 @@ describe('AdminAuditView', () => {
     vi.useRealTimers()
     globalThis.URL.createObjectURL = originalCreateObjectURL
     globalThis.URL.revokeObjectURL = originalRevokeObjectURL
+  })
+
+  it('requests platform events only when selected, for both audit lists and their CSV exports', async () => {
+    await readCapabilities(true, true)
+    apiFetchMock.mockResolvedValue(createJsonResponse(createListPayload([])))
+    app = createApp(AdminAuditView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(getLastFetchUrl()).not.toContain('orgAttribution')
+
+    const select = container!.querySelector<HTMLSelectElement>('select[aria-label="事件范围"]')
+    expect(select?.textContent ?? '').toContain('平台级事件')
+    select!.value = 'platform'
+    select!.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(getLastFetchUrl()).toContain('/api/audit-logs?')
+    expect(getLastFetchUrl()).toContain('orgAttribution=platform')
+    expect(window.location.search).toContain('orgAttribution=platform')
+    findButtonByText(container!, '导出 CSV')!.click()
+    await flushUi()
+    expect(getLastFetchUrl()).toContain('format=csv')
+    expect(getLastFetchUrl()).toContain('orgAttribution=platform')
+
+    const feed = container!.querySelector<HTMLDetailsElement>('details.authorization-audit')!
+    feed.open = true
+    feed.dispatchEvent(new Event('toggle'))
+    await flushUi()
+    expect(getLastFetchUrl()).toContain('/api/admin/audit-activity?')
+    expect(getLastFetchUrl()).toContain('orgAttribution=platform')
+    findButtonByText(feed, '导出权限审计 CSV')!.click()
+    await flushUi()
+    expect(getLastFetchUrl()).toContain('/api/admin/audit-activity/export.csv?')
+    expect(getLastFetchUrl()).toContain('orgAttribution=platform')
+
+    apiFetchMock.mockClear()
+    select!.value = ''
+    select!.dispatchEvent(new Event('change'))
+    await flushUi()
+    const refreshed = apiFetchMock.mock.calls.map(([url]) => String(url))
+    expect(refreshed).toHaveLength(2)
+    expect(refreshed.every(url => !url.includes('orgAttribution'))).toBe(true)
+    expect(refreshed.some(url => url.startsWith('/api/admin/audit-activity?'))).toBe(true)
+    expect(refreshed.some(url => url.startsWith('/api/audit-logs?'))).toBe(true)
+  })
+
+  it('ignores platform links without a strict admin grant and drops the filter when that grant changes', async () => {
+    window.history.replaceState({}, '', '/admin/audit?orgAttribution=platform')
+    await readCapabilities(true)
+    apiFetchMock.mockResolvedValue(createJsonResponse(createListPayload([])))
+    app = createApp(AdminAuditView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(getLastFetchUrl()).not.toContain('orgAttribution')
+    expect(container!.textContent).not.toContain('平台级事件')
+    await readCapabilities(true, 'true')
+    expect(container!.textContent).not.toContain('平台级事件')
+    await readCapabilities(false, true)
+    expect(container!.textContent).not.toContain('平台级事件')
+    await readCapabilities(true, true)
+    const select = container!.querySelector<HTMLSelectElement>('select[aria-label="事件范围"]')
+    expect(select?.textContent ?? '').toContain('平台级事件')
+    select!.value = 'platform'
+    select!.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(getLastFetchUrl()).toContain('orgAttribution=platform')
+    await readCapabilities(true, false)
+    expect(container!.textContent).not.toContain('平台级事件')
+    expect(window.location.search).not.toContain('orgAttribution')
+    findButtonByText(container!, '刷新')!.click()
+    await flushUi()
+    expect(getLastFetchUrl()).not.toContain('orgAttribution')
+  })
+
+  it('opens a platform link with the platform events chosen for an administrator in strict mode', async () => {
+    await readCapabilities(true, true)
+    window.history.replaceState({}, '', '/admin/audit?orgAttribution=platform')
+    apiFetchMock.mockResolvedValue(createJsonResponse(createListPayload([])))
+    app = createApp(AdminAuditView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector<HTMLSelectElement>('select[aria-label="事件范围"]')?.value).toBe('platform')
+    expect(getLastFetchUrl()).toContain('/api/audit-logs?')
+    expect(getLastFetchUrl()).toContain('orgAttribution=platform')
   })
 
   it('loads audit logs from /api/audit-logs on mount', async () => {

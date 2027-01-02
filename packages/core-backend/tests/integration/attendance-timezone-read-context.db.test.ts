@@ -37,7 +37,7 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         const values = typeof arg === 'string' ? args[1] : arg?.values
         const roleMaterialization = normalized === 'INSERT INTO user_roles (user_id, role_id, assignment_source) SELECT unnest($1::text[]), $2, $3::text ON CONFLICT DO NOTHING RETURNING user_id'
           && Array.isArray(values) && values[1] === 'attendance_employee' && values[2] === null
-        const existingAttendanceAudit = normalized === 'INSERT INTO operation_audit_logs ( actor_id, actor_type, action, resource_type, resource_id, request_id, ip, user_agent, route, status_code, latency_ms, meta, occurred_at, created_at ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb, now(), now())'
+        const existingAttendanceAudit = normalized === 'INSERT INTO operation_audit_logs ( actor_id, actor_type, action, resource_type, resource_id, request_id, ip, user_agent, route, status_code, latency_ms, meta, occurred_at, created_at, org_id, org_attribution ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb, now(), now(), $13, CASE WHEN $13::text IS NULL THEN \'platform\' ELSE \'org\' END)'
         if (roleMaterialization) authRoleStatements += 1
         else if (normalized === authzVersionBump) authzVersionStatements += 1
         else if (existingAttendanceAudit) existingAuditStatements += 1

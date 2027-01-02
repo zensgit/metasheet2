@@ -120,6 +120,10 @@ const ALLOWLIST: Record<
     reason:
       'Field retype convert / whole-column undo (ADR multitable-field-retype-first-batch-adr-20260926 §3). It writes ONE column, and only between `string` and `select` / `multiSelect`: the pair is re-checked under the field row lock (a `longText` source or target, rich or not, is refused 422 pair_not_in_first_batch), and the undo restores the source type recorded on the job row, which is that same `string`. No request-supplied value is written — the convert moves the text ALREADY stored in the cell into its option shape, the undo writes back the pre-image of that same cell — so no rich-longText carrier can arrive through this file.',
   },
+  'multitable/people-sheet-sync.ts': {
+    disposition: 'SAFE',
+    reason: 'The People sheet of one organization: the sync writes the id and the name of its members into two string columns it made itself, and nothing else.',
+  },
   'services/elearning-assignment-results-snapshot.ts': {
     disposition: 'SAFE',
     reason: 'The system-owned assignment snapshot verifies its fixed string, number and dateTime schema under lock and derives all values from course data.',

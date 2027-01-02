@@ -13,7 +13,13 @@
  *  - each of the four statements that need "nobody vouches" interpolates the builder output with
  *    its ordinals and binds a non-NULL array for the exclusion set.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+const mode = vi.hoisted(() => ({ strict: false }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => mode.strict,
+}))
 
 import {
   applyDirectoryDeprovisionPolicies,
@@ -26,9 +32,11 @@ import {
   legacyLoginScopeVouchExists,
   noProspectiveDeactivation,
   orgVouchExists,
+  otherOrgMembershipExists,
   strictLoginScopeVouchExists,
 } from '../../src/directory/departure-vouching'
 import { planDirectoryDeprovisionCandidate } from '../../src/directory/deprovision-ledger'
+import { membershipAtHomeSql } from '../../src/org/org-membership-at-home'
 import {
   DEFAULT_LOCAL_ACCOUNT_MATCH_STRATEGY,
   LOCAL_ACCOUNT_MATCH_STRATEGIES,
@@ -123,6 +131,22 @@ describe('departure vouching expressions', () => {
       expect(sql).toMatch(/sibling\.id <> ALL\(\$\d+::uuid\[\]\)/)
       expect(sql.startsWith('EXISTS (')).toBe(true)
     }
+  })
+})
+
+describe('membership of another organization', () => {
+  it('counts an active membership in the person\'s home, of an organization that is not closed, and no directory account', () => {
+    expect(otherOrgMembershipExists({ user: 'candidate_user.id', orgParam: 4 })).toBe(`EXISTS (
+         SELECT 1
+           FROM user_orgs other_membership
+           JOIN orgs other_org ON other_org.org_id = other_membership.org_id
+          WHERE other_membership.user_id = candidate_user.id
+            AND other_membership.org_id <> $4::text
+            AND COALESCE(other_membership.is_active, TRUE) = TRUE
+            AND other_org.status <> 'closed'
+            AND ${membershipAtHomeSql('other_membership.user_id', 'other_membership.org_id')}
+       )`)
+    expect(() => otherOrgMembershipExists({ user: '$1::text', orgParam: 1 })).toThrow(/distinct/)
   })
 })
 
@@ -300,6 +324,26 @@ describe('statements that need "nobody vouches"', () => {
     const ordinals = new Set(Array.from(read.sql.matchAll(/\$(\d+)/g), (match) => Number(match[1])))
     expect(Array.from(ordinals).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6])
     expect(read.params).toHaveLength(6)
+  })
+
+  it('the state read asks for a membership of another organization in every mode, in the same statement', async () => {
+    const stateRead = async (strict: boolean): Promise<Recorded[]> => {
+      const client = recordingClient()
+      mode.strict = strict
+      await planDirectoryDeprovisionCandidate(client, {
+        localUserId: 'user-1',
+        orgId: 'org-1',
+        integrationId: '00000000-0000-4000-8000-0000000000b1',
+        directoryAccountId: ACCOUNT_ID,
+        policy: 'mark_inactive',
+        write: false,
+      }).finally(() => { mode.strict = false })
+      return client.recorded
+    }
+    const [compatible, strict] = [await stateRead(false), await stateRead(true)]
+    expect(compatible).toHaveLength(1)
+    expect(compatible[0].sql).toContain(`${otherOrgMembershipExists({ user: 'candidate_user.id', orgParam: 4 })} AS member_of_other_org,`)
+    expect(strict).toEqual(compatible)
   })
 
   it('the state read binds an empty array, not NULL, when no account is excluded', async () => {

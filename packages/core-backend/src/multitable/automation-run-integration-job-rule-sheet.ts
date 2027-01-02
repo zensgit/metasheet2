@@ -33,7 +33,8 @@
  *   - the switch is on;
  *   - the registry row for the rule's sheet is present, IS that sheet's (its `sheet_id` equals the raw id) and
  *     `status === 'active'` (an archived row is unregistered);
- *   - the row's `tenant_id` equals the binding tenant stamped at save (§6.5);
+ *   - the row's `tenant_id` equals the binding tenant stamped at save (§6.5), and in strict mode that is the organization
+ *     of the sheet itself;
  *   - (save only, `projectNos` given) the rule lists EXACTLY ONE project and it is the row's `project_no` — 087 has
  *     UNIQUE(sheet_id), so one sheet is one project's and "these projects' registered target sheet" can only hold
  *     for a single project.
@@ -42,6 +43,7 @@
  *
  * VALUES-FREE: the verdict is a closed token; no sheet id, tenant, project number or SQL text leaves this module.
  */
+import { isSheetInsideFence } from '../org/object-org'
 import {
   readManualRowsProjectTarget,
   stockPrepProjectSheetsEnabledForManualRows,
@@ -73,6 +75,11 @@ export async function checkRunIntegrationJobRuleSheet(
   if (read.row.sheetId !== rawSheetId) return refuse('unregistered')
   if (read.row.status !== 'active') return refuse('unregistered')
   if (typeof read.row.tenantId !== 'string' || read.row.tenantId !== input.tenantId) return refuse('tenant_mismatch')
+  try {
+    if (!await isSheetInsideFence(query, rawSheetId, { actingOrgId: input.tenantId })) return refuse('tenant_mismatch')
+  } catch {
+    return refuse('unreadable')
+  }
   if (input.projectNos !== undefined) {
     if (input.projectNos.length !== 1 || typeof read.row.projectNo !== 'string' || input.projectNos[0] !== read.row.projectNo) {
       return refuse('project_mismatch')

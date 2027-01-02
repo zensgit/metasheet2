@@ -78,7 +78,7 @@ function fakeSnapshot(options: { registry?: boolean } = {}) {
     }
     if (/to_regclass\('public\.orgs'\)/.test(sql)) return { rows: [{ present: registry }] }
     if (/to_regclass\('public\.user_home_org'\)/.test(sql)) return { rows: [{ present: registry }] }
-    if (/AS homeless/.test(sql)) return { rows: [{ dual: '1', outside: '2', homeless: '1', skipped: '3' }] }
+    if (/AS homeless/.test(sql)) return { rows: [{ dual: '1', outside: '2', homeless: '1', homeless_rights: '4', skipped: '3' }] }
     if (/AS only_business/.test(sql)) {
       return { rows: [{ malformed: '1', case_conflicts: '2', total: '5', backfill: '3', auto: '2', api: '0', active: '5', suspended: '0', closed: '0', only_business: '1' }] }
     }
@@ -90,6 +90,8 @@ function fakeSnapshot(options: { registry?: boolean } = {}) {
     if (/FROM org_directory_source_shadow_log/.test(sql)) return { rows: [{ rule: 'ods_tenant_one_org', count: '2', last_noted_at: new Date() }] }
     if (/FROM directory_web_login/.test(sql)) return { rows: [] }
     if (/FROM users u/.test(sql)) return { rows: [{ count: '0' }] }
+    // The unique indexes of the member groups, the one over all organizations still among them.
+    if (/platform_member_groups/.test(sql)) return { rows: [['id'], ['name'], ['name', 'org_id']].map(keys => ({ complete: true, keys })) }
     if (/FROM org_directory_sources s/.test(sql)) {
       return { rows: [{ id: 'src-1', org_id: 'org-a', provider: 'dingtalk', tenant_key: 'corp-a', state: 'bound', slot: 0, tenant_claim: 0, first_synced_at: null, revision: '1', updated_at: new Date(), integration_count: '1' }] }
     }
@@ -137,9 +139,10 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(Object.keys(data).sort()).toEqual(['blockers', 'hardRules', 'home', 'isolation', 'mode', 'neverSyncedSources',
       'organizationsWithSeveralEnterprises', 'ready', 'registry', 'shadowLog', 'sources', 'strictMode', 'unfinishedEnterpriseTransfers'])
     expect(data.hardRules).toBeNull()
-    expect(data.strictMode).toMatchObject({ activePlugins: ['plugin-attendance', 'sample-basic'], pluginsToDisable: ['sample-basic'], ready: false })
+    expect(data.strictMode).toMatchObject({ activePlugins: ['plugin-attendance', 'sample-basic'], pluginsToDisable: ['sample-basic'], ready: false,
+      memberGroupNamesPerOrganization: { uniquePerOrganization: true, olderIndexRemoved: false, met: false } })
     expect(Object.keys(data.strictMode as object).sort())
-      .toEqual(['activePlugins', 'closedSurfaces', 'loginSource', 'platformAdministratorsWithoutOrganization', 'pluginsToDisable', 'ready', 'switches'])
+      .toEqual(['activePlugins', 'closedSurfaces', 'loginSource', 'memberGroupNamesPerOrganization', 'platformAdministratorsWithoutOrganization', 'pluginsToDisable', 'ready', 'switches'])
     expect(Object.keys(data.blockers as object).sort()).toEqual(['accountsSplitAcrossConnections', 'emptyEnterpriseKey',
       'enterpriseInSeveralOrganizations', 'severalSyncConnections'])
     expect(Object.keys(data.sources as object).sort()).toEqual(['bound', 'total', 'unbound'])
@@ -173,7 +176,7 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     const data = (res.body as { data: Record<string, unknown> }).data
     expect(data.home).toEqual({
       mode: 'shadow', ready: false, blockers: { activeInSeveralOrganizations: 1, activeOutsideHome: 2 },
-      usersWithoutHome: 1, syncMembersSkipped: 3,
+      usersWithoutHome: 1, usersWithRightsWithoutHome: 4, syncMembersSkipped: 3,
     })
   })
 

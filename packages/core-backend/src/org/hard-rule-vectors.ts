@@ -4,15 +4,33 @@
  * (`created_by` of a rule, a token, a webhook), a property of a set of rows (a template used by two organizations, a
  * person in two), and a class of rows no single reference shows (dependencies written with no target sheet).
  */
-import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_KEY } from '../db/seeds/approval-cancel-round-published-definition'
+import { systemApprovalTemplateSql } from '../db/seeds/system-approval-templates'
 import type { ScanCheck } from './hard-rule-types'
+import { MADE_ROLE_ID } from './role-home-org'
 
 const counts = (select: { violations?: string; unresolved?: string; listed?: string }, from: string): string =>
   `SELECT ${select.violations ?? '0'} AS violations, 0 AS dangling, ${select.unresolved ?? '0'} AS unresolved, ${select.listed ?? '0'} AS listed FROM ${from}`
 
-/** The one approval template the platform itself ships: verified by its identity, not by a label on the row. */
-const builtInTemplate = (alias: string): string =>
-  `COALESCE(${alias}.id::text = '${CANCEL_ROUND_TEMPLATE_ID}' AND ${alias}.key = '${CANCEL_ROUND_TEMPLATE_KEY}', false)`
+/**
+ * The field arguments of a relation call, as `parseRelationAggregationCall` (multitable/relation-aggregation.ts) takes
+ * them: the link and one field more for a count, two more for the other functions. The operator and the value compared
+ * with come after them, and a value may be spelled like the id of a field. A call it cannot parse names none.
+ */
+const relationCall = (names: string, fields: number): string =>
+  String.raw`^\s*=?\s*(?:${names})\s*\(\s*${Array.from({ length: fields }, () => String.raw`"([^"]+)"\s*,\s*`).join('')}"[^"]+"\s*,\s*(?:[^"(),]|"[^"]*")+\)\s*$`
+const RELATION_FIELDS = [relationCall('RELSUMIF|RELAVGIF|RELLOOKUP|RELVALUES', 3), relationCall('RELCOUNTIF', 2)]
+
+/** Each field a formula names, with the two organizations. `rows` are the formulas: `id`, `field_id`, `sheet_id`, `property`. */
+const namedByFormulas = (rows: string): string => `(
+      SELECT DISTINCT f.id, ref.id AS ref, own_base.org_id AS own_org, ref_base.org_id AS ref_org,
+             EXISTS (SELECT 1 FROM public.formula_dependencies d WHERE d.sheet_id = f.sheet_id AND d.field_id = f.field_id AND d.depends_on_field_id = ref.id) AS recorded
+        FROM (${rows}) f
+        CROSS JOIN LATERAL (SELECT CASE jsonb_typeof(f.property) WHEN 'object' THEN f.property ->> 'expression' ELSE f.property #>> '{}' END AS text) e
+        CROSS JOIN LATERAL (SELECT m[1] AS id FROM regexp_matches(e.text, '\\{(fld_[A-Za-z0-9_-]+)\\}', 'g') AS m
+          ${RELATION_FIELDS.map(call => `UNION SELECT unnest(regexp_match(e.text, '${call}', 'i'))`).join(' ')}) named
+        JOIN public.meta_fields ref ON ref.id = named.id
+        LEFT JOIN public.meta_sheets own ON own.id = f.sheet_id LEFT JOIN public.meta_bases own_base ON own_base.id = own.base_id
+        LEFT JOIN public.meta_sheets other ON other.id = ref.sheet_id LEFT JOIN public.meta_bases ref_base ON ref_base.id = other.base_id) x`
 
 /** Hand-written checks, beside the ones generated from the manifests. */
 export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
@@ -21,7 +39,32 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     // A dependency written without its sheet (ordinary save, sheet copy) cannot be judged by comparing its two ends.
     sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(depends_on_sheet_id, '') = '')" }, 'public.formula_dependencies'),
   },
+  // The expression itself is text, so no JSON path reads it: `{fld_…}`, and the arguments of a relation call that are
+  // fields (RELATION_FIELDS above). A field it names lies in the organization of the formula. One without a dependency
+  // row is listed (a plugin's formula from before it recorded any); an id that no field has stays in the text and is none.
+  {
+    id: 'v:V-04.expression', kind: 'sql', owner: 'MO-H2',
+    needs: ['meta_fields.property', 'meta_fields.sheet_id', 'formula_dependencies.depends_on_field_id', 'meta_sheets.base_id', 'meta_bases.org_id'],
+    sql: counts({ violations: 'count(*) FILTER (WHERE own_org <> ref_org)', listed: 'count(*) FILTER (WHERE NOT recorded)' },
+      namedByFormulas("SELECT id, id AS field_id, sheet_id, property FROM public.meta_fields WHERE type = 'formula'")),
+  },
+  // A conversion keeps the settings of the field before and after; undoing it writes the earlier ones back.
+  {
+    id: 'v:V-04.expression-of-conversion', kind: 'sql', owner: 'MO-H2',
+    needs: ['meta_field_retype_conversions.source_property', 'meta_field_retype_conversions.target_property', 'meta_fields.sheet_id',
+      'formula_dependencies.depends_on_field_id', 'meta_sheets.base_id', 'meta_bases.org_id'],
+    sql: counts({ violations: 'count(*) FILTER (WHERE own_org <> ref_org)' },
+      namedByFormulas(`SELECT c.convert_revision_id::text || side.name AS id, c.field_id, c.sheet_id, side.property
+        FROM public.meta_field_retype_conversions c CROSS JOIN LATERAL (VALUES
+          ('source', c.source_type, c.source_property), ('target', c.target_type, c.target_property)) AS side(name, type, property)
+       WHERE side.type = 'formula'`)),
+  },
   { id: 'v:V-13.rule-owner', kind: 'p-live', table: 'automation_rules', column: 'created_by', owner: 'MO-H5', person: { kind: 'user' } },
+  {
+    id: 'v:V-13.rule-without-owner', kind: 'sql', owner: 'MO-H5', needs: ['automation_rules.created_by', 'automation_rules.enabled'],
+    // Like a rule whose owner is nobody's member: the strict mode records its runs as failed.
+    sql: counts({ listed: "count(*) FILTER (WHERE enabled AND COALESCE(created_by, '') = '')" }, 'public.automation_rules'),
+  },
   // V-14 asks for more than one organization: a chart's view and fields, and a panel's chart and fields, belong to the
   // very sheet of the chart or dashboard.
   {
@@ -70,6 +113,11 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.multitable_api_tokens'),
   },
   {
+    id: 'v:V-21.webhook-without-organization', kind: 'sql', owner: 'MO-H16',
+    needs: ['multitable_webhooks.org_id'],
+    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.multitable_webhooks'),
+  },
+  {
     id: 'v:V-35.file-without-organization', kind: 'sql', owner: 'MO-H12', needs: ['files.org_id'],
     sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.files'),
   },
@@ -82,7 +130,7 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
   {
     id: 'v:V-29.system-template-not-built-in', kind: 'sql', owner: 'MO-H7a',
     needs: ['approval_templates.org_attribution', 'approval_templates.key'],
-    sql: counts({ violations: `count(*) FILTER (WHERE t.org_attribution = 'system' AND NOT ${builtInTemplate('t')})` }, 'public.approval_templates t'),
+    sql: counts({ violations: `count(*) FILTER (WHERE t.org_attribution = 'system' AND NOT ${systemApprovalTemplateSql('t')})` }, 'public.approval_templates t'),
   },
   {
     id: 'v:V-29.template-used-by-several-organizations', kind: 'sql', owner: 'MO-H7a',
@@ -91,12 +139,18 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     // organizations is not promoted to a system row: each gets its own copy (X.8 E5).
     sql: counts({ violations: 'count(*)' }, `(SELECT i.template_id FROM public.approval_instances i
       WHERE i.template_id IS NOT NULL AND COALESCE(i.org_id, '') <> ''
-        AND NOT EXISTS (SELECT 1 FROM public.approval_templates t WHERE t.id = i.template_id AND ${builtInTemplate('t')})
+        AND NOT EXISTS (SELECT 1 FROM public.approval_templates t WHERE t.id = i.template_id AND ${systemApprovalTemplateSql('t')})
       GROUP BY i.template_id HAVING count(DISTINCT i.org_id) > 1) x`),
   },
   {
     id: 'v:V-36.person-in-several-organizations', kind: 'sql', owner: 'MO-A3a', needs: ['user_orgs.is_active'],
     sql: counts({ violations: 'count(*)' }, `(SELECT user_id FROM public.user_orgs WHERE is_active GROUP BY user_id HAVING count(*) > 1) p`),
+  },
+  {
+    id: 'v:V-36.made-role-without-organization', kind: 'sql', owner: 'MO-A3b', needs: ['role_home_org.role_id', 'roles.id'],
+    // A role the stock preparation made and nobody can tell whose (src/org/role-home-org.ts): it waits for a decision.
+    sql: counts({ unresolved: 'count(*) FILTER (WHERE h.role_id IS NULL)' },
+      `public.roles r LEFT JOIN public.role_home_org h ON h.role_id = r.id WHERE r.id ~ '${MADE_ROLE_ID.source}'`),
   },
   {
     id: 'v:V-36.active-person-without-organization', kind: 'sql', owner: 'MO-A3a', needs: ['users.is_active', 'user_orgs.is_active'],
@@ -140,7 +194,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-01': of(fieldProperty),
   'V-02': of('x:meta_links.record_id', 'x:meta_links.foreign_record_id', 'x:meta_links.field_id'),
   'V-03': of(fieldProperty),
-  'V-04': of('x:formula_dependencies.depends_on_sheet_id', 'x:formula_dependencies.depends_on_field_id', 'v:V-04.sheet-not-recorded'),
+  'V-04': of('x:formula_dependencies.depends_on_sheet_id', 'x:formula_dependencies.depends_on_field_id', 'v:V-04.sheet-not-recorded', 'v:V-04.expression', 'v:V-04.expression-of-conversion'),
   'V-05': of('x:meta_links.foreign_record_id'),
   'V-06': of(actions, action, 'x:automation_rules.sheet_id'),
   'V-07': of(actions, action),
@@ -149,7 +203,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-10': of(actions, 'x:dingtalk_group_deliveries.destination_id', 'x:dingtalk_group_destinations.sheet_id', 'org:dingtalk_group_destinations.owner_org_id', 'x:dingtalk_group_destinations.org_id'),
   'V-11': of(actions, 'x:integration_pipelines.project_id'),
   'V-12': none('the data leaves the platform under the send switches; no reference crosses organizations'),
-  'V-13': of('v:V-13.rule-owner'),
+  'V-13': of('v:V-13.rule-owner', 'v:V-13.rule-without-owner'),
   'V-14': of('x:multitable_charts.view_id', 'x:multitable_charts.sheet_id', 'json:multitable_charts.data_source', 'json:multitable_dashboards.panels',
     'v:V-14.chart-view-of-another-sheet', 'v:V-14.chart-field-of-another-sheet', 'v:V-14.panel-chart-or-field-of-another-sheet'),
   'V-15': of('json:meta_views.config'),
@@ -158,13 +212,14 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-18': of('v:V-18.plugin-table-on-shared-base'),
   'V-19': of(fieldProperty),
   'V-20': of('x:multitable_api_tokens.base_ids', 'x:multitable_api_tokens.sheet_ids', 'v:V-20.token-creator', 'v:V-20.token-without-organization'),
-  'V-21': of('x:multitable_webhooks.sheet_id', 'v:V-21.webhook-owner'),
+  'V-21': of('x:multitable_webhooks.sheet_id', 'v:V-21.webhook-owner', 'v:V-21.webhook-without-organization'),
   'V-22': of('json:meta_comments.mentions'),
   'V-23': of(records, 'json:meta_records_trash.data'),
   'V-24': of('p-live:field_permissions.subject_id', 'p-live:record_permissions.subject_id', 'p-live:meta_view_permissions.subject_id',
     'p-live:spreadsheet_permissions.subject_id', 'p-live:meta_history_audit_grants.subject_id'),
   'V-25': of('p-live:meta_bases.owner_id'),
-  'V-26': of('x:approval_record_projection.base_id'),
+  'V-26': of('x:approval_record_projection.base_id', 'x:approval_record_projection.sheet_id', 'x:approval_record_projection.record_id',
+    'x:approval_projection_bases.base_id'),
   'V-27': of('x:elearning_stats_multitable_sheets.base_id', 'org:elearning_stats_multitable_sheets.org_id'),
   'V-28': of('x:integration_stock_prep_project_target.sheet_id', 'x:integration_stock_prep_project_target.object_id'),
   'V-29': of('v:V-29.template-used-by-several-organizations', 'x:approval_instances.template_id', 'v:V-29.template-attributed-legacy',
@@ -177,14 +232,15 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-33': of(groups, 'x:approval_template_group_links.template_id', 'x:approval_usable_member_groups.group_id'),
   'V-34': of('json:approval_template_versions.form_schema'),
   'V-35': of('x:approval_attachments.instance_id', 'x:multitable_attachments.storage_file_id', 'v:V-35.file-without-organization'),
-  'V-36': of('v:V-36.person-in-several-organizations', 'v:V-36.active-person-without-organization'),
+  'V-36': of('v:V-36.person-in-several-organizations', 'v:V-36.active-person-without-organization', 'v:V-36.made-role-without-organization'),
   'V-37': of('org:platform_member_groups.org_id', 'x:platform_member_group_members.group_id', 'p-live:platform_member_group_members.user_id', 'v:V-37.scope-template-spanning-organizations'),
   'V-38': of('p-live:directory_account_links.local_user_id', 'p-live:user_external_identities.local_user_id'),
   'V-39': of('x:integration_external_systems.connection_id', 'json:integration_external_systems.config', 'org:data_sources.tenant_id'),
   'V-40': of('x:integration_pipelines.source_system_id', 'x:integration_pipelines.target_system_id', 'x:integration_pipelines.staging_sheet_id',
     'json:integration_external_systems.config'),
   'V-41': none('these surfaces close in strict mode; MO-H13 asserts it'),
-  'V-42': of('x:dingtalk_todo_mirrors.integration_id', 'x:dingtalk_approval_card_deliveries.integration_id', 'x:dingtalk_person_deliveries.record_id'),
+  'V-42': of('x:dingtalk_todo_mirrors.integration_id', 'x:dingtalk_todo_mirrors.instance_id', 'x:dingtalk_approval_card_deliveries.integration_id',
+    'x:dingtalk_person_deliveries.record_id'),
   'V-43': none('attendance, owned by the attendance isolation plan and its own readiness checks'),
   'V-44': of('v:V-44.legacy-audit-after-switch'),
   'V-45': none('these surfaces close in strict mode; MO-H13 asserts it'),

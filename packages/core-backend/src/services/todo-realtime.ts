@@ -22,6 +22,7 @@
 import type { Injector } from '@wendellhu/redi'
 import { ICollabService, type ICollabService as CollabServicePort, type ILogger } from '../di/identifiers'
 import { buildAuthenticatedUserRoom } from './CollabService'
+import { fromOrganization } from './comment-push-recipients'
 import {
   pendingSourceRegistry,
   type PendingCountResult,
@@ -53,8 +54,11 @@ export async function publishTodoCountsUpdate(input: {
   roles?: string[]
   permissions?: string[]
   reason: string
-  /** Limits the push to these sources. A push has no request, so it has no organization and often no
-   *  permissions: a caller names the sources its event belongs to. */
+  /** Where the event comes from, in strict organization mode. The push is for its connections, and a
+   *  source that belongs to organizations counts only its work. */
+  organizationId: string | undefined
+  /** Limits the push to these sources. A push has no request, so it often has no permissions: a caller
+   *  names the sources its event belongs to. */
   sources?: readonly string[]
   countPendingForUser?: TodoCountFetcher
 }): Promise<void> {
@@ -66,6 +70,7 @@ export async function publishTodoCountsUpdate(input: {
       actorId: input.userId,
       roles: input.roles ?? [],
       permissions: input.permissions ?? [],
+      orgId: input.organizationId,
     }
     const { count, sources } = input.sources
       ? await countPendingForUser(viewer, { sources: input.sources })
@@ -76,7 +81,9 @@ export async function publishTodoCountsUpdate(input: {
       reason: input.reason,
       updatedAt: new Date().toISOString(),
     }
-    collabService.broadcastTo(buildAuthenticatedUserRoom(input.userId), 'todo:counts-updated', payload)
+    collabService.broadcastTo(
+      buildAuthenticatedUserRoom(input.userId), 'todo:counts-updated', payload, ...fromOrganization(input.organizationId),
+    )
   } catch (error) {
     input.logger?.warn(
       'Failed to publish todo count update',

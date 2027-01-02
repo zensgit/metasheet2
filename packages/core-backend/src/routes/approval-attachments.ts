@@ -18,6 +18,8 @@ import { json, Router, type NextFunction, type Request, type Response } from 'ex
 import multer from 'multer'
 
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { assertApprovalInstanceReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import {
   runApprovalAttachmentScan,
   type ApprovalAttachmentScanHook,
@@ -168,10 +170,16 @@ export function createApprovalAttachmentRouter(deps: ApprovalAttachmentRouteDeps
   const asyncHandler =
     (fn: (req: Request, res: Response) => Promise<unknown>) =>
     (req: Request, res: Response): void => {
-      void fn(req, res).catch(() => {
-        if (!res.headersSent) res.status(500).json({ error: 'internal_error' })
+      void fn(req, res).catch((error: unknown) => {
+        if (res.headersSent) return
+        if (error instanceof CrossOrgReferenceError) res.status(error.statusCode).json({ error: error.code })
+        else res.status(500).json({ error: 'internal_error' })
       })
     }
+
+  /** Strict organization mode: refuses an approval named in a body unless it is one of the organization. */
+  const assertInstanceOfOrg = (orgId: string, instanceId: string): Promise<void> =>
+    assertApprovalInstanceReferences((sql, params) => deps.db.query(sql, params), { authenticatedTenantId: orgId }, [instanceId])
 
   /**
    * Identity + approvals:write BEFORE Multer. A principal without write (or unauthenticated / no org)
@@ -220,10 +228,15 @@ export function createApprovalAttachmentRouter(deps: ApprovalAttachmentRouteDeps
       const templateId = typeof req.body?.templateId === 'string' && /[!-~]/.test(req.body.templateId) ? req.body.templateId : null
       if (!fieldId || !templateId) return res.status(400).json({ error: 'template_and_field_required' })
       // §4.1 authorization: the uploader must be able to SEE the target template (the same visibility_scope
-      // predicate the create path enforces). Fail-closed to a values-free 404 (no template-existence oracle),
-      // and BEFORE the field-type resolve so an outsider cannot probe a hidden template's schema.
+      // predicate the create path enforces). Fail-closed to one values-free answer (no template-existence
+      // oracle) — 404, in strict organization mode 422 CROSS_ORG_REFERENCE — and BEFORE the field-type
+      // resolve so an outsider cannot probe a hidden template's schema.
       const visible = await deps.templateVisible(req, templateId).catch(() => false)
-      if (!visible) return res.status(404).json({ error: 'not_found' })
+      if (!visible) {
+        // Strict organization mode: the form names the template, so one that is not there is a wrong reference.
+        if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
+        return res.status(404).json({ error: 'not_found' })
+      }
       // G2: the target field MUST be an attachment-typed field in the template's form schema — else 400.
       if (!(await deps.resolveAttachmentField(templateId, fieldId))) {
         return res.status(400).json({ error: 'not_an_attachment_field' })
@@ -319,6 +332,7 @@ export function createApprovalAttachmentRouter(deps: ApprovalAttachmentRouteDeps
           ? req.body.stagedInstanceId
           : null
       if (!stagedInstanceId) return res.status(400).json({ error: 'staged_instance_id_required' })
+      await assertInstanceOfOrg(orgId, stagedInstanceId)
       // §5.2: fail-fast-only seat check (NOT the authority — see ApprovalProductService's
       // actorHasActiveSeatAtInstance docblock). Absent dep ⇒ deny, fail-closed.
       const canAct = await (deps.actorHasActiveSeat?.(req, stagedInstanceId) ?? Promise.resolve(false))
@@ -529,10 +543,11 @@ export function createApprovalAttachmentRouter(deps: ApprovalAttachmentRouteDeps
     // because an initiator may legitimately upload before they have instance-read permission.
     if (!deps.hasApprovalsRead(req)) return res.status(404).json({ error: 'not_found' })
 
+    await assertInstanceOfOrg(orgId, instanceId)
+
     // Bound metadata: gate 1 — participant (same predicate as §4.2 download; OD-S1-16). `orgId`
-    // is NOT passed here any more — the predicate derives org server-side (OD-S1-9(f)); this
-    // route's own `orgId` variable still scopes the metadata SELECT below to the caller's org.
-    const participant = await deps.authChecks.isInstanceParticipant(viewerId, instanceId).catch(() => false)
+    // also scopes the metadata SELECT below to the caller's org.
+    const participant = await deps.authChecks.isInstanceParticipant(viewerId, instanceId, orgId).catch(() => false)
     if (!participant) return res.status(404).json({ error: 'not_found' })
     const { rows } = await deps.db.query(
       `SELECT id, field_id, file_name, size_bytes, mime_type, status, scan_state, bind_kind FROM approval_attachments

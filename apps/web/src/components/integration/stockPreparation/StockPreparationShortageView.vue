@@ -88,7 +88,7 @@
       </div>
 
       <div v-if="!data.warehouseInStock" class="sp-shortage__warning" data-testid="stock-prep-shortage-warehouse-missing" role="alert">
-        <strong>{{ bi('库存里没有这个默认仓库的数据，可用库存都按 0 计算。请核对仓库代码。', 'The default warehouse has no inventory data. Available stock is treated as 0. Check the warehouse code.') }}</strong>
+        <strong>{{ bi('库存快照里找不到默认仓，暂不计算可用量和缺口。请核对仓库代码。', 'The default warehouse was not found. Availability and shortages are unknown. Check the warehouse code.') }}</strong>
       </div>
 
       <div v-if="data.codeMatch" class="sp-shortage__coverage" data-testid="stock-prep-shortage-code-match">
@@ -162,19 +162,91 @@
             </tr>
             <tr v-if="expandedRow === rowId(rowIndex)" :id="`stock-prep-shortage-projects-${rowId(rowIndex)}`" data-testid="stock-prep-shortage-project-details">
               <td colspan="7">
-                <table class="sp-shortage__project-table">
-                  <thead><tr><th scope="col">{{ bi('项目号', 'Project') }}</th><th scope="col">{{ bi('需求', 'Demand') }}</th><th scope="col">{{ bi('单位', 'Unit') }}</th></tr></thead>
-                  <tbody>
-                    <tr v-for="project in item.projects" :key="project.projectNo">
-                      <td>{{ project.projectNo }}</td>
-                      <td class="sp-shortage__quantity">{{ project.quantity ?? bi('待核', 'Review') }}</td>
-                      <td><code v-if="(project.designUnit ?? item.designUnit) !== null" class="sp-shortage__unit">{{ project.designUnit ?? item.designUnit }}</code><template v-else>—</template></td>
-                    </tr>
-                  </tbody>
-                </table>
-                <p v-if="item.projectCount > item.projects.length" class="sp-shortage__muted">
-                  {{ bi(`项目较多，只显示前 ${item.projects.length} 个。`, `Only the first ${item.projects.length} projects are shown.`) }}
-                </p>
+                <div class="sp-shortage__breakdown">
+                  <section>
+                    <p v-if="item.stockBasis" class="sp-shortage__mobile-total" data-testid="stock-prep-shortage-mobile-total">
+                      <span>{{ bi('总需求', 'Demand') }} {{ item.demand }} {{ item.designUnit }}</span>
+                      <strong>{{ bi('缺口', 'Shortage') }} {{ item.shortage }} {{ item.designUnit }}</strong>
+                      <span>{{ bi('在途', 'In transit') }} {{ item.inTransit ?? '—' }} {{ item.inTransit === null ? '' : item.designUnit }}</span>
+                    </p>
+                    <h3>{{ bi('各项目需求', 'Demand by project') }}</h3>
+                    <div
+                      class="sp-shortage__detail-scroll"
+                      role="region"
+                      :aria-label="bi('各项目需求', 'Demand by project')"
+                      tabindex="0"
+                    >
+                      <table class="sp-shortage__project-table">
+                        <thead><tr><th scope="col">{{ bi('项目号', 'Project') }}</th><th scope="col">{{ bi('需求', 'Demand') }}</th><th scope="col">{{ bi('单位', 'Unit') }}</th></tr></thead>
+                        <tbody>
+                          <tr v-for="project in item.projects" :key="project.projectNo">
+                            <td>{{ project.projectNo }}</td>
+                            <td class="sp-shortage__quantity">{{ project.quantity ?? bi('待核', 'Review') }}</td>
+                            <td><code v-if="(project.designUnit ?? item.designUnit) !== null" class="sp-shortage__unit">{{ project.designUnit ?? item.designUnit }}</code><template v-else>—</template></td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <p v-if="item.projectCount > item.projects.length" class="sp-shortage__muted">
+                      {{ bi(`项目较多，只显示前 ${item.projects.length} 个。`, `Only the first ${item.projects.length} projects are shown.`) }}
+                    </p>
+                  </section>
+                  <section v-if="item.stockBasis" class="sp-shortage__basis" data-testid="stock-prep-shortage-stock-basis">
+                    <h3>{{ bi('默认仓可用量', 'Available in default warehouse') }} · <code>{{ data.warehouseCode }}</code></h3>
+                    <p v-if="item.stockBasis.detailCount === 0">{{ bi(
+                      '仅在其他仓库找到该物料，默认仓可用量为 0。',
+                      'This material appears only in other warehouses. Available here is 0.',
+                    ) }}</p>
+                    <template v-else>
+                      <p class="sp-shortage__formula">
+                        <span>{{ bi('现存', 'On hand') }} {{ item.stockBasis.onHand }}</span>
+                        <span>− {{ bi('已预留', 'Reserved') }} {{ item.stockBasis.reserved }}</span>
+                        <strong>= {{ bi('可用', 'Available') }} {{ item.netAvailable }} {{ item.designUnit }}</strong>
+                      </p>
+                      <p v-if="item.stockBasis.batchCount === null" class="sp-shortage__muted">{{ bi(
+                        '库存来源未提供批次口径，无法核对批数。', 'The source does not identify batches.',
+                      ) }}</p>
+                      <p v-else-if="item.stockBasis.batchCount === 0" class="sp-shortage__muted">{{ bi(
+                        '该物料不按批次管理。', 'This material is not batch tracked.',
+                      ) }}</p>
+                      <template v-else>
+                        <p class="sp-shortage__muted">{{ bi(
+                          `${item.stockBasis.detailCount} 条库存明细，合计 ${item.stockBasis.batchCount} 批。同批不同库位合并显示。`,
+                          `${item.stockBasis.detailCount} stock records in ${item.stockBasis.batchCount} batches. Locations are grouped by batch.`,
+                        ) }}</p>
+                        <div
+                          v-if="item.stockBasis.batches"
+                          class="sp-shortage__detail-scroll"
+                          role="region"
+                          :aria-label="bi('各批次可用量', 'Availability by batch')"
+                          tabindex="0"
+                        >
+                          <table class="sp-shortage__batch-table" data-testid="stock-prep-shortage-batches">
+                            <thead><tr>
+                              <th scope="col">{{ bi('批号', 'Batch') }}</th>
+                              <th scope="col">{{ bi('明细数', 'Records') }}</th>
+                              <th scope="col">{{ bi('现存', 'On hand') }}</th>
+                              <th scope="col">{{ bi('已预留', 'Reserved') }}</th>
+                              <th scope="col">{{ bi('可用', 'Available') }}</th>
+                            </tr></thead>
+                            <tbody>
+                              <tr v-for="batch in item.stockBasis.batches" :key="batch.batchNo">
+                                <th scope="row"><code>{{ batch.batchNo }}</code></th>
+                                <td>{{ batch.detailCount }}</td>
+                                <td>{{ batch.onHand }}</td>
+                                <td>{{ batch.reserved }}</td>
+                                <td>{{ batch.netAvailable }}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <p v-else class="sp-shortage__muted">{{ bi(
+                          '超过 20 批，仅显示完整汇总。', 'More than 20 batches. Only the full totals are shown.',
+                        ) }}</p>
+                      </template>
+                    </template>
+                  </section>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -200,7 +272,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -251,6 +323,7 @@ const CONFLICT_COPY: Record<StockPrepShortageConflictReason, { zh: string; en: s
 const REVIEW_COPY: Record<StockPrepShortageReviewReason, { zh: string; en: string }> = {
   missing_component_code: { zh: '有行未填物料编码', en: 'A row has no material code' },
   unverified_row: { zh: '有行的来源或内容待确认', en: 'A row’s source or content needs confirmation' },
+  warehouse_not_in_stock: { zh: '默认仓未核实', en: 'Default warehouse not verified' },
   code_not_in_stock: { zh: '库存里找不到这个物料', en: 'Material not found in inventory' },
   missing_unit: { zh: '缺少单位', en: 'Missing unit' },
   stale_stock: { zh: '库存数据已过期', en: 'Inventory data is stale' },
@@ -353,6 +426,8 @@ function rowId(rowIndex: number): string {
 }
 
 function toggleProjects(rowIndex: number): void {
+  checkExpiry()
+  if (!data.value) return
   const id = rowId(rowIndex)
   expandedRow.value = expandedRow.value === id ? null : id
 }
@@ -366,6 +441,29 @@ function resultChanged(previous: StockPrepOrgShortagePage, next: StockPrepOrgSho
     : previous.computedAt !== next.computedAt
 }
 
+// The displayed page keeps its own deadline even when a later page or a refresh is in flight.
+let expiry: { wall: number, monotonic: number } | null = null
+let expiryTimer: number | undefined
+
+function checkExpiry(): void {
+  if (!expiry) return
+  window.clearTimeout(expiryTimer)
+  // Elapsed wall time covers sleep. Monotonic time covers a clock set back while the tab was open.
+  const remaining = Math.min(expiry.wall - Date.now(), expiry.monotonic - performance.now())
+  if (remaining > 0) {
+    // A laptop can sleep with the tab still focused and its timer paused. Recheck locally on wake.
+    const delay = document.hidden ? remaining : Math.min(remaining, 1000)
+    expiryTimer = window.setTimeout(checkExpiry, Math.ceil(delay))
+    return
+  }
+  clearSummary()
+  if (!refreshing.value && !inventoryProblem.value) inventoryNotice.value = ''
+  failure.value = {
+    kind: 'conflict',
+    details: { reason: 'inventory_expired', projects: [], affectedProjectCount: 0, retryable: true },
+  }
+}
+
 async function load(requestedPage: number, detectUpdate: boolean): Promise<void> {
   const generation = scopeGeneration
   const ticket = ++loadTicket
@@ -373,14 +471,18 @@ async function load(requestedPage: number, detectUpdate: boolean): Promise<void>
   const current = () => generation === scopeGeneration && ticket === loadTicket
   loading.value = true
   failure.value = null
+  const previous = data.value
+  // Count the whole round trip against the server's remaining lifetime, without comparing device and server clocks.
+  const wall = Date.now()
+  const monotonic = performance.now()
   try {
     const result = await client.getPage(requestedPage)
     if (!current()) return
-    if (detectUpdate && data.value && resultChanged(data.value, result)) {
+    failure.value = null
+    if (detectUpdate && previous && resultChanged(previous, result)) {
+      clearSummary()
       dataUpdated.value = true
       if (requestedPage !== 1) {
-        data.value = null
-        expandedRow.value = null
         void load(1, false)
         return
       }
@@ -391,10 +493,11 @@ async function load(requestedPage: number, detectUpdate: boolean): Promise<void>
     }
     data.value = result
     expandedRow.value = null
+    expiry = { wall: wall + result.inventoryRemainingMs, monotonic: monotonic + result.inventoryRemainingMs }
+    checkExpiry()
   } catch (error) {
     if (!current()) return
-    data.value = null
-    expandedRow.value = null
+    clearSummary()
     if (error instanceof StockPreparationOrgShortageCallError && error.status === 403
       && error.code === 'STOCK_PREP_SHORTAGE_FORBIDDEN') {
       failure.value = { kind: 'forbidden' }
@@ -421,7 +524,8 @@ function requestPage(page: number, detectUpdate: boolean): void {
 }
 
 function goToPage(page: number): void {
-  if (page < 1 || page > totalPages.value) return
+  checkExpiry()
+  if (!data.value || page < 1 || page > totalPages.value) return
   requestPage(page, true)
 }
 
@@ -430,12 +534,20 @@ function retry(): void {
 }
 
 function clearSummary(): void {
+  window.clearTimeout(expiryTimer)
+  expiry = null
   data.value = null
   expandedRow.value = null
   dataUpdated.value = false
 }
 
+function clearReplacedInventory(): void {
+  clearSummary()
+  if (failure.value?.kind === 'conflict' && failure.value.details.reason === 'inventory_expired') failure.value = null
+}
+
 async function refreshInventory(): Promise<void> {
+  checkExpiry()
   if (!showRefreshInventory.value || refreshDisabled.value) return
   const generation = scopeGeneration
   const ticket = ++refreshTicket
@@ -454,7 +566,7 @@ async function refreshInventory(): Promise<void> {
     const result = await client.refreshInventory()
     if (!current()) return
     // A published snapshot supersedes the old one even if its source data has already expired.
-    clearSummary()
+    clearReplacedInventory()
     if (!result.configured || result.expired) {
       inventoryProblem.value = true
       inventoryNotice.value = result.expired
@@ -475,7 +587,7 @@ async function refreshInventory(): Promise<void> {
     inventoryProblem.value = true
     const refreshError = error instanceof StockPreparationOrgShortageCallError ? error : null
     const reason = refreshError?.refreshConflict
-    if (reason && reason !== 'updating') clearSummary()
+    if (reason && reason !== 'updating') clearReplacedInventory()
     if (reason === 'updating') {
       inventoryNotice.value = bi('已有库存刷新任务在进行，请稍后重试。', 'An inventory refresh is already running. Try again later.')
     } else if (reason === 'source_changed') {
@@ -524,7 +636,17 @@ watch(
   { immediate: true },
 )
 
+onMounted(() => {
+  document.addEventListener('visibilitychange', checkExpiry)
+  window.addEventListener('pageshow', checkExpiry)
+  window.addEventListener('focus', checkExpiry)
+})
+
 onBeforeUnmount(() => {
+  window.clearTimeout(expiryTimer)
+  document.removeEventListener('visibilitychange', checkExpiry)
+  window.removeEventListener('pageshow', checkExpiry)
+  window.removeEventListener('focus', checkExpiry)
   scopeGeneration += 1
   loadTicket += 1
   refreshTicket += 1
@@ -685,9 +807,62 @@ onBeforeUnmount(() => {
   color: #9a5a00;
 }
 
-.sp-shortage__project-table {
+.sp-shortage__breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px 32px;
+  padding: 6px 8px 10px;
+  max-width: clamp(272px, calc(100vw - 86px), 1050px);
+}
+
+.sp-shortage__breakdown section { min-width: 0; overflow-wrap: anywhere; }
+.sp-shortage__breakdown section:first-child { flex: 1 1 290px; }
+
+/* The sticky mobile panel stays in place when the outer table scrolls.
+   Each detail table needs its own way to reach exact, unbroken quantities. */
+.sp-shortage__detail-scroll { overflow-x: auto; }
+
+.sp-shortage__basis { flex: 1.4 1 410px; }
+
+.sp-shortage__mobile-total { display: none; }
+
+.sp-shortage__breakdown h3 {
+  margin: 0 0 9px;
+  font-size: 14px;
+}
+
+.sp-shortage__formula {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 4px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-shortage__project-table,
+.sp-shortage__batch-table {
   border-collapse: collapse;
-  min-width: 360px;
+  width: 100%;
+  min-width: 290px;
+}
+
+.sp-shortage__batch-table {
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-shortage__batch-table th[scope="row"] code {
+  display: inline-block;
+  width: max-content;
+  max-width: 18ch;
+  overflow-wrap: anywhere;
+}
+
+.sp-shortage__batch-table td,
+.sp-shortage__batch-table thead th:not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
 }
 
 .sp-shortage__project-table th,
@@ -702,6 +877,27 @@ onBeforeUnmount(() => {
   gap: 10px;
   color: var(--ms-text-2, #526077);
   font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .sp-shortage__breakdown {
+    flex-direction: column;
+    padding-inline: 0;
+    width: clamp(272px, calc(100vw - 86px), 530px);
+    position: sticky;
+    left: 10px;
+  }
+  .sp-shortage__breakdown section, .sp-shortage__breakdown section:first-child { width: 100%; flex: none; }
+  .sp-shortage__mobile-total {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin: 0 0 12px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  .sp-shortage__project-table, .sp-shortage__batch-table { min-width: 0; }
+  .sp-shortage__batch-table th, .sp-shortage__batch-table td { padding: 5px 4px; font-size: 12px; }
 }
 
 @media (max-width: 640px) {

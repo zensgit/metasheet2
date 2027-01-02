@@ -24,7 +24,11 @@
  */
 import { randomUUID } from 'crypto'
 import { canReadApprovalInstance, isPlmApprovalId } from './approval-instance-readability'
+import { commentPushRecipients } from './comment-push-recipients'
 import { visibleUserPredicate } from '../admin/user-visibility'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { orgPeopleCondition } from '../org/org-directory-search'
+import { assertPrincipals, keepPrincipals } from '../org/principal-wall'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { transaction as runInTransaction } from '../db/pg'
 
@@ -181,6 +185,15 @@ function resolveMentions(body: string, explicit?: string[]): string[] {
   return explicit ? normalizeMentionList(explicit) : parseMentionsFromBody(body)
 }
 
+/**
+ * In strict mode a comment names active members of the approval's organization. A list of people that holds anybody else
+ * is refused; of the people found in the text (`explicit` is absent) anybody else is left out without a word.
+ */
+async function memberMentions(db: Queryable, access: OrgBoundAccess, userIds: string[], explicit?: string[]): Promise<string[]> {
+  const check = explicit ? assertPrincipals : keepPrincipals
+  return (await check((text, params) => db.query(text, params), { orgId: fenceOrgOf(access) ?? '' }, { userIds })).userIds
+}
+
 // ------------------------------------------------------------------------------------------------
 // R7 — body validation, values-free (never echoes the body or its length back to the caller).
 // ------------------------------------------------------------------------------------------------
@@ -303,7 +316,7 @@ async function resolveParentOrThrow(
 // PUBLIC API
 // ==================================================================================================
 
-export interface CreateApprovalCommentInput {
+export interface CreateApprovalCommentInput extends OrgBoundAccess {
   instanceId: string
   authorId: string
   body: string
@@ -323,17 +336,18 @@ export async function createApprovalComment(
   input: CreateApprovalCommentInput,
 ): Promise<{ comment: ApprovalCommentView }> {
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
-  const readable = await canReadApprovalInstance(db, input.authorId, input.instanceId)
+  const readable = await canReadApprovalInstance(db, input.authorId, input.instanceId, input)
   if (!readable) throw new ApprovalCommentNotFoundError()
 
   const body = assertValidBody(input.body)
   if (input.parentId) {
     await resolveParentOrThrow(db, input.instanceId, input.parentId)
   }
-  const mentions = resolveMentions(body, input.mentions)
+  const requested = resolveMentions(body, input.mentions)
   const id = `acmt_${randomUUID()}`
 
   const row = await runInTransaction(async (client) => {
+    const mentions = await memberMentions(client, input, requested, input.mentions)
     const insertRes = await client.query(
       `INSERT INTO approval_comments (id, instance_id, parent_id, author_id, body, mentions)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb)
@@ -347,7 +361,7 @@ export async function createApprovalComment(
   return { comment: toView(row) }
 }
 
-export interface ListApprovalCommentsInput {
+export interface ListApprovalCommentsInput extends OrgBoundAccess {
   instanceId: string
   viewerId: string
   limit?: number
@@ -359,7 +373,7 @@ export async function listApprovalComments(
   input: ListApprovalCommentsInput,
 ): Promise<{ comments: ApprovalCommentView[]; page: { total: number; limit: number; offset: number } }> {
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
-  const readable = await canReadApprovalInstance(db, input.viewerId, input.instanceId)
+  const readable = await canReadApprovalInstance(db, input.viewerId, input.instanceId, input)
   if (!readable) throw new ApprovalCommentNotFoundError()
 
   const limit = clampLimit(input.limit)
@@ -386,7 +400,7 @@ export async function listApprovalComments(
   return { comments, page: { total, limit, offset } }
 }
 
-export interface EditApprovalCommentInput {
+export interface EditApprovalCommentInput extends OrgBoundAccess {
   commentId: string
   instanceId: string
   editorId: string
@@ -399,7 +413,7 @@ export async function editApprovalComment(
   input: EditApprovalCommentInput,
 ): Promise<{ comment: ApprovalCommentView }> {
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
-  const readable = await canReadApprovalInstance(db, input.editorId, input.instanceId)
+  const readable = await canReadApprovalInstance(db, input.editorId, input.instanceId, input)
   if (!readable) throw new ApprovalCommentNotFoundError()
 
   // R1/C-16: author check happens BEFORE payload validation, so a non-author never learns their
@@ -409,7 +423,12 @@ export async function editApprovalComment(
   if (existing.deleted_at) throw new ApprovalCommentDeletedError()
 
   const body = assertValidBody(input.body)
-  const mentions = resolveMentions(body, input.mentions)
+  const requested = resolveMentions(body, input.mentions)
+  // Somebody named here before may have left since.
+  const previous = new Set(normalizeMentionsColumn(existing.mentions))
+  const added = requested.filter((id) => !previous.has(id))
+  const allowed = new Set([...previous, ...await memberMentions(db, input, added, input.mentions)])
+  const mentions = requested.filter((id) => allowed.has(id))
 
   // R8: updated_at + edited_at move; created_at + author_id NEVER do.
   const result = await db.query(
@@ -423,7 +442,7 @@ export async function editApprovalComment(
   return { comment: toView(row) }
 }
 
-export interface DeleteApprovalCommentInput {
+export interface DeleteApprovalCommentInput extends OrgBoundAccess {
   commentId: string
   instanceId: string
   actorId: string
@@ -434,7 +453,7 @@ export async function deleteApprovalComment(
   input: DeleteApprovalCommentInput,
 ): Promise<{ comment: ApprovalCommentView }> {
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
-  const readable = await canReadApprovalInstance(db, input.actorId, input.instanceId)
+  const readable = await canReadApprovalInstance(db, input.actorId, input.instanceId, input)
   if (!readable) throw new ApprovalCommentNotFoundError()
 
   // R1: author-only. R4 — DELIBERATELY NOT copying `CommentService.deleteComment`'s
@@ -486,7 +505,7 @@ export async function deleteApprovalComment(
 // for the resulting comment WRITE is still `canReadApprovalInstance` on the writer, never this
 // list.
 // ------------------------------------------------------------------------------------------------
-export interface ListMentionCandidatesInput {
+export interface ListMentionCandidatesInput extends OrgBoundAccess {
   instanceId: string
   viewerId: string
   q?: string
@@ -504,7 +523,7 @@ export async function listMentionCandidates(
   input: ListMentionCandidatesInput,
 ): Promise<{ users: ApprovalMentionCandidate[] }> {
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
-  const readable = await canReadApprovalInstance(db, input.viewerId, input.instanceId)
+  const readable = await canReadApprovalInstance(db, input.viewerId, input.instanceId, input)
   if (!readable) throw new ApprovalCommentNotFoundError()
 
   const limit = Math.min(
@@ -514,6 +533,7 @@ export async function listMentionCandidates(
   const q = (input.q ?? '').trim()
   const qParam = `%${q}%`
 
+  const params: unknown[] = [input.instanceId, q, qParam, limit]
   const result = await db.query(
     `WITH candidate_ids AS (
        -- arm 1: requester
@@ -567,11 +587,11 @@ export async function listMentionCandidates(
        FROM users u
        JOIN candidate_ids c ON c.user_id = u.id
       WHERE u.is_active = TRUE
-        AND ${visibleUserPredicate('u')}
+        AND ${visibleUserPredicate('u')}${orgPeopleCondition(input, 'u.id', params)}
         AND ($2 = '' OR u.name ILIKE $3 OR u.email ILIKE $3)
       ORDER BY u.name ASC
       LIMIT $4`,
-    [input.instanceId, q, qParam, limit],
+    params,
   )
   const users = (result.rows as Array<{ id: string; name: string | null; email: string | null }>).map((row) => ({
     id: row.id,
@@ -582,12 +602,11 @@ export async function listMentionCandidates(
 }
 
 // ==================================================================================================
-// §7.3 — the notify seam (OD-S1-15, G-S1-9). FAIL-CLOSED default: the multitable sibling
-// (`CommentService.ts`'s `commentTargetReadChecker`) initializes to `async () => true` — that is
-// the anti-pattern this ruling names by file:line. An unwired seam here notifies NOBODY.
+// An unwired approval checker notifies nobody.
 // ==================================================================================================
 
-export type ApprovalCommentNotifyChecker = (input: { instanceId: string; userId: string }) => Promise<boolean>
+/** `actingOrgId` is the organization of the approval; outside strict organization mode there is none. */
+export type ApprovalCommentNotifyChecker = (input: { instanceId: string; userId: string; actingOrgId?: string }) => Promise<boolean>
 
 let approvalCommentNotifyChecker: ApprovalCommentNotifyChecker = async () => false
 
@@ -602,15 +621,18 @@ export function resetApprovalCommentNotifyCheckerForTests(): void {
   approvalCommentNotifyChecker = async () => false
 }
 
-async function canNotifyAboutApprovalInstance(instanceId: string, userId: string): Promise<boolean> {
+async function canNotifyAboutApprovalInstance(instanceId: string, userId: string, actingOrgId: string | undefined): Promise<boolean> {
   try {
-    return await approvalCommentNotifyChecker({ instanceId, userId })
+    return await approvalCommentNotifyChecker({ instanceId, userId, actingOrgId })
   } catch {
     return false
   }
 }
 
-export type ApprovalCommentMentionDelivery = (userId: string, event: string, payload: unknown) => void
+/** `organizationId` is the organization of the approval; outside strict organization mode there is none. */
+export type ApprovalCommentMentionDelivery = (
+  userId: string, event: string, payload: unknown, organizationId: string | undefined,
+) => void
 
 let approvalCommentMentionDelivery: ApprovalCommentMentionDelivery = () => {}
 
@@ -639,14 +661,14 @@ export async function notifyApprovalCommentMentions(input: {
   previousMentions?: string[]
 }): Promise<void> {
   const previous = new Set(input.previousMentions ?? [])
-  for (const userId of input.mentions) {
-    if (!userId || userId === input.authorId || previous.has(userId)) continue
-    const allowed = await canNotifyAboutApprovalInstance(input.instanceId, userId)
+  const added = input.mentions.filter(id => id && id !== input.authorId && !previous.has(id))
+  for (const { userId, actingOrgId } of await commentPushRecipients({ instanceId: input.instanceId }, added)) {
+    const allowed = await canNotifyAboutApprovalInstance(input.instanceId, userId, actingOrgId)
     if (!allowed) continue
     approvalCommentMentionDelivery(userId, APPROVAL_COMMENT_MENTION_EVENT, {
       commentId: input.commentId,
       instanceId: input.instanceId,
       authorId: input.authorId,
-    })
+    }, actingOrgId)
   }
 }
