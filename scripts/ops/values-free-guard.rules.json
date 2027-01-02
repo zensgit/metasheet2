@@ -1,0 +1,6 @@
+{
+  "maxBytes": 2097152,
+  "largeDataBytes": 204800,
+  "dataExtensions": ["json", "csv", "xlsx"],
+  "textExtensions": ["md", "txt", "json", "jsonl", "csv", "tsv", "xml", "svg", "html", "css", "js", "jsx", "mjs", "cjs", "ts", "tsx", "vue", "yaml", "yml", "sql", "sh", "ps1", "py", "env", "toml", "ini", "log"]
+}

@@ -1,0 +1,14 @@
+[
+  { "path": "**/tests/**", "rule": "password-literal", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/tests/**", "rule": "private-ipv4", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/__tests__/**", "rule": "password-literal", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/__tests__/**", "rule": "private-ipv4", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/*.test.*", "rule": "password-literal", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/*.test.*", "rule": "private-ipv4", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/*.spec.*", "rule": "password-literal", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/*.spec.*", "rule": "private-ipv4", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/fixtures/**", "rule": "password-literal", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/fixtures/**", "rule": "private-ipv4", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/verification/**", "rule": "password-literal", "reason": "Synthetic samples in tests and verification fixtures" },
+  { "path": "**/verification/**", "rule": "private-ipv4", "reason": "Synthetic samples in tests and verification fixtures" }
+]
