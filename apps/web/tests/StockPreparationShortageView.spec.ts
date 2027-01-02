@@ -52,6 +52,7 @@ function materialItems(count: number, prefix = 'MAT'): Record<string, unknown>[]
 function page(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     inventorySnapshot: 'snapshot-1',
+    inventoryRemainingMs: 23 * 60 * 60 * 1000,
     dataAsOf: '2026-12-30T01:00:00.000Z',
     warehouseCode: 'W-01',
     warehouseInStock: true,
@@ -123,6 +124,7 @@ describe('StockPreparationShortageView', () => {
     app = null
     container?.remove()
     container = null
+    vi.useRealTimers()
     vi.restoreAllMocks()
     vi.clearAllMocks()
   })
@@ -139,6 +141,164 @@ describe('StockPreparationShortageView', () => {
     await flush()
     return mounted
   }
+
+  async function tick(ms = 0) {
+    await vi.advanceTimersByTimeAsync(ms)
+    await nextTick()
+  }
+
+  it.each([undefined, null, '100', 0, -1, 0.5, 86_400_001])('hides numbers without a valid inventory lifetime (%s)', async value => {
+    const { root } = await mounted(page({ inventoryRemainingMs: value }))
+    expect(root.querySelector('[data-testid="stock-prep-shortage-table"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-error"]')).not.toBeNull()
+  })
+
+  it('does not paint a response that expired in transit, even if the wall clock moved back', async () => {
+    vi.useFakeTimers()
+    const monotonic = vi.spyOn(performance, 'now').mockReturnValue(100)
+    let finish!: (response: Response) => void
+    h.apiFetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    const { root } = mount()
+    monotonic.mockReturnValue(1100)
+    vi.setSystemTime(new Date(Date.now() - 60_000))
+    finish(ok(page({ inventoryRemainingMs: 1000 })))
+    await tick()
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('3.2500')
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['visibilitychange', 'focus', 'pageshow'])('rechecks a suspended timer on %s without fetching', async event => {
+    vi.useFakeTimers()
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 1000 })))
+    const { root } = mount()
+    await tick()
+    expect(root.textContent).toContain('3.2500')
+    vi.setSystemTime(new Date(Date.now() + 1000))
+    const target = event === 'visibilitychange' ? document : window
+    target.dispatchEvent(new Event(event))
+    await nextTick()
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('3.2500')
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['timer', 'expand', 'next'])('detects sleep without a browser resume event on %s', async action => {
+    vi.useFakeTimers()
+    h.apiFetch.mockResolvedValueOnce(ok(page({
+      inventoryRemainingMs: 3_600_000, total: 51, items: materialItems(50, 'SLEEP'),
+    })))
+    const { root } = mount()
+    await tick()
+    expect(root.textContent).toContain('SLEEP-0')
+    vi.setSystemTime(new Date(Date.now() + 7_200_000))
+    if (action === 'timer') await tick(1000)
+    else {
+      const button = action === 'expand' ? 'expand-0' : 'next'
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-shortage-${button}"]`)!.click()
+      await nextTick()
+    }
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('SLEEP-0')
+    expect(root.querySelector('[data-testid="stock-prep-shortage-project-details"]')).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the visible page while waiting and cannot restore expired figures from a late second page', async () => {
+    vi.useFakeTimers()
+    let finish!: (response: Response) => void
+    h.apiFetch.mockResolvedValueOnce(ok(page({
+      total: 51, inventoryRemainingMs: 1000, items: materialItems(50, 'OLD'),
+    }))).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    const { root } = mount()
+    await tick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-next"]')!.click()
+    await tick(1000)
+    expect(root.textContent).not.toContain('OLD-0')
+    finish(ok(page({ total: 51, page: 2, inventoryRemainingMs: 500 })))
+    await tick()
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('3.2500')
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('removes the last-valid-snapshot notice but keeps the refresh failure when the rechecked page expires', async () => {
+    vi.useFakeTimers()
+    h.permissions = ['integration:admin']
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 500 })))
+      .mockRejectedValueOnce(new Error('failed'))
+      .mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 200 })))
+    const { root } = mount()
+    await tick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await tick()
+    expect(root.textContent).toContain('下方显示最近一次有效的库存快照')
+    await tick(200)
+    expect(root.textContent).toContain('库存刷新失败')
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('最近一次有效')
+    expect(root.textContent).not.toContain('MAT-A')
+    expect(h.apiFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('retires the old timer on scope change and unmount', async () => {
+    vi.useFakeTimers()
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 100 })))
+      .mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 1000, items: [item({ componentCode: 'NEW' })] })))
+    const { root, scope } = mount()
+    await tick()
+    scope.tenantId = 'org-b'
+    await tick()
+    await tick(100)
+    expect(root.textContent).toContain('NEW')
+    expect(vi.getTimerCount()).toBe(1)
+    app!.unmount()
+    app = null
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('hides old numbers while refresh is pending and accepts only the fresh replacement', async () => {
+    vi.useFakeTimers()
+    h.permissions = ['integration:admin']
+    let finish!: (response: Response) => void
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 100 })))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(ok(page({ inventorySnapshot: 'new', inventoryRemainingMs: 500, items: [item({ componentCode: 'NEW' })] })))
+    const { root } = mount()
+    await tick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await tick(100)
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('MAT-A')
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    finish(ok(inventoryResult()))
+    await tick()
+    expect(root.textContent).toContain('NEW')
+    expect(root.textContent).toContain('库存已刷新。')
+    expect(root.textContent).not.toContain('库存快照已过期')
+    await tick(500)
+    expect(root.textContent).not.toContain('库存已刷新。')
+    expect(root.textContent).not.toContain('NEW')
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(h.apiFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('replaces the local expiry notice when a refresh reports an unconfigured source', async () => {
+    vi.useFakeTimers()
+    h.permissions = ['integration:admin']
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 100 })))
+      .mockResolvedValueOnce(ok(inventoryResult({
+        configured: false, reason: 'not_configured', hasSnapshot: false, dataAsOf: null, finishedAt: null, count: 0,
+      })))
+    const { root } = mount()
+    await tick(100)
+    expect(root.textContent).toContain('库存快照已过期')
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await tick()
+    expect(root.textContent).toContain('请先配置库存来源')
+    expect(root.textContent).not.toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('MAT-A')
+  })
 
   it('shows summary, exact large and fractional decimal strings, and bounded project details', async () => {
     const large = '999999999999999999999999.00000000000000001'

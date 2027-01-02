@@ -455,6 +455,7 @@ test('only complete scans append, rollback preserves the last snapshot, and read
   assert.equal(rows.length, 1)
   assert.deepEqual(rows[0].data_as_of, dataAsOf)
   assert.equal(Object.hasOwn(rows[0].inventory[0], 'fresh'), false)
+  assert.ok(rows[0].inventory.every(group => !Object.hasOwn(group, 'inventoryRemainingMs')))
   assert.equal(rows[0].inventory[0].erpMaterialCode, 'MAT-11')
   assert.deepEqual(await store.load(key), first)
   const codedInventory = rows[0].inventory

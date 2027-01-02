@@ -451,6 +451,7 @@ async function verifySource(deps, setting, inventorySnapshot) {
   if (current.version !== setting.version || current.warehouseCode !== setting.warehouseCode) throw conflict('warehouse_changed')
   const head = await latestInventory(deps, true)
   if (head.inventorySnapshot !== inventorySnapshot) throw conflict('inventory_changed')
+  return head
 }
 
 async function readOrgShortage(deps, { page, pageSize }) {
@@ -473,28 +474,37 @@ async function readOrgShortage(deps, { page, pageSize }) {
     const setting = await warehouse.read({ tenantId })
     if (!setting.warehouseCode) throw conflict('default_warehouse_missing')
     const { inventorySnapshot } = await latestInventory(deps, true)
+    // Each reader finishes its own access checks. Never cache a countdown or hash it into resultVersion.
+    let verifiedHead
+    function remainingMs() {
+      const ms = deps.inventory.remainingMs(verifiedHead)
+      if (!Number.isSafeInteger(ms) || ms <= 0) throw conflict('inventory_expired')
+      return ms
+    }
     const key = JSON.stringify([inventorySnapshot, setting.version, setting.warehouseCode, projects.map(p => p.signature)])
     const data = await sharedResult(context, tenantId, key, projects, async () => {
       const snapshot = await latestInventory(deps)
       if (snapshot.inventorySnapshot !== inventorySnapshot) throw conflict('inventory_changed')
       const materials = await readDemand(deps, projects)
       const result = summarize(materials, snapshot, setting.warehouseCode, projects)
-      await verifySource(deps, setting, inventorySnapshot)
+      verifiedHead = await verifySource(deps, setting, inventorySnapshot)
       await finish()
+      remainingMs() // Don't publish an expired scan to the shared cache.
       return result
     })
     if (!checked) {
       await checkWriters(deps, projects)
-      await verifySource(deps, setting, inventorySnapshot)
+      verifiedHead = await verifySource(deps, setting, inventorySnapshot)
+      await finish()
     }
     const offset = (page - 1) * pageSize
-    return { ...data, page, pageSize, items: data.items.slice(offset, offset + pageSize) }
+    return { ...data, page, pageSize, items: data.items.slice(offset, offset + pageSize), inventoryRemainingMs: remainingMs() }
   } catch (error) {
     // A later grant must never turn an earlier denial into a detailed conflict.
     if (error?.status === 403) projects = null
     throw error
   } finally {
-    // Recheck cache hits, waiting readers and failures before returning even error details.
+    // Failures before the final checks still require permission to return error details.
     if (!checked) await finish()
   }
 }
