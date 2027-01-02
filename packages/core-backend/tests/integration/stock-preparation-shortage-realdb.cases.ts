@@ -25,9 +25,11 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     await demo?.dispose()
   })
 
-  async function exportRows(projectNo: string) {
+  async function exportRows(projectNo: string, reconciliation = false) {
     const xlsx = await import('xlsx')
-    const file = await demo.invoke('GET', 'stock-preparation/prep-lines/export', {}, {}, demo.actor, { projectNo })
+    const file = await demo.invoke('GET', 'stock-preparation/prep-lines/export', {}, {}, demo.actor, {
+      projectNo, ...(reconciliation && { layout: 'reconciliation' }),
+    })
     expect(file.statusCode).toBe(200)
     const book = xlsx.read(file.sentBuffer, { type: 'buffer' })
     return xlsx.utils.sheet_to_json<Record<string, unknown>>(book.Sheets[book.SheetNames[0]])
@@ -77,6 +79,33 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     expect(page.body.data).toMatchObject({ codeMatch, total: 5, inventorySnapshot: result.inventorySnapshot })
     expect(page.body.data.items).toEqual(result.items.slice(4))
     expect(demo.state.reads).toBe(2)
+  })
+
+  test('synthetic-shortage: the reconciliation workbook keeps stable occurrence paths and independent units', async () => {
+    const first = await exportRows(projects[0], true)
+    expect(first).toHaveLength(3)
+    const line = (code: string) => first.find(row => row['图号'] === code)
+    const root = line('SYN-ASSY')
+    expect(root).toMatchObject({ 'BOM 路径': '["assy"]', '安装位置路径': '[]', '单位': '件', '核对提示': '根件' })
+    expect(root?.['BOM 行标识']).toMatch(/^bom-v1-[a-f0-9]{64}$/)
+    expect(line('SYN-STEEL')).toMatchObject({
+      '父行标识': root?.['BOM 行标识'], 'BOM 路径': '["assy","steel"]', '安装位置路径': '["left"]',
+      '单层用量': '3.125', '单位': 'kg', '总数量': '6.25', '核对提示': '按安装位置核对',
+    })
+    expect(line('SYN-WASHER')).toMatchObject({
+      '安装位置路径': '["right"]', '单位': '件', '总数量': '4', '核对提示': '按安装位置核对',
+    })
+    const second = await exportRows(projects[1], true)
+    const other = second.find(row => row['图号'] === 'SYN-STEEL')
+    expect(other?.['BOM 行标识']).not.toBe(line('SYN-STEEL')?.['BOM 行标识'])
+    expect(other).toMatchObject({ '总数量': '4', '单位': 'kg', 'BOM 路径': '["steel"]' })
+    await demo.fillNote(projects[0], 'SYN-STEEL', '合成备注')
+    await demo.apply(projects[0])
+    expect(await exportRows(projects[0], true)).toEqual(first)
+    const printed = await exportRows(projects[0])
+    expect(printed[0]).not.toHaveProperty('BOM 行标识')
+    await demo.checkDeliveryHistory(projects[0])
+    expect(demo.state.reads).toBe(0)
   })
 
   test('synthetic-shortage: re-pull without duplicating demand or overwriting a human note', async () => {

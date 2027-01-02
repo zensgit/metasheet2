@@ -13,13 +13,13 @@ pnpm --filter @metasheet/web exec vitest run tests/StockPreparationShortageView.
 pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep-verification.config.ts stock-prep-shortage.spec.ts
 ```
 
-第二条使用 CI 测试库环境，须看到 5 项 `synthetic-shortage` 用例实际通过。后台测试通过插件路由建表、试算、确认写入、导出和汇总。浏览器回归使用合成响应，单独核对页面行为。最后一条命令可去掉文件名，运行整组备料浏览器回归。
+第二条使用 CI 测试库环境，须看到 6 项 `synthetic-shortage` 用例实际通过。后台测试通过插件路由建表、试算、确认写入、导出和汇总。浏览器回归使用合成响应，单独核对页面行为。最后一条命令可去掉文件名，运行整组备料浏览器回归。
 
 另用专属空库复验 [PLM 归档测试](../../../packages/core-backend/tests/integration/stock-preparation-selected-append-realdb.test.ts) 中的 `archives a paired name and model write` 两项。测试文件的 `isolatedDatabase` 约束了本机测试实例和端口，未设置 `ISOLATED_PORT` 时整组跳过。名称和规格一起变化时，人工确认仍只包含这两项。核对来料批次与主表的单位，并检查恢复用的执行记录同时覆盖名称、规格和单位。
 
 ## 演示核对表
 
-1. 在工作台依次拉取 `SYN-PROJ-0001` 和 `SYN-PROJ-0002`，两次均预览新增 3 行。确认后各导出 3 行。两个项目的钢料分别为 2 × 3.125 = 6.25 kg、4 kg。固定的 31 列 Excel 可用于核对图号和数量，单位需另查备料表。此样本未设交付计划，导出应提示需求日期暂无法计算。
+1. 在工作台依次拉取 `SYN-PROJ-0001` 和 `SYN-PROJ-0002`，两次均预览新增 3 行。确认后各导出 3 行。两个项目的钢料分别为 2 × 3.125 = 6.25 kg、4 kg。默认的 31 列物料清单可核对图号和数量，选择「BOM 对账明细」可逐行核对位置、单位和用量。此样本未设交付计划，导出应提示需求日期暂无法计算。
 2. 在物料缺口页按提示设置默认发料仓库 `SYN-W01`，由平台管理员手动刷新库存。跨项目需求共 10.25 kg。两批可用量之和为 (4.5 − 0.75) + (1.75 − 0.5) = 5 kg，仅扣一次。另一仓的 100 kg 与在途的 12 kg 均不抵扣。
 3. 展开钢料核对分项目需求。5 个非空编码中 4 个在库存出现，匹配率 80%。其中 3 项可计算，2 项待核。编码匹配本身不代表单位或仓库正确。
 
@@ -38,6 +38,17 @@ pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep
 翻页或重试若仍使用原来有效的库存批次，页面继续提示刷新失败。仅计算时间变化不会清除此提示。换成新批次、成功刷新或切换组织后清除旧提示。重试汇总不会再次请求 K3。
 
 独立回归还会在第一个项目写入合成备注，重新拉取同一项目，检查备注没有丢失、没有串到第二个项目、需求没有翻倍。另模拟预留无权限与在途未配置，分别核对待核原因和在途未知标记。
+
+## 核对 PLM 的每个安装位置
+
+在[工作台导出预览](../../pr/stock-prep-bom-reconciliation.png)选「BOM 对账明细」，或在项目备料页点「导出 BOM 对账明细」。[手机预览](../../pr/stock-prep-bom-reconciliation-mobile.png)使用同一入口。默认物料清单保留原打印布局。对账文件按当前项目有效行逐行导出，包括待核和人工行，同父同料的两个位置各保留自己的子件。核对时先看「核对提示」，再按以下口径处理。
+
+- 「BOM 路径」是从根件到当前件的 PLM 零件标识数组。「安装位置路径」是逐层配置值数组，根件为空数组。两者均为 JSON 文本。不得按斜杠拆分或将编码转为数字。
+- 「BOM 行标识」标识本组织、本项目中的一个位置。取 `bom-v1-` 加上 `JSON.stringify([tenantId, idempotencyKey])` 的 UTF-8 SHA-256 十六进制摘要。唯一键由[展开器](../../../plugins/plugin-integration-core/lib/stock-preparation-bom-expansion.cjs)按项目、当前件、父件、完整零件路径和逐层配置生成。重排、重拉、改用量或改单位不改变位置标识，换父件或换位置会改变标识。沿「父行标识」能回到同一条安装分支。
+- PLM 原生明细 ID 由 `bomDetail.relationshipIdField` 提供，稳定安装配置由 `relationshipConfigField` 提供。合成样本分别用 `LineId` 与 `Position`。这两列必须独立，同一父位置内各自唯一，禁止用排序号或用量代替。原生明细 ID 只在来源侧核对，表内的位置标识不能证明两次拉取的原生 ID 没有换过。来源核对时保留每个父位置和原生 ID 的对应关系，出现变化即暂停。
+- 人工行、沿用行、旧表缺安装位置、重复位置、路径与唯一键不符或找不到上级时保留明细，留空无法验证的行标识。单位或用量缺失单独标为待核。未解释的待核行不得按零或按合计相等通过。
+- 「单层用量」和「总数量」按十进制文本导出。单位来自同一行的独立用量单位列。合成项目一的钢料是左侧位置，路径 `["assy","steel"]`，单层用量 3.125 kg，总用量 6.25 kg。项目二的钢料是根件，路径 `["steel"]`，总用量 4 kg。即使图号相同，两行也必须分别对应。
+- 请求沿用项目导出接口，显式传 `layout=reconciliation`。仅读取当前项目表，复用导出保护与审计，并在读表前与生成文件后核对表和列权限。拒绝时不返回文件。审计模式 `bom_reconciliation` 不改变「最近导出物料清单」的时间。下载不会发起 PLM 或 K3 查询。
 
 ## 真实只读窗口前的核对
 
