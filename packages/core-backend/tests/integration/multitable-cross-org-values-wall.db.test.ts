@@ -951,8 +951,9 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         return new AutomationExecutor({ eventBus: new EventBus(), queryFn })
           .evaluateCrossBaseWriteGate(queryFn, fx.users.aAdmin, owner.sheet!, target.sheet!, target.base)
       }
-      expect(await gate(true)).toMatchObject({ crossBase: true, ok: true })
-      expect(await gate(false)).toEqual({ crossBase: true, ok: false, error: REFUSED })
+      await expect(gate(true)).resolves.toMatchObject({ crossBase: true, ok: true })
+      // An answer, not an exception: the caller writes down the reason of the refused step.
+      await expect(gate(false)).resolves.toEqual({ crossBase: true, ok: false, error: REFUSED })
     })
 
     it.each(['the sheet', 'a linked record'] as const)('a result is not written back to another organization: %s', async what => {

@@ -25132,6 +25132,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           throw new MirrorLinkTargetUnavailableError()
         }
         ensureRecordNotLocked(actorId, recARow, () => new MirrorLinkTargetUnavailableError())
+        // The scope checks above refuse a sheet of another organization already. That a sheet keeps its base, and a base its
+        // organization, until this commits is a rule of the database (isolation = enforcing), which MO-S3 needs to open strict mode.
         await assertSheetReferences(query, { sheetId: sheetB }, [sheetA])
 
         // ── Only now may edge existence be read: finalize the forward set under the held locks. The
