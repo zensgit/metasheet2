@@ -414,7 +414,7 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
         const reply = await call(h.routes, 'POST', '/api/integration/stock-preparation/handoff/advance', {
           user: { id, tenantId: a, role: 'admin' }, authenticatedTenantId: a, body: { projectNo, fromStepKey: 'prep_entry' },
         })
-        expect(reply.body).toMatchObject({ ok: true, data: { changed: true } })
+        expect(reply.body, JSON.stringify(reply.body)).toMatchObject({ ok: true, data: { changed: true } })
         return reply.body.data
       } finally { h.restore() }
     }

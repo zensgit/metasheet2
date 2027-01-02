@@ -275,10 +275,8 @@ suite('MO-H0 hard-rule scan', () => {
 
     it('has every column the checks read, except the ones still being written', async () => {
       // A pending check keeps the scan from ever being clean. A column belongs here only while its migration is on its way.
-      // The approval columns come with MO-H7a.
-      const awaited: string[] = [
-        'approval_delegations.org_id', 'approval_templates.org_attribution', 'approval_templates.org_id',
-      ]
+      // None is on its way now.
+      const awaited: string[] = []
       const catalog = await readScanCatalog(query)
       const missing = HARD_RULE_SPEC.checks.flatMap(check => {
         const built = buildHardRuleCheck(HARD_RULE_SPEC, catalog, check)

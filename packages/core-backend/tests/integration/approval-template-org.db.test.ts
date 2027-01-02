@@ -1049,23 +1049,28 @@ describe.skipIf(!url)('approval templates, starts and delegations of two organiz
 
     const { AfterSalesApprovalBridgeService } = await import('../../src/services/AfterSalesApprovalBridgeService')
     const refunds = new AfterSalesApprovalBridgeService(fx.db as never)
-    const refund = async (project: string) => {
-      const { approvalId } = await refunds.submitRefundApproval({
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    /** `caller`: the organization the call works for (MO-H10 holds the project to it in strict mode). */
+    const refund = async (project: string, caller: string | null = project.split(':')[0]!) => {
+      const submit = () => refunds.submitRefundApproval({
         bridge: 'after-sales-refund', sourceSystem: 'after-sales', topic: 'refund', title: 'Refund', businessKey: randomUUID(),
         requester: { id: fx.users.bMember },
         subject: { projectId: project, ticketId: '1', ticketNo: 'T-1', title: 'Refund', refundAmount: 1 },
       })
+      const { approvalId } = await (caller ? tenantContext.runAsync(caller, submit) : submit())
       return (await query('SELECT org_id FROM approval_instances WHERE id = $1', [approvalId])).rows[0].org_id
     }
     expect(await refund(`${fx.orgs.b}:after-sales`)).toBe(fx.orgs.b)
     const count = async () => (await query(`SELECT count(*)::int AS n FROM approval_instances WHERE id LIKE 'afs:%'`)).rows[0].n
     const before = await count()
-    for (const project of [`${fx.orgs.c}:after-sales`, 'unknown:after-sales', 'after-sales']) {
+    for (const project of [`${fx.orgs.c}:after-sales`, 'unknown:after-sales']) {
       await expect(refund(project), project).rejects.toThrow('The project has no active organization')
     }
+    // A project that names no organization is nobody's.
+    await expect(refund('after-sales')).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
     expect(await count()).toBe(before)
     await inCompatibilityMode(async () => {
-      expect(await Promise.all([`${fx.orgs.b}:after-sales`, `${fx.orgs.c}:after-sales`, 'after-sales'].map(refund)))
+      expect(await Promise.all([`${fx.orgs.b}:after-sales`, `${fx.orgs.c}:after-sales`, 'after-sales'].map(project => refund(project, null))))
         .toEqual([fx.orgs.b, null, null])
     })
   })
