@@ -1021,7 +1021,7 @@ suite('Multitable bases in strict mode', () => {
 
   it('filters automation runs before limits and counts, and resolves only names in the session organization', async () => {
     const a = fx.objects.a, b = fx.objects.b
-    // A historical execution keeps its own sheet even when the current rule belongs to another sheet.
+    // 'run-old' ran on a sheet of B for a rule that is on a sheet of A now: it is a run of neither.
     await fx.db.query(`INSERT INTO multitable_automation_executions
       (id, rule_id, sheet_id, triggered_by, triggered_at, status, steps, created_at) VALUES
       ('run-a', $1, $2, 'event', now(), 'success', '[]', now() - interval '3 minutes'),
@@ -1036,10 +1036,8 @@ suite('Multitable bases in strict mode', () => {
       { id: 'run-a', sheetName: a.marker + '-sheet', ruleName: a.marker + '-rule' },
     ])
     const other = await call('bAdmin', 'GET', list + '?limit=2')
-    expect.soft(other.data.executions).toMatchObject([
-      { id: 'run-old', sheetName: b.marker + '-sheet', ruleName: a.ids.rule },
-      { id: 'run-b', sheetName: b.marker + '-sheet', ruleName: b.marker + '-rule' },
-    ])
+    expect.soft(other.data.executions).toHaveLength(1)
+    expect.soft(other.data.executions).toMatchObject([{ id: 'run-b', sheetName: b.marker + '-sheet', ruleName: b.marker + '-rule' }])
     expect.soft((await call('aAdmin', 'GET', list + '?sheetId=' + b.ids.sheet)).text)
       .toBe((await call('aAdmin', 'GET', list + '?sheetId=missing')).text)
     const rule = '/sheets/' + sheet + '/automations/' + a.ids.rule

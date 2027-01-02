@@ -118,10 +118,14 @@ export interface AutomationStats {
   avgDuration: number
 }
 
+/** A run whose rule is on a sheet of another organization by now belongs to neither. A rule that is gone says nothing. */
 function readableExecutions(access: OrgBoundAccess) {
   const runs = db.selectFrom('multitable_automation_executions')
   const visible = executionSheetIdsInFence(access)
-  return visible ? runs.where('sheet_id', 'in', visible) : runs
+  return visible
+    ? runs.where('sheet_id', 'in', visible).where(({ not, exists, selectFrom }) => not(exists(selectFrom('automation_rules as r').select('r.id')
+      .whereRef('r.id', '=', 'multitable_automation_executions.rule_id').where('r.sheet_id', 'not in', visible))))
+    : runs
 }
 
 export class AutomationLogService {

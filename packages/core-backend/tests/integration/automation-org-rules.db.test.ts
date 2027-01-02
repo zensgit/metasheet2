@@ -1471,6 +1471,49 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     expect(sent).toEqual([named.b.destination])
   })
 
+  it('knows no run whose rule is on a sheet of another organization by now, and refuses one whose rule is on another sheet of its own', async () => {
+    const id = await store({ org: 'b', steps: [group({ destinationIds: [randomUUID()] })] })
+    await created(event('b'))
+    const [failed] = await runs(id)
+    const waiting = await store({ org: 'b', steps: [{ type: 'wait_for_callback', config: { reason: 'manual' } }, group({ destinationIds: [named.b.destination] })] })
+    await created(event('b'))
+    const suspended = () => q('SELECT resume_token AS token, status FROM multitable_automation_suspensions WHERE rule_id = $1', [waiting])
+    const [{ token }] = await suspended()
+    const nearby = randomUUID()
+    await q('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [nearby, named.b.base])
+    const moved = (sheet: string) => q('UPDATE automation_rules SET sheet_id = $2, enabled = true WHERE id = ANY($1)', [[id, waiting], sheet])
+    const confirmed = { confirmSideEffects: true }
+    const ask = async (actor: ActorKey, run = failed.id, resumeToken = token) => {
+      const answers = [
+        await fx.call(actor, 'GET', `/api/multitable/automation-executions/${run}`),
+        await fx.call(actor, 'POST', `/api/multitable/automation-executions/${run}/retry`, { body: confirmed }),
+        await fx.call(actor, 'POST', '/api/multitable/automation/resume', { body: { resumeToken, ...confirmed } }),
+      ]
+      return answers.map(answer => plain(answer, { run, resumeToken }))
+    }
+    const listed = async () => (await fx.call('bAdmin', 'GET', `/api/multitable/automation-executions?ruleId=${id}`)).data.executions.map((one: { id: string }) => one.id)
+    expect(await listed()).toEqual([failed.id])
+
+    await moved(named.a.sheet)
+    for (const actor of ['aAdmin', 'bAdmin'] as const) {
+      const answers = await ask(actor)
+      expect.soft(answers.map(([status]) => status), actor).toEqual([404, 404, 404])
+      expect.soft(answers, actor).toEqual(await ask(actor, randomUUID(), randomUUID()))
+    }
+    expect.soft(await listed()).toEqual([])
+
+    await moved(nearby)
+    const refusals = await ask('bAdmin')
+    expect.soft(refusals.map(([status]) => status)).toEqual([200, 409, 409])
+    for (const [, text] of refusals.slice(1)) expect.soft(text).toContain('RULE_MISSING_OR_DISABLED')
+    expect([(await suspended())[0].status, (await runs(id)).length, sent]).toEqual(['pending', 1, []])
+
+    // What is left of a rule that is gone belongs to the organization of its sheet, as before.
+    await q('DELETE FROM automation_rules WHERE id = $1', [id])
+    expect((await ask('bAdmin'))[0]![0]).toBe(200)
+    expect(await listed()).toEqual([failed.id])
+  })
+
   it('changes nothing in compatibility mode', async () => {
     vi.stubEnv('MULTI_ORG_ENABLED', 'false')
     const [left, message] = [await person(), randomUUID()]

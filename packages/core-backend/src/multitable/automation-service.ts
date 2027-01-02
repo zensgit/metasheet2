@@ -5420,10 +5420,12 @@ export class AutomationService {
     return executions
   }
 
-  /** Strict mode: whether what waits belongs to the organization of the access, its sheet and the run it is part of alike. */
-  private async suspensionInsideFence(suspension: Pick<SuspensionRow, 'sheetId' | 'executionId'>, access: OrgBoundAccess): Promise<boolean> {
+  /** Strict mode: whether what waits belongs to the organization of the access, its sheet, its rule and the run it is part of alike. */
+  private async suspensionInsideFence(suspension: Pick<SuspensionRow, 'sheetId' | 'ruleId' | 'executionId'>, access: OrgBoundAccess): Promise<boolean> {
     if (!isMultiOrgStrict()) return true
     if (!suspension.sheetId || !await isSheetInsideFence(this.queryFn, suspension.sheetId, access)) return false
+    const rule = await this.getRule(suspension.ruleId)
+    if (rule && rule.sheet_id !== suspension.sheetId && !await isSheetInsideFence(this.queryFn, rule.sheet_id, access)) return false
     const execution = await this.logService.getById(suspension.executionId, 'continuation')
     return !execution || execution.sheetId === suspension.sheetId
   }

@@ -353,7 +353,8 @@ describe('automation organization scope', () => {
   it('keeps retry and resume bound to the original run sheet when the rule has changed sheets', async () => {
     const service = rulesOn(['sheet-b'])
     const rule = (await service.listRules('sheet-b'))[0]
-    vi.spyOn(service, 'getRule').mockResolvedValue(rule)
+    // 'trigger' is another sheet of the organization of the run.
+    const current = vi.spyOn(service, 'getRule').mockResolvedValue({ ...rule, sheet_id: 'trigger' })
     vi.spyOn(service.logs, 'getById').mockResolvedValue({
       id: 'run', sheetId: 'sheet-a', ruleId: rule.id, status: 'failed', steps: [],
       triggerEvent: { recordId: 'r' }, triggeredAt: new Date().toISOString(),
@@ -371,6 +372,9 @@ describe('automation organization scope', () => {
     for (const access of [undefined, { authenticatedTenantId: 'org-b' }]) {
       await expect(service.resumeExecution('pending', 'admin', check, access)).resolves.toMatchObject({ status: 404, code: 'NOT_FOUND' })
     }
+    // Nor is it there for its own one when the rule is on a sheet of the other.
+    current.mockResolvedValue(rule)
+    await expect(service.resumeExecution('pending', 'admin', check, { authenticatedTenantId: 'org-a' })).resolves.toMatchObject({ status: 404, code: 'NOT_FOUND' })
   })
 
   it('scopes cross-base writes to the trigger sheet even when the actor owns both target bases', async () => {
