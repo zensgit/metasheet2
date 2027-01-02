@@ -1,0 +1,88 @@
+name: MO-H8P scratch
+on: [push]
+concurrency: { group: "mo-h8p-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  web:
+    name: web
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: |
+          set +e; fail=0
+          pnpm --filter @metasheet/web exec vitest run --watch=false tests/userManagement tests/adminAuthorizationConfirm tests/adminUserBatch tests/dingTalkOpenIdReview tests/adminAuditView tests/featureFlags --reporter=default || fail=1
+          cd apps/web && node --max-old-space-size=6000 node_modules/vue-tsc/bin/vue-tsc.js -b || fail=1
+          exit $fail
+  webpair:
+    name: pages ${{ matrix.side }} ${{ matrix.n }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { side: [before, after], n: [1, 2, 3] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - if: matrix.side == 'before'
+        run: git fetch -q --depth=1 origin 5b8e1255bd97d3ceaf72d3b5aaff53caa05933b3 && git checkout -q 5b8e1255bd97d3ceaf72d3b5aaff53caa05933b3 -- apps/web && git diff --stat HEAD
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: |
+          set +e
+          for i in 1 2; do pnpm --filter @metasheet/web exec vitest run --watch=false tests/userManagementView.spec.ts --reporter=default 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' | grep -aE '^ *(Tests|FAIL) |AssertionError'; done
+  web-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the always-on web spec gate
+        run: bash apps/web/scripts/run-required-web-tests.sh
