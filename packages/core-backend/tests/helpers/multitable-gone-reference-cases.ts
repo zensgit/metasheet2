@@ -41,10 +41,14 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
     return reply.data.data
   }
 
-  async function makeSheet(fields: ReadonlyArray<readonly [id: string, type: string, property?: unknown]>, baseId = get().objects.a.ids.base) {
-    const { sheet: { id } } = await make('sheets', { name: randomUUID(), baseId })
-    for (const [field, type, property] of fields) await make('fields', { id: field, sheetId: id, name: field, type, property })
-    return id
+  /** A sheet and its columns. The server gives the ids: a column that names others is told those before it. */
+  async function makeSheet(columns: ReadonlyArray<readonly [type: string, property?: (...before: string[]) => unknown]>, baseId = get().objects.a.ids.base) {
+    const { sheet: { id: sheet } } = await make('sheets', { name: randomUUID(), baseId })
+    const ids: string[] = []
+    for (const [type, property] of columns) {
+      ids.push((await make('fields', { sheetId: sheet, name: `Column ${ids.length}`, type, property: property?.(...ids) })).field.id)
+    }
+    return { sheet: sheet as string, ids }
   }
 
   /** Afterwards the id names nothing, or a field of the other organization. */
@@ -82,12 +86,11 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
   it.each(modes)('a view whose settings name a deleted field ($mode)', async ({ strict, foreign, refused }) => {
     setStrict(strict)
     vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNDELETE', 'true')
-    const gone = newField(), kept = newField(), view = randomUUID()
-    const sheet = await makeSheet([[gone, 'string'], [kept, 'string']])
+    const { sheet, ids: [gone, kept] } = await makeSheet([['string'], ['string']])
     const before = { columnWidths: { [gone]: 120, [kept]: 80 } }
     const after = { ...before, frozenLeftColumnIds: [kept, gone] }
     const filterInfo = groupedFilter(gone)
-    await make('views', { id: view, sheetId: sheet, name: 'View', type: 'form', filterInfo, config: before })
+    const { view: { id: view } } = await make('views', { sheetId: sheet, name: 'View', type: 'form', filterInfo, config: before })
     const path = 'views/' + view, share = `sheets/${sheet}/views/${view}/form-share`
     check(await send('PATCH', path, { config: after }), false)
     await dropField(gone, foreign)
@@ -118,11 +121,11 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
   it.each(modes)('a formula and a visibility rule that name a deleted field ($mode)', async ({ strict, foreign, refused }) => {
     setStrict(strict)
     vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNDELETE', 'true')
-    const gone = newField(), kept = newField(), formula = newField(), shown = newField()
-    const visibilityRule = { fieldId: gone, operator: 'is_empty' }
-    const sheet = await makeSheet([
-      [gone, 'number'], [kept, 'number'], [formula, 'formula', { expression: `={${gone}}+{${kept}}` }], [shown, 'string', { visibilityRule }],
+    const ruleOn = (fieldId: string) => ({ fieldId, operator: 'is_empty' })
+    const { sheet, ids: [gone, kept, formula, shown] } = await makeSheet([
+      ['number'], ['number'], ['formula', (first, second) => ({ expression: `={${first}}+{${second}}` })], ['string', first => ({ visibilityRule: ruleOn(first!) })],
     ])
+    const visibilityRule = ruleOn(gone!)
     await dropField(gone, foreign)
     for (const id of [formula, shown]) {
       check(await send('PATCH', 'fields/' + id, { name: 'Renamed ' + id }), refused)
@@ -130,7 +133,7 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
       check(await send('PATCH', 'fields/' + id, { takePlaceOf: kept }), refused)
     }
     expect.soft(await row('SELECT name, property FROM meta_fields WHERE id = $1', shown))
-      .toEqual({ name: refused ? shown : 'Renamed ' + shown, property: { visibilityRule } })
+      .toEqual({ name: refused ? 'Column 3' : 'Renamed ' + shown, property: { visibilityRule } })
     const change = (expression: string) => send('PATCH', 'fields/' + formula, { property: { expression } })
     check(await change(`={${gone}}+{${kept}}*2`), refused)
     if (strict && !refused) expect.soft(await dependencies(formula)).toEqual([kept])
@@ -158,18 +161,18 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
 
   // In compatibility mode every change of a lookup or rollup is refused while its link or target is missing.
   it.each(modes.filter(({ strict }) => strict))('a lookup, a rollup and a relation formula over deleted fields ($mode)', async ({ foreign, refused }) => {
-    const shown = newField(), filtered = newField()
-    const linked = await makeSheet([[shown, 'string'], [filtered, 'string']])
-    const link = newField(), otherLink = newField(), lookup = newField(), rollup = newField(), formula = newField()
-    const counted = (fieldId: string) => ({
-      linkedFieldId: link, targetFieldId: shown, aggregation: 'count', filters: [{ fieldId, operator: 'is', value: 'x' }],
+    const { sheet: linked, ids: [shown, filtered] } = await makeSheet([['string'], ['string']])
+    const { sheet: other } = await makeSheet([])
+    const counting = (linkedFieldId: string, fieldId: string) => ({
+      linkedFieldId, targetFieldId: shown, aggregation: 'count', filters: [{ fieldId, operator: 'is', value: 'x' }],
     })
-    const sheet = await makeSheet([
-      [link, 'link', { foreignSheetId: linked }], [otherLink, 'link', { foreignSheetId: await makeSheet([]) }],
-      [lookup, 'lookup', { relatedLinkFieldId: link, lookUpTargetFieldId: shown }],
-      [rollup, 'rollup', counted(filtered)],
-      [formula, 'formula', { expression: `=RELCOUNTIF("${link}","${filtered}","is","x")` }],
+    const { sheet, ids: [link, otherLink, lookup, rollup, formula] } = await makeSheet([
+      ['link', () => ({ foreignSheetId: linked })], ['link', () => ({ foreignSheetId: other })],
+      ['lookup', first => ({ relatedLinkFieldId: first, lookUpTargetFieldId: shown })],
+      ['rollup', first => counting(first!, filtered!)],
+      ['formula', first => ({ expression: `=RELCOUNTIF("${first}","${filtered}","is","x")` })],
     ])
+    const counted = (fieldId: string) => counting(link!, fieldId)
     await make('views', { sheetId: sheet, name: 'View', config: { foreignSheetId: linked } })
     // A stored target is no target of another link.
     check(await send('PATCH', 'fields/' + lookup, { property: { relatedLinkFieldId: otherLink, lookUpTargetFieldId: shown } }), true)
@@ -199,12 +202,12 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
   it.each(modes)('a link whose sheet and base are gone ($mode)', async ({ strict, foreign, refused }) => {
     setStrict(strict)
     const { db, orgs } = get()
-    const foreignBaseId = randomUUID(), link = newField()
+    const foreignBaseId = randomUUID()
     const makeBase = (org: string) => db.query("INSERT INTO meta_bases (id, name, org_id) VALUES ($1, 'Base', $2)", [foreignBaseId, org])
     await makeBase(orgs.a)
-    const foreignSheetId = await makeSheet([], foreignBaseId)
+    const { sheet: foreignSheetId } = await makeSheet([], foreignBaseId)
     const property = { foreignSheetId, foreignBaseId }
-    await makeSheet([[link, 'link', property]])
+    const { ids: [link] } = await makeSheet([['link', () => property]])
     const change = (limitSingleRecord: boolean, target = foreignSheetId) =>
       send('PATCH', 'fields/' + link, { property: { ...property, foreignSheetId: target, limitSingleRecord } })
     check(await send('DELETE', 'sheets/' + foreignSheetId), false)
@@ -220,7 +223,7 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
     check(await send('PATCH', 'fields/' + link, { order: 1 }), refused)
     check(await change(false), refused)
     expect.soft(await row('SELECT name, property FROM meta_fields WHERE id = $1', link)).toMatchObject({
-      name: refused ? link : 'Renamed', property: { ...property, limitSingleRecord: refused },
+      name: refused ? 'Column 0' : 'Renamed', property: { ...property, limitSingleRecord: refused },
     })
     if (strict) await refusesMore(randomUUID(), get().objects.b.ids.sheet!, id => change(true, id))
   })
@@ -228,14 +231,13 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
   it.each(modes)('read rules and personal settings that name deleted fields ($mode)', async ({ strict, foreign, refused }) => {
     setStrict(strict)
     vi.stubEnv('MULTITABLE_ENABLE_PERSONAL_VIEWS', 'true')
-    const own = newField(), shared = newField(), kept = newField(), view = randomUUID()
-    const sheet = await makeSheet([[own, 'string'], [shared, 'string'], [kept, 'string']])
+    const { sheet, ids: [own, shared, kept] } = await makeSheet([['string'], ['string'], ['string']])
+    const { view: { id: view } } = await make('views', { sheetId: sheet, name: 'View', filterInfo: groupedFilter(shared!) })
     const saveRules = (...fields: string[]) => send('PUT', `sheets/${sheet}/conditional-rules`, {
       rules: fields.map(fieldId => ({ id: fieldId, fieldId, operator: 'isEmpty', effect: 'deny_read' })),
     })
     const saveOwn = (fieldOrder: string[], filterInfo?: unknown) =>
       send('PUT', `views/${view}/personal-config`, { config: { fieldOrder, filterInfo } })
-    await make('views', { id: view, sheetId: sheet, name: 'View', filterInfo: groupedFilter(shared) })
     check(await saveRules(own), false)
     check(await saveOwn([own]), false)
     await dropField(own, foreign)
@@ -251,11 +253,10 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
 
   it.each(modes)('a rule whose fields and target sheet are gone ($mode)', async ({ strict, foreign, refused }) => {
     setStrict(strict)
-    const watched = newField(), written = newField()
-    const target = await makeSheet([[written, 'string']])
-    const sheet = await makeSheet([[watched, 'string']])
+    const { sheet: target, ids: [written] } = await makeSheet([['string']])
+    const { sheet, ids: [watched] } = await makeSheet([['string']])
     const rules = `sheets/${sheet}/automations`
-    const actionConfig = { sheetId: target, data: { [written]: 'x' } }
+    const actionConfig = { sheetId: target, data: { [written!]: 'x' } }
     const { rule } = await make(rules, {
       name: 'Rule', triggerType: 'field.value_changed', triggerConfig: { fieldId: watched, condition: 'any' }, enabled: false,
       actionType: 'create_record', actionConfig,
@@ -296,8 +297,8 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
   it.each(modes)('plugin fields and views installed again over a deleted field ($mode)', async ({ strict, foreign, refused }) => {
     setStrict(strict)
     const { ensureFields, ensureView } = await import('../../src/multitable/provisioning')
-    const gone = newField(), id = newField(), projectId = `${get().orgs.a}:${randomUUID()}`
-    const sheetId = await makeSheet([[gone, 'string']])
+    const id = newField(), projectId = `${get().orgs.a}:${randomUUID()}`
+    const { sheet: sheetId, ids: [gone] } = await makeSheet([['string']])
     const query = get().db.query.bind(get().db)
     const installField = (...fieldIds: string[]) => ensureFields({
       query, sheetId, overwriteMode: 'overwrite',

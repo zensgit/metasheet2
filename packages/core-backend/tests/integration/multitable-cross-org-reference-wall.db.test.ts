@@ -34,7 +34,8 @@ suite('stored multitable references as a platform administrator', () => {
   afterEach(() => { vi.unstubAllEnvs() })
 
   const send = (method: string, path: string, body: unknown) => fx.call('aAdmin', method, '/api/multitable/' + path, { body })
-  const stored = async (id: string) => (await fx.db.query('SELECT name, type, property, "order" FROM meta_fields WHERE id = $1', [id])).rows[0]
+  /** A field under its id, or under the name of its own it was asked for with: the server gives a new one its id. */
+  const stored = async (idOrName: string) => (await fx.db.query('SELECT name, type, property, "order" FROM meta_fields WHERE $1 IN (id, name)', [idOrName])).rows[0]
   async function seedField(sheet: string, type: string, property: unknown) {
     const id = fieldId()
     await fx.db.query('INSERT INTO meta_fields (id, sheet_id, type, name, property, "order") VALUES ($1,$2,$3,$1,$4,1)', [id, sheet, type, property])
@@ -56,7 +57,7 @@ suite('stored multitable references as a platform administrator', () => {
         : kind === 'rollup' ? { linkedFieldId: linkId, targetFieldId: reference, aggregation: 'count' }
           : { ...local, foreignBaseId: reference }
       const reply = kind === 'patch' ? await send('PATCH', 'fields/' + id, { property })
-        : await send('POST', 'fields', { id, name: id, sheetId: source.sheet, type: kind, property })
+        : await send('POST', 'fields', { name: id, sheetId: source.sheet, type: kind, property })
       expect(reply, reply.text).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
       expect(await stored(id)).toEqual(before)
       return reply.text
@@ -84,15 +85,15 @@ suite('stored multitable references as a platform administrator', () => {
       } else expect(reply.status, reply.text).toBe(success)
     }
     async function create(type: string, property: unknown, blocked = refused, principal = false) {
-      const id = fieldId()
-      const reply = await send('POST', 'fields', { id, name: id, sheetId: source().sheet, type, property })
+      const name = fieldId()
+      const reply = await send('POST', 'fields', { name, sheetId: source().sheet, type, property })
       if (blocked && principal) {
         expect(reply, reply.text).toMatchObject({ status: 422, data: { ok: false, error: {
           code: 'PRINCIPAL_NOT_IN_ORG', message: 'A person or member group named here does not belong to this organization',
         } } })
       } else check(reply, 201, blocked)
-      expect(Boolean(await stored(id))).toBe(!blocked)
-      return id
+      expect(Boolean(await stored(name))).toBe(!blocked)
+      return blocked ? name : reply.data.data.field.id as string
     }
 
     it.each(['foreignSheetId', 'foreignDatasheetId', 'datasheetId'])('creates a link via %s', async key => {
@@ -138,7 +139,7 @@ suite('stored multitable references as a platform administrator', () => {
     it.each(['lookup', 'rollup'])('checks the sheet a %s names beside that of its link', async type => {
       const id = await seedField(source().sheet, 'link', { foreignSheetId: source().sheet, foreignBaseId: source().base })
       const made = fieldId()
-      const reply = await send('POST', 'fields', { id: made, name: made, sheetId: source().sheet, type, property: {
+      const reply = await send('POST', 'fields', { name: made, sheetId: source().sheet, type, property: {
         linkFieldId: id, targetFieldId: source().field, aggregation: 'count', foreignSheetId: dest().sheet,
       } })
       // Inside the organization it is a mistake in the settings, and may be said as one.
