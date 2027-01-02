@@ -528,11 +528,8 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  /** `recordId`: the record an attachment write was made on. The panel is reused across records, and the write
-   *  can end after the drawer moved to another one. `removed`: for a remove or clear-all that ended after that, the
-   *  ids it took out (the value is built from the list it started from; the workbench takes them out of the
-   *  record's list as it is now instead). `added`: for an upload that adds to the list, the ids it added (the
-   *  workbench adds them to the record's list as it is now, which may hold an attachment added meanwhile). */
+  /** Attachment writes name their original record. The workbench applies successful removals and
+   *  additions to that record's latest list, even when the drawer stayed on the same record. */
   (e: 'patch', fieldId: string, value: unknown, recordId?: string, removed?: string[], added?: string[]): void
   (e: 'comment-field', field: MetaField): void
   (e: 'open-link-picker', field: MetaField): void
@@ -556,8 +553,6 @@ const attachmentErrors = ref<Record<string, string>>({})
 const localAttachmentSummaries = ref<Record<string, Record<string, MetaAttachment>>>({})
 
 watch(() => props.record, () => {
-  attachmentActivity.value = {}
-  attachmentErrors.value = {}
   localAttachmentSummaries.value = {}
 })
 
@@ -650,6 +645,9 @@ function controlValue(fieldId: string): unknown {
 // Record change → every draft is stale (they were typed against the previous record).
 watch(() => props.record?.id, () => {
   rejectedDrafts.value = {}
+  // Each successful DELETE can refresh the same row mid-clear, including after a partial failure.
+  attachmentActivity.value = {}
+  attachmentErrors.value = {}
 })
 // A field's error went set → unset (its next patch succeeded) → drop THAT draft only. Compares prev vs
 // next rather than pruning every error-less draft, so a draft recorded for an in-flight patch is not
@@ -1130,10 +1128,11 @@ async function onRemoveAttachment(fieldId: string, attachmentId: string) {
   const recordId = props.record?.id
   const shown = () => props.record?.id === recordId
   const started = attachmentList(fieldId)
-  if (props.deleteAttachmentFn) {
+  const remove = props.deleteAttachmentFn
+  if (remove) {
     setAttachmentActivity(fieldId, 'removing')
     try {
-      await props.deleteAttachmentFn(attachmentId, {
+      await remove(attachmentId, {
         recordId,
         fieldId,
       })
@@ -1146,14 +1145,12 @@ async function onRemoveAttachment(fieldId: string, attachmentId: string) {
     }
     if (shown()) setAttachmentActivity(fieldId)
   }
-  // Still shown: its list as it is now (the reload after the delete may have refreshed it). Otherwise this panel's
-  // record is another one by now: the list it started from, and the removed id with it (`removed` above).
-  if (shown()) {
-    emit('patch', fieldId, attachmentList(fieldId).filter((id) => id !== attachmentId), recordId)
-    forgetLocalAttachment(fieldId, attachmentId)
-  } else {
-    emit('patch', fieldId, started.filter((id) => id !== attachmentId), recordId, [attachmentId])
-  }
+  if (shown()) forgetLocalAttachment(fieldId, attachmentId)
+  const current = shown() ? attachmentList(fieldId) : started
+  if (!current.includes(attachmentId)) return
+  const next = current.filter((id) => id !== attachmentId)
+  if (remove) emit('patch', fieldId, next, recordId, [attachmentId])
+  else emit('patch', fieldId, next, recordId)
 }
 
 async function onClearAttachments(fieldId: string) {
@@ -1163,28 +1160,31 @@ async function onClearAttachments(fieldId: string) {
   // As for an upload: the deletes and the patch belong to the record it started on.
   const recordId = props.record?.id
   const shown = () => props.record?.id === recordId
-  if (props.deleteAttachmentFn) {
-    setAttachmentActivity(fieldId, 'clearing')
-    try {
-      for (const attachmentId of existing) {
-        await props.deleteAttachmentFn(attachmentId, {
-          recordId,
-          fieldId,
-        })
-        if (shown()) forgetLocalAttachment(fieldId, attachmentId)
-      }
-    } catch (error: any) {
-      if (shown()) {
-        setAttachmentError(fieldId, error?.message ?? lc('cell.clearFailed'))
-        setAttachmentActivity(fieldId)
-      }
-      return
-    }
-    if (shown()) setAttachmentActivity(fieldId)
+  const remove = props.deleteAttachmentFn
+  if (!remove) {
+    emit('patch', fieldId, [], recordId)
+    return
   }
-  // Once the drawer has moved on, the cleared ids go with the patch (as for a remove).
-  if (shown()) emit('patch', fieldId, [], recordId)
-  else emit('patch', fieldId, [], recordId, existing)
+  // Freeze the targets at click time. A reload between deletes may bring in other files.
+  const removed: string[] = []
+  setAttachmentActivity(fieldId, 'clearing')
+  for (const attachmentId of existing) {
+    try {
+      await remove(attachmentId, { recordId, fieldId })
+    } catch (error: any) {
+      const reason = error?.message
+      if (shown()) setAttachmentError(fieldId, removed.length
+        ? [lc('cell.clearPartial'), reason].filter(Boolean).join(isZh.value ? '：' : ': ')
+        : reason ?? lc('cell.clearFailed'))
+      break
+    }
+    removed.push(attachmentId)
+    if (shown()) forgetLocalAttachment(fieldId, attachmentId)
+  }
+  if (shown()) setAttachmentActivity(fieldId)
+  const current = shown() ? attachmentList(fieldId) : existing
+  const next = current.filter((id) => !removed.includes(id))
+  if (next.length !== current.length) emit('patch', fieldId, next, recordId, removed)
 }
 
 function setAttachmentActivity(fieldId: string, activity?: 'uploading' | 'removing' | 'clearing') {

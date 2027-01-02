@@ -41,7 +41,7 @@
   `uploadAttachmentFn`/`deleteAttachmentFn` are unchanged, only a second consumer). Download URLs are
   whatever `MetaAttachment.url`/`thumbnailUrl` the existing F2 gated signing already put on each
   summary — this panel does not construct or resolve any URL itself. Mutating intents (upload/remove)
-  are `emit('patch', fieldId, value, recordId)` — the SAME emit name/payload shape MetaRecordFieldsPanel.vue
+  use the same `patch` event and optional attachment ids that MetaRecordFieldsPanel.vue
   already uses for an attachment write, which the inspector shell forwards 1:1 to the workbench's existing `onDrawerPatch`
   (same `patchCell` path as every other field edit) — no new mutation surface either.
 
@@ -127,8 +127,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** `recordId`, `removed` and `added`: the record the write was made on, the ids a remove that ended after the
-   *  drawer moved on took out, and the ids an upload added (as in MetaRecordFieldsPanel.vue). */
+  /** The original record and the ids removed or added, as in MetaRecordFieldsPanel.vue. */
   (e: 'patch', fieldId: string, value: unknown, recordId?: string, removed?: string[], added?: string[]): void
 }>()
 
@@ -298,10 +297,11 @@ async function onRemoveAttachment(fieldId: string, attachmentId: string) {
   const recordId = props.record?.id
   const shown = () => props.record?.id === recordId
   const started = attachmentList(fieldId)
-  if (props.deleteAttachmentFn) {
+  const remove = props.deleteAttachmentFn
+  if (remove) {
     setAttachmentActivity(fieldId, 'removing')
     try {
-      await props.deleteAttachmentFn(attachmentId, {
+      await remove(attachmentId, {
         recordId,
         fieldId,
       })
@@ -314,14 +314,12 @@ async function onRemoveAttachment(fieldId: string, attachmentId: string) {
     }
     if (shown()) setAttachmentActivity(fieldId)
   }
-  // Still shown: its list as it is now (the reload after the delete may have refreshed it). Otherwise this panel's
-  // record is another one by now: the list it started from, and the removed id with it (`removed` above).
-  if (shown()) {
-    emit('patch', fieldId, attachmentList(fieldId).filter((id) => id !== attachmentId), recordId)
-    forgetLocalAttachment(fieldId, attachmentId)
-  } else {
-    emit('patch', fieldId, started.filter((id) => id !== attachmentId), recordId, [attachmentId])
-  }
+  if (shown()) forgetLocalAttachment(fieldId, attachmentId)
+  const current = shown() ? attachmentList(fieldId) : started
+  if (!current.includes(attachmentId)) return
+  const next = current.filter((id) => id !== attachmentId)
+  if (remove) emit('patch', fieldId, next, recordId, [attachmentId])
+  else emit('patch', fieldId, next, recordId)
 }
 </script>
 

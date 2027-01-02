@@ -8,8 +8,7 @@
  * (frozen-baseline discipline — the P2-2a pattern). This file instead pins the panel's OWN public
  * contract in isolation: props in -> fields render (incl. the load-bearing visibleFields mask), and
  * each of the panel's 7 emits fires upward with the exact payload shape the drawer relays unchanged.
- * Attachment patches also carry the id of the record the write was made on, and a remove or clear-all that
- * ends after the drawer moved on also carries the ids it took out (cells at the end of the file).
+ * Attachment patches name their record. After a delete, any remaining patch names only successful removals.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App, type VNodeChild } from 'vue'
@@ -514,7 +513,7 @@ describe('MetaRecordFieldsPanel — attachment writes stay on the record they st
       await flushUi()
 
       expect(onPatch).toHaveBeenCalledTimes(1)
-      expect(onPatch).toHaveBeenCalledWith('fld_files', ['att_a2', 'att_a3'], 'rec_A')
+      expect(onPatch).toHaveBeenCalledWith('fld_files', ['att_a2', 'att_a3'], 'rec_A', ['att_a1'])
     })
   })
 
@@ -667,29 +666,84 @@ describe('MetaRecordFieldsPanel — attachment writes stay on the record they st
     })
   })
 
-  describe('the removed ids go with the patch only once the drawer has moved on', () => {
+  describe('reconcile successful deletes with the current list', () => {
     const clickRemove = (container: HTMLElement) =>
       (container.querySelectorAll('.meta-attachment-list__remove')[0] as HTMLButtonElement).click()
     const clickClear = (container: HTMLElement) =>
       (container.querySelector('.meta-record-drawer__attachment-clear') as HTMLButtonElement).click()
 
-    it.each([['a remove', clickRemove], ['a clear-all', clickClear]] as const)('%s while still shown emits exactly (fieldId, value, recordId)', async (_name, act) => {
+    it.each([['a remove', clickRemove], ['a clear-all', clickClear]] as const)('%s already applied by DELETE needs no patch after refresh', async (_name, act) => {
       const del = deferred<void>()
       const onPatch = vi.fn()
-      const { container } = mountBoundPanel({
-        record: filesRecord('rec_A', ['att_a1', 'att_a2']),
-        deleteAttachmentFn: vi.fn(() => del.promise),
-        onPatch,
-      })
+      const deleteAttachmentFn = vi.fn(() => del.promise)
+      const { container, set } = mountBoundPanel({ record: REC_A, deleteAttachmentFn, onPatch })
       await flushUi()
 
       act(container)
+      set({ record: filesRecord('rec_A', ['att_new'], 3) })
       await flushUi()
       del.resolve()
       await flushUi()
 
-      expect(onPatch).toHaveBeenCalledTimes(1)
-      expect(onPatch.mock.calls[0]).toHaveLength(3)
+      expect(deleteAttachmentFn.mock.calls).toEqual([['att_a1', CTX_A]])
+      expect(onPatch).not.toHaveBeenCalled()
+      expect(shownNames(container)).toEqual(['att_new'])
+      expect(fileInput(container).disabled).toBe(false)
+    })
+
+    it('clear removes only the original ids still listed after a refresh', async () => {
+      const del = deferred<void>()
+      const deleteAttachmentFn = vi.fn().mockReturnValueOnce(del.promise).mockResolvedValueOnce(undefined)
+      const onPatch = vi.fn()
+      const { container, set } = mountBoundPanel({
+        record: filesRecord('rec_A', ['att_a1', 'att_a2']), deleteAttachmentFn, onPatch,
+      })
+      await flushUi()
+      clickClear(container)
+      set({ record: filesRecord('rec_A', ['att_a2', 'att_new'], 3) })
+      await flushUi()
+      del.resolve()
+      await flushUi()
+
+      expect(deleteAttachmentFn.mock.calls).toEqual([['att_a1', CTX_A], ['att_a2', CTX_A]])
+      expect(onPatch.mock.calls).toEqual([['fld_files', ['att_new'], 'rec_A', ['att_a1', 'att_a2']]])
+    })
+
+    it.each([true, false])('a partial clear keeps the failed file and reports partial success (refresh = %s)', async (refreshed) => {
+      const del = deferred<void>()
+      const deleteAttachmentFn = vi.fn().mockReturnValueOnce(del.promise).mockRejectedValueOnce(new Error('Row is locked'))
+      const onPatch = vi.fn()
+      const { container, set } = mountBoundPanel({
+        record: filesRecord('rec_A', ['att_a1', 'att_a2', 'att_a3']), deleteAttachmentFn, onPatch,
+      })
+      onPatch.mockImplementation((_fieldId: string, ids: string[]) => set({ record: filesRecord('rec_A', ids, 4) }))
+      await flushUi()
+      clickClear(container)
+      const remaining = ['att_a2', 'att_a3', 'att_new']
+      set({ record: filesRecord('rec_A', refreshed ? remaining : ['att_a1', ...remaining], 3) })
+      await flushUi()
+      expect(fileInput(container).disabled).toBe(true)
+      del.resolve()
+      await flushUi()
+
+      expect(deleteAttachmentFn.mock.calls).toEqual([['att_a1', CTX_A], ['att_a2', CTX_A]])
+      expect(onPatch.mock.calls).toEqual(refreshed ? [] : [['fld_files', remaining, 'rec_A', ['att_a1']]])
+      expect(shownNames(container)).toEqual(remaining)
+      expect(errorText(container)?.textContent).toContain(`${metaCoreLabel('cell.clearPartial', useLocale().isZh.value)}`)
+      expect(errorText(container)?.textContent).toContain('Row is locked')
+      expect(fileInput(container).disabled).toBe(false)
+      set({ record: REC_B })
+      await flushUi()
+      expect(errorText(container)).toBeNull()
+    })
+
+    it('without a delete callback the host still receives the local removal and clear', async () => {
+      const onPatch = vi.fn()
+      const { container } = mountBoundPanel({ record: filesRecord('rec_A', ['att_a1', 'att_a2']), onPatch })
+      await flushUi()
+      clickRemove(container)
+      clickClear(container)
+      expect(onPatch.mock.calls).toEqual([['fld_files', ['att_a2'], 'rec_A'], ['fld_files', [], 'rec_A']])
     })
 
     it.each([['a remove', clickRemove], ['a clear-all', clickClear]] as const)('%s that ends after the switch emits exactly four arguments, the ids it took out last', async (_name, act) => {
