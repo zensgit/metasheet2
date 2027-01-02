@@ -170,16 +170,23 @@
                       <span>{{ bi('在途', 'In transit') }} {{ item.inTransit ?? '—' }} {{ item.inTransit === null ? '' : item.designUnit }}</span>
                     </p>
                     <h3>{{ bi('各项目需求', 'Demand by project') }}</h3>
-                    <table class="sp-shortage__project-table">
-                      <thead><tr><th scope="col">{{ bi('项目号', 'Project') }}</th><th scope="col">{{ bi('需求', 'Demand') }}</th><th scope="col">{{ bi('单位', 'Unit') }}</th></tr></thead>
-                      <tbody>
-                        <tr v-for="project in item.projects" :key="project.projectNo">
-                          <td>{{ project.projectNo }}</td>
-                          <td class="sp-shortage__quantity">{{ project.quantity ?? bi('待核', 'Review') }}</td>
-                          <td><code v-if="(project.designUnit ?? item.designUnit) !== null" class="sp-shortage__unit">{{ project.designUnit ?? item.designUnit }}</code><template v-else>—</template></td>
-                        </tr>
-                      </tbody>
-                    </table>
+                    <div
+                      class="sp-shortage__detail-scroll"
+                      role="region"
+                      :aria-label="bi('各项目需求', 'Demand by project')"
+                      tabindex="0"
+                    >
+                      <table class="sp-shortage__project-table">
+                        <thead><tr><th scope="col">{{ bi('项目号', 'Project') }}</th><th scope="col">{{ bi('需求', 'Demand') }}</th><th scope="col">{{ bi('单位', 'Unit') }}</th></tr></thead>
+                        <tbody>
+                          <tr v-for="project in item.projects" :key="project.projectNo">
+                            <td>{{ project.projectNo }}</td>
+                            <td class="sp-shortage__quantity">{{ project.quantity ?? bi('待核', 'Review') }}</td>
+                            <td><code v-if="(project.designUnit ?? item.designUnit) !== null" class="sp-shortage__unit">{{ project.designUnit ?? item.designUnit }}</code><template v-else>—</template></td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
                     <p v-if="item.projectCount > item.projects.length" class="sp-shortage__muted">
                       {{ bi(`项目较多，只显示前 ${item.projects.length} 个。`, `Only the first ${item.projects.length} projects are shown.`) }}
                     </p>
@@ -207,24 +214,32 @@
                           `${item.stockBasis.detailCount} 条库存明细，合计 ${item.stockBasis.batchCount} 批。同批不同库位合并显示。`,
                           `${item.stockBasis.detailCount} stock records in ${item.stockBasis.batchCount} batches. Locations are grouped by batch.`,
                         ) }}</p>
-                        <table v-if="item.stockBasis.batches" class="sp-shortage__batch-table" data-testid="stock-prep-shortage-batches">
-                          <thead><tr>
-                            <th scope="col">{{ bi('批号', 'Batch') }}</th>
-                            <th scope="col">{{ bi('明细数', 'Records') }}</th>
-                            <th scope="col">{{ bi('现存', 'On hand') }}</th>
-                            <th scope="col">{{ bi('已预留', 'Reserved') }}</th>
-                            <th scope="col">{{ bi('可用', 'Available') }}</th>
-                          </tr></thead>
-                          <tbody>
-                            <tr v-for="batch in item.stockBasis.batches" :key="batch.batchNo">
-                              <th scope="row"><code>{{ batch.batchNo }}</code></th>
-                              <td>{{ batch.detailCount }}</td>
-                              <td>{{ batch.onHand }}</td>
-                              <td>{{ batch.reserved }}</td>
-                              <td>{{ batch.netAvailable }}</td>
-                            </tr>
-                          </tbody>
-                        </table>
+                        <div
+                          v-if="item.stockBasis.batches"
+                          class="sp-shortage__detail-scroll"
+                          role="region"
+                          :aria-label="bi('各批次可用量', 'Availability by batch')"
+                          tabindex="0"
+                        >
+                          <table class="sp-shortage__batch-table" data-testid="stock-prep-shortage-batches">
+                            <thead><tr>
+                              <th scope="col">{{ bi('批号', 'Batch') }}</th>
+                              <th scope="col">{{ bi('明细数', 'Records') }}</th>
+                              <th scope="col">{{ bi('现存', 'On hand') }}</th>
+                              <th scope="col">{{ bi('已预留', 'Reserved') }}</th>
+                              <th scope="col">{{ bi('可用', 'Available') }}</th>
+                            </tr></thead>
+                            <tbody>
+                              <tr v-for="batch in item.stockBasis.batches" :key="batch.batchNo">
+                                <th scope="row"><code>{{ batch.batchNo }}</code></th>
+                                <td>{{ batch.detailCount }}</td>
+                                <td>{{ batch.onHand }}</td>
+                                <td>{{ batch.reserved }}</td>
+                                <td>{{ batch.netAvailable }}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
                         <p v-else class="sp-shortage__muted">{{ bi(
                           '超过 20 批，仅显示完整汇总。', 'More than 20 batches. Only the full totals are shown.',
                         ) }}</p>
@@ -798,10 +813,16 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 16px 32px;
   padding: 6px 8px 10px;
-  max-width: 1050px;
+  max-width: clamp(272px, calc(100vw - 86px), 1050px);
 }
 
+.sp-shortage__breakdown section { min-width: 0; overflow-wrap: anywhere; }
 .sp-shortage__breakdown section:first-child { flex: 1 1 290px; }
+
+/* The sticky mobile panel stays in place when the outer table scrolls.
+   Each detail table needs its own way to reach exact, unbroken quantities. */
+.sp-shortage__detail-scroll { overflow-x: auto; }
+
 .sp-shortage__basis { flex: 1.4 1 410px; }
 
 .sp-shortage__mobile-total { display: none; }
@@ -831,7 +852,9 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.sp-shortage__batch-table th[scope="row"] {
+.sp-shortage__batch-table th[scope="row"] code {
+  display: inline-block;
+  width: max-content;
   max-width: 18ch;
   overflow-wrap: anywhere;
 }

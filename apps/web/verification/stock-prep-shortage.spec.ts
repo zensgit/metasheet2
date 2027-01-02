@@ -258,6 +258,45 @@ const RECONCILIATION = {
   ],
 }
 
+test('可独立滚动核对长批号和高精度数量，主表不移动', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  const log = await openStockPrepHarness(page, { actor: 'reader', scenario: 'ready', tab: 'help' })
+  const batch = {
+    batchNo: '00-'.repeat(42), detailCount: 2, onHand: '246913578024691356.12469135689',
+    reserved: '123456789012345678.00123456789', netAvailable: '123456789012345678.123456789',
+  }
+  await mockShortage(page, 200, { ok: true, data: {
+    ...RECONCILIATION, total: 1, projectCount: 1, reviewCount: 0,
+    codeMatch: { distinctCodes: 1, matchedCodes: 1, missingCodeRows: 0 },
+    items: [item('SYN-LOT', {
+      status: 'ready', netAvailable: batch.netAvailable, shortage: '0', inTransit: '0',
+      stockBasis: { onHand: batch.onHand, reserved: batch.reserved, detailCount: 2, batchCount: 1, batches: [batch] },
+    })],
+  } })
+  await clickStockPrepTab(page, 'shortage')
+  await page.getByRole('button', { name: 'SYN-LOT' }).press('Enter')
+  const main = page.getByTestId('stock-prep-shortage-table-scroll')
+  const scroll = page.getByRole('region', { name: '各批次可用量' })
+  const row = scroll.locator('tbody tr')
+  await expect(row.getByRole('rowheader')).toHaveText(batch.batchNo)
+  const available = row.getByRole('cell').last()
+  await expect(available).toHaveText(batch.netAvailable)
+  for (const width of [390, 320, 901]) {
+    await page.setViewportSize({ width, height: 900 })
+    await scroll.evaluate(el => { el.scrollLeft = 0 })
+    await row.getByRole('rowheader').scrollIntoViewIfNeeded()
+    await expect(row.getByRole('rowheader')).toBeInViewport({ ratio: 0.99 })
+    const before = await main.evaluate(el => el.scrollLeft)
+    await scroll.press('ArrowRight')
+    await expect.poll(() => scroll.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+    await scroll.evaluate(el => { el.scrollLeft = el.scrollWidth })
+    await expect(available).toBeInViewport({ ratio: 0.99 })
+    expect(await main.evaluate(el => el.scrollLeft)).toBe(before)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  }
+  expectNoUnmockedRoutes(log)
+})
+
 for (const width of [1440, 390]) {
   test(`按默认仓核对预留和批次 · ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 940 })
