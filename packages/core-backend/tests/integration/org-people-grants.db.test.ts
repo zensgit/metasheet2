@@ -44,6 +44,12 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
   })
 
   const admin = (method: string, route: string, body?: unknown) => fx.call('aAdmin', method, route, { body })
+  /** A view made by a request, under the id the server gives it. */
+  async function newView(body: Record<string, unknown>): Promise<string> {
+    const reply = await admin('POST', '/api/multitable/views', body)
+    expectOk(reply)
+    return reply.data.data.view.id
+  }
 
   /** The answer to a request that finds the row locked and goes on once the other write is there. */
   async function overtaken(statement: string, params: readonly unknown[], ask: () => Promise<Reply>): Promise<Reply> {
@@ -490,10 +496,9 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
 
   it.each(['a saved list', 'a new token'])('refuses %s of a form whose view went to another sheet meanwhile', async what => {
     const sheetId = fx.objects.a.ids.sheet!
-    const id = randomUUID()
-    const path = `/api/multitable/sheets/${sheetId}/views/${id}/form-share`
     const config = { publicForm: { accessMode: 'dingtalk', allowedUserIds: [fx.users.aMember] } }
-    expectOk(await admin('POST', '/api/multitable/views', { id, sheetId, name: 'Form', type: 'form', config }))
+    const id = await newView({ sheetId, name: 'Form', type: 'form', config })
+    const path = `/api/multitable/sheets/${sheetId}/views/${id}/form-share`
     const save = () => what === 'a new token' ? admin('POST', path + '/regenerate')
       : admin('PATCH', path, { allowedMemberGroupIds: [groupA] })
     expectOk(await save())
@@ -506,8 +511,7 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
 
   it('refuses restored view settings when the view goes to another sheet meanwhile', async () => {
     const { sheet, field } = fx.objects.a.ids
-    const view = randomUUID()
-    expectOk(await admin('POST', '/api/multitable/views', { id: view, sheetId: sheet, name: 'Grid', type: 'grid', config: { columnWidths: { [field!]: 80 } } }))
+    const view = await newView({ sheetId: sheet, name: 'Grid', type: 'grid', config: { columnWidths: { [field!]: 80 } } })
     expectOk(await admin('PATCH', `/api/multitable/views/${view}`, { config: { columnWidths: { [field!]: 120 } } }))
     const { rows } = await fx.db.query(
       `SELECT id FROM meta_config_revisions WHERE sheet_id = $1 AND entity_type = 'view' AND entity_id = $2 AND action = 'update'`, [sheet, view])
@@ -554,9 +558,8 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
   it('refuses a restored grant when a view id has been reused on another sheet', async () => {
     vi.stubEnv('MULTITABLE_ENABLE_PERMISSION_REVERT', 'true')
     const { sheet } = fx.objects.a.ids
-    const view = randomUUID()
     const user = fx.users.aMember
-    expectOk(await admin('POST', '/api/multitable/views', { id: view, sheetId: sheet, name: 'Grid', type: 'grid' }))
+    const view = await newView({ sheetId: sheet, name: 'Grid', type: 'grid' })
     const path = `/api/multitable/views/${view}/permissions/user/${user}`
     expectOk(await admin('PUT', path, { permission: 'read' }))
     expectOk(await admin('PUT', path, { permission: 'write' }))

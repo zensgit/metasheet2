@@ -1442,21 +1442,22 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       { column: 'group_info', path: 'fieldIds[*]', setting: 'groupInfo', naming: (id: string) => ({ fieldIds: [id] }) },
       { column: 'group_info', path: 'fieldId', setting: 'groupInfo', naming: (id: string) => ({ fieldId: id }) },
     ])('checks the field that only $column $path of a shared view names', async ({ column, setting, naming }) => {
-      const [sheetId, fieldId, second, viewId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()]
+      const [sheetId, fieldId, second] = [randomUUID(), randomUUID(), randomUUID()]
       await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheetId, owner.base])
       await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type) VALUES ($1, $3, $1, 'string'), ($2, $3, $2, 'string')", [fieldId, second, sheetId])
       const own = {
         filterInfo: { conditions: [{ fieldId, operator: 'is', value: 'x' }] }, sortInfo: { rules: [{ fieldId }] }, groupInfo: { fieldIds: [fieldId] },
         hiddenFieldIds: [fieldId], config: { aggregations: { [fieldId]: 'count' } },
       }
-      const create = (id: string, named: string) =>
-        fx.call('aAdmin', 'POST', '/api/multitable/views', { body: { id, sheetId, name: id, ...own, [setting]: naming(named) } })
+      const create = (name: string, named: string) =>
+        fx.call('aAdmin', 'POST', '/api/multitable/views', { body: { sheetId, name, ...own, [setting]: naming(named) } })
       const patch = (named: string) => fx.call('aAdmin', 'PATCH', `/api/multitable/views/${viewId}`, { body: { [setting]: naming(named) } })
-      const stored = async (id: string) => (await fx.db.query(
-        'SELECT filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1', [id])).rows
+      const stored = async (idOrName: string) => (await fx.db.query(
+        'SELECT filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE $1 IN (id, name)', [idOrName])).rows
       const revisions = async (id: string) => (await fx.db.query('SELECT action FROM meta_config_revisions WHERE entity_id = $1', [id])).rowCount
-      const made = await create(viewId, fieldId)
+      const made = await create(randomUUID(), fieldId)
       expect(made.status, made.text).toBe(201)
+      const viewId: string = made.data.data.view.id
       const before = await stored(viewId)
       expect(before).toMatchObject([{ [column]: naming(fieldId) }])
 
@@ -1485,7 +1486,8 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       vi.stubEnv('MULTITABLE_ENABLE_PERSONAL_VIEWS', 'true')
       const sheetId = randomUUID()
       const fieldId = randomUUID()
-      const viewId = randomUUID()
+      const name = randomUUID()
+      let viewId = ''
       const recordId = randomUUID()
       const outside = strict ? [target.field!] : [target.field!, randomUUID()]
       await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheetId, owner.base])
@@ -1493,14 +1495,16 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       await fx.db.query('INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, $3)', [recordId, sheetId, { [fieldId]: 'local' }])
       if (refused) {
         const views = '/api/multitable/views'
-        const body = { id: viewId, sheetId, name: viewId }
+        const body = { sheetId, name }
         const refusal = { status: 422, code: 'CROSS_ORG_REFERENCE' }
         for (const id of [target.field!, randomUUID()]) {
           const create = await fx.call('aAdmin', 'POST', views, { body: { ...body, config: { aggregations: { [id]: 'count' } } } })
           expect(create, create.text).toMatchObject(refusal)
-          expect((await fx.db.query('SELECT 1 FROM meta_views WHERE id = $1', [viewId])).rowCount).toBe(0)
+          expect((await fx.db.query('SELECT 1 FROM meta_views WHERE name = $1', [name])).rowCount).toBe(0)
         }
-        expect((await fx.call('aAdmin', 'POST', views, { body })).status).toBe(201)
+        const made = await fx.call('aAdmin', 'POST', views, { body })
+        expect(made.status, made.text).toBe(201)
+        viewId = made.data.data.view.id
         for (const id of [target.field!, randomUUID()]) {
           const patch = await fx.call('aAdmin', 'PATCH', `${views}/${viewId}`, { body: { hiddenFieldIds: [id] } })
           expect(patch, patch.text).toMatchObject(refusal)
@@ -1537,10 +1541,11 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         hiddenFieldIds: outside,
       }
       const create = await fx.call('aAdmin', 'POST', '/api/multitable/views', {
-        body: { id: viewId, sheetId, name: viewId, ...settings,
+        body: { sheetId, name, ...settings,
           config: { aggregations: { [fieldId]: 'count', [target.field!]: 'count' } } },
       })
       expect(create.status, create.text).toBe(201)
+      viewId = create.data.data.view.id
       const params = `sheetId=${sheetId}&viewId=${viewId}`
       const grid = await fx.call('aAdmin', 'GET', `/api/multitable/view?${params}`)
       expect(grid.status, grid.text).toBe(200)

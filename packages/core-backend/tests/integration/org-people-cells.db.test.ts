@@ -562,13 +562,12 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
 
     it.each(['restriction', 'default', 'recipient'])('checks a %s at field creation', async kind => {
       const { sheetId } = await makeSheet()
-      const id = 'fld_' + randomUUID()
       const property = kind === 'restriction' ? { restrictToMemberGroupIds: [await group()] }
         : kind === 'default' ? { defaultValue: [user()] } : notify(user())
       mode.strict = strict
       // POST accepts a stored actionConfig on a string field. Button is not a creatable type here.
-      check(await request('POST', '/fields', { id, sheetId, name: kind, type: kind === 'recipient' ? 'string' : 'person', property }))
-      expect(Boolean(await fieldProperty(id))).toBe(!blocked)
+      check(await request('POST', '/fields', { sheetId, name: kind, type: kind === 'recipient' ? 'string' : 'person', property }))
+      expect((await fx.db.query('SELECT 1 FROM meta_fields WHERE sheet_id = $1 AND name = $2', [sheetId, kind])).rowCount).toBe(blocked ? 0 : 1)
     })
 
     it.each(['restriction', 'default', 'recipient'])('checks a changed %s under the field lock', async kind => {

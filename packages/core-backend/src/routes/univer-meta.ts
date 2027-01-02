@@ -1069,11 +1069,11 @@ function buildId(prefix: string): string {
 }
 
 /**
- * The id a request asks for when it makes a base or a sheet. In strict organization mode the server names them: whatever
- * is asked for, well formed or not, is as good as nothing, for the answer to a taken id would say that another
+ * The id a request asks for when it makes a base, a sheet, a field or a view. In strict organization mode the server names
+ * them: whatever is asked for, well formed or not, is as good as nothing, for the answer to a taken id would say that another
  * organization has it.
  */
-function requestedRootId() {
+function requestedNewId() {
   return isMultiOrgStrict() ? z.unknown().transform(() => undefined) : z.string().min(1).max(50).optional()
 }
 
@@ -10727,7 +10727,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   router.post('/bases', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
     const schema = z.object({
-      id: requestedRootId(),
+      id: requestedNewId(),
       name: z.string().min(1).max(255),
       icon: z.string().min(1).max(64).optional(),
       color: z.string().min(1).max(32).optional(),
@@ -16637,7 +16637,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
     const plan = summary?.success ? summary.data.assistantSummary : undefined
     const schema = z.object({
-      id: z.string().min(1).max(50).optional(),
+      id: requestedNewId(),
       sheetId: z.string().min(1).max(50),
       name: z.string().min(1).max(255),
       type: z.enum(MULTITABLE_FIELD_INPUT_TYPES).default('string'),
@@ -18120,7 +18120,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   router.post('/views', async (req: Request, res: Response) => {
     const schema = z.object({
-      id: z.string().min(1).max(50).optional(),
+      id: requestedNewId(),
       sheetId: z.string().min(1).max(50),
       name: z.string().min(1).max(255),
       type: z.string().min(1).max(50).optional(),
@@ -19333,7 +19333,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   router.post('/sheets', async (req: Request, res: Response) => {
     const schema = z.object({
-      id: requestedRootId(),
+      id: requestedNewId(),
       baseId: z.string().min(1).max(50).optional(),
       name: z.string().min(1).max(255).optional(),
       description: z.string().max(2000).optional(),

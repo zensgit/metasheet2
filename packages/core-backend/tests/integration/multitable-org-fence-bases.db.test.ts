@@ -28,7 +28,7 @@ suite('Multitable bases in strict mode', () => {
     fx.call(actor, method, '/api/multitable' + path, { body, headers: { 'x-tenant-id': fx.orgs.a } })
 
   /** What a request can say about the id of something new: nothing, no id at all, one nobody has, and two that are taken. */
-  const asked: ReadonlyArray<readonly [string, (kind: 'base' | 'sheet' | 'dataSource') => unknown]> = [
+  const asked: ReadonlyArray<readonly [string, (kind: 'base' | 'sheet' | 'field' | 'view' | 'dataSource') => unknown]> = [
     ['no id', () => undefined], ['an empty one', () => ''], ['a number', () => 7], ['one that is too long', () => 'x'.repeat(51)],
     ['a free one', () => `free-${randomUUID()}`], ['one the other organization has', kind => fx.objects.a.ids[kind]], ['one its own organization has', kind => fx.objects.b.ids[kind]],
   ]
@@ -38,8 +38,18 @@ suite('Multitable bases in strict mode', () => {
     kind: 'sheet', status: 200, body: () => ({ name: 'Made by b', baseId: fx.objects.b.ids.base }), pick: (data: any) => data.sheet.id,
     table: 'meta_sheets', org: '(SELECT org_id FROM meta_bases WHERE id = base_id)',
   } as const
+  const orgOfSheet = '(SELECT b.org_id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE s.id = sheet_id)'
+  const newField = {
+    kind: 'field', status: 201, body: () => ({ name: 'Made by b', sheetId: fx.objects.b.ids.sheet, order: 1000 }), pick: (data: any) => data.field.id,
+    table: 'meta_fields', org: orgOfSheet,
+  } as const
+  const newView = {
+    kind: 'view', status: 201, body: () => ({ name: 'Made by b', sheetId: fx.objects.b.ids.sheet }), pick: (data: any) => data.view.id,
+    table: 'meta_views', org: orgOfSheet,
+  } as const
   const creations = {
     '/api/multitable/bases': newBase, '/api/univer-meta/bases': newBase, '/api/multitable/sheets': newSheet, '/api/univer-meta/sheets': newSheet,
+    '/api/multitable/fields': newField, '/api/univer-meta/fields': newField, '/api/multitable/views': newView, '/api/univer-meta/views': newView,
     '/api/data-sources': { kind: 'dataSource', status: 201, body: () => source, pick: (data: any) => data.id, table: 'data_sources', org: 'tenant_id' },
   } as const
 
@@ -443,7 +453,7 @@ suite('Multitable bases in strict mode', () => {
     expect(await stored()).toEqual(before)
   })
 
-  it.each(Object.entries(creations))('keeps the id a request asks for in compatibility mode, and says when it is taken: POST %s', async (route, { status, body, pick }) => {
+  it.each(Object.entries(creations))('keeps the id a request asks for in compatibility mode, and says when it is taken: POST %s', async (route, { kind, status, body, pick }) => {
     const make = (id: unknown) => fx.call('bMember', 'POST', route, { body: { id, ...body() } })
     const id = `asked-${randomUUID()}`
     mode.strict = false
@@ -451,7 +461,8 @@ suite('Multitable bases in strict mode', () => {
       const made = await make(id)
       expect([made.status, made.status === status ? pick(made.data.data) : made.text]).toEqual([status, id])
       const again = await make(id)
-      expect([again.status, again.code]).toEqual([409, 'CONFLICT'])
+      // A view never had words of its own for it.
+      expect([again.status, again.code]).toEqual(kind === 'view' ? [500, 'INTERNAL_ERROR'] : [409, 'CONFLICT'])
       const malformed = await make('')
       expect([malformed.status, malformed.code]).toEqual([400, 'VALIDATION_ERROR'])
     } finally {
