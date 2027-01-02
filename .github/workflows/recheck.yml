@@ -1,0 +1,76 @@
+name: MO-pack6 recheck
+on: [push]
+permissions: { contents: read }
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+concurrency: { group: "mo-pack6-recheck-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  gen:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - name: Regenerate, then check types
+        run: |
+          set +e; cd packages/core-backend; export NODE_OPTIONS=--max-old-space-size=6000; fail=0
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --all | grep -i pinned
+          npx tsx tests/org-isolation/generate-hard-rule-spec.ts | grep checks
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --write | tail -3 || fail=1
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check | tail -1 || fail=1
+          npx tsc --noEmit -p tsconfig.json > /tmp/tsc.log 2>&1 || fail=1; head -30 /tmp/tsc.log; echo "tsc errors $(grep -c 'error TS' /tmp/tsc.log)"
+          cd ../..; git diff --binary > gen.patch; git status --short; exit $fail
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: gen, path: gen.patch, if-no-files-found: warn }
+
+  cases:
+    needs: gen
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - name: The guards that went red
+        run: pnpm --filter @metasheet/core-backend exec vitest run tests/unit/user-access-sites.guard.test.ts tests/unit/multitable-admin-shortcuts.guard.test.ts tests/unit/security-events-directory-closure.test.ts --reporter=dot
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - name: The suites that went red, and the one the fix of the sheet read went into
+        if: always()
+        env: { EXPECT_DB: '1' }
+        run: |
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run tests/integration/approval-read-org.db.test.ts tests/integration/automation-org-rules.db.test.ts tests/integration/integration-core-org-doors.db.test.ts --reporter=dot
+      - name: The sheet read without its fix
+        if: always()
+        env: { EXPECT_DB: '1' }
+        run: |
+          set +e
+          sed -i '/actingOrgId: tenantContext.getTenantId() || undefined,/d' packages/core-backend/src/multitable/plugin-sheet-read-authority.ts
+          git diff --stat
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run tests/integration/integration-core-org-doors.db.test.ts -t 'sheet read authority' --reporter=verbose 2>&1 | grep -E '✓|×|AssertionError|Test Files|Tests ' | head -30
