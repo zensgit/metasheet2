@@ -22,7 +22,7 @@
 
 ## 限制
 
-1. **列映射(`INTEGRATION_CORE_STOCK_PREPARATION_EXT_FIELD_MAPPING_PATH`)全部署只有一份**,它引用一个包,就归那个包的公司。配置了列映射后,**其他公司的备料刷新会被拒**(403 `CUSTOMER_PACK_NOT_ALLOWED`,原因 `ext_field_mapping_pack`),包括拉取预览与写入、确认项对账、按项目建表前的来源检查、表格修复和执行恢复。需要两家公司同时刷新的部署,目前只能不配列映射,或另做按公司配置。
+1. **列映射(`INTEGRATION_CORE_STOCK_PREPARATION_EXT_FIELD_MAPPING_PATH`)全部署只有一份**,它引用一个包,就归那个包的公司。配置了列映射后,**其他公司读列映射的备料刷新会被拒**(403 `CUSTOMER_PACK_NOT_ALLOWED`,原因 `ext_field_mapping_pack`),包括拉取预览与写入、确认项对账、按项目建表前的来源检查、表格修复、执行恢复和受治理的归档。大 BOM 通道不读列映射,不受影响。需要两家公司同时刷新的部署,目前只能不配列映射,或另做按公司配置。
 2. 动作配置里的 `extensionFieldIds`、目标表绑定、`STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS` 仍是全部署一份,本文件不改变它们。
 3. 绑定之前已经装进别家表里的包,绑定不会撤回:表里的 `ext_` 列和选项值原样保留,需要时人工处理。
-4. 预检在隐去了别家的沙箱表名时,给出的允许清单修复行带 `<keep the present entries>` 占位:在现有值后面追加,不要整行替换。
+4. 预检在隐去了别家的沙箱表名时,给出的允许清单修复行带 `<keep the present entries>` 占位:在现有值后面追加,不要整行替换。多公司时预检只回报本公司客户包声明的表名和部署的绑定目标,允许清单里其余条目一律隐去;绑定目标是别家包的表时,用 `<target objectId>` 占位。按项目建表缺列(`STOCK_PREPARATION_PROJECT_TARGET_PACK_INCOMPLETE`)时,不回报只有别家包声明的列编号。
