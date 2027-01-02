@@ -85,6 +85,7 @@ import {
   RULE_MAY_NOT_SEND_MESSAGE,
   ruleMaySend,
   RuleMayNotSendError,
+  sendEmails,
   sendToGroup,
   writeToInbox,
   type RuleSender,
@@ -257,6 +258,12 @@ const logger = new Logger('AutomationExecutor')
 
 const senderOf = (context: ExecutionContext): RuleSender => ({ sheetId: context.sheetId, ownerId: context.ruleCreatedBy })
 const notSent = (actionType: AutomationStepResult['actionType']): AutomationStepResult => ({ actionType, status: 'failed', error: RULE_MAY_NOT_SEND_MESSAGE })
+
+/** What is recorded of an email that some of its receivers have. Of the others `unknownCount` may have it too, and the rest do not. */
+function partlySentEmail({ id, status, failedReason, metadata }: NotificationResult) {
+  const { recipientCount, acceptedCount, unknownCount } = metadata ?? {}
+  return { notificationId: id, notificationStatus: status, failedReason, recipientCount, acceptedCount, unknownCount }
+}
 
 // 客户反馈 2026-09-24 #4b — ONE values-free warning per rule when a stored cell or a condition value cannot be
 // read as its field's type (a legacy free-text string in a date field, …). The condition then evaluates as
@@ -5441,7 +5448,6 @@ export class AutomationExecutor {
     let lastFailure: WebhookFailureInput = { kind: 'none' }
     let attemptAddresses = approvedAddresses
     for (let attempt = 0; attempt <= retries; attempt++) {
-      if (!await ruleMaySend(this.deps.queryFn, senderOf(context))) return notSent('send_webhook')
       if (attempt > 0) {
         // S0-a: a retry is a NEW send, so it is checked again — the first check covered the first attempt
         // only. A target that now resolves internally is refused here, before anything is dispatched, with
@@ -5451,6 +5457,10 @@ export class AutomationExecutor {
           return this.refusedWebhookTargetResult(url, (recheck as { reason?: string }).reason, context, true)
         }
         attemptAddresses = (recheck as { addresses: string[] }).addresses
+      }
+      if (!await ruleMaySend(this.deps.queryFn, senderOf(context))) {
+        // The attempts before went out, and how the last of them ended stays on record.
+        return { ...notSent('send_webhook'), ...(attempt > 0 ? { output: { dispatched: true, attempts: attempt, failureClass: classifyWebhookFailure(lastFailure) } } : {}) }
       }
       try {
         const controller = new AbortController()
@@ -5953,10 +5963,26 @@ export class AutomationExecutor {
     if (outboundId) {
       return this.executeSendEmailTwoPhase(outboundId, notificationService, notification, recipients.length, senderOf(context))
     }
-    if (!await ruleMaySend(this.deps.queryFn, senderOf(context))) return notSent('send_email')
 
-    const result = await notificationService.send(notification)
+    let result: NotificationResult
+    try {
+      result = await sendEmails(this.deps.queryFn, senderOf(context), notificationService, notification)
+    } catch (err) {
+      if (err instanceof RuleMayNotSendError) return notSent('send_email')
+      throw err
+    }
 
+    // Positive match: only `sent` (provider accepted) is success. A simulated or not-attempted result is a
+    // skipped step (never success, never a transport error); a deferred / unrecognised literal fails closed.
+    const delivery = mapSendEmailDeliveryOutcome(result)
+    if (delivery.reason === SEND_EMAIL_OUTCOME_REASONS.partlySent) {
+      return {
+        actionType: 'send_email',
+        status: 'failed',
+        error: `send_email outcome_unknown (${delivery.reason}); not auto-resent`,
+        output: { outcome: delivery.outcome, reason: delivery.reason, ...partlySentEmail(result) },
+      }
+    }
     if (result.status === 'failed') {
       return {
         actionType: 'send_email',
@@ -5966,9 +5992,6 @@ export class AutomationExecutor {
       }
     }
 
-    // Positive match: only `sent` (provider accepted) is success. A simulated or not-attempted result is a
-    // skipped step (never success, never a transport error); a deferred / unrecognised literal fails closed.
-    const delivery = mapSendEmailDeliveryOutcome(result)
     if (delivery.outcome === 'sent') {
       return {
         actionType: 'send_email',
@@ -6024,6 +6047,8 @@ export class AutomationExecutor {
    *     socket code, so DEFINITE pre-dispatch non-delivery (DNS / connection-refused / TLS = nothing left the
    *     client) cannot be told apart from post-dispatch loss (timeout / reset after DATA = MAY have been
    *     delivered); `classifyOutboundResult` / `classifyFetchError` are inapplicable. Never auto-resent.
+   *     Strict organization mode sends one email per recipient (`sendEmails`): once one of them was accepted, whatever
+   *     ends the rest is `email_partly_sent` here, with the counts in the step output.
    */
   private async executeSendEmailTwoPhase(
     outboundId: OutboundIntentIdentity,
@@ -6038,21 +6063,21 @@ export class AutomationExecutor {
     if (claim.decision !== 'proceed' && claim.decision !== 'retry_failed') {
       return this.outboundSkipResult('send_email', claim.decision)
     }
-    if (!await ruleMaySend(this.deps.queryFn, sender)) return this.withdrawOutbound('send_email', outboundId, claim.attemptToken)
 
     // decision is 'proceed' | 'retry_failed' → attempt ONCE.
     let outcome: OutboundOutcome
     let reason: string
     let sendResult: NotificationResult | null = null
     try {
-      sendResult = await notificationService.send(notification)
+      sendResult = await sendEmails(this.deps.queryFn, sender, notificationService, notification)
       // The single fail-closed mapping (see the method doc): `sent` only on a positive `sent`; explicit
       // simulated / not-attempted ⇒ `failed` (nothing left the client, retryable); everything else ⇒
       // outcome_unknown (never a false `failed` that would permit a resend / duplicate email).
       const delivery = mapSendEmailDeliveryOutcome(sendResult)
       outcome = delivery.outcome
       reason = delivery.reason
-    } catch {
+    } catch (err) {
+      if (err instanceof RuleMayNotSendError) return this.withdrawOutbound('send_email', outboundId, claim.attemptToken)
       // send() is not expected to throw (it catches internally), but a throw is equally un-provable as
       // pre-dispatch non-delivery ⇒ fail closed to outcome_unknown, never plain failed.
       outcome = 'outcome_unknown'
@@ -6117,7 +6142,8 @@ export class AutomationExecutor {
       output: {
         outcome: 'outcome_unknown',
         reason,
-        ...(sendResult ? { notificationStatus: sendResult.status, failedReason: sendResult.failedReason } : {}),
+        ...(reason === SEND_EMAIL_OUTCOME_REASONS.partlySent ? partlySentEmail(sendResult!)
+          : sendResult ? { notificationStatus: sendResult.status, failedReason: sendResult.failedReason } : {}),
       },
     }
   }

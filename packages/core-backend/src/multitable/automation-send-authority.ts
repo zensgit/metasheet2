@@ -9,6 +9,8 @@ import { DirectoryConnectionError, type DingTalkConnectionQuery } from '../direc
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet } from '../org/object-org'
 import { holdActiveMembers, memberOrgOfSheet } from '../org/org-membership'
+import { NOTIFICATION_PARTLY_SENT_REASON } from '../services/notification-delivery-outcome'
+import type { Notification, NotificationResult, NotificationService } from '../types/plugin'
 import type { AutomationDeps } from './automation-executor'
 import { loadDingTalkDestinations, type DingTalkDestinationRow } from './automation-message-channels'
 import {
@@ -34,9 +36,44 @@ export class RuleMayNotSendError extends DirectoryConnectionError {
   }
 }
 
-/** Before a request to an address outside, which no transaction spans. */
+/** Before a request to an address outside, which no transaction spans. Nothing else may be waited for between this and the request. */
 export async function ruleMaySend(query: AutomationDeps['queryFn'], sender: RuleSender): Promise<boolean> {
   return !isMultiOrgStrict() || await memberOrgOfSheet(query, sender.sheetId, sender.ownerId) !== null
+}
+
+/**
+ * An email to several is as many sends, each of which waits for its answer: in strict mode they go out one by one, and the
+ * rule is asked for before each. The first one that is not accepted ends it. What was accepted by then stays on record with
+ * `acceptedCount`, and `unknownCount` says whether the last one may have arrived as well.
+ */
+export async function sendEmails(
+  query: AutomationDeps['queryFn'], sender: RuleSender, service: Pick<NotificationService, 'send'>, notification: Notification,
+): Promise<NotificationResult> {
+  if (!isMultiOrgStrict()) return service.send(notification)
+  const recipientCount = notification.recipients.length
+  let accepted: NotificationResult | undefined
+  let acceptedCount = 0
+  for (const recipient of notification.recipients) {
+    let ended: NotificationResult
+    let handedOver = false
+    try {
+      if (!await ruleMaySend(query, sender)) throw new RuleMayNotSendError()
+      handedOver = true
+      ended = await service.send({ ...notification, recipients: [recipient] })
+      if (ended.status === 'sent') {
+        accepted = ended
+        acceptedCount += 1
+        continue
+      }
+    } catch (error) {
+      if (!accepted) throw error
+      ended = { id: accepted.id, status: 'failed', failedReason: error instanceof Error ? error.message : String(error) }
+    }
+    const unknownCount = handedOver && ended.status !== 'simulated' && ended.status !== 'cancelled' ? 1 : 0
+    const metadata = { ...ended.metadata, recipientCount, acceptedCount, unknownCount }
+    return accepted ? { ...ended, status: 'failed', metadata: { ...metadata, reason: NOTIFICATION_PARTLY_SENT_REASON } } : { ...ended, metadata }
+  }
+  return accepted!
 }
 
 /** Writes to the inbox of `userIds` while the rule may send. Of the receivers the statement itself takes the members. */
@@ -88,9 +125,10 @@ export async function sendToGroup<T>(
   if (!isMultiOrgStrict()) return send(group)
   let answer: { value: T } | undefined
   const run = async (query: AutomationDeps['queryFn']): Promise<void> => {
+    // The destination first: who owns the rule is read after the wait for it, as no lock here keeps an account active.
+    await query('SELECT 1 FROM dingtalk_group_destinations WHERE id = $1 FOR SHARE', [group.id])
     const { actingOrgId = '' } = await actingForSheet(query, sender.sheetId)
     if (!sender.ownerId || !(await holdActiveMembers(query, actingOrgId, [sender.ownerId], false)).has(sender.ownerId)) throw new RuleMayNotSendError()
-    await query('SELECT 1 FROM dingtalk_group_destinations WHERE id = $1 FOR SHARE', [group.id])
     const now = (await loadDingTalkDestinations(query, [group.id], sender.sheetId, sender.ownerId)).get(group.id)
     if (now?.enabled !== true) throw new RuleMayNotSendError()
     answer = { value: await send(now) }

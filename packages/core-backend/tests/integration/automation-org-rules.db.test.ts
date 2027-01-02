@@ -849,26 +849,45 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     const MAY_NOT = expect.stringContaining('RULE_MAY_NOT_SEND')
     // A group is looked for with the rights of the owner when its step begins, so the step finds none.
     const MAY_NOT_OR_NONE = expect.stringMatching(/RULE_MAY_NOT_SEND|destinations not found/)
+    /** What went out: a webhook, or the address an email was handed over for. */
     const outside: string[] = []
     let answers: number[] = []
+    /** What happens while the address of a webhook is looked up, one entry per look. */
+    let looks: Array<(() => Promise<unknown>) | undefined> = []
+    /** The addresses whose email ends in an error of the mail server. */
+    const broken = new Set<string>()
     let own: Record<string, unknown>
     let other: string
 
     beforeAll(async () => {
       const { deps } = (service as any).executor
       own = { ...deps }
+      // The real service and its channel. Only the mail server is replaced: it answers when `passing` is over.
+      const { EmailNotificationChannel, NotificationServiceImpl } = await import('../../src/services/NotificationService')
+      const notificationService = new NotificationServiceImpl()
+      notificationService.registerChannel(new EmailNotificationChannel({
+        env: {
+          MULTITABLE_EMAIL_TRANSPORT: 'smtp', MULTITABLE_EMAIL_SMTP_HOST: 'mail.example.test', MULTITABLE_EMAIL_SMTP_PORT: '587',
+          MULTITABLE_EMAIL_SMTP_USER: 'sender', MULTITABLE_EMAIL_SMTP_PASSWORD: 'x', MULTITABLE_EMAIL_SMTP_FROM: 'sender@example.test',
+        },
+        smtpTransportFactory: { createTransport: () => ({ async sendMail({ to }: { to: string }) {
+          outside.push(to)
+          await passing()
+          if (broken.has(to)) throw new Error('the connection was lost')
+        } }) },
+      }))
       Object.assign(deps, {
-        ssrfLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        async ssrfLookupFn() {
+          await looks.shift()?.()
+          return [{ address: '93.184.216.34', family: 4 }]
+        },
         pinnedWebhookSendFn: async () => {
           outside.push('webhook')
           await passing()
           const status = answers.shift() ?? 200
           return { status, ok: status === 200 }
         },
-        notificationService: { send: async () => {
-          outside.push('email')
-          return { id: 'mail', status: 'sent' }
-        } },
+        notificationService,
       })
       other = 'group-' + randomUUID()
       await q(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, org_id, owner_org_id)
@@ -882,6 +901,8 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     afterEach(async () => {
       outside.length = 0
       answers = []
+      looks = []
+      broken.clear()
       await organization('b', 'active')
     })
     /** The next message fetches its token anew. */
@@ -937,6 +958,114 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       meanwhile = () => leave(owner)
       const { status, error } = await run({ owner, steps: [webhook()] })
       expect([status, error, outside]).toEqual(['failed', MAY_NOT, ['webhook']])
+    })
+
+    const withdrawals: Array<[string, (owner: string) => Promise<unknown>]> = [
+      ['its owner left', owner => leave(owner)], ['the organization was suspended', () => organization('b', 'suspended')],
+    ]
+
+    it.each(withdrawals.flatMap(([why, change]) => [['the first', 'false'], ['the first', 'true'], ['another', 'false']]
+      .map(([attempt, ledger]) => [attempt!, why, ledger!, change] as const)))(
+      'does not make %s attempt of a webhook when %s while its address was looked up, with the ledger of sends %s', async (attempt, _, ledger, change) => {
+        vi.stubEnv('AUTOMATION_CLASSB_OUTBOUND_ENABLED', ledger)
+        const owner = await person('b')
+        const again = attempt === 'another'
+        answers = [500, 200]
+        looks = again ? [undefined, () => change(owner)] : [() => change(owner)]
+        const { status, error, steps } = await run({ org: 'b', owner, steps: [webhook()] })
+        expect([status, error, outside, looks]).toEqual(['failed', MAY_NOT, again ? ['webhook'] : [], []])
+        // What went out before stays on record.
+        if (again) expect(steps[0].output).toMatchObject({ dispatched: true, attempts: 1, failureClass: expect.any(String) })
+      })
+
+    describe('an email to several', () => {
+      const to = ['one', 'two', 'three'].map(name => `${name}@example.test`)
+      const email = (): Step => ({ type: 'send_email', config: { recipients: to, subjectTemplate: 'S', bodyTemplate: 'B' } })
+      const inBranch = (step: Step): Step => ({ type: 'condition_branch', config: { branches: [{ key: 'one', conditions: always, actions: [step] }] } })
+      const noted = (id: string) => q('SELECT status, last_error FROM meta_automation_outbound_intent WHERE root_execution_id = $1', [id])
+      const retry = (id: string) => fx.call('bAdmin', 'POST', `/api/multitable/automation-executions/${id}/retry`, { body: { confirmSideEffects: true } })
+
+      it.each(['false', 'true'])('goes to each of them while nothing changed, with the ledger of sends %s', async ledger => {
+        vi.stubEnv('AUTOMATION_CLASSB_OUTBOUND_ENABLED', ledger)
+        const { status, steps } = await run({ steps: [email()] })
+        expect([status, steps[0].output.recipientCount, outside], JSON.stringify(steps)).toEqual(['success', 3, to])
+      })
+
+      it.each(withdrawals.flatMap(([why, change]) => ['false', 'true'].map(ledger => [why, ledger, change] as const)))(
+        'ends when %s before the first was answered, and no retry sends that one again, with the ledger of sends %s', async (_, ledger, change) => {
+          vi.stubEnv('AUTOMATION_CLASSB_OUTBOUND_ENABLED', ledger)
+          const owner = await person('b')
+          meanwhile = () => change(owner)
+          const { id, status, error, steps } = await run({ org: 'b', owner, steps: [email()] })
+          expect([status, error, outside]).toEqual(['failed', expect.stringContaining('email_partly_sent'), to.slice(0, 1)])
+          expect(steps[0].output).toMatchObject({ outcome: 'outcome_unknown', reason: 'email_partly_sent', failedReason: MAY_NOT, recipientCount: 3, acceptedCount: 1, unknownCount: 0 })
+          expect(await noted(id)).toEqual(ledger === 'true' ? [{ status: 'outcome_unknown', last_error: 'email_partly_sent' }] : [])
+          await comeBack(owner)
+          await organization('b', 'active')
+          const { status: answered, code } = await retry(id)
+          expect([answered, code]).toEqual(ledger === 'true' ? [200, undefined] : [409, 'RETRY_LEDGER_EVIDENCE_MISSING'])
+          // Evidence that is there does not count while nobody looks at it.
+          vi.stubEnv('AUTOMATION_CLASSB_OUTBOUND_ENABLED', 'false')
+          expect((await retry(id)).code).toBe('RETRY_LEDGER_EVIDENCE_MISSING')
+          expect(outside).toEqual(to.slice(0, 1))
+        })
+
+      it('ends at the one whose answer never came, and says that it may have arrived', async () => {
+        broken.add(to[1]!)
+        const { id, error, steps } = await run({ org: 'b', steps: [inBranch(email())] })
+        expect([error, outside]).toEqual([expect.stringContaining('email_partly_sent'), to.slice(0, 2)])
+        expect(steps[0].error).toContain('email_partly_sent')
+        const [job] = await q("SELECT result FROM multitable_automation_jobs WHERE execution_id = $1 AND step_key LIKE '%.branch.%'", [id])
+        expect(job.result).toMatchObject({ reason: 'email_partly_sent', recipientCount: 3, acceptedCount: 1, unknownCount: 1 })
+        broken.clear()
+        expect((await retry(id)).code).toBe('RETRY_LEDGER_EVIDENCE_MISSING')
+        expect(outside).toEqual(to.slice(0, 2))
+      })
+
+      it('is tried again like any other send when none of them was accepted', async () => {
+        const owner = await person('b')
+        meanwhile = () => leave(owner)
+        const { id, steps } = await run({ org: 'b', owner, steps: [webhook(), email()] })
+        expect([steps[1].error, outside]).toEqual([MAY_NOT, ['webhook']])
+        await comeBack(owner)
+        expect((await retry(id)).status).toBe(200)
+        expect(outside).toEqual(['webhook', 'webhook', ...to])
+      })
+
+      it('leaves in one piece in compatibility mode, and nobody asks for an organization', async () => {
+        vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+        const { deps } = (service as any).executor
+        const [send, asked] = [vi.spyOn(deps.notificationService, 'send'), vi.spyOn(deps, 'queryFn')]
+        const owner = await person()
+        meanwhile = () => leave(owner)
+        try {
+          const { status } = await run({ owner, steps: [email(), webhook()] })
+          expect([status, outside, send.mock.calls.length]).toEqual(['success', [...to, 'webhook'], 1])
+          expect(asked.mock.calls.filter(([sql]) => /\borgs\b/.test(String(sql)))).toEqual([])
+        } finally {
+          send.mockRestore()
+          asked.mockRestore()
+        }
+      })
+    })
+
+    it('sends nothing to a group whose lock it waited for while the account of the owner was closed', async () => {
+      const [owner, id] = [await person(), 'group-' + randomUUID()]
+      await q(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, sheet_id, owner_org_id)
+        VALUES ($1, $1, $1, $2, $3, $4)`, [id, fx.users.aMember, named.a.sheet, fx.orgs.a])
+      const holder = await fx.db.connect()
+      try {
+        await holder.query('BEGIN')
+        await holder.query('SELECT 1 FROM dingtalk_group_destinations WHERE id = $1 FOR UPDATE', [id])
+        const running = run({ owner, steps: [group({ destinationIds: [id] })] })
+        await vi.waitFor(async () => expect(await q(`SELECT 1 FROM pg_stat_activity
+          WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT 1 FROM dingtalk_group_destinations%'`)).toHaveLength(1), { timeout: 4_000, interval: 20 })
+        await q('UPDATE users SET is_active = false WHERE id = $1', [owner])
+        await holder.query('COMMIT')
+        expect([(await running).steps[0].error, sent]).toEqual([MAY_NOT, []])
+      } finally {
+        holder.release(true)
+      }
     })
 
     it('reaches those who are still there when a receiver leaves while the token is fetched, and nobody when nobody is left', async () => {
