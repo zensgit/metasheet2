@@ -98,7 +98,7 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
   /** Every push to a person and every event. */
   const told: string[] = []
   /** Where the after-sales plugin keeps the tickets of an organization, as it provisions them, and what it was told. */
-  const tickets: Partial<Record<'a' | 'b', { projectId: string; sheet: string; refundStatus: string }>> = {}
+  const tickets: Partial<Record<'a' | 'b', { projectId: string; sheet: string; fields: Record<string, string> }>> = {}
   const decisions: Array<{ approval: string; ticket?: string; decision: string }> = []
 
   beforeAll(async () => {
@@ -129,7 +129,7 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
           { id: 'refundStatus', name: 'Refund Status', type: 'select', options: ['pending', 'approved', 'rejected'] },
         ] },
       })
-      tickets[org] = { projectId, sheet: sheet.id, refundStatus: fields.find((field: { name: string }) => field.name === 'Refund Status').id }
+      tickets[org] = { projectId, sheet: sheet.id, fields: Object.fromEntries(fields.map((field: { id: string; name: string }) => [field.name, field.id])) }
     }
     // The stream is open now. Off again, so that a decided card is not updated at the platform.
     vi.stubEnv('DINGTALK_INTERACTIVE_CARD_STREAM_ENABLED', 'false')
@@ -235,9 +235,11 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
   }
 
   async function ticket(org: 'a' | 'b'): Promise<{ projectId: string; ticketId: string }> {
+    const { projectId, sheet, fields } = tickets[org]!
     const ticketId = `rec_${randomUUID()}`
-    await fx.db.query(`INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, '{}', 1)`, [ticketId, tickets[org]!.sheet])
-    return { projectId: tickets[org]!.projectId, ticketId }
+    const cells = { [fields['Ticket No']!]: 'T-1', [fields.Title!]: 'Broken', [fields['Refund Amount']!]: 10 }
+    await fx.db.query('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, $3, 1)', [ticketId, sheet, cells])
+    return { projectId, ticketId }
   }
 
   let count = 0
@@ -352,12 +354,12 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
       }
     })
 
-    it.each([['approve', 'approved'], ['reject', 'rejected']] as const)(
-      'a refund, %s: the plugin is told once and its ticket says so; of a foreign or an unknown approval it hears nothing', async (action, status) => {
+    it.each([['approve', 'approved', 'refund.settled'], ['reject', 'rejected', 'refund.rejected']] as const)(
+      'a refund, %s: the plugin is told once, its ticket says so and it passes it on; of a foreign or an unknown approval it hears nothing', async (action, status, passedOn) => {
         const ask = act(() => ({ action, comment: 'x' }))
         const ticketOf = async (id: string) => (await fx.db.query(
           `SELECT r.id, r.version, r.data ->> $2 AS refund FROM meta_records r JOIN approval_instances i ON r.id = i.subject_snapshot ->> 'ticketId' WHERE i.id = $1`,
-          [id, tickets.a!.refundStatus])).rows[0]
+          [id, tickets.a!.fields['Refund Status']])).rows[0]
         const foreign = await make(refund)
         decisions.length = 0
         for (const person of PEOPLE) {
@@ -370,9 +372,10 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
         expect(await ticketOf(foreign)).toMatchObject({ version: 1, refund: null })
 
         const own = await make({ ...refund, holder: 'aMember' })
-        const reply = await send('aMember', ask(own))
+        const [reply, notices] = await listen(() => send('aMember', ask(own)))
         expect(reply.status, reply.text).toBe(200)
         const after = await ticketOf(own)
+        expect(notices.filter(notice => notice.startsWith('event refund.'))).toEqual([`event ${passedOn}`])
         expect(decisions).toEqual([{ approval: own, ticket: after.id, decision: action }])
         expect(after).toMatchObject({ version: 2, refund: status })
       })
