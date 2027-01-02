@@ -116,7 +116,8 @@ import { randomBytes } from 'crypto'
 import { AutomationLogService } from './automation-log-service'
 import { AutomationJobService } from './automation-job-service'
 import { AutomationSuspensionService, computeActionFingerprint, type SuspensionRow } from './automation-suspension-service'
-import { deriveRuleActionSetFingerprint } from './automation-rule-fingerprint'
+import { deriveRuleActionSetFingerprint, enumerateRuleActions } from './automation-rule-fingerprint'
+import { isClassBOutboundEnabled } from './automation-outbound-intent'
 import {
   deriveTestRunScopedRoot,
   type ExecutionLedgerKind,
@@ -1030,7 +1031,7 @@ function isCrossBaseWriteback(writeback: Record<string, unknown>): boolean {
   return RESULT_WRITEBACK_TARGET_KEYS.some((key) => resultWritebackTargetId(writeback, key) !== null)
 }
 
-type RuleSettings = Pick<AutomationRule, 'trigger_config' | 'action_type' | 'action_config'>
+type RuleSettings = Pick<AutomationRule, 'trigger_config' | 'action_type' | 'action_config' | 'actions'>
 
 const TARGET_ACTIONS = new Set(['update_record', 'delete_record', 'lock_record'])
 
@@ -1051,16 +1052,36 @@ function targetReferences(type: string, config: Record<string, unknown>): Target
   return targets
 }
 
+/**
+ * The people and member groups the DingTalk messages among these steps go to, each time they are named: another use of
+ * somebody is a new one. The receivers of a notification are judged by assertNotificationRecipientsAtSave.
+ */
+function receiversOf(steps: ReadonlyArray<{ type: string; config?: unknown }>): { userIds: string[]; groupIds: string[] } {
+  const configs = [...enumerateRuleActions(steps)].flatMap(({ action }) => (isRecord(action.config) ? [{ type: action.type, config: action.config }] : []))
+  const ids = (value: unknown) => (Array.isArray(value) ? value.flatMap(id => referenceIds([id])) : [])
+  return {
+    userIds: configs.flatMap(({ type, config }) => (type === 'send_dingtalk_person_message' ? ids(config.userIds) : [])),
+    groupIds: configs.flatMap(({ config }) => ids(config.memberGroupIds)),
+  }
+}
+
+/**
+ * Whom a run writes to, and whom the pair of a rule with a list of steps names. Such a pair does not run, and mostly repeats
+ * the first step: whom it names is not written to once more, but it may not be anybody the rule could not name.
+ */
+function ruleReceivers({ action_type: type, action_config: config, actions }: RuleSettings) {
+  const pair = receiversOf([{ type, config }])
+  return actions?.length ? { run: receiversOf(actions), pair } : { run: pair, pair: { userIds: [], groupIds: [] } }
+}
+
 /** What a rule names: the field and the approval template of its trigger, the fields it writes, the target sheets and bases,
- *  the records and columns there, the templates it starts, the people, member groups and DingTalk groups it writes to. */
+ *  the records and columns there, the templates it starts, the DingTalk groups it writes to, and the people of its messages. */
 function ruleReferences(rule: RuleSettings, actions: AutomationAction[]) {
   const trigger = isRecord(rule.trigger_config) ? rule.trigger_config : {}
   const fieldIds: unknown[] = [trigger.fieldId]
   const templateIds: unknown[] = [trigger.templateId]
   const targets: Record<string, unknown>[] = []
   const named: TargetReference[] = []
-  const userIds: unknown[] = []
-  const groupIds: unknown[] = []
   const destinationIds: unknown[] = []
   const pair = { type: rule.action_type, config: rule.action_config } as AutomationAction
   for (const { type, config } of [pair, ...actions].map(normalizeLegacyAction)) {
@@ -1073,30 +1094,27 @@ function ruleReferences(rule: RuleSettings, actions: AutomationAction[]) {
       if (isRecord(target)) targets.push({ foreignSheetId: target.targetSheetId, foreignBaseId: target.targetBaseId })
     }
     if (type === 'start_approval') templateIds.push(config.templateId)
-    // The receivers of a notification are judged by assertNotificationRecipientsAtSave.
-    if (type === 'send_dingtalk_person_message' && Array.isArray(config.userIds)) userIds.push(...config.userIds)
-    if (Array.isArray(config.memberGroupIds)) groupIds.push(...config.memberGroupIds)
     destinationIds.push(config.destinationId, ...(Array.isArray(config.destinationIds) ? config.destinationIds : []))
   }
   return {
     settings: { fieldIds, targets },
     targets: named,
     templateIds: referenceIds(templateIds),
-    // Each time they are named: another use of somebody is a new one.
-    userIds: userIds.flatMap(id => referenceIds([id])),
-    groupIds: groupIds.flatMap(id => referenceIds([id])),
+    receivers: ruleReceivers(rule),
     destinationIds: referenceIds(destinationIds),
   }
 }
 
-/** The ids `named` has more often than `stored`. */
-function newlyNamed(named: readonly string[], stored: readonly string[] = []): string[] {
-  const left = [...stored]
-  return named.filter(id => {
+/** The receivers a run writes to more often than before, and those the pair names although no step does and nothing did before. */
+function newReceivers(now: ReturnType<typeof ruleReceivers>, before: ReturnType<typeof ruleReceivers> | undefined, kind: 'userIds' | 'groupIds'): string[] {
+  const left = [...before?.run[kind] ?? []]
+  const added = now.run[kind].filter(id => {
     const at = left.indexOf(id)
     if (at >= 0) left.splice(at, 1)
     return at < 0
   })
+  const known = new Set([...now.run[kind], ...before?.run[kind] ?? [], ...before?.pair[kind] ?? []])
+  return [...added, ...now.pair[kind].filter(id => !known.has(id))]
 }
 
 // Check the stored pair and every flattened action before any target-specific refusal. What `before`, the stored rule,
@@ -1107,14 +1125,14 @@ async function assertRuleReferences(
   { before, switchedOn = false }: { before?: AutomationRule; switchedOn?: boolean } = {},
 ): Promise<void> {
   if (!isMultiOrgStrict()) return
-  const { settings, targets, templateIds, userIds, groupIds, destinationIds } = ruleReferences(rule, actions)
+  const { settings, targets, templateIds, receivers, destinationIds } = ruleReferences(rule, actions)
   const stored = before && ruleReferences(before, collectNestedAutomationActions(
     before.action_type, before.action_config ?? {}, before.actions ?? null, before.execution_mode ?? null,
   ))
   await assertConfigReferences(query, sheetId, settings, stored?.settings)
   await assertTargetReferences(query, sheetId, targets, stored?.targets)
-  const kept = switchedOn ? undefined : stored
-  await assertPrincipals(query, { sheetId }, { userIds: newlyNamed(userIds, kept?.userIds), groupIds: newlyNamed(groupIds, kept?.groupIds) })
+  const kept = switchedOn ? undefined : stored?.receivers
+  await assertPrincipals(query, { sheetId }, { userIds: newReceivers(receivers, kept, 'userIds'), groupIds: newReceivers(receivers, kept, 'groupIds') })
   await assertGroupDestinationReferences(query, { sheetId }, destinationIds, stored?.destinationIds)
   for (const id of templateIds) {
     if (!await approvalTemplateInSheetOrg(query, id, sheetId, stored?.templateIds.includes(id))) throw new CrossOrgReferenceError()
@@ -2222,7 +2240,7 @@ export class AutomationService {
       this.assertMayRunUnattended(input.enabled ?? true, { actionType: input.actionType, actionConfig, actions })
     }
     await assertRuleReferences(this.queryFn, sheetId, {
-      trigger_config: input.triggerConfig, action_type: input.actionType, action_config: actionConfig,
+      trigger_config: input.triggerConfig, action_type: input.actionType, action_config: actionConfig, actions,
     }, actionsForValidation)
     // S3 fix round 2 (F2): a result write-back may not target the read-only stock-preparation overview.
     const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
@@ -2639,6 +2657,7 @@ export class AutomationService {
         trigger_config: input.triggerConfig !== undefined ? input.triggerConfig : existing.trigger_config,
         action_type: nextActionType,
         action_config: persistedNextActionConfig,
+        actions: persistedNextActions,
       }, actionsForValidation, { before: existing, switchedOn: !existing.enabled && input.enabled === true })
       // S3 fix round 2 (F2): the same overview refusal as createRule, on every action-shaped edit.
       const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
@@ -2824,7 +2843,7 @@ export class AutomationService {
       // An operator must still be able to turn off a rule whose saved target is no longer available.
       if (!shouldValidateActions && !isSwitchOffOnlyUpdate(input)) {
         await assertRuleReferences(this.queryFn, sheetId, {
-          trigger_config: nextTriggerConfig, action_type: nextActionType, action_config: nextActionConfig,
+          trigger_config: nextTriggerConfig, action_type: nextActionType, action_config: nextActionConfig, actions: nextActions,
         }, approvalActions, { before: existingForApproval, switchedOn: !existingForApproval.enabled && input.enabled === true })
       }
       const previousActionConfig = (existingForApproval.action_config ?? {}) as Record<string, unknown>
@@ -5231,6 +5250,15 @@ export class AutomationService {
         status: 409,
         code: 'START_APPROVAL_ALREADY_CREATED',
         message: 'Executions that already created an approval cannot be whole-execution retried in W6-1',
+      }
+    }
+    // A retry would send the email again to those who have it, unless the ledger of sends stops it.
+    if (lineage.some(isEmailPartlySent)
+      && !(isClassBOutboundEnabled() && await hasAutomationRetryLedgerEvidence(this.queryFn, rootExecutionId, { classA: false, classB: true }))) {
+      return {
+        status: 409,
+        code: 'RETRY_LEDGER_EVIDENCE_MISSING',
+        message: 'An email of this execution was accepted for some of its receivers only, and there is no evidence that would keep a retry from sending it to them again',
       }
     }
     const rule = await this.getRule(original.ruleId)

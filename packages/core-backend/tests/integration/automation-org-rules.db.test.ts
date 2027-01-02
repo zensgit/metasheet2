@@ -328,6 +328,28 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       expect(await q('SELECT enabled FROM automation_rules WHERE id = $1', [id])).toEqual([{ enabled: false }])
     })
 
+    it.each([
+      ['somebody', (id: string) => dingTalk({ userIds: [id] })], ['a group', (id: string) => dingTalk({ memberGroupIds: [id] })],
+    ] as const)('takes the first step of a rule for one use of %s, though the rule has it twice', async (_, to) => {
+      const gone = to(randomUUID()), here = notify([named.a.person])
+      const branch = { type: 'condition_branch', config: { branches: [{ key: 'one', conditions: always, actions: [gone] }] } }
+      const id = await store({ steps: [gone] })
+      const row = () => q('SELECT * FROM automation_rules WHERE id = $1', [id])
+      const before = await row()
+      // Moved behind another step and named once more, in one change.
+      for (const actions of [[here, gone, gone], [here, gone, branch], [gone, branch]]) {
+        expect.soft((await edit(id, { ...flow(actions[0]!), actions })).code, JSON.stringify(actions)).toBe('PRINCIPAL_NOT_IN_ORG')
+      }
+      expect(await row()).toEqual(before)
+      expect((await edit(id, { ...flow(here), actions: [here, gone] })).status).toBe(200)
+      expect((await edit(id, { ...flow(here), actions: [here, branch] })).status).toBe(200)
+      // The copy of the first step is not run, and names nobody the steps may not.
+      const other = to(randomUUID())
+      expect((await edit(id, { actionType: other.type, actionConfig: other.config })).code).toBe('PRINCIPAL_NOT_IN_ORG')
+      expect((await create({ ...flow(other), actions: [here] })).code).toBe('PRINCIPAL_NOT_IN_ORG')
+      expect((await edit(id, { actionType: gone.type, actionConfig: gone.config })).status).toBe(200)
+    })
+
     it('binds integration work to the organization of the sheet, whatever else its creator belongs to', async () => {
       vi.stubEnv('INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED', 'true')
       const creator = await person()
