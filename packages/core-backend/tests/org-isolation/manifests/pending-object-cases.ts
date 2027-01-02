@@ -197,7 +197,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   // MX-21
   'GET /api/multitable/sheets/:sheetId/stock-prep-handoffs/:batchId',
   'GET /api/univer-meta/sheets/:sheetId/stock-prep-handoffs/:batchId',
-  'POST /api/multitable/sheets/:sheetId/records/:recordId/approvals',
   'POST /api/multitable/sheets/:sheetId/stock-prep-fill-history',
   'POST /api/multitable/sheets/:sheetId/stock-prep-handoffs',
   'POST /api/multitable/sheets/:sheetId/stock-prep-handoffs/:batchId/complete',
