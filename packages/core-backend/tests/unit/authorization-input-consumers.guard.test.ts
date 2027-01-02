@@ -60,6 +60,7 @@ const CALL_SITE_KEYS: readonly string[] = [
   `${SRC}/admin/authorization-operation-service.ts|callback:consistentRead|readActorOnly`,
   `${SRC}/admin/authorization-operation-service.ts|callback:withAuthorizationInputTransaction|evaluateAuthorizationOperationAccess`,
   `${SRC}/admin/authorization-operation-service.ts|callback:withAuthorizationInputTransaction|evaluateAuthorizationOperationAccess`,
+  `${SRC}/admin/authorization-operation-service.ts|commitAuthorizationOperationWithinDeadline|readActorOnly`,
   `${ROLE_PLAN_MODULE}|revalidatePrivilegeRolePlan|readPrivilegeInputs`,
   `${RECEIVING_MODULE}|readPreparedTarget|assessSecurityActionPrivilege`,
   `${RECEIVING_MODULE}|resolveAdminGrantTargetSet|assessSecurityActionPrivilege`,

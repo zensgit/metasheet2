@@ -5581,7 +5581,6 @@ export function adminUsersRouter(): Router {
           }
           // The user whose row is locked and written next is declared first.
           await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
-          await assertOwnAccounts(client.query, orgId, [userId])
           const locked = await client.query(
             `SELECT ${ADMIN_USER_PROFILE_SELECT}
              FROM users
@@ -5589,6 +5588,7 @@ export function adminUsersRouter(): Router {
              FOR UPDATE`,
             [userId],
           )
+          await assertOwnAccounts(client.query, orgId, [userId])
           const lockedRow = locked.rows[0] as LockedProfileRow | undefined
           if (!lockedRow) {
             const err = new Error('User not found') as Error & { code?: string }

@@ -19,9 +19,11 @@ type CompatibilityAction =
   | Exclude<AuthorizationExceptionAction, { kind: 'template.grant' }>
   | { kind: 'template.apply'; templateId: string; codes: string[] }
 
-/** Old clients do not send a preview or operation ID. They share the locked writer and audit transaction. */
+/**
+ * Old clients do not send a preview or operation ID. They share the locked writer and audit transaction.
+ * `orgId`: the organization the request acts in; strict mode refuses everybody without one.
+ */
 export async function writeLegacyAuthorizationException(input: {
-  /** The organization the request acts in; strict mode refuses everybody without one. */
   orgId?: string
   actorId: string
   userId: string

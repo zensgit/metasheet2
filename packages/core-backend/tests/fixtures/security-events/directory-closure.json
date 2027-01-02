@@ -2275,7 +2275,7 @@
       "symbol": "result",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "8f8fc92d7747cc664b542202822ada419ecdd45dd564c6cca75504d3e1ce4eb1",
+      "sha256": "c929b9a9b918fbc509ac9a1b9ef8d081f7da83b90c38abdc50fd292a2f9dff23",
       "coverage": "pending_other_source"
     },
     {

@@ -251,6 +251,7 @@ suite('the account of a person is administered from their own organization (real
       // Every way is asked before anything is said, so that a red run names all that tell the two apart.
       const told: Record<string, unknown> = {}
       const wrote: string[] = []
+      const nobodyIs: Record<string, unknown> = {}
       for (const [how, ask] of Object.entries(ASKS)) {
         const before = await written()
         const theirs = await traced(ask, who.id)
@@ -258,9 +259,9 @@ suite('the account of a person is administered from their own organization (real
         const unknown = await traced(ask, nobody)
         if (!isDeepStrictEqual(theirs, unknown)) told[how] = theirs
         const [status, words] = unknownTo(how)
-        expect([unknown.answer.status, unknown.answer.text.includes(words)], `${how}: ${unknown.answer.text}`).toEqual([status, true])
+        if (unknown.answer.status !== status || !unknown.answer.text.includes(words)) nobodyIs[how] = unknown.answer
       }
-      expect({ wrote, told }).toEqual({ wrote: [], told: {} })
+      expect({ wrote, told: Object.keys(told), nobodyIs }, JSON.stringify(told).slice(0, 2000)).toEqual({ wrote: [], told: [], nobodyIs: {} })
     })
 
     it('an update finds nobody by their address either, alone or together with an id', async () => {
