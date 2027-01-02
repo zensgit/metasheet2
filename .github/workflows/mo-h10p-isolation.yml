@@ -1,0 +1,72 @@
+name: MO-H10-P isolation
+on: [push]
+concurrency: { group: "mo-h10p-iso-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  rows:
+    name: ${{ matrix.group }} rows, red on the isolation assertion
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { group: [reads, decisions] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - run: git apply .scratch/act-as-default.patch
+      - name: one route at a time acts for the other organization
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+          TZ: UTC
+          GROUP: ${{ matrix.group }}
+        run: |
+          set +e; mkdir -p /tmp/out; cat > /tmp/report.js <<'JS'
+          const r = require(process.argv[2]); console.log('passed', r.numPassedTests, 'failed', r.numFailedTests)
+          for (const f of r.testResults) {
+            if (f.status === 'failed' && !f.assertionResults.some(a => a.status === 'failed')) console.log('FILE DID NOT RUN', (f.message || '').slice(0, 900))
+            for (const a of f.assertionResults.filter(a => a.status === 'failed')) {
+              console.log('  x', a.title.slice(0, 200))
+              const m = (a.failureMessages[0] || '').replace(/\x1b\[[0-9;]*m/g, '').split('\n')
+              console.log('      ', m.slice(0, 3).join(' | ').slice(0, 420))
+              const at = m.find(line => line.includes('org-object-cases') || line.includes('object-cases/'))
+              if (at) console.log('       at', at.trim().replace(/.*packages\/core-backend\//, ''))
+            }
+          }
+          JS
+          run() { name=$1; file=$2; export MO_H10P_ACT_AS_DEFAULT="$3"; shift 3; echo "=== $name   routes: $MO_H10P_ACT_AS_DEFAULT"
+            (cd packages/core-backend && timeout 20m npx vitest --config vitest.integration.config.ts run tests/integration/org-object-cases-h10p-$file.db.test.ts "$@" --reporter=dot --reporter=json --outputFile.json=/tmp/out/$name.json > /tmp/out/$name.log 2>&1)
+            node /tmp/report.js /tmp/out/$name.json; }
+          S='/api/integration/stock-preparation'; P="$S/projects/[^/]+"
+          if [ $GROUP = reads ]; then
+            run project-reads projects "^GET $S/(projects\$|projects/[^/]+/board\$|operator/projects\$|prep-lines\$|snapshot-batches)"
+            run projects-extra projects-extra "^(GET $S/prep-lines/export|POST $S/project-overview/(ensure|refresh)|POST $P/delete/confirm|GET $P/delete/receipt/[^/]+)\$"
+            run core-extra core-extra '^POST /api/integration/(field-options/sync|staging/install)$'
+            run fill-history fill-history '^POST /api/(multitable|univer-meta)/sheets/[^/]+/stock-prep-fill-history$'
+            export MO_H10P_NO_BASE_FENCE=1; run core-plugin core-plugin '^$' -t installStaging; unset MO_H10P_NO_BASE_FENCE
+          else
+            for r in selection-check confirm complete; do
+              case $r in selection-check) path="$P/refresh/change-plans/selection-check";; confirm) path="$P/refresh/change-plans/confirm";; complete) path="$P/refresh/change-reviews/complete";; esac
+              run refresh-$r projects-refresh "^POST $path\$"
+            done
+            run continuations projects-refresh "^POST $P/refresh/continuations/confirm\$"
+            run pilot projects-refresh "^POST $P/target/pilot\$"
+            for r in dispatch-selected preflight-reduction apply-reduction recover-reduction; do
+              run $r projects-dispatch "^POST $P/refresh/change-plans/$r\$"
+            done
+          fi
+          true
+        shell: bash {0}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "iso-${{ matrix.group }}", path: /tmp/out }
