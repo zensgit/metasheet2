@@ -26,7 +26,10 @@ const ROOTS = ['packages', 'plugins', 'scripts']
 const SRC = 'packages/core-backend/src'
 const LOADER_FILE = `${SRC}/services/approval-instance-org-loader.ts`
 const LOADER = 'lockApprovalInstance'
-/** A migration writes rows once, with the schema. What it locks is still read: a trigger stays. */
+/**
+ * A migration writes rows once, with the schema, and is not read for that. What it locks is: a trigger stays. Code that takes
+ * statements from a migration can run them again, so a file that imports from one that writes approvals counts as a writer.
+ */
 const MIGRATIONS = `${SRC}/db/migrations/`
 
 /** `file | function`, `(2)` for its second statement: locks the table and does not go through the loader. */
@@ -45,13 +48,16 @@ const LOCKED_ELSEWHERE: Readonly<Record<string, string>> = {
     'the id comes from a request row read by its organization; reads the status only',
   // Three ways to an attendance request, each with its own order. They rest on the request, which belongs to one organization.
   'plugins/plugin-attendance/index.cjs | activate.executeRequestCancel':
-    'the id comes from the request row read by its organization while the cancellation was prepared; the approval is locked first, '
-    + 'then the request by its id, both must still be the rows that were read, and the actor is authorized again',
+    'the id comes from the request row read while the cancellation was prepared; the approval is locked first, then the request by its '
+    + 'id, both must still be the rows that were read, and the actor is authorized again. The organization narrows that reading only '
+    + 'where the route hands one in, as the session branch of attendance always does; until AOI turns that on (MX-41) the '
+    + 'authorization of attendance is all there is',
   'plugins/plugin-attendance/index.cjs | activate.executeShiftSwapConsent':
     'the id comes from the request row this transaction has locked before by its organization, together with the swap',
   'plugins/plugin-attendance/index.cjs | activate.executeRequestDecisionInTransaction':
-    'the organization narrows the request while the decision is prepared; the transaction locks the request by its id alone, '
-    + 'authorizes the actor for the organization of that row again, and then locks the approval the row names',
+    'the transaction locks the request by its id alone, authorizes the actor for that row again, and then locks the approval the row '
+    + 'names. The organization narrows the request while the decision is prepared only where the route hands one in, and a platform '
+    + 'administrator is authorized whatever it is; until AOI turns the session branch on (MX-41) attendance answers for that',
   [`${MIGRATIONS}zzzz20261229238000_org_approvals.ts | <module>`]: 'the migration that adds the organization',
   [`${MIGRATIONS}zzzz20261229238000_org_approvals.ts | <module> (2)`]: 'the migration that adds the organization',
 }
@@ -65,7 +71,8 @@ const WRITTEN_ELSEWHERE: Readonly<Record<string, string>> = {
     'the row its caller has locked with the loader, or has just made',
   [`${SRC}/services/ApprovalBridgeService.ts | ApprovalBridgeService.upsertPlmMirror`]: 'the copy of an approval of another system, which has no organization',
   [`${SRC}/services/ApprovalBridgeService.ts | ApprovalBridgeService.markSyncError`]: 'the copy of an approval of another system, which has no organization',
-  'plugins/plugin-attendance/index.cjs | upsertAttendanceApprovalInstance': 'the approval of the request row being written, stamped with its organization',
+  'plugins/plugin-attendance/index.cjs | upsertAttendanceApprovalInstance':
+    'the approval of the request row being written, stamped with its organization when it is made; one that exists keeps its own',
   'plugins/plugin-attendance/index.cjs | activate.executeRequestCancel':
     'the approval it has locked before the request; the version and the status it read are in the statement',
   'plugins/plugin-attendance/index.cjs | activate.executeShiftSwapConsent':
@@ -73,8 +80,10 @@ const WRITTEN_ELSEWHERE: Readonly<Record<string, string>> = {
   'plugins/plugin-attendance/index.cjs | activate.executeRequestDecisionInTransaction':
     'the approval of the request it has locked and authorized, locked after it',
   'packages/core-backend/scripts/copy-shared-approval-templates.ts | copyFor': 'an operator hands the approvals of one organization over to its copy of a template',
-  'packages/core-backend/scripts/test-approvals-contract.mjs | setupTestInstance': 'a check against a test database, its own rows',
-  'packages/core-backend/scripts/test-approvals-contract.mjs | cleanup': 'a check against a test database, its own rows',
+  'packages/core-backend/scripts/copy-shared-approval-templates.ts | zzzz20261229238000_org_approvals.ts':
+    'the backfill of the migration once more: gives an organization to approvals without one; refused by the database once isolation is enforced',
+  'packages/core-backend/scripts/test-approvals-contract.mjs | setupTestInstance': 'a check against a test database, the rows it makes',
+  'packages/core-backend/scripts/test-approvals-contract.mjs | cleanup': 'a check against a test database, every id that begins with `test-`',
   'scripts/ops/staging-attendance-dispatch-d5-smoke.mjs | cleanup': 'removes the rows of its own run',
   'scripts/ops/staging-attendance-makeup-punch-mp6-smoke.mjs | cleanup': 'removes the rows of its own run',
   'scripts/ops/staging-attendance-overtime-bank-v18-smoke.mjs | cleanup': 'removes the rows of its own run',
@@ -234,6 +243,14 @@ function find(overrides: Overrides = {}, only?: readonly string[]): Found {
   const read = new Set(first.map(([file]) => file))
   for (const [file, raw] of texts) if (!read.has(file) && SOURCE_EXTENSIONS.has(path.posix.extname(file)) && wanted(raw, helpers)) readFile(file, raw)
   for (const { helper, site } of given) if (helpers.has(helper)) found.locks.push(site)
+  for (const [file, raw] of texts) {
+    if (file.startsWith(MIGRATIONS) || !SOURCE_EXTENSIONS.has(path.posix.extname(file)) || !raw.includes('migrations/')) continue
+    const taken = [...raw.matchAll(/\b(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/g)].map(([, specifier]) => sources.module(file, specifier!)?.fileName)
+    for (const migration of new Set(taken)) {
+      if (!migration?.startsWith(MIGRATIONS) || !WRITE.test(blankSqlComments(sources.text(migration)!))) continue
+      found.writes.push({ at: `${file} | ${path.posix.basename(migration)}`, line: 1, what: 'imports from a migration that writes approvals' })
+    }
+  }
   found.locks = found.locks.filter(site => !site.at.startsWith(`${LOADER_FILE} |`))
   const times = new Map<string, number>()
   for (const site of found.locks) {
@@ -268,7 +285,7 @@ describe('statements that lock an approval', () => {
   })
 
   it('are asked for with an organization', () => {
-    expect(tree.calls.length).toBeGreaterThan(10)
+    expect(tree.calls).toHaveLength(12)
     expect(unbound(tree.calls)).toEqual([])
   })
 })
@@ -359,6 +376,18 @@ describe('the guard itself, on made-up sources', () => {
   ])('finds %s without the loader before it', (_way, body) => {
     expect(made(body).writes).toHaveLength(1)
     expect(made(body.replace('{ return', `{ await lockApprovalInstance(db, 'any', id, end); return`)).writes).toEqual([])
+  })
+
+  it('finds code that takes the statements of a migration', () => {
+    const migration = `${MIGRATIONS}zzzz-made-up.ts`
+    const writers = (importing: string, statement: string) =>
+      find({ [FILE]: importing, [migration]: `export const AGAIN = ['${statement}']` }, [FILE, migration]).writes.map(site => site.at)
+    const fill = 'UPDATE approval_instances i SET org_id = $1'
+    for (const importing of [`import { AGAIN } from '../db/migrations/zzzz-made-up'`, `import * as m from '../db/migrations/zzzz-made-up.js'`,
+      `const { AGAIN } = await import('../db/migrations/zzzz-made-up')`, `const { AGAIN } = require('../db/migrations/zzzz-made-up')`,
+      `export { AGAIN } from '../db/migrations/zzzz-made-up'`]) expect(writers(importing, fill), importing).toEqual([`${FILE} | zzzz-made-up.ts`])
+    expect(writers(`import { AGAIN } from '../db/migrations/zzzz-made-up'`, 'UPDATE approval_templates SET org_id = $1')).toEqual([])
+    expect(writers('export const nothing = 1', fill)).toEqual([])
   })
 
   it('finds a call of the loader without an organization', () => {

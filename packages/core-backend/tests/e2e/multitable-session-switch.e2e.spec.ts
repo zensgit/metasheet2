@@ -297,3 +297,134 @@ test('Calendar drag started before an account switch cannot write on the new cal
     }],
   })
 })
+
+test('calendar drawer reuses the authorized range and drops date badges after a denied read', async ({ page, request }) => {
+  await page.clock.setFixedTime(new Date('2026-01-15T12:00:00.000Z'))
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const grid = await seedEditingGrid(page, request)
+  const calendar = await createView(grid.client, grid.sheetId, 'Calendar', 'calendar', {
+    dateFieldId: grid.date, titleFieldId: grid.text,
+  })
+  const me = await grid.client.get<{ user: { id: string } }>('/api/auth/me')
+  const userId = me.data?.user?.id
+  expect(Boolean(userId)).toBe(true)
+  const before = await getRecord(grid.client, grid.sheetId, grid.a)
+  const patches = await trackRequests(page, '/api/multitable/patch', 'POST')
+
+  // This editing lane starts without plugins. Only the existing attendance GET is synthetic.
+  const endpoint = '/api/attendance/effective-calendar'
+  const reads: boolean[] = []
+  const readRanges: Array<[string, string]> = []
+  let denied = false
+  let fresh = false
+  let holdFreshRead = false
+  let releaseFreshRead!: () => void
+  const freshReadReleased = new Promise<void>(resolve => { releaseFreshRead = resolve })
+  let unexpected = 0
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname
+    if (path.startsWith('/api/') && /calendar|holiday/i.test(path) && path !== endpoint) unexpected++
+  })
+  await page.route(url => url.pathname === endpoint, async route => {
+    const req = route.request()
+    const query = new URL(req.url()).searchParams
+    const from = query.get('from') ?? ''
+    const to = query.get('to') ?? ''
+    reads.push(req.method() === 'GET' && query.get('userId') === userId &&
+      req.headers().authorization === `Bearer ${grid.token}` && Boolean(from && to))
+    readRanges.push([from, to])
+    if (denied) {
+      await route.fulfill({ status: 403, json: { ok: false, error: { code: 'FORBIDDEN' } } })
+      return
+    }
+    const base = { source: 'manual', isWorkingDay: false, name: fresh ? 'Fresh synthetic holiday' : 'Synthetic holiday' }
+    const holiday = { kind: 'holiday', source: 'manual', isWorkingDay: false, label: base.name }
+    const working = { source: 'user', isWorkingDay: true, label: fresh ? 'Fresh synthetic override' : 'Synthetic override' }
+    const rule = { source: 'rule', isWorkingDay: false }
+    const items = [
+      { date: '2026-01-01', base, effective: { source: 'manual', isWorkingDay: false, label: base.name }, layers: [holiday], overlays: [] },
+      { date: '2026-01-03', base, effective: working, layers: [holiday, { kind: 'calendar_policy', ...working }], overlays: [] },
+      { date: '2026-01-04', base: rule, effective: rule, layers: [{ kind: 'base_rule', ...rule }], overlays: [] },
+    ].filter(item => item.date >= from && item.date <= to)
+    if (holdFreshRead) {
+      holdFreshRead = false
+      await freshReadReleased
+    }
+    await route.fulfill({ json: { ok: true, data: { mode: 'userId', from, to, timezone: 'UTC', items } } })
+  })
+
+  // Plain event selection only moves the cursor. Use the supported record deep link to open the inspector.
+  await page.goto(`/multitable/${grid.sheetId}/${calendar.id}?recordId=${encodeURIComponent(grid.a)}`)
+  await expect(page.locator('.meta-calendar__holiday--rest')).toHaveCount(1)
+  await expect(page.locator('.meta-calendar__holiday--working.meta-calendar__holiday--overridden')).toHaveCount(1)
+  const input = page.locator(`input[id="drawer_field_${grid.date}"]`)
+  const panel = page.locator('[data-ms-date-popup]')
+  const day = (iso: string) => panel.locator(`[data-date="${iso}"]`)
+  const rest = day('2026-01-01')
+  const work = day('2026-01-03')
+  await input.click()
+  await expect(rest).toHaveAccessibleName(/January 1, 2026.*\brest\b/i)
+  await expect(work).toHaveAccessibleName(/January 3, 2026.*\bwork(ing)?\b/i)
+  await expect(day('2026-01-04')).toHaveAccessibleName('January 4, 2026')
+  await captureEditingCells(panel)
+  await panel.getByRole('button', { name: 'Next month' }).click()
+  await expect(day('2026-02-14')).toHaveAccessibleName('February 14, 2026')
+  await panel.getByRole('button', { name: 'Previous month' }).click()
+  await expect(work).toHaveAccessibleName(/\bwork(ing)?\b/i)
+  await rest.click()
+  await expect(input).toBeFocused()
+  await expect(panel).toBeHidden()
+  await expect(input).toHaveValue('2026-01-01')
+  expect(reads).toEqual([true])
+
+  // A same-range permission refresh drops the old badges immediately and shares one fresh read with the open drawer.
+  fresh = true
+  holdFreshRead = true
+  const urlBeforeRefresh = page.url()
+  await page.evaluate(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions', storageArea: window.localStorage }))
+  })
+  try {
+    await expect.poll(() => reads.length).toBe(2)
+    expect(reads).toEqual([true, true])
+    expect(readRanges[1]).toEqual(readRanges[0])
+    await expect(page.locator('.meta-calendar__holiday')).toHaveCount(0)
+    await input.click()
+    await expect(rest).toHaveAccessibleName('January 1, 2026')
+    await expect(work).toHaveAccessibleName('January 3, 2026')
+  } finally {
+    releaseFreshRead()
+  }
+  await expect(page.locator('.meta-calendar__holiday--rest .meta-calendar__holiday-title')).toHaveText('Fresh synthetic holiday')
+  await expect(page.locator('.meta-calendar__holiday--working.meta-calendar__holiday--overridden .meta-calendar__holiday-title'))
+    .toHaveText('Fresh synthetic override')
+  await expect(rest).toHaveAccessibleName(/January 1, 2026.*\brest\b/i)
+  await expect(work).toHaveAccessibleName(/January 3, 2026.*\bwork(ing)?\b/i)
+  expect(page.url()).toBe(urlBeforeRefresh)
+  expect(reads).toEqual([true, true])
+  await rest.click()
+  await expect(panel).toBeHidden()
+
+  // Host navigation still reads each visible range once. A refused range cannot reuse the earlier chips.
+  denied = true
+  const nav = page.locator('.meta-calendar__nav-btn')
+  for (const button of [nav.last(), nav.first()]) {
+    const [response] = await Promise.all([
+      page.waitForResponse(res => new URL(res.url()).pathname === endpoint),
+      button.click(),
+    ])
+    expect(response.status()).toBe(403)
+  }
+  await expect(page.locator('.meta-calendar__event').filter({ hasText: 'Alpha' })).toBeVisible()
+  await expect(page.locator('.meta-calendar__holiday')).toHaveCount(0)
+  await input.click()
+  await expect(rest).toHaveAccessibleName('January 1, 2026')
+  await expect(work).toHaveAccessibleName('January 3, 2026')
+  await expect(input).toHaveValue('2026-01-01')
+  expect(reads).toEqual([true, true, true, true])
+  expect(unexpected).toBe(0)
+  expect(patches.count()).toBe(0)
+  expect(await getRecord(grid.client, grid.sheetId, grid.a)).toMatchObject({
+    version: before.version, data: { [grid.date]: '2026-01-01' },
+  })
+})
