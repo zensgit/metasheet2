@@ -118,6 +118,12 @@ test('batch read binds one result to the requested instance and configured form'
     await assert.rejects(run(result), code('RESPONSE'))
   }
   assert.deepEqual((await run([{ formInstId: input().instanceId, formData: { code: 0 } }])).formData, { code: 0 })
+  const { formData } = await run([{ ...item, instanceValue: JSON.stringify([
+    { fieldId: 'count', fieldData: { value: 0 } }, { fieldId: 'flag', fieldData: { value: false } },
+  ]) }])
+  assert.equal(formData.count, 0)
+  assert.equal(formData.flag, false)
+  assert.equal(Object.isFrozen(formData), true)
 })
 
 test('an empty GET cannot start a second request after read enablement is withdrawn', async () => {
@@ -677,6 +683,7 @@ test('RC6: normalizes YiDa instanceValue component entries to formData', async (
   }] })).search(searchInput(), { signal: signal() })
   assert.equal(result.records[0].formData.project, 'R94-RAW-PROJECTNO-20261230')
   assert.equal(result.records[0].formData.quantity, 1)
+  assert.equal(Object.isFrozen(result.records[0].formData), true)
 })
 
 test('RC6: maps empty YiDa component values to null', async () => {

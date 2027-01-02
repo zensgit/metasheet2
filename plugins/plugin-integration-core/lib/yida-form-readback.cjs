@@ -385,7 +385,7 @@ function normalizeInstanceValue(value) {
     if (!Object.hasOwn(item.fieldData, 'value') && Object.keys(item.fieldData).length > 0) fail('RESPONSE')
     formData[item.fieldId] = Object.hasOwn(item.fieldData, 'value') ? item.fieldData.value : null
   }
-  return formData
+  return Object.freeze(formData)
 }
 
 function decode(chunks, byteLength) {
