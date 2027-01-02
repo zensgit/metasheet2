@@ -6,8 +6,19 @@ const { formatDecimal } = require('./stock-preparation-quantity.cjs')
 
 const amount = value => typeof value === 'string' ? shortageQuantity(value) : null
 const itemId = value => Number.isSafeInteger(value) || inventoryKey(value) ? String(value) : null
+const groupKey = (id, code, unit) => JSON.stringify([code, unit, String(id)])
 const coordinates = ['BatchNo', 'LocationCode', 'AuxiliaryKey']
 const location = row => JSON.stringify([row.batchNo, row.locationCode, row.auxiliaryKey])
+
+// Keep both sides of a discrepancy. Do not echo record, reservation or ERP internal keys.
+function position(row) {
+  if (!row) return null
+  const field = value => value === null || inventoryKey(value) ? value : undefined
+  return {
+    warehouse: field(row.Warehouse), componentCode: field(row.MaterialCode), issueUnit: field(row.InventoryUnit),
+    batchNo: field(row.BatchNo), locationCode: field(row.LocationCode), auxiliaryKey: field(row.AuxiliaryKey),
+  }
+}
 
 function combine(left, right, sign) {
   const places = Math.max(left.places, right.places)
@@ -40,8 +51,10 @@ function proveControl(book, lots, pending) {
         || coordinates.some(key => allocation[key] !== row[key])) {
         return {
           reason: 'allocation_mismatch',
-          difference: { ...identity, batchNo: row.BatchNo, locationCode: row.LocationCode,
-            reserved: held.text, allocated: allocated?.text ?? null },
+          difference: {
+            ...identity, inventoryPosition: position(row), allocationPosition: position(allocation),
+            reserved: held.text, allocated: allocated?.text ?? null,
+          },
         }
       }
       pending.delete(row.ReservationKey)
@@ -68,17 +81,25 @@ function proveControl(book, lots, pending) {
 function proveReservations({ scope, inventoryReads, allocations, controls }, snapshot, positions) {
   const demanded = new Set(positions.map(p => p.componentCode))
   const byCode = new Map()
+  const groups = new Map()
   for (const row of snapshot.inventory) {
-    const code = row.erpMaterialCode
-    if (!byCode.has(code)) byCode.set(code, { id: row.erpMaterialInternalId, units: new Set(), rows: [] })
-    const lots = byCode.get(code)
-    lots.units.add(row.issueUnit)
+    const { erpMaterialCode: code, erpMaterialInternalId: id, issueUnit } = row
+    if (!byCode.has(code)) byCode.set(code, { units: new Set(), hasLocal: false })
+    const material = byCode.get(code)
+    material.units.add(issueUnit)
+    const key = groupKey(id, code, issueUnit)
+    if (!groups.has(key)) groups.set(key, { code, issueUnit, rows: [] })
     if (row.warehouse !== scope.warehouse) continue
-    if (lots.local || row.status === 'review') return { reason: 'invalid_stock', difference: { componentCode: code } }
+    const lots = groups.get(key)
+    if (lots.local || row.status === 'review') return { reason: 'invalid_stock', difference: { componentCode: code, issueUnit } }
+    material.hasLocal = true
     lots.local = row
   }
   for (const row of inventoryReads[1]) {
-    if (row.Warehouse === scope.warehouse) byCode.get(row.MaterialCode).rows.push(row)
+    if (row.Warehouse !== scope.warehouse) continue
+    const lots = groups.get(groupKey(row.FItemID, row.MaterialCode, row.InventoryUnit))
+    if (!lots?.local) return { reason: 'invalid_stock' }
+    lots.rows.push(row)
   }
 
   const pending = new Map()
@@ -86,24 +107,28 @@ function proveReservations({ scope, inventoryReads, allocations, controls }, sna
     if (!inventoryKey(row.ReservationKey) || pending.has(row.ReservationKey)) return { reason: 'invalid_allocation' }
     pending.set(row.ReservationKey, row)
   }
-  const books = new Map()
   for (const book of controls) {
-    const lots = byCode.get(book.MaterialCode)
-    if (!lots || books.has(book.MaterialCode) || itemId(book.FItemID) !== lots.id || !inventoryKey(book.InventoryUnit)
-      || (lots.local ? lots.local.issueUnit !== book.InventoryUnit : !lots.units.has(book.InventoryUnit))) {
-      return { reason: 'invalid_control' }
-    }
-    books.set(book.MaterialCode, book)
+    const id = itemId(book.FItemID)
+    if (!id || !inventoryKey(book.MaterialCode) || !inventoryKey(book.InventoryUnit)) return { reason: 'invalid_control' }
+    const lots = groups.get(groupKey(id, book.MaterialCode, book.InventoryUnit))
+    if (!lots || lots.book) return { reason: 'invalid_control' }
+    lots.book = book
   }
+
+  // Prove every local unit independently. Match the PLM unit only afterwards. An extra
+  // unit in another warehouse cannot contribute any local balance. Where the entire
+  // demanded code exists only elsewhere, require explicit zero controls for it.
   const proofs = []
-  for (const code of [...byCode.keys()].sort()) {
-    const lots = byCode.get(code)
-    // Even zero stock inferred from another warehouse needs an explicit zero control.
-    if (!books.has(code)) {
-      if (lots.local || demanded.has(code)) return { reason: 'missing_control', difference: { componentCode: code } }
+  for (const key of [...groups.keys()].sort()) {
+    const lots = groups.get(key)
+    const { code, issueUnit } = lots
+    if (!lots.book) {
+      if (lots.local || (!byCode.get(code).hasLocal && demanded.has(code))) {
+        return { reason: 'missing_control', difference: { componentCode: code, issueUnit } }
+      }
       continue
     }
-    const proof = proveControl(books.get(code), lots, pending)
+    const proof = proveControl(lots.book, lots, pending)
     if (proof.reason) return proof
     proofs.push(proof)
   }

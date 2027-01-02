@@ -186,6 +186,12 @@ jobs:
                 plugins/plugin-integration-core/lib/stock-preparation-reservation-reconciliation.cjs|\
                 plugins/plugin-integration-core/lib/stock-preparation-inventory-basis.cjs|\
                 plugins/plugin-integration-core/lib/stock-preparation-inventory-snapshot.cjs|\
+                plugins/plugin-integration-core/lib/adapters/k3-wise-sqlserver-channel.cjs|\
+                plugins/plugin-integration-core/lib/contracts.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-common.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-project-targets.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-unit-context.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-manual-rows.cjs|\
                 plugins/plugin-integration-core/lib/stock-preparation-org-shortage.cjs|\
                 plugins/plugin-integration-core/lib/stock-preparation-bom-reconciliation.cjs|\
                 plugins/plugin-integration-core/lib/stock-preparation-bom-expansion.cjs|\

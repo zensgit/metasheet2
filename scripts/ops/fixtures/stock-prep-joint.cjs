@@ -100,7 +100,9 @@ function reservations(aligned) {
   }
 }
 
-const scenarios = ['baseline', 'aligned', 'remapped', 'quantity', 'control', 'allocation', 'cutoff', 'drift', 'warehouse']
+const scenarios = [
+  'baseline', 'aligned', 'mixed', 'remapped', 'quantity', 'control', 'allocation', 'misplaced', 'cutoff', 'drift', 'warehouse',
+]
 
 async function sample(name = 'baseline') {
   if (!scenarios.includes(name)) throw new Error('Unknown synthetic scenario')
@@ -109,10 +111,23 @@ async function sample(name = 'baseline') {
   if (name === 'quantity') source.DN_PDM_BomDetailsInfo[0].Bom_ExAttr1 = '3.25'
   const plm = await Promise.all(projects.map(async projectNo =>
     ({ tenant, projectNo, dataAsOf: cutoff, expansion: await expand(source, projectNo) })))
-  const aligned = name === 'aligned'
+  const aligned = name === 'aligned' || name === 'mixed'
   const input = {
     scope: structuredClone(scope), warehouseSetting: { ...stamp }, plm, register: structuredClone(register),
     inventoryReads: [inventory(aligned), inventory(aligned)], ...reservations(aligned),
+  }
+  if (name === 'mixed') {
+    // Two units at different positions. No conversion rate or implicit warehouse total.
+    for (const rows of input.inventoryReads) Object.assign(rows[3], { InventoryUnit: 'g', OnHand: '750', Reserved: '250' })
+    Object.assign(input.allocations[2], { InventoryUnit: 'g', Allocated: '250' })
+    Object.assign(input.controls[1], { DetailCount: 2, ReservedTotal: '1.00' })
+    input.controls.push({ ...input.controls[1], InventoryUnit: 'g', DetailCount: 1, ReservedTotal: '250' })
+  }
+  if (name === 'misplaced') {
+    // Both reservations are 0.25 kg. Only their position bindings reveal the swap.
+    for (const rows of input.inventoryReads) rows[3].AuxiliaryKey = 'A1'
+    Object.assign(input.allocations[1], { BatchNo: '002', LocationCode: 'L1', AuxiliaryKey: 'A1' })
+    Object.assign(input.allocations[2], { BatchNo: '001', LocationCode: 'L2', AuxiliaryKey: null })
   }
   if (name === 'control') input.controls[1].ReservedTotal = '1.24'
   if (name === 'allocation') {

@@ -58,6 +58,10 @@
     .box { padding:24px }
     .box h2 { margin:12px 0 5px }
     .box code { display:block; margin-top:18px; background:#f6f9f9; padding:16px; white-space:pre-wrap }
+    .mobile-label { display:none }
+    .sides { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px; margin-top:14px }
+    .side { padding:16px; border:1px solid var(--line); border-radius:10px; overflow-wrap:anywhere }
+    .side p { margin-top:5px }
     .totals { display:flex; gap:16px; padding:0 24px 18px; flex-wrap:wrap }
     .totals div { flex:1; background:#f1f8f6; padding:14px 16px; color:var(--teal); border-radius:9px }
     .totals strong { display:block; font-size:21px }
@@ -88,7 +92,7 @@
       thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
       tbody tr { padding:14px 16px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; border-top:1px solid var(--line) }
       tbody tr td,tbody tr td.number,tbody tr td:first-child,tbody tr td:last-child { border:0; display:block; text-align:left; padding:0; overflow-wrap:anywhere; white-space:normal }
-      td::before { display:block; content:attr(data-label); font-size:11px; color:var(--muted) }
+      .mobile-label { display:block; font-size:11px; color:var(--muted) }
       td:first-child { grid-column:1/-1; font-weight:600 }
       .totals { display:grid; gap:7px; padding:0 16px 14px }
       .totals div { display:flex; justify-content:space-between; align-items:center; padding:9px 12px }
@@ -127,7 +131,8 @@
     const report = document.getElementById('report')
     const context = document.getElementById('context')
     const names = {
-      baseline: '基准 · 两项待核', aligned: '修正 · 编码与单位对齐', remapped: '异常 · 原生明细 ID 替换',
+      baseline: '基准 · 两项待核', aligned: '修正 · 编码与单位对齐', mixed: '待核 · 同料多单位',
+      misplaced: '异常 · 等量错配位置', remapped: '异常 · 原生明细 ID 替换',
       quantity: '异常 · 安装用量变化', control: '异常 · 控制总额不符', allocation: '异常 · 等额错分库位',
       cutoff: '异常 · 截止时间偏移', drift: '异常 · 两遍库存不一致', warehouse: '异常 · 默认仓未核实',
     }
@@ -166,15 +171,31 @@
     }
     function table(headers, rows, numbers = []) {
       const grid = el('table')
-      const header = grid.createTHead().insertRow()
+      // Preserve table semantics when narrow screens use a grid for the visual layout.
+      grid.setAttribute('role', 'table')
+      const head = grid.createTHead()
       const body = grid.createTBody()
+      for (const part of [head, body]) part.setAttribute('role', 'rowgroup')
+      const header = head.insertRow()
+      header.setAttribute('role', 'row')
       const style = i => numbers.includes(i) ? 'number' : ''
-      headers.forEach((label, i) => header.append(el('th', label, style(i))))
+      headers.forEach((label, i) => {
+        const th = el('th', label, style(i))
+        th.setAttribute('role', 'columnheader')
+        th.id = 'column-' + i
+        th.scope = 'col'
+        header.append(th)
+      })
       for (const values of rows) {
         const tr = body.insertRow()
+        tr.setAttribute('role', 'row')
         values.forEach((value, i) => {
           const td = el('td', value ?? '—', style(i))
-          td.dataset.label = headers[i]
+          td.setAttribute('role', 'cell')
+          td.setAttribute('headers', header.cells[i].id)
+          const label = el('span', headers[i], 'mobile-label')
+          label.setAttribute('aria-hidden', 'true')
+          td.prepend(label)
           tr.append(td)
         })
       }
@@ -185,11 +206,32 @@
     const note = text => el('p', text, 'note')
     const units = list => list.map(v => v || '未填').join('、') || '—'
 
+    function side(label, at, amount) {
+      const info = group('side', el('b', label))
+      info.setAttribute('role', 'group')
+      info.setAttribute('aria-label', label)
+      if (!at) info.append(el('p', '未找到对应记录'))
+      else {
+        const field = key => Object.hasOwn(at, key) ? at[key] ?? '无' : '未提供'
+        info.append(el('p', field('componentCode') + '　' + (amount ?? '待核') + ' ' + field('issueUnit')),
+          el('p', '仓库 ' + field('warehouse') + '　批次 ' + field('batchNo')),
+          el('p', '库位 ' + field('locationCode') + '　辅助属性 ' + field('auxiliaryKey')))
+      }
+      return info
+    }
+
     function blocked(r) {
       context.textContent = '联合核验未通过 · 本次不出可用量与缺口'
       const [headline, instruction] = problems[r.reason] || ['依据不足', '请先核实来源。']
       const box = el('section', null, 'box')
       box.append(tag('整批阻断', 'stop'), el('h2', headline), el('p', instruction))
+      if (r.reason === 'allocation_mismatch') {
+        const d = r.difference
+        box.append(group('sides', side('库存位置', d.inventoryPosition, d.reserved),
+          side('分摊位置', d.allocationPosition, d.allocated)))
+        report.append(box)
+        return
+      }
       const fields = Object.entries(r.difference || {}).filter(([, v]) => v != null)
       const lines = fields.map(([k, v]) => (labels[k] || k) + '　' + v)
       box.append(el('code', [...lines, r.reason].join('\n')))
@@ -211,8 +253,12 @@
         : '修正样本按米记录线缆，为新件提供明确的零库存。全部可比后仍需按缺口备料。'))
       const steel = r.items.find(item => item.componentCode === 'SYN-STEEL')
       const breakdown = steel.projects.map(p => p.quantity).join(' + ')
-      const title = 'SYN-STEEL　' + breakdown + ' − ' + steel.netAvailable + ' = ' + steel.shortage + ' kg 缺口'
-      const explanation = '两个项目共用一次本仓库存。他仓库存及在途 ' + steel.inTransit + ' kg 均不抵扣。'
+      const title = steel.status === 'ready'
+        ? 'SYN-STEEL　' + breakdown + ' − ' + steel.netAvailable + ' = ' + steel.shortage + ' kg 缺口'
+        : 'SYN-STEEL　计量单位待核'
+      const explanation = steel.status === 'ready'
+        ? '两个项目共用一次本仓库存。他仓库存及在途 ' + steel.inTransit + ' kg 均不抵扣。'
+        : '按库存单位分别核对预留，不跨单位合计可用量或计算缺口。'
       report.append(el('section', group('proof', group('', el('b', title), el('p', explanation)),
         action('查看预留分摊 →', () => {
           open(1)
@@ -224,14 +270,14 @@
 
     function reservations(r, panel) {
       const select = el('select')
-      for (const c of r.controls) select.add(new Option(c.componentCode, c.componentCode))
-      select.value = 'SYN-STEEL'
+      for (const c of r.controls) select.add(new Option(c.componentCode + ' · ' + c.issueUnit))
+      select.selectedIndex = Math.max(0, r.controls.findIndex(c => c.componentCode === 'SYN-STEEL' && c.issueUnit === 'kg'))
       const label = el('label', '核对物料')
       label.append(select)
       const rows = el('div')
       panel.append(group('row', el('h2', '默认仓预留分摊'), label), rows)
       function render() {
-        const c = r.controls.find(item => item.componentCode === select.value)
+        const c = r.controls[select.selectedIndex]
         const total = (name, value) => group('', name, el('strong', value + ' ' + c.issueUnit))
         rows.replaceChildren(group('totals', total('独立控制总额', c.reservedTotal), total('分摊明细合计', c.allocatedTotal),
           total('库存已扣预留', c.inventoryReserved)))

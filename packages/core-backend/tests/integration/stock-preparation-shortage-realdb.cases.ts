@@ -166,7 +166,12 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
       componentCode: 'SYN-STEEL', reservedTotal: '1.25', allocatedTotal: '1.25', inventoryReserved: '1.25', detailCount: 3,
     }))
     allocations[0].LocationCode = 'L2'
-    expect(await reconcileStockPreparationAtCutoff(input)).toMatchObject({ status: 'blocked', reason: 'allocation_mismatch' })
+    expect(await reconcileStockPreparationAtCutoff(input)).toMatchObject({
+      status: 'blocked', reason: 'allocation_mismatch', difference: {
+        inventoryPosition: { batchNo: '001', locationCode: 'L1' },
+        allocationPosition: { batchNo: '001', locationCode: 'L2' },
+      },
+    })
     expect(demo.state.reads).toBe(2)
     expect((await read()).body.data).toEqual(current)
   })

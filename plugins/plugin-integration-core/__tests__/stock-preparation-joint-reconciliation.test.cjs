@@ -90,7 +90,45 @@ async function mappingCases(base) {
   })
 }
 
+async function separateControlUnits() {
+  const data = await sample('mixed')
+  const report = await reconcile(data)
+  assert.equal(report.status, 'review')
+  assert.equal(report.reviewCount, 1)
+  const steel = report.items.find(r => r.componentCode === 'SYN-STEEL')
+  assert.deepEqual([steel.reason, steel.demand, steel.netAvailable, steel.shortage], ['unit_mismatch', '10.25', undefined, null])
+  assert.deepEqual(steel.inventoryUnits, ['g', 'kg'])
+  assert.equal(report.items.find(r => r.componentCode === 'SYN-WASHER').shortage, '4')
+  const books = report.controls.filter(c => c.componentCode === 'SYN-STEEL')
+  assert.deepEqual(books.map(c => [c.issueUnit, c.detailCount, c.reservedTotal, c.allocatedTotal, c.inventoryReserved]), [
+    ['g', 1, '250', '250', '250'], ['kg', 2, '1', '1', '1'],
+  ])
+  await refuses(data, 'missing_control', d => { d.controls.pop() })
+  await refuses(data, 'invalid_control', d => { d.controls.push({ ...d.controls.at(-1) }) })
+  await refuses(data, 'reservation_total_mismatch', d => {
+    d.controls.at(-1).ReservedTotal = '249'
+    d.controls[1].ReservedTotal = '2'
+  })
+  await refuses(data, 'allocation_mismatch', d => { d.allocations[2].InventoryUnit = 'kg' })
+  await refuses(data, 'invalid_inventory', d => {
+    // A physical position cannot be duplicated by merely changing its unit.
+    for (const rows of d.inventoryReads) rows[3].BatchNo = '001'
+  })
+  data.controls.reverse()
+  assert.deepEqual(await reconcile(data), report)
+}
+
 async function reservationCases(base) {
+  await separateControlUnits()
+  const swapped = await reconcile(await sample('misplaced'))
+  assert.equal(swapped.reason, 'allocation_mismatch')
+  const identity = { warehouse: 'SYN-W01', componentCode: 'SYN-STEEL', issueUnit: 'kg' }
+  assert.deepEqual(swapped.difference, {
+    componentCode: 'SYN-STEEL', issueUnit: 'kg', reserved: '0.25', allocated: '0.25',
+    inventoryPosition: { ...identity, batchNo: '001', locationCode: 'L2', auxiliaryKey: null },
+    allocationPosition: { ...identity, batchNo: '002', locationCode: 'L1', auxiliaryKey: 'A1' },
+  })
+  assert.doesNotMatch(JSON.stringify(swapped), /syn-reservation-|ReservationKey|RecordKey|FItemID/)
   for (const field of ['BatchNo', 'LocationCode', 'AuxiliaryKey', 'FItemID', 'MaterialCode', 'InventoryUnit', 'Allocated']) {
     await refuses(base, 'allocation_mismatch', data => { delete data.allocations[0][field] })
   }
@@ -299,7 +337,7 @@ async function main() {
   await materialCases()
   for (const [name, reason] of Object.entries({
     remapped: 'mapping_changed', quantity: 'position_evidence_mismatch', control: 'reservation_total_mismatch',
-    allocation: 'allocation_mismatch', drift: 'inventory_changed', cutoff: 'cutoff_mismatch', warehouse: 'warehouse_unverified',
+    allocation: 'allocation_mismatch', misplaced: 'allocation_mismatch', drift: 'inventory_changed', cutoff: 'cutoff_mismatch', warehouse: 'warehouse_unverified',
   })) {
     const blocked = await reconcile(await sample(name))
     assert.equal(blocked.status, 'blocked', name)
