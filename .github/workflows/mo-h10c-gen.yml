@@ -1,0 +1,34 @@
+name: MO-h10c gen
+on: [push]
+concurrency: { group: "mo-h10c-gen-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  gen:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - name: Regenerate, then check types, the contract of the lanes and the plugin suites
+        run: |
+          set +e; cd packages/core-backend; export NODE_OPTIONS=--max-old-space-size=6000; fail=0
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --write | tail -20
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --all | grep -i pinned
+          npx tsx tests/org-isolation/generate-hard-rule-spec.ts | grep checks
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check | tail -1 || fail=1
+          npx tsc --noEmit -p tsconfig.json > /tmp/tsc.log 2>&1 || fail=1; head -30 /tmp/tsc.log; echo "tsc errors $(grep -c 'error TS' /tmp/tsc.log)"
+          cd ../..; node --test scripts/ops/plugin-tests-parallel-contract.test.mjs > /tmp/contract.log 2>&1 || fail=1; grep -E '^# (pass|fail)|^not ok' /tmp/contract.log | head
+          (cd plugins/plugin-integration-core && node scripts/test-chain.cjs > /tmp/chain.log 2>&1) || { fail=1; tail -40 /tmp/chain.log; }; echo "chain done"
+          git diff --binary > gen.patch; git status --short; exit $fail
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: gen, path: gen.patch, if-no-files-found: ignore }
