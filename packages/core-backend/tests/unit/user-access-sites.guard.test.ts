@@ -88,7 +88,7 @@ describe('user access site ledger', () => {
       ['rbac/authorization-input-lock.ts', 1],
       ['org/home-org.ts', 1],
       ['routes/admin-user-batch.ts', 2],
-      ['routes/admin-users.ts', 7],
+      ['routes/admin-users.ts', 8],
       ['routes/attendance-roster.ts', 1],
       ['routes/auth.ts', 2],
       ['routes/elearning-assignment-results.ts', 1],
@@ -532,7 +532,7 @@ describe('a declaration is the first lock of its transaction', () => {
     for (const one of onboarding) expect(one).toMatchObject({ declarations: 1, registered: 1, late: [] })
     const seen = inspected.filter(one => !onboarding.includes(one))
     expect(seen.filter((one) => one.declarations !== one.registered || one.late.length > 0)).toEqual([])
-    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(45)
+    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(46)
   })
 
   it('POSITIVE CONTROL — a declaration after a row lock, a lock helper, a table lock, an advisory lock or a write is found; after settings it is not', () => {

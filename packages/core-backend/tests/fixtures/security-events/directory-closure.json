@@ -6868,7 +6868,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 13,
-      "sha256": "42583931047e06daee6b61a94fb5a126a795bf9558a281fea378bb1a588a27f2",
+      "sha256": "708d7b71ff858b4767c37f18bdda3e2b746b398bc221a38eb5923dcfe9498f2e",
       "coverage": "pending_other_source"
     },
     {
@@ -6876,7 +6876,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 14,
-      "sha256": "10e374ec317bf282e6582d491eb64520a4cd8b31a33d0769dc8c19280863a145",
+      "sha256": "42583931047e06daee6b61a94fb5a126a795bf9558a281fea378bb1a588a27f2",
       "coverage": "pending_other_source"
     },
     {

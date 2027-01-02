@@ -725,9 +725,11 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       try {
         await register(fx.orgs.a)
         expect(await check(fx.orgs.a)).toEqual({ ok: true })
-        // A register that names another organization than the sheet has.
-        await register(fx.orgs.b)
+        // A job of another organization than the register names.
         expect(await check(fx.orgs.b)).toEqual({ ok: false, refusal: 'tenant_mismatch' })
+        // A register that names another organization than the sheet has registers nothing (MO-H10).
+        await register(fx.orgs.b)
+        expect(await check(fx.orgs.b)).toEqual({ ok: false, refusal: 'unregistered' })
         vi.stubEnv('MULTI_ORG_ENABLED', 'false')
         expect(await check(fx.orgs.b)).toEqual({ ok: true })
       } finally {

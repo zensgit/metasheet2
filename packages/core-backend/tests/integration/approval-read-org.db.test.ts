@@ -446,14 +446,23 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
     })
 
     it('refuses an administrator the instances of another organization', async () => {
-      for (const [method, route] of [['GET', '/api/approvals/<id>'], ['GET', '/api/approvals/<id>/history'], ['POST', '/api/approvals/<id>/remind'],
-        ['GET', '/api/multitable/stock-prep-flow-context/<id>']] as const) {
-        const ask = (id: string) => fx.call('aAdmin', method, route.replace('<id>', id), method === 'POST' ? { body: {} } : {})
-        expect.soft((await ask(fx.objects.a.ids.approval!)).status, `${method} ${route}`).toBe(200)
-        const unknown = answer(await ask(UNKNOWN), UNKNOWN)
-        for (const id of [idOf('b', 'seat'), idOf('none', 'seat'), fx.objects.b.ids.approval!]) {
-          expect.soft(answer(await ask(id), id), `${method} ${route} ${id}`).toEqual(unknown)
+      // The flow context answers for the approval of a hand-over only (MO-H10). Each of these is one, so that what refuses a
+      // foreign one is its organization.
+      const handOvers = [fx.objects.a.ids.approval!, idOf('b', 'seat'), idOf('none', 'seat'), fx.objects.b.ids.approval!]
+      const marked = (metadata: string) => fx.db.query(`UPDATE approval_instances SET metadata = ${metadata} WHERE id = ANY($1::text[])`, [handOvers])
+      await marked(`COALESCE(metadata, '{}'::jsonb) || '{"stockPreparationFlowId":"read-org"}'::jsonb`)
+      try {
+        for (const [method, route] of [['GET', '/api/approvals/<id>'], ['GET', '/api/approvals/<id>/history'], ['POST', '/api/approvals/<id>/remind'],
+          ['GET', '/api/multitable/stock-prep-flow-context/<id>']] as const) {
+          const ask = (id: string) => fx.call('aAdmin', method, route.replace('<id>', id), method === 'POST' ? { body: {} } : {})
+          expect.soft((await ask(fx.objects.a.ids.approval!)).status, `${method} ${route}`).toBe(200)
+          const unknown = answer(await ask(UNKNOWN), UNKNOWN)
+          for (const id of [idOf('b', 'seat'), idOf('none', 'seat'), fx.objects.b.ids.approval!]) {
+            expect.soft(answer(await ask(id), id), `${method} ${route} ${id}`).toEqual(unknown)
+          }
         }
+      } finally {
+        await marked(`metadata - 'stockPreparationFlowId'`)
       }
     })
 

@@ -365,7 +365,7 @@ const omissions: Inventory = {
     'GET /sheets/:sheetId/automations/:ruleId/dingtalk-person-deliveries → listAutomationDingTalkPersonDeliveries (conditional)': [compatibility('listAutomationDingTalkPersonDeliveries')],
     'GET /sheets/:sheetId/automations/:ruleId/dingtalk-person-deliveries → listAutomationDingTalkPersonDeliveries': [compatibility('listAutomationDingTalkPersonDeliveries')],
   },
-  'services/AfterSalesApprovalBridgeService.ts': { 'loadApprovalSummaryForPlugin → getApproval': ['open: MO-H10 MX-42'] },
+  'services/AfterSalesApprovalBridgeService.ts': { 'loadApprovalSummaryForPlugin → getApproval': [compatibility('getApproval')] },
   'services/ApprovalProductService.ts': {
     'applyApprovalDepartureTransfer → resolveApprovalRequesterOrgRelations': [behind('isMultiOrgStrict → the manager the departure names, a member of its organization (looked up here only in compatibility mode)')],
   },
@@ -1058,7 +1058,7 @@ describe('multitable administrator decisions and optional organization arguments
 
   it('rejects an open review when its family is sealed', () => {
     const entry = { [sample]: { review: ['open: MO-H10 MX-42'] } } satisfies Inventory
-    expect(() => checkReviews(entry, { 'MX-42': { ...FAMILIES['MX-42'], status: 'sealed' } })).toThrow('routes/sample.ts review')
+    expect(() => checkReviews(entry, { 'MX-42': { ...FAMILIES['MX-42'], owner: 'MO-H10', status: 'sealed' } })).toThrow('routes/sample.ts review')
   })
 
   it('matches the reviewed sites in both directions', () => {
