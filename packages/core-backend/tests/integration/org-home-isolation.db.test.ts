@@ -227,6 +227,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         roleId: '',
         admissionNamespaces: [],
         attendanceOrgId: null,
+        actingOrgId: null,
         attendanceGroupId: null,
         attendanceGroupName: null,
         defaultShiftId: null,

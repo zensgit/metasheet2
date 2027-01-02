@@ -936,6 +936,7 @@ describe('single user BIRTH command on actual PostgreSQL', () => {
       roleId: fixture.roleId,
       admissionNamespaces: fixture.admissionNamespaces,
       attendanceOrgId: fixture.orgId,
+      actingOrgId: null,
       attendanceGroupId: fixture.groupId,
       attendanceGroupName: fixture.groupId ? 'Synthetic group' : null,
       defaultShiftId: fixture.shiftId,

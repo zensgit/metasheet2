@@ -283,8 +283,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['GET /api/admin/roles/:roleId/members', { target: 'isolate', status: 'sealed', owner: 'MO-H4', org: 'session' }],
     ['GET /api/admin/session-revocations', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
     ['GET /api/admin/users', { target: 'isolate', status: 'sealed', owner: 'MO-H4', org: 'session' }],
-    // A platform command, like the two home-org ones below: it may name another organization, whose first administrator has
-    // to be made somewhere. Without a name the account is made in the organization of the session.
+    // A platform command, like the two home-org ones below, for the first administrator of a new organization only: another
+    // organization may be named while it has no administrator in use. Without a name the account is made in the one of the session.
     ['POST /api/admin/users', { owner: 'MO-H8b' }],
     ['POST /api/admin/users/:id/activate', { target: 'isolate', status: 'sealed', owner: 'MO-H8b', org: 'session' }],
     'GET /api/admin/users/:userId/access',

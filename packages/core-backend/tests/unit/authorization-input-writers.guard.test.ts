@@ -1414,6 +1414,7 @@ const PLATFORM_ROLE_IMPORTS: Record<string, readonly string[]> = {
     "import { parseCanonicalAttendanceRolloutOrgKeyV1, resolveSegmentCalculationPosture, tryAcquireAttendanceCalculationRolloutLockForBirthV1, } from '../attendance/w4c0-identity'",
     "import type { CanonicalAttendanceRolloutOrgKeyV1 } from '../attendance/w4c0-identity'",
     "import { isMultiOrgStrict } from '../org/multi-org-mode'",
+    "import { firstAdministratorLockKey, hasAdministratorInUse, OrgAdministersItselfError } from '../org/org-administrators'",
     "import { PlatformActorAuthorityLost } from './platform-actor-authority'",
     "import { RoleRowMissingError } from './role-row-contract'",
     "import { assertAuthorizationInputTx, AuthorizationInputContractError } from '../rbac/authorization-input-brand'",
