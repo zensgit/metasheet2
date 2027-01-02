@@ -201,6 +201,7 @@
                 >&#x270E;</button>
               </div>
             </template>
+            <div class="multitable-home__card-meta">{{ creationLabel(base) }}</div>
             <code v-show="shownIds.has(base.id)" :id="`home-base-id-${base.id}`" class="multitable-home__base-id">{{ base.id }}</code>
             <div
               v-if="base.lastOpenedAt"
@@ -245,7 +246,9 @@ import { useRouter } from 'vue-router'
 import { Star, StarFilled } from '@element-plus/icons-vue'
 import { multitableClient } from '../multitable/api/client'
 import { baseIconText } from '../multitable/utils/base-icon'
+import { formatBusinessTimestamp } from '../multitable/utils/business-timezone'
 import { useAuth } from '../composables/useAuth'
+import { useLocale } from '../composables/useLocale'
 import { useFeatureFlags } from '../stores/featureFlags'
 import { createElearningDraft } from '../composables/useElearningDraft'
 import { listGradebookCourses, listSharedGradeTables } from '../services/elearningGradebook'
@@ -271,6 +274,14 @@ import { MtButton } from '../multitable/ui'
 const TemplateCenterRouteName = AppRouteNames.MULTITABLE_TEMPLATES
 
 const router = useRouter()
+const { isZh } = useLocale()
+
+function creationLabel(base: MetaBase): string {
+  const unknown = isZh.value ? '未知' : 'Unknown'
+  const day = formatBusinessTimestamp(base.createdAt, { precision: 'day' }) ?? unknown
+  const creator = base.creatorName?.trim() || unknown
+  return isZh.value ? `创建于 ${day} · 创建人 ${creator}` : `Created on ${day} · Created by ${creator}`
+}
 
 const bases = ref<MetaBase[]>([])
 const templates = ref<MetaTemplate[]>([])
@@ -877,6 +888,16 @@ onMounted(loadHomeData)
   align-items: center;
   gap: 6px;
 }
+
+.multitable-home__card-title h3 { min-width: 0; }
+.multitable-home__card-title .multitable-home__open {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.multitable-home__card-meta { margin-top: 4px; color: #64748b; font-size: 12px; overflow-wrap: anywhere; }
 
 .multitable-home__rename {
   flex-shrink: 0;
