@@ -310,7 +310,8 @@ try {
   $evidence | ConvertTo-Json | Set-Content -LiteralPath 'C:\r95assets\evidence.json' -Encoding UTF8
   Write-Host "REHEARSAL PASS $Route -> R95 ($($newManifest.freshCount) migrations)"
 } finally {
-  & pm2.cmd kill *> $null
+  try { & pm2.cmd kill *> $null } catch { }
+  $global:LASTEXITCODE = 0
   & "$bin\pg_ctl.exe" -D C:\pgdata -m fast -w stop | Out-Null
 }
 exit 0
