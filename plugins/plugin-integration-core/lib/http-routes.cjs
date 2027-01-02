@@ -19046,14 +19046,17 @@ function registerIntegrationRoutes({ context, services, logger } = {}) {
     const archive = handlerName === 'tableActionMvpPersist' || handlerName === 'stockPreparationMvpSyncPersist'
     context.api.http.addRoute(method, path, async (req, res) => {
       const autoArchive = handlerName === 'stockPreparationPlmBomSourceRun' && stockPreparationPlmAutoPersistEnabled()
+      let bound = false
       try {
         bindSessionTenant(context, req)
+        bound = true
         const response = await handler(req, res)
         if (archive || autoArchive) logMvpPersistOutcome(logger || context.logger, path, res.statusCode)
         return response
       } catch (error) {
         if (archive || autoArchive) {
-          const { status, error: body } = mvpPersistErrorResponse(toValuesFree(error))
+          // A refusal of the session's organization comes before the route's own work and answers as on every route.
+          const { status, error: body } = bound ? mvpPersistErrorResponse(toValuesFree(error)) : errorResponse(error)
           const response = sendJson(res, status, { ok: false, error: body })
           logMvpPersistOutcome(logger || context.logger, path, status, body.code)
           return response
