@@ -374,6 +374,8 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
       }],
       // A merged message whose link still opens the row: it waits for its batch, and it has been sent.
       ['automation 2', id => mergedMessage(id, id)],
+      // One whose link was emptied opens nothing any more, and goes on saying which row it was about.
+      ['automation 2', id => mergedMessage(id, null)],
       ['automation 1', id => fx.db.query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled)
         VALUES ($1, $2, 'rule', 'record.created', 'update_record', $3, false)`, [randomUUID(), sheet, JSON.stringify({ targetRecordId: id })])],
     ]
@@ -387,8 +389,6 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     vi.unstubAllEnvs()
     const [plain, ...held] = ids as [string, ...string[]]
     for (const [index, [, add]] of cases.entries()) await add(record(held[index]!))
-    // A message whose link was emptied opens nothing any more: it keeps what it was about, and nobody's row in its place.
-    await mergedMessage(record(plain), null)
     const tables = ['meta_links', 'meta_comments', 'multitable_attachments', 'record_permissions', 'meta_record_subscriptions',
       'multitable_batch_pushes', 'multitable_batch_push_groups', 'meta_automation_batch_rows', 'meta_automation_batch_delivery_rows']
     const hanging = async () => Promise.all([...tables.map(table => `SELECT to_jsonb(t) AS row FROM ${table} t`),
@@ -397,14 +397,30 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     const before = await hanging()
     const kept = { ...summary, found: ids.length, kept: held.length, attached: {
       comments: 2, links: 2, attachments: 1, permissions: 1, subscriptions: 1, values: 1, lock: 1, 'unsaved edits': 2, 'API writes': 1, history: 1,
-      'batch plans': 1, automation: 3,
+      'batch plans': 1, automation: 5,
     } }
+    const { HARD_RULE_SPEC, readScanCatalog, runHardRuleCheck } = await import('../../src/org/hard-rule-scanner')
+    const query = fx.db.query.bind(fx.db)
+    const catalog = await readScanCatalog(query)
+    const messages = HARD_RULE_SPEC.checks.filter(({ id }) => /^x:meta_automation_batch_(delivery_)?rows\.(live_)?record_id$/.test(id))
+    /** What the readiness scan counts of the two names each row of a message has. */
+    const scanned = async () => Object.fromEntries(await Promise.all(messages.map(async (check) => {
+      const run = await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)
+      return [check.id, run.state === 'ran' ? run.counts : run]
+    })))
+    const clean = Object.fromEntries(['rows', 'delivery_rows'].flatMap(table => ['record_id', 'live_record_id'].map(column =>
+      [`x:meta_automation_batch_${table}.${column}`, { violations: 0, dangling: 0, unresolved: 0, listed: 0 }])))
+    expect(await scanned()).toEqual(clean)
     const lines: string[] = []
     const log = (message: string) => { lines.push(message) }
     const said = held.map((id, index) => `approval ${id} stays where it is: ${cases[index]![0]}`).sort()
-    expect(await move({ apply: false, log })).toEqual(kept)
-    expect(lines.splice(0).sort()).toEqual(said)
-    expect(await move({ apply: true, log })).toEqual({ ...kept, moved: 1 })
+    const [counted, toldBefore] = [await move({ apply: false, log }), lines.splice(0)]
+    const done = await move({ apply: true, log })
+    // Nobody has cleared anything away yet: what stayed behind names no row that lies in another organization by now.
+    expect(await scanned()).toEqual(clean)
+    expect(counted).toEqual(kept)
+    expect(toldBefore.sort()).toEqual(said)
+    expect(done).toEqual({ ...kept, moved: 1 })
     expect(lines.splice(0).sort()).toEqual(said)
     expect(await hanging()).toEqual(before)
     for (const id of held) expect((await placeOf(id)).base).toBe(DEFAULT_BASE)
@@ -435,8 +451,8 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
       'approval_record_projection.record_id': 'the mapping, written anew with the row',
       'oapi_write_audit.record_ids': 'a list: counted by a statement of its own',
       'meta_comments.target_id': 'names the same row as row_id',
-      'meta_automation_batch_rows.record_id': 'says what the message was about; the row it still stands for is live_record_id',
-      'meta_automation_batch_delivery_rows.record_id': 'says what the message was about; the row its link still opens is live_record_id',
+      'meta_automation_batch_rows.live_record_id': 'the same row as record_id, or none any more',
+      'meta_automation_batch_delivery_rows.live_record_id': 'the same row as record_id, or none any more',
       'meta_record_yjs_control.record_id': 'counted while it holds edits the row does not have',
       'meta_record_yjs_states.record_id': 'made from the row, and not opened again for the one that takes its place',
       'meta_record_yjs_updates.record_id': 'made from the row, and not opened again for the one that takes its place',

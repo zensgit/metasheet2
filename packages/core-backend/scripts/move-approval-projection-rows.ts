@@ -66,8 +66,10 @@ export const NAMES_A_RECORD: ReadonlyArray<readonly [kind: string, table: string
   ['automation', 'multitable_automation_approval_bridges', 'record_id'],
   ['automation', 'multitable_automation_suspensions', 'record_id'],
   ['automation', 'meta_automation_date_reminder_fires', 'record_id'],
-  ['automation', 'meta_automation_batch_rows', 'live_record_id'],
-  ['automation', 'meta_automation_batch_delivery_rows', 'live_record_id'],
+  // Not by `live_record_id`, which is the same row or none: the readiness scan compares the organizations of a message and
+  // the row it was about also when its link opens nothing any more.
+  ['automation', 'meta_automation_batch_rows', 'record_id'],
+  ['automation', 'meta_automation_batch_delivery_rows', 'record_id'],
   ['automation', 'multitable_button_run_dedup', 'record_id'],
   ['messages', 'dingtalk_group_deliveries', 'record_id'],
   ['AI runs', 'multitable_ai_bulk_job_rows', 'record_id'],
