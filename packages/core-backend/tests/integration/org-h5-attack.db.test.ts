@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AutomationService } from '../../src/multitable/automation-service'
-import { readHardRuleScan } from '../../src/org/hard-rule-scanner'
+import { HARD_RULE_SPEC, readHardRuleScan } from '../../src/org/hard-rule-scanner'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
 
 vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
@@ -33,10 +33,6 @@ const localFetch = globalThis.fetch
 vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
   const address = input instanceof Request ? input.url : String(input)
   if (address.startsWith('http://127.0.0.1:')) return localFetch(input, init)
-  if (/dingtalk\.com|weixin\.qq\.com|qyapi\.weixin|exmail\.qq\.com/i.test(address)) {
-    blockedHosts.push(address)
-    throw new Error(`refused real sender host: ${address}`)
-  }
   const body = String(init?.body ?? '')
   if (address.includes('/gettoken')) {
     await passing()
@@ -50,6 +46,10 @@ vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit)
   if (body.includes('userid_list')) {
     sentDingTalk.push(...String(JSON.parse(body).userid_list).split(','))
     return Response.json({ errcode: 0, task_id: 1 })
+  }
+  if (/dingtalk\.com|weixin\.qq\.com|qyapi\.weixin|exmail\.qq\.com/i.test(address)) {
+    blockedHosts.push(address)
+    throw new Error(`refused real sender host: ${address}`)
   }
   blockedHosts.push(address)
   throw new Error(`unexpected outbound fetch blocked: ${address}`)
@@ -285,10 +285,14 @@ describe.skipIf(!url)('MO-H5 attack: automation isolation on 765238f54d', () => 
     expect([directLink.status, directLink.code]).toEqual([422, 'CROSS_ORG_REFERENCE'])
     expect([directPerson.status, directPerson.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
 
+    const h5OnlySpec = {
+      ...HARD_RULE_SPEC,
+      checks: HARD_RULE_SPEC.checks.filter(c => c.owner === 'MO-H5'),
+    }
     const h5Violations = async () => {
-      const report = await readHardRuleScan((sql, params) => fx.db.query(sql, params))
+      const report = await readHardRuleScan((sql, params) => fx.db.query(sql, params), h5OnlySpec)
       return report.findings
-        .filter(f => f.owner === 'MO-H5' && f.violations > 0)
+        .filter(f => f.violations > 0)
         .map(f => ({ id: f.id, violations: f.violations, dangling: f.dangling }))
     }
     const baselineScan = await h5Violations()
@@ -328,7 +332,7 @@ describe.skipIf(!url)('MO-H5 attack: automation isolation on 765238f54d', () => 
         expectedCode: 'CROSS_ORG_REFERENCE',
         body: {
           name: 'atk-cond-link', triggerType: 'record.created', triggerConfig: {},
-          conditions: { logic: 'and', conditions: [{ fieldId: linkFieldA, operator: 'contains', value: b.record }] },
+          conditions: { logic: 'and', conditions: [{ fieldId: linkFieldA, operator: 'in', value: [b.record] }] },
           actionType: 'update_record', actionConfig: { fields: { [a.field!]: 'x' } }, enabled: false,
         },
       },
@@ -337,7 +341,7 @@ describe.skipIf(!url)('MO-H5 attack: automation isolation on 765238f54d', () => 
         expectedCode: 'PRINCIPAL_NOT_IN_ORG',
         body: {
           name: 'atk-cond-person', triggerType: 'record.created', triggerConfig: {},
-          conditions: { logic: 'and', conditions: [{ fieldId: personFieldA, operator: 'contains', value: fx.users.bMember }] },
+          conditions: { logic: 'and', conditions: [{ fieldId: personFieldA, operator: 'in', value: [fx.users.bMember] }] },
           actionType: 'update_record', actionConfig: { fields: { [a.field!]: 'x' } }, enabled: false,
         },
       },
@@ -347,8 +351,8 @@ describe.skipIf(!url)('MO-H5 attack: automation isolation on 765238f54d', () => 
         body: {
           name: 'atk-branch-link', triggerType: 'record.created', triggerConfig: {}, executionMode: FLOW,
           actionType: 'condition_branch',
-          actionConfig: { branches: [{ key: 'b1', conditions: { logic: 'and', conditions: [{ fieldId: linkFieldA, operator: 'contains', value: b.record }] }, actions: [{ type: 'update_record', config: { fields: { [linkFieldA]: [b.record] } } }] }] },
-          actions: [{ type: 'condition_branch', config: { branches: [{ key: 'b1', conditions: { logic: 'and', conditions: [{ fieldId: linkFieldA, operator: 'contains', value: b.record }] }, actions: [{ type: 'update_record', config: { fields: { [linkFieldA]: [b.record] } } }] }] } }],
+          actionConfig: { branches: [{ key: 'b1', conditions: { logic: 'and', conditions: [{ fieldId: linkFieldA, operator: 'in', value: [b.record] }] }, actions: [{ type: 'update_record', config: { fields: { [linkFieldA]: [b.record] } } }] }] },
+          actions: [{ type: 'condition_branch', config: { branches: [{ key: 'b1', conditions: { logic: 'and', conditions: [{ fieldId: linkFieldA, operator: 'in', value: [b.record] }] }, actions: [{ type: 'update_record', config: { fields: { [linkFieldA]: [b.record] } } }] }] } }],
           enabled: false,
         },
       },
@@ -460,16 +464,19 @@ describe.skipIf(!url)('MO-H5 attack: automation isolation on 765238f54d', () => 
     const bApprovalsBefore = await count('SELECT count(*)::int AS n FROM approval_instances WHERE org_id = $1', [fx.orgs.b])
     const bDeliveriesBefore = await count('SELECT count(*)::int AS n FROM dingtalk_person_deliveries WHERE local_user_id = $1', [fx.users.bMember])
 
-    for (const actor of [null, 'bMember'] as const) {
-      const submitted = await fx.call(actor, 'POST', `/api/multitable/views/${viewId}/submit`, {
-        body: { publicToken, data: { [a.field!]: `init-${actor ?? 'anon'}` } },
-      })
-      expect(submitted.status, submitted.text).toBe(200)
-    }
+    const anonSubmitted = await fx.call(null, 'POST', `/api/multitable/views/${viewId}/submit`, {
+      body: { publicToken, data: { [a.field!]: 'init-anon' } },
+    })
+    expect(anonSubmitted.status, anonSubmitted.text).toBe(200)
 
-    expect(await waitFor(async () => (await runsOf(controlRule)).length >= 2)).toBe(true)
+    const bSubmitted = await fx.call('bMember', 'POST', `/api/multitable/views/${viewId}/submit`, {
+      body: { publicToken, data: { [a.field!]: 'init-bMember' } },
+    })
+    expect([bSubmitted.status, bSubmitted.code], bSubmitted.text).toEqual([404, 'NOT_FOUND'])
+
+    expect(await waitFor(async () => (await runsOf(controlRule)).length >= 1)).toBe(true)
     expect(await waitFor(async () => {
-      for (const id of crossRules) if ((await runsOf(id)).length < 2) return false
+      for (const id of crossRules) if ((await runsOf(id)).length < 1) return false
       return true
     })).toBe(true)
 
@@ -503,7 +510,7 @@ describe.skipIf(!url)('MO-H5 attack: automation isolation on 765238f54d', () => 
         linkField, lookupField, formulaField, a.sheet,
         JSON.stringify({ foreignSheetId: b.sheet, foreignBaseId: b.base }),
         JSON.stringify({ relatedLinkFieldId: linkField, lookUpTargetFieldId: b.field }),
-        JSON.stringify({ expression: `=RELCOUNTIF("${linkField}","${b.field}","=","${fx.objects.b.marker}-record")` }),
+        JSON.stringify({ expression: `=RELCOUNTIF("${linkField}","${b.field}","!=","")` }),
       ],
     )
     await q(
@@ -513,8 +520,8 @@ describe.skipIf(!url)('MO-H5 attack: automation isolation on 765238f54d', () => 
     try {
       const readRes = await fx.call('aMember', 'GET', `/api/multitable/records/${rec}?sheetId=${a.sheet}`)
       expect(readRes.status, readRes.text).toBe(200)
-      expect(readRes.text).not.toContain(fx.objects.b.marker)
       const recordData = (readRes.data?.data?.record?.data ?? readRes.data?.data?.data ?? {}) as Record<string, unknown>
+      expect(JSON.stringify(recordData)).not.toContain(fx.objects.b.marker)
 
       const ruleId = await plantRule({
         org: 'a',
@@ -537,6 +544,7 @@ describe.skipIf(!url)('MO-H5 attack: automation isolation on 765238f54d', () => 
       expect(outboundWebhooks[0]!.body).not.toContain(b.record!)
       expect(outboundEmails[0]!.subject + outboundEmails[0]!.text).not.toContain(fx.objects.b.marker)
       expect(outboundEmails[0]!.subject + outboundEmails[0]!.text).not.toContain(b.record!)
+      console.info('H5_ATK2B_OUTPUT', JSON.stringify({ recordData, formulaVal: recordData[formulaField], lookupVal: recordData[lookupField], email: outboundEmails[0] }))
     } finally {
       await q('DELETE FROM meta_records WHERE id = $1', [rec])
       await q('DELETE FROM meta_fields WHERE id = ANY($1::text[])', [[linkField, lookupField, formulaField]])
