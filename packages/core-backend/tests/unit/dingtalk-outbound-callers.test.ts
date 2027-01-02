@@ -2,7 +2,7 @@ import type { Request, Response as HttpResponse, Router } from 'express'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { deliverDirectoryInactiveLinkedAlert, deliverDirectorySyncFailureAlert } from '../../src/directory/directory-sync-alert-delivery'
 import { ApprovalBreachDingTalkChannel } from '../../src/services/breach-channels/dingtalk-channel'
-import { DingTalkTodoMirrorWorker } from '../../src/services/dingtalk-todo-mirror-worker'
+import { DingTalkTodoMirrorWorker, type TodoMirrorRow } from '../../src/services/dingtalk-todo-mirror-worker'
 import { prepareElearningDingTalkNotification } from '../../src/services/elearning-notification-dingtalk'
 import { DingTalkTaskDeliveryChannel, classifyTaskDingTalkSendError, normalizeTaskDingTalkBaseUrl } from '../../src/services/task-notification-dingtalk'
 import { DingTalkWorkNotificationAdapter } from '../../src/notifications/adapters/dingtalk-work-notification-adapter'
@@ -65,24 +65,82 @@ describe('DingTalk workers carry the organization of the delivery', () => {
     expectScope(stubs.token.mock.calls[0]?.[0])
   })
 
-  it.each(['sending', 'completing'])('uses the approval mirror row for %s', async (status) => {
-    const readConfig = vi.fn(async () => config)
+  function approvalMirror(status: 'sending' | 'completing', approval: 'owned' | 'foreign' | 'replaced' = 'owned') {
+    const templateId = '02222222-2222-4222-8222-222222222222'
+    const mirror = {
+      id: 'mirror', org_id: orgId, instance_id: 'approval', template_id: templateId, request_no: 'STALE',
+      node_key: 'review', entry_epoch: 1, recipient_user_id: 'member', source_key: 'seat', status, attempt_count: 1,
+      recipient_union_id: status === 'completing' ? 'recipient' : null,
+      integration_id: status === 'completing' ? integrationId : null,
+      dingtalk_task_id: status === 'completing' ? 'task' : null,
+    } satisfies TodoMirrorRow
+    const readConfig = vi.fn(async () => ({ ...config, ...identity }))
+    const resolveOperatorUnionId = vi.fn(async () => 'operator')
     const todo = vi.fn().mockResolvedValue({ taskId: 'task', raw: {} })
+    const terminal = vi.fn()
     const worker = new DingTalkTodoMirrorWorker({
-      query: async <T>(sql: string) => {
-        const rows = sql.includes('WITH claim AS') ? [{
-          id: 'mirror', org_id: orgId, integration_id: integrationId, status, attempt_count: 1,
-          dingtalk_task_id: 'task', instance_id: 'approval', recipient_user_id: 'member', source_key: 'seat',
-        }] : sql.includes('FROM user_orgs') ? [{}]
-          : sql.includes('FROM directory_account_links') ? [{ integration_id: integrationId, union_id: 'recipient' }]
-          : sql.includes('AS seat_live') ? [{ seat_live: true }] : []
-        return { rows: rows as T[], rowCount: 1 }
+      query: async <T>(sql: string, params: unknown[] = []) => {
+        const result = (rows: unknown[], rowCount = rows.length) => ({ rows: rows as T[], rowCount })
+        if (sql.includes('WITH claim AS')) return result([mirror])
+        if (sql.includes('LEFT JOIN approval_templates')) {
+          expect(params).toEqual([mirror.instance_id, orgId])
+          expect(sql).toContain('i.org_id = $2')
+          expect(sql).toContain('t.org_id = i.org_id')
+          return result(approval === 'foreign' ? [] : [{
+            templateId: approval === 'replaced' ? '03333333-3333-4333-8333-333333333333' : templateId,
+            templateName: 'Local template', requestNo: 'LOCAL-REQUEST',
+          }])
+        }
+        if (sql.includes('FROM user_orgs')) {
+          expect(params).toEqual([mirror.recipient_user_id, orgId])
+          return result([{}])
+        }
+        if (sql.includes('FROM directory_account_links')) {
+          expect(params).toEqual([mirror.recipient_user_id, orgId])
+          return result([{ integration_id: integrationId, union_id: 'recipient' }])
+        }
+        if (sql.includes('AS seat_live')) return result([{ seat_live: true }])
+        if (sql.includes('UPDATE dingtalk_todo_mirrors')) {
+          if (sql.includes('SET status = $5')) terminal(...params.slice(4))
+          return result([], 1)
+        }
+        throw new Error('Unexpected mirror query')
       },
-      resolveOperatorUnionId: async () => 'operator', readConfig, createTodoTask: todo, completeTodoTask: todo,
+      resolveOperatorUnionId, readConfig, createTodoTask: todo, completeTodoTask: todo,
     })
-    await worker.runBatch()
+    return { worker, readConfig, resolveOperatorUnionId, todo, terminal }
+  }
+
+  it.each(['sending', 'completing'] as const)('uses the approval mirror row for %s', async (status) => {
+    const { worker, readConfig, resolveOperatorUnionId, todo } = approvalMirror(status)
+    const result = await worker.runBatch()
+    expect(result).toMatchObject({ claimed: 1, [status === 'sending' ? 'created' : 'completed']: 1 })
+    expect(resolveOperatorUnionId).toHaveBeenCalledWith(integrationId, orgId)
     expect(readConfig).toHaveBeenCalledWith(integrationId, { orgId })
+    expect(stubs.token).toHaveBeenCalledTimes(1)
+    expectScope(stubs.token.mock.calls[0]?.[0])
+    expect(todo).toHaveBeenCalledTimes(1)
     expectScope(todo.mock.calls[0]?.[3])
+    if (status === 'sending') {
+      expect(todo.mock.calls[0][2]).toMatchObject({
+        executorUnionIds: ['recipient'], subject: expect.stringContaining('Local template LOCAL-REQUEST'),
+      })
+    } else {
+      expect(todo.mock.calls[0][2]).toBe('task')
+    }
+  })
+
+  it.each([
+    ['sending', 'foreign'], ['completing', 'foreign'],
+    ['sending', 'replaced'], ['completing', 'replaced'],
+  ] as const)('skips %s before reading credentials when the approval is %s', async (status, approval) => {
+    const { worker, readConfig, resolveOperatorUnionId, todo, terminal } = approvalMirror(status, approval)
+    expect(await worker.runBatch()).toMatchObject({ claimed: 1, skipped: 1, created: 0, completed: 0 })
+    expect(terminal).toHaveBeenCalledWith('skipped', 'todo_approval_unavailable', false)
+    expect(resolveOperatorUnionId).not.toHaveBeenCalled()
+    expect(readConfig).not.toHaveBeenCalled()
+    expect(stubs.token).not.toHaveBeenCalled()
+    expect(todo).not.toHaveBeenCalled()
   })
 
   it('keeps the verified endpoint organization through both adapter reads and the test send', async () => {

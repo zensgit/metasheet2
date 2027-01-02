@@ -18,7 +18,7 @@ import { buildOapiAuditContext, oapiWriteAuditBoundary } from '../multitable/oap
 import { poolManager } from '../integration/db/connection-pool'
 import { resolveRequestAccess, type ResolvedRequestAccess } from '../multitable/access'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { isApprovalProjectionBaseId } from '../multitable/approval-projection-constants'
+import { loadApprovalProjectionBaseIds } from '../multitable/approval-projection-constants'
 import { isUndefinedColumnError, isUndefinedTableError } from '../utils/database-errors'
 import {
   canAccessElearningProjectionSheet,
@@ -334,12 +334,13 @@ async function loadInboxRowDenySheetIds(query: QueryFn, sheetIds: readonly strin
       'SELECT id, row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = ANY($1::text[])',
       [ids],
     )
+    const rows = result.rows as Array<{ id?: unknown; enabled?: unknown; base_id?: unknown } | undefined>
+    const baseOf = (row: { base_id?: unknown } | undefined): string | null => (typeof row?.base_id === 'string' ? row.base_id : null)
+    const projectionBaseIds = await loadApprovalProjectionBaseIds(query, rows.map(baseOf))
     const enabled = new Set<string>()
-    for (const row of result.rows as Array<{ id?: unknown; enabled?: unknown; base_id?: unknown } | undefined>) {
+    for (const row of rows) {
       if (!row || typeof row.id !== 'string') continue
-      if (isApprovalProjectionBaseId(typeof row.base_id === 'string' ? row.base_id : null) || row.enabled === true) {
-        enabled.add(row.id)
-      }
+      if (projectionBaseIds.has(baseOf(row)) || row.enabled === true) enabled.add(row.id)
     }
     return ids.filter((id) => enabled.has(id))
   } catch (err) {

@@ -214,6 +214,8 @@ export function buildExtendedSmokeFixture(salt, projectPrefix = 'stockprep-t4') 
   const qtyA = 7.03125
   const qtyB = 3.40625
   const qtyC = 1.15625
+  const totalB = 23.9501953125
+  const totalC = 8.1298828125
   const material = (erpMaterialId, code, internalId, name) => ({
     erpMaterialId,
     erpMaterialCode: code,
@@ -244,9 +246,9 @@ export function buildExtendedSmokeFixture(salt, projectPrefix = 'stockprep-t4') 
     defaultDesignUnit: unitPlm,
     expansionResult: {
       rows: [
-        { componentSourceId: `T4OBJ_A_${salt}`, componentCode: drawingA, sourceVersion: 'V1', path: pathA, rawQuantity: qtyA, depth: 1 },
-        { componentSourceId: `T4OBJ_B_${salt}`, parentSourceId: `T4OBJ_A_${salt}`, componentCode: drawingB, sourceVersion: 'V1', path: pathB, rawQuantity: qtyB, depth: 2 },
-        { componentSourceId: `T4OBJ_C_${salt}`, parentSourceId: `T4OBJ_A_${salt}`, componentCode: drawingC, sourceVersion: 'V1', path: pathC, rawQuantity: qtyC, depth: 2 },
+        { componentSourceId: `T4OBJ_A_${salt}`, componentCode: drawingA, sourceVersion: 'V1', path: pathA, rawQuantity: qtyA, totalQuantity: qtyA, depth: 0 },
+        { componentSourceId: `T4OBJ_B_${salt}`, parentSourceId: `T4OBJ_A_${salt}`, componentCode: drawingB, sourceVersion: 'V1', path: pathB, rawQuantity: qtyB, totalQuantity: totalB, depth: 1 },
+        { componentSourceId: `T4OBJ_C_${salt}`, parentSourceId: `T4OBJ_A_${salt}`, componentCode: drawingC, sourceVersion: 'V1', path: pathC, rawQuantity: qtyC, totalQuantity: totalC, depth: 1 },
       ],
       rowErrors: [],
     },
@@ -256,7 +258,7 @@ export function buildExtendedSmokeFixture(salt, projectPrefix = 'stockprep-t4') 
     sentinels: [
       drawingA, drawingB, drawingC, pathA, pathB, pathC, unitPlm, unitErp,
       erpItemA, erpItemB, erpItemC, materialNameA, materialNameB, materialNameC,
-      String(qtyA), String(qtyB), String(qtyC), sourceProjectNo, projectName,
+      String(qtyA), String(qtyB), String(qtyC), String(totalB), String(totalC), sourceProjectNo, projectName,
       // R5: every value-bearing request token this fixture mints doubles as a leak-scan sentinel per
       // this file's own convention (see header). The label never crosses in cleartext, and the
       // evidence/optionSync halves of the sandbox target responses only ever project an objectIdHash.

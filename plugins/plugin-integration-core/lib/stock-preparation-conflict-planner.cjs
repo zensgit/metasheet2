@@ -13,6 +13,7 @@ const {
   MACHINE_WRITEBACK_FIELD_IDS,
   STOCK_PREPARATION_MAIN_TABLE_TEMPLATE,
   normalizeStockPreparationTemplate,
+  withOptionalColumns,
 } = require('./stock-preparation-templates.cjs')
 const { planReparentedPrepFields } = require('./stock-preparation-reparented-prep-fields.cjs')
 const { __internals: { makeIdempotencyKey } } = require('./stock-preparation-bom-expansion.cjs')
@@ -1671,15 +1672,16 @@ function makeSkipDecision(row) {
 }
 
 // Batch-refresh step 5 PR-8 — THE CONTROLLED UPDATE (design §10.3 (2); plan §3.4 step 3 「受控更新机器字段。不改键、
-// 不搬结构、不覆盖人工填写」): ONE UPDATE per record a confirmed change plan authorizes, patching EXACTLY the plan's
-// fields with the plan's after values (+ the RUN stamps) — never the whole plm band (no `active`, no lineage, no key,
+// 不搬结构、不覆盖人工填写」): ONE UPDATE per authorized record, with the plan's after values, the source unit
+// when configured and the RUN stamps — never the whole plm band (no `active`, no lineage, no key,
 // path or parent), never a human column. `key` is the existing row's own key (for a continued relationship's row: its
 // OLD key — the one exception to "continued rows receive no patch", plan §4). The values are THIS computation's (the
 // first pass observed them); the version the writer fences on comes from the apply's in-lease read, never from here.
-function makeChangePlanUpdateDecision(key, entry, runId, plannedAt, humanFields, changePlanId) {
+function makeChangePlanUpdateDecision(key, entry, runId, plannedAt, humanFields, changePlanId, designUnit) {
   const changed = Object.keys(entry.writeFields).sort()
   const patch = {}
   for (const fieldId of changed) patch[fieldId] = entry.writeFields[fieldId].after
+  if (designUnit !== undefined) patch.designUnit = designUnit
   Object.assign(patch, runPatch(runId, plannedAt, DECISIONS.UPDATE, JSON.stringify({ type: CHANGE_PLAN_UPDATE_TYPE, changePlanId, changedFields: changed })))
   assertNoHumanFields(patch, humanFields, 'change plan patch')
   assertNoMachineWritebackFields(patch, 'change plan patch')
@@ -1885,8 +1887,8 @@ function assertCompatibleBomPositions(expanded, existing, relationshipProjectNo)
 }
 
 function planOnce(input, continuationInput, changePlanAuthorization) {
-  const template = normalizeTemplate(input.template)
-  const strategy = normalizeStrategy(template, input.conflictStrategy)
+  const normalized = normalizeTemplate(input.template)
+  const strategy = normalizeStrategy(normalized, input.conflictStrategy)
   const runId = normalizeRunId(input.runId)
   const plannedAt = normalizeIsoTime(input.plannedAt)
   const expandedRows = normalizeRows(input.expandedRows, 'expandedRows')
@@ -1900,6 +1902,9 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     ? null
     : carryPolicyModule().normalizeCarryPolicy(input.carryPolicy)
 
+  const writeUnit = input.designUnitWritable !== false
+    && (expandedRows.some(row => row.designUnit !== undefined) || existingRows.some(row => !isBlank(row.designUnit)))
+  const template = writeUnit && input.designUnitWritable ? withOptionalColumns(normalized) : normalized
   const templateHumanFields = fieldIdsByOwnership(template, 'human_preserved')
   if (!sameStringSet(HUMAN_PRESERVED_FIELD_IDS.slice(), templateHumanFields)) {
     throw new StockPreparationConflictPlannerError('human field whitelist drifted from template', {
@@ -1920,8 +1925,8 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     ? new Set(input.extensionFieldIds.filter((fieldId) => typeof fieldId === 'string' && fieldId !== ''))
     : null
   const humanFields = ownership.humanPreservedFieldIds
-  const plmFields = ownership.plmWritableFieldIds
   const templateFields = fieldMapForTemplate(template)
+  const plmFields = ownership.plmWritableFieldIds.filter(id => writeUnit || !templateFields.get(id)?.optionalColumn)
   const counts = {
     [DECISIONS.ADD]: 0,
     [DECISIONS.UPDATE]: 0,
@@ -2026,8 +2031,16 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         humanFields,
         // Step 5 PR-8: the second pass's authorization (null on every other plan).
         authorization: changePlanAuthorization,
+        changePlanUnitRows: changePlanAuthorization && plmFields.includes('designUnit')
+          && normalized.fields.some(field => field.id === 'designUnit') ? resolvedExpanded.keyed : null,
       })
     : null
+
+  function addChangePlanUpdate(key, entry) {
+    addDecision(decisions, counts, makeChangePlanUpdateDecision(
+      key, entry, runId, plannedAt, humanFields, governed.authorization.changePlanId, governed.changePlanUnitFor(key),
+    ))
+  }
 
   const { staying, unmatched } = resolvedExpanded
   // The person who pulls was told how many rows cannot be paired, and said yes: the old ones become inactive with what is
@@ -2097,9 +2110,12 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     // derived parent columns, which is also why a re-pull BACKFILLS them onto rows written
     // before this change: an existing row with no parentDrawing and a resolvable parent is a
     // plm_system-field change like any other.
-    const row = withDenormalizedPlmFields(rows[0], parentIndex, declaredExtensionFieldIds)
+    const incoming = withDenormalizedPlmFields(rows[0], parentIndex, declaredExtensionFieldIds)
     const existingGroup = existing.keyed.get(key)
     const existingRow = existingGroup && existingGroup[0]
+    // 源单位消失时只清除旧值，空行不写占位。
+    const row = writeUnit && isBlank(incoming.designUnit) && !isBlank(existingRow?.designUnit)
+      ? { ...incoming, designUnit: null } : incoming
     if (governed) {
       // Step 4, design §6.2 consumer 1 (the ADD branch) — and stricter: a key a continuation claims, from
       // EITHER end, receives no write decision on ANY branch it can reach (an occupied new position would
@@ -2179,7 +2195,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       // confirmed change plan authorizes exactly it, which makes it the plan's controlled UPDATE.
       const authorized = governed ? governed.authorizedChangeFor(existingRow) : null
       if (authorized) {
-        addDecision(decisions, counts, makeChangePlanUpdateDecision(existingRow.idempotencyKey, authorized, runId, plannedAt, humanFields, governed.authorization.changePlanId))
+        addChangePlanUpdate(existingRow.idempotencyKey, authorized)
         continue
       }
       // The person who pulls said yes to these rows: the UPDATE an ordinary refresh of the row writes, also where
@@ -2225,7 +2241,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     if (governed && governed.detectsContentOf(existingRow) && (existingRow.active !== false || governed.isReviewedKey(existingRow))) {
       const authorized = governed.authorizedChangeFor(existingRow)
       if (authorized) {
-        addDecision(decisions, counts, makeChangePlanUpdateDecision(existingRow.idempotencyKey, authorized, runId, plannedAt, humanFields, governed.authorization.changePlanId))
+        addChangePlanUpdate(existingRow.idempotencyKey, authorized)
         continue
       }
       governed.noteContentChange(row, existingRow, { reason: 'plm_system_refresh' })
@@ -2245,11 +2261,10 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       // row under a continuation is a verification failure (old_record_inactive), not a silent skip.
       const continued = governed.continuedRefFor(key)
       if (continued) {
-        // Step 5 PR-8 (correction C2): the continued relationship's OLD row a confirmed change plan updates — its
-        // authorized fields + RUN stamps only, on its OLD key (never the new position's path / parent / key).
+        // 沿用行只按旧键更新，不搬动结构。
         const authorizedOld = governed.authorizedContinuedUpdateFor(key, rows[0])
         if (authorizedOld) {
-          addDecision(decisions, counts, makeChangePlanUpdateDecision(rows[0].idempotencyKey, authorizedOld, runId, plannedAt, humanFields, governed.authorization.changePlanId))
+          addChangePlanUpdate(rows[0].idempotencyKey, authorizedOld)
           continue
         }
         addDecision(decisions, counts, makeContinuationSkipDecision(key, continued.type, { continuationId: continued.ref.continuationId }))

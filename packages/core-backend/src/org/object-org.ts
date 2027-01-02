@@ -81,6 +81,15 @@ export function directoryDepartmentInOrgSql(departmentColumn: string, orgParamet
     JOIN directory_integrations i ON i.id = d.integration_id WHERE i.org_id = ${orgParameter})`
 }
 
+/** SQL for approval templates in a larger statement: those of the organization of the access and the system ones. */
+export function approvalTemplateOrgCondition(access: OrgBoundAccess, params: unknown[]): string {
+  const org = fenceOrgOf(access)
+  if (org === undefined) return ''
+  if (org === null) return ' AND FALSE'
+  params.push(org)
+  return ` AND (org_id = $${params.length} OR org_attribution = 'system')`
+}
+
 /**
  * A scope template has no organization of its own. All of its groups and departments must be local; while it has none,
  * it belongs to the home organization of its creator.

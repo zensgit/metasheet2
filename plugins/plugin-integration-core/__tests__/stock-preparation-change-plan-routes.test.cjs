@@ -319,6 +319,119 @@ async function confirmedWorld(options = {}) {
   return { st, confirmed: res.body.data }
 }
 
+async function withConfirmedUnitChanges(run) {
+  const { PLM_STOCK_PREPARATION_BOM_READ_PLAN: base } = require('../lib/stock-preparation-bom-expansion.cjs')
+  const st = mount({ readPlan: { ...base, part: { ...base.part, designUnitField: 'PartUnit' } } })
+  try {
+    const parts = st.source.data.DN_PDM_PartLibraryInfo
+    st.source.data.DN_PDM_PartLibraryInfo = parts.map(part =>
+      ['PART-A', 'PART-C'].includes(part.OBJ_ID) ? { ...part, PartUnit: '件' } : part)
+    await firstPull(st)
+    const a = st.sheet.byComponent('PART-A')
+    const c = st.sheet.byComponent('PART-C')
+    const keys = [a, c].map(row => cellOf(row, 'idempotencyKey'))
+    assert.deepEqual([a, c].map(row => cellOf(row, 'designUnit')), ['件', '件'])
+    st.source.data = changedSource()
+    st.source.data.DN_PDM_PartLibraryInfo.find(part => part.OBJ_ID === 'PART-A').PartUnit = '箱'
+    assert.equal(dataOf(await st.dryRun()).status, 'suspended')
+    const { body, page } = await boundConfirmBody(st)
+    assert.doesNotMatch(JSON.stringify(page.proposal.records), /designUnit/)
+    const confirmed = dataOf(await confirm(st, body))
+    assert.equal(confirmed.recordCount, 2)
+    const preview = dataOf(await st.dryRun())
+    await run({ st, a, c, keys, body, token: preview.dryRunToken, start: st.sheet.writes.length })
+  } finally { st.restore() }
+}
+
+test('the confirmed material and quantity changes each write their unit in the same patch', async () => {
+  await withConfirmedUnitChanges(async ({ st, a, c, keys, body, token, start }) => {
+    assert.equal(dataOf(await st.apply(token)).status, 'succeeded')
+    const writes = st.sheet.writes.slice(start)
+    assert.deepEqual(writes.map(([op, id]) => [op, id]).sort(), [['patchRecord', a.id], ['patchRecord', c.id]].sort())
+    assert.ok(writes.every(([, , , fields]) => fields.includes('designUnit')))
+    assert.deepEqual([cellOf(a, 'material'), cellOf(a, 'designUnit')], [CHANGED_MATERIAL, '箱'])
+    assert.deepEqual([cellOf(c, 'rawQuantity'), cellOf(c, 'designUnit')], [5, null])
+    assert.deepEqual([a, c].map(row => cellOf(row, 'idempotencyKey')), keys)
+    const written = dataOf(await current(st)).current.written
+    assert.equal(written.contentMatchesWrite, true)
+    assert.equal(written.planFingerprint, body.planFingerprint)
+    const executionId = written.reviewOrigin.executionId
+    const read = await st.env.store.readExecutionForRecovery({ ...st.scope, executionId })
+    assert.equal(read.intentState, 'ok')
+    assert.deepEqual(read.intent.chunks[0].fieldsets, [['designUnit', 'material'], ['designUnit', 'rawQuantity', 'totalQuantity']])
+  })
+})
+
+test('recovery checks both units after an interrupted finish and closes without another patch', async () => {
+  await withConfirmedUnitChanges(async ({ st, c, token, start }) => {
+    st.env.db.faults.updateRow = ({ table, set }) => table === T.execution && set.status === 'succeeded'
+      ? refreshKit.sqlError('57P01', 'interrupted finish') : null
+    const applied = await st.apply(token)
+    delete st.env.db.faults.updateRow
+    assert.ok(applied.statusCode >= 500)
+    const executionId = st.executions().find(row => row.status === 'running').id
+    const recover = async body => dataOf(await harness.call(st.h.routes, 'POST', `${BASE}/executions/:executionId/recover`, {
+      user: PULLER, params: { projectNo: PROJECT, executionId }, body: { confirmProjectNo: PROJECT, ...body },
+    }))
+    const unit = physicalPrefixOf(c) + 'designUnit'
+    c.data[unit] = '件'
+    assert.equal((await recover({ mode: 'verify' })).report.result, 'unprovable')
+    c.data[unit] = null
+    const { report } = await recover({ mode: 'verify' })
+    assert.equal(report.result, 'landed')
+    assert.equal(report.changePlan.landedRecords, 2)
+    assert.equal(report.remaining.update, 0)
+    assert.equal((await recover({ mode: 'close', verifyDigest: report.verifyDigest })).closed, true)
+    assert.equal(st.sheet.writes.length - start, 2)
+  })
+})
+
+test('unit changes preserve holds but require reconfirming a plan bound to the full source digest', async () => {
+  const { PLM_STOCK_PREPARATION_BOM_READ_PLAN: base } = require('../lib/stock-preparation-bom-expansion.cjs')
+  const st = await suspendedWorld({ readPlan: { ...base, bomDetail: { ...base.bomDetail, designUnitField: 'LineUnit' } } })
+  try {
+    const initial = dataOf(await current(st)).proposal
+    const detail = st.source.data.DN_PDM_BomDetailsInfo[0]
+    for (const unit of ['件', '', '箱']) {
+      detail.LineUnit = unit
+      assert.equal(dataOf(await st.dryRun()).status, 'suspended')
+      const next = dataOf(await current(st)).proposal
+      assert.equal(next.sourceContentDigest === initial.sourceContentDigest, unit === '')
+      assert.equal(next.holdSetFingerprint, initial.holdSetFingerprint)
+      assert.equal(next.planFingerprint, pairing.changePlanFingerprintOf({
+        projectNo: PROJECT, records: initial.records, sourceContentDigest: next.sourceContentDigest,
+      }))
+      assert.deepEqual(next.records, initial.records)
+    }
+    const { body } = await boundConfirmBody(st)
+    const answer = await confirm(st, body)
+    assert.equal(answer.statusCode, 201, JSON.stringify(answer.body))
+    assert.equal(dataOf(await st.dryRun()).status, 'ready')
+    st.env.clock.advance(1000)
+    detail.LineUnit = '包'
+    const moved = dataOf(await st.dryRun())
+    assert.equal(moved.status, 'suspended')
+    assert.equal(moved.evidence.plan.continuation.changePlan.verdict, 'stale')
+    const renewed = await boundConfirmBody(st)
+    assert.notEqual(renewed.body.planFingerprint, body.planFingerprint)
+    assert.deepEqual(renewed.page.proposal.records, initial.records)
+    assert.equal((await confirm(st, renewed.body)).statusCode, 201)
+    const matched = dataOf(await st.dryRun())
+    assert.equal(matched.status, 'ready')
+    assert.equal(matched.evidence.plan.continuation.changePlan.verdict, 'matches')
+    assert.equal(dataOf(await st.apply(matched.dryRunToken)).status, 'succeeded')
+    assert.equal(cellOf(st.sheet.byComponent(detail.part_id), 'designUnit'), '包')
+    const plan = dataOf(await current(st)).current.written
+    const history = dataOf(await harness.call(st.h.routes, 'GET', `${BASE}/executions/:executionId/confirmed-changes`, {
+      user: PULLER, params: { projectNo: PROJECT, executionId: plan.reviewOrigin.executionId },
+    }))
+    assert.equal(history.planFingerprint, renewed.body.planFingerprint)
+    assert.equal(history.recordCount, 2)
+    assert.equal(history.queueEvidence.directCount, 2)
+    assert.doesNotMatch(JSON.stringify(history), /designUnit/)
+  } finally { st.restore() }
+})
+
 const projectBatches = (st, query = {}, options = {}) =>
   call(st, 'GET', '/api/integration/stock-preparation/projects/:projectNo/snapshot-batches', { query, ...options })
 

@@ -16,6 +16,7 @@ export default defineConfig({
     include: [
       'tests/integration/admin-user-batch-review.db.test.ts',
       'tests/integration/admin-user-recycle-review.db.test.ts',
+      'tests/integration/account-locale.db.test.ts',
     ],
     exclude: ['**/node_modules/**', '**/dist/**'],
     testTimeout: 60000,

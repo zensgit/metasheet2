@@ -50,7 +50,7 @@ const PINNED_SCRIPTS = Object.freeze({
   readonly: Object.freeze({
     // Opens a SqlClient connection; runs the /health probe and the /query SELECT.
     file: 'bridge-agent-readonly.ps1',
-    sha256: '0a4b15b3c59c1afb63e7360d649a5aaa3952339a5c192132a722bf5174399989',
+    sha256: 'c40bbbf3c50bf9b0c23591bc20a2418da96d4874cbde5a911231f518aa62d01d',
     overrideVar: 'BRIDGE_AGENT_CONTRACT_TEST_ONLY_READONLY_PS1',
   }),
   driverSmoke: Object.freeze({
@@ -116,8 +116,9 @@ function lfNormalizedSha256(bytes) {
   return createHash('sha256').update(lfNormalized(bytes)).digest('hex');
 }
 
-async function readScript() {
-  return readFile(scriptUnderTest('readonly'), 'utf8');
+async function readScript(key = 'readonly') {
+  // Text checks see the first statement as PowerShell does. The digest still covers the BOM.
+  return (await readFile(scriptUnderTest(key), 'utf8')).replace(/^\uFEFF/, '');
 }
 
 async function readConfig() {
@@ -147,6 +148,23 @@ for (const [key, spec] of Object.entries(PINNED_SCRIPTS)) {
     );
   });
 }
+
+test('Windows PowerShell 5.1 needs a UTF-8 BOM for non-ASCII ops scripts', async () => {
+  const exceptions = new Map([
+    ['multitable-onprem-deploy-launcher.ps1', 'Em dash in a comment only'],
+    ['multitable-onprem-s6a-artifact-root-acl.ps1', 'Em dashes in help and comments only'],
+    ['stock-preparation-onprem-acceptance.ps1', 'Decorative punctuation in comments and the PASS banner'],
+  ]);
+  const dir = new URL('./', import.meta.url);
+  const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+  for (const name of await readdir(dir)) {
+    if (!/\.ps1$/i.test(name)) continue;
+    const bytes = await readFile(new URL(name, dir));
+    if (bytes.subarray(0, 3).equals(bom) || !bytes.some(byte => byte > 0x7f)) continue;
+    assert.ok(exceptions.get(name), name + ' needs a UTF-8 BOM or a documented exception');
+    assert.doesNotMatch(bytes.toString('utf8'), /[^\x00-\x7f—→─]/u, name + ' exceeds its punctuation exception');
+  }
+});
 
 test('digest normalization drops only a CR that directly precedes an LF, and keeps a byte-order mark', () => {
   const bom = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -248,7 +266,7 @@ const ASSEMBLY_NAME_ONLY_ADD_TYPE = /^Add-Type[ \t]+-AssemblyName[ \t]+[A-Za-z_]
 
 for (const [key, spec] of Object.entries(PINNED_SCRIPTS)) {
   test(`${spec.file} loads no second code file`, async () => {
-    const script = await readFile(scriptUnderTest(key), 'utf8');
+    const script = await readScript(key);
 
     for (const [form, pattern] of SECOND_FILE_LOADERS) {
       assert.doesNotMatch(

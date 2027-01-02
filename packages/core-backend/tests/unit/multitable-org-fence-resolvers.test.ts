@@ -74,7 +74,7 @@ function approvalRows(sql: string) {
   if (sql.includes('FROM user_permissions')) return [{ permission_code: 'approvals:read' }]
   if (sql.includes('FROM users WHERE')) return [{ role: 'admin', is_admin: true }]
   if (sql.includes('FROM approval_templates')) {
-    return [{ active_version_id: 'v1', form_schema: { fields: [
+    return [{ inside: true, active_version_id: 'v1', form_schema: { fields: [
       { id: 'f1' }, { id: 'link', type: 'record-link', props: { baseId: 'base-b', sheetId: 'sheet-b' } },
     ] } }]
   }

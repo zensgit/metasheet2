@@ -296,13 +296,15 @@ describe('useMultitableGrid.patchCell — a record\'s writes go out one at a tim
     expect((refusal as Error | null)?.message ?? null).not.toBe('RANGE_BUSY')
   })
 
-  it('an answer that does not move the version on (a malformed one) is not chained: the next write goes with the version given', async () => {
-    const { grid, server } = await setup([r1()], { nextVersion: (version) => version })
+  it.each([0, 2])('keeps the given version for the next write when a reply advances by %i revisions', async jump => {
+    const { grid, server } = await setup([r1()], { nextVersion: version => version + jump })
     void grid.patchCell('r1', 'f1', 'b', 1)
     const second = grid.patchCell('r1', 'f2', 'y', 1)
     await server.answerAll()
-    expect(await second).toBeNull()
+    if (jump === 0) expect(await second).toBeNull()
+    else expect(await second).toMatchObject({ code: 'VERSION_CONFLICT' })
     expect(server.sent.map((change) => change.expectedVersion)).toEqual([1, 1])
+    expect(row(grid).version).toBe(1)
   })
 
   it('chainVersion: false sends the version given: a write made on the version before the first answer conflicts, one after it is stored', async () => {

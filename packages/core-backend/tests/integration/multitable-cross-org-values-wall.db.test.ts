@@ -49,6 +49,58 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     return id
   }
 
+  /** Brings back a deleted field that links to a sheet of this organization, with what was captured of the owner's record. */
+  async function undeleteLinkField(captured: { cell?: string[]; edges?: string[] }) {
+    vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNDELETE', 'true')
+    const fieldId = randomUUID()
+    const local = fx.objects.mover.ids
+    const before = { name: fieldId, type: 'link', property: { foreignSheetId: local.sheet, foreignBaseId: local.base }, order: 40 }
+    const { rows } = await fx.db.query(`INSERT INTO meta_config_revisions
+      (sheet_id, entity_type, entity_id, action, before, changed_keys, batch_id, actor_id)
+      VALUES ($1, 'field', $2, 'delete', $3, ARRAY['name','type','property','order'], gen_random_uuid(), $4) RETURNING id`,
+    [owner.sheet, fieldId, before, fx.users.aAdmin])
+    const revisionId = rows[0].id
+    if (captured.cell) {
+      await fx.db.query(`INSERT INTO meta_field_value_tombstones (sheet_id, field_id, record_id, value, reason, config_revision_id)
+        VALUES ($1, $2, $3, $4, 'field_delete', $5)`, [owner.sheet, fieldId, owner.record, JSON.stringify(captured.cell), revisionId])
+    }
+    for (const linkedId of captured.edges ?? []) {
+      await fx.db.query(`INSERT INTO meta_link_tombstones (sheet_id, field_id, record_id, foreign_record_id, reason, source_revision_id)
+        VALUES ($1, $2, $3, $4, 'field_delete', $5)`, [owner.sheet, fieldId, owner.record, linkedId, revisionId])
+    }
+    const path = `/api/multitable/sheets/${owner.sheet}/config-restore`
+    const preview = await fx.call('aAdmin', 'POST', `${path}-preview`, { body: { revisionId } })
+    expect(preview.status, preview.text).toBe(200)
+    const reply = await fx.call('aAdmin', 'POST', `${path}-execute`, {
+      body: { revisionId, previewToken: preview.data.data.previewToken, confirm: 'undelete' },
+    })
+    return { fieldId, reply }
+  }
+
+  /** A record that was in the sheet and is in the bin. */
+  async function addDeletedRecord(sheetId: string | undefined): Promise<string> {
+    const id = randomUUID()
+    await fx.db.query("INSERT INTO meta_records_trash (record_id, sheet_id, data, original_version) VALUES ($1, $2, '{}', 1)", [id, sheetId])
+    return id
+  }
+
+  async function importRows(linkFieldId: string, rows: string[][]) {
+    const { buildXlsxBuffer } = await import('../../src/multitable/xlsx-service')
+    const { univerMetaRouter } = await import('../../src/routes/univer-meta')
+    const xlsx = await import('xlsx') as unknown as XlsxModule
+    const file = buildXlsxBuffer(xlsx, { sheetName: 'Rows', headers: ['Name', linkFieldId], rows })
+    const app = express()
+    app.use((req, _res, next) => {
+      Object.assign(req, {
+        user: { id: fx.users.aAdmin, roles: ['admin'], perms: ['multitable:read', 'multitable:write'] }, authenticatedTenantId: fx.orgs.a,
+      })
+      next()
+    })
+    app.use(univerMetaRouter())
+    return request(app).post(`/sheets/${owner.sheet}/import-xlsx`)
+      .field('mapping', JSON.stringify({ 0: owner.field, 1: linkFieldId })).attach('file', file, 'rows.xlsx')
+  }
+
   async function checkStored(fieldId: string, count: number, edges = count) {
     const cells = await fx.db.query(`SELECT data -> $2::text AS value FROM meta_records
       WHERE sheet_id = $1 AND data ? $2 AND data -> $2::text <> '[]'::jsonb`,
@@ -256,16 +308,20 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     for (const [field, type, property] of [
       [lookup, 'string', {}], [rollup, 'string', {}], [still, 'lookup', { linkFieldId: own, targetFieldId: owner.field }], [plain, 'string', {}],
     ]) await fx.db.query('INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, $3, $4)', [field, owner.sheet, type, property])
-    // More definitions than one read takes, all of one moment, before those that count.
-    await fx.db.query(`INSERT INTO meta_config_revisions (sheet_id, entity_type, entity_id, action, before, changed_keys, created_at)
-      SELECT $1, 'field', $2, 'update', '{"property": {}}', '{property}', '2020-01-01' FROM generate_series(1, 1100)`, [owner.sheet, plain])
-    for (const [field, action, before] of [
+    // More definitions than one read takes, all of one moment. Those that count are the first and the last of them by
+    // the id of the revision, while the id of their field comes after the one the others have.
+    const filler = id('a')
+    await fx.db.query(`INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, changed_keys, created_at)
+      SELECT ('88888888' || substr(gen_random_uuid()::text, 9))::uuid, $1, 'field', $2, 'update', '{"property": {}}', '{property}', '2020-01-01'
+        FROM generate_series(1, 1100)`, [owner.sheet, filler])
+    for (const [index, [field, action, before]] of ([
       [link, 'delete', { type: 'link', property: { foreignSheetId: linked.sheet } }],
       [lookup, 'update', { type: 'lookup', property: read }],
       [rollup, 'update', { type: 'rollup', property: { ...read, aggregation: 'sum' } }],
       [still, 'update', { property: read }],
-    ] as const) await fx.db.query(`INSERT INTO meta_config_revisions (sheet_id, entity_type, entity_id, action, before, changed_keys)
-      VALUES ($1, 'field', $2, $3, $4, $5)`, [owner.sheet, field, action, before, Object.keys(before)])
+    ] as const).entries()) await fx.db.query(`INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, changed_keys, created_at)
+      VALUES ($1, $2, 'field', $3, $4, $5, $6, '2020-01-01')`,
+    [(index % 2 ? 'ffffffff' : '00000000') + randomUUID().slice(8), owner.sheet, field, action, before, Object.keys(before)])
     await fx.db.query(`INSERT INTO meta_record_revisions (sheet_id, record_id, version, action, source, changed_field_ids, patch, snapshot, batch_id)
       VALUES ($1, $2, 1, 'update', 'rest', $3, $4, $4, $5)`, [owner.sheet, record, Object.keys(data), data, batch])
     const get = async (path: string) => {
@@ -298,7 +354,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       expect([...before.found]).toEqual(expect.arrayContaining(all))
     } finally {
       await fx.db.query('DELETE FROM meta_record_revisions WHERE record_id = $1', [record])
-      await fx.db.query('DELETE FROM meta_config_revisions WHERE entity_id = ANY($1)', [[link, lookup, rollup, still, plain]])
+      await fx.db.query('DELETE FROM meta_config_revisions WHERE entity_id = ANY($1)', [[link, lookup, rollup, still, filler]])
       await fx.db.query('DELETE FROM meta_records WHERE id = $1', [record])
       await fx.db.query('DELETE FROM meta_fields WHERE id = ANY($1)', [[lookup, rollup, still, plain, own]])
     }
@@ -412,8 +468,8 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'false')
     })
 
-    it.each(['deleted', 'unknown', 'live elsewhere', 'trashed elsewhere', 'fenced delete'] as const)(
-      'restores a neighbour without creating a dormant edge (%s)', async state => {
+    it.each((['deleted', 'unknown', 'live elsewhere', 'trashed elsewhere'] as const).flatMap(state => [{ state, fenced: false }, { state, fenced: true }]))(
+      'restores a neighbour without creating a dormant edge ($state, writer fence $fenced)', async ({ state, fenced }) => {
         const fieldId = await addLinkField()
         const outside = state === 'trashed elsewhere' || state === 'live elsewhere'
         const foreignId = randomUUID()
@@ -432,13 +488,12 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         }
         const removed = await fx.call('aAdmin', 'DELETE', `/api/multitable/records/${recordId}`)
         expect(removed.status, removed.text).toBe(200)
-        if (state === 'fenced delete') vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+        vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', String(fenced))
         const reply = await fx.call('aAdmin', 'POST', `/api/multitable/records/${recordId}/restore`)
-        const refused = state === 'live elsewhere' || state === 'fenced delete'
-        expect(reply.status, reply.text).toBe(state === 'fenced delete' ? 409 : refused ? 422 : 200)
-        if (state === 'live elsewhere') expect(reply.code).toBe('CROSS_ORG_REFERENCE')
+        expect(reply.status, reply.text).toBe(200)
+        // What the organization had stays in the cell. An id it never had goes, whoever has it.
         expect((await fx.db.query('SELECT data FROM meta_records WHERE id = $1', [recordId])).rows)
-          .toEqual(refused ? [] : [{ data: { [fieldId]: [foreignId] } }])
+          .toEqual([{ data: { [fieldId]: state === 'deleted' ? [foreignId] : [] } }])
         expect((await fx.db.query('SELECT 1 FROM meta_links WHERE field_id = $1', [fieldId])).rows).toEqual([])
         if (state === 'trashed elsewhere') {
           const later = await fx.call('bAdmin', 'POST', `/api/multitable/records/${foreignId}/restore`)
@@ -449,6 +504,97 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         }
       },
     )
+
+    it('compatibility mode still refuses a restore under the writer fence when a linked record is gone', async () => {
+      mode.strict = false
+      const fieldId = await addLinkField()
+      const recordId = await addRecord({ [fieldId]: [await addDeletedRecord(target.sheet)] })
+      const removed = await fx.call('aAdmin', 'DELETE', `/api/multitable/records/${recordId}`)
+      expect(removed.status, removed.text).toBe(200)
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+      const reply = await fx.call('aAdmin', 'POST', `/api/multitable/records/${recordId}/restore`)
+      expect(reply.status, reply.text).toBe(409)
+      expect((await fx.db.query('SELECT 1 FROM meta_records WHERE id = $1', [recordId])).rows).toEqual([])
+    })
+
+    describe.each([false, true])('ids this organization never had, writer fence %s', fenced => {
+      /** One run for a live record of another organization, a deleted one of it and a record nobody has: all end alike. */
+      async function checkAlike(run: (id: string) => Promise<{ reply: { status: number; text: string }; shown: unknown }>) {
+        const ends: unknown[] = []
+        for (const id of [fx.objects.b.ids.record!, await addDeletedRecord(fx.objects.b.ids.sheet), randomUUID()]) {
+          vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'false')
+          const { reply, shown } = await run(id)
+          expect(reply.status, reply.text).toBe(200)
+          expect(reply.text).not.toContain(id)
+          ends.push([reply.text.replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, 'id'), shown])
+        }
+        expect(ends[1]).toEqual(ends[0])
+        expect(ends[2]).toEqual(ends[0])
+      }
+
+      async function shownCell(recordId: string, fieldId: string, kept: string[]) {
+        const stored = await fx.db.query('SELECT data -> $2::text AS cell FROM meta_records WHERE id = $1', [recordId, fieldId])
+        expect(stored.rows).toEqual([{ cell: kept }])
+        const revision = await fx.db.query(
+          'SELECT patch -> $2::text AS patch, snapshot -> $2::text AS snapshot FROM meta_record_revisions WHERE record_id = $1 ORDER BY version DESC LIMIT 1',
+          [recordId, fieldId])
+        expect(revision.rows).toEqual([{ patch: kept, snapshot: kept }])
+        expect((await fx.db.query('SELECT foreign_record_id FROM meta_links WHERE field_id = $1', [fieldId])).rows)
+          .toEqual([{ foreign_record_id: target.record }])
+        const read = await fx.call('aAdmin', 'GET', `/api/multitable/records/${recordId}?sheetId=${owner.sheet}`)
+        expect(read.status, read.text).toBe(200)
+        return read.data.data.record.data[fieldId]
+      }
+
+      it('leave the cell of a restored record', async () => {
+        const fieldId = await addLinkField()
+        const kept = [target.record!, await addDeletedRecord(target.sheet)]
+        await checkAlike(async id => {
+          await fx.db.query('DELETE FROM meta_links WHERE field_id = $1', [fieldId])
+          const recordId = await addRecord({ [fieldId]: [id, ...kept] })
+          const removed = await fx.call('aAdmin', 'DELETE', `/api/multitable/records/${recordId}`)
+          expect(removed.status, removed.text).toBe(200)
+          vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', String(fenced))
+          const reply = await fx.call('aAdmin', 'POST', `/api/multitable/records/${recordId}/restore`)
+          return { reply, shown: reply.status === 200 && await shownCell(recordId, fieldId, kept) }
+        })
+      })
+
+      it('leave the cell and the edges of a restored field', async () => {
+        const kept = [target.record!, await addDeletedRecord(target.sheet)]
+        await checkAlike(async id => {
+          vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', String(fenced))
+          const { fieldId, reply } = await undeleteLinkField({ cell: [id, ...kept], edges: [id, target.record!] })
+          return { reply, shown: reply.status === 200 && await shownCell(owner.record!, fieldId, kept) }
+        })
+      })
+
+      it('a record comes back without the links that records of another organization had to it', async () => {
+        vi.stubEnv('MULTITABLE_ENABLE_RECORD_UNDELETE_INBOUND', 'true')
+        const inbound = async (neighbourSheet: string | undefined, exists: boolean) => {
+          vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'false')
+          const [recordId, fieldId, neighbour, revisionId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()]
+          if (exists) {
+            await fx.db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $1, 'link', $3, 30)`,
+              [fieldId, neighbourSheet, { foreignSheetId: owner.sheet, foreignBaseId: owner.base }])
+            await fx.db.query('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, $3, 1)',
+              [neighbour, neighbourSheet, { [fieldId]: [recordId] }])
+          }
+          await fx.db.query(`INSERT INTO meta_link_tombstones (sheet_id, field_id, record_id, foreign_record_id, reason, source_revision_id)
+            VALUES ($1, $2, $3, $4, 'record_delete', $5)`, [owner.sheet, fieldId, neighbour, recordId, revisionId])
+          await fx.db.query(`INSERT INTO meta_records_trash (record_id, sheet_id, data, original_version, delete_revision_id)
+            VALUES ($1, $2, '{}', 1, $3)`, [recordId, owner.sheet, revisionId])
+          vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', String(fenced))
+          const reply = await fx.call('aAdmin', 'POST', `/api/multitable/records/${recordId}/restore`)
+          const edges = await fx.db.query('SELECT 1 FROM meta_links WHERE field_id = $1', [fieldId])
+          return { status: reply.status, text: reply.text.replaceAll(recordId, 'id'), edges: edges.rowCount }
+        }
+        const gone = await inbound(undefined, false)
+        expect(gone).toMatchObject({ status: 200, edges: 0 })
+        expect(await inbound(fx.objects.b.ids.sheet, true)).toEqual(gone)
+        expect(await inbound(target.sheet, true)).toMatchObject({ status: 200, edges: 1 })
+      })
+    })
 
     // The own sheet of a project is deleted with its row. A sheet deleted in the interface keeps it.
     describe.each([
@@ -505,8 +651,10 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         expect(reply.status, reply.text).toBe(refused ? 422 : 200)
         if (refused) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
         const text = { bin: { [textId]: 'after' }, 'version history': { [textId]: 'before' }, 'deleted field': {} }[source]
+        // The record went with its sheet, so nobody has it: what comes back does not name it. A cell the restore leaves alone does.
+        const back = source === 'version history' ? cell : { [fieldId]: [] }
         expect((await fx.db.query('SELECT data FROM meta_records WHERE id = $1', [recordId])).rows)
-          .toEqual(refused ? before : [{ data: { ...cell, ...text } }])
+          .toEqual(refused ? before : [{ data: { ...back, ...text } }])
         expect((await fx.db.query('SELECT 1 FROM meta_links WHERE field_id = $1', [fieldId])).rows).toEqual([])
       })
 
@@ -553,6 +701,81 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         expect(before.text).not.toContain('CROSS_ORG_REFERENCE')
       },
     )
+
+    it.each(['partial batch', 'XLSX import'])(
+      'refuses a null character in its own row only, and a link to another organization for the whole request: %s', async path => {
+        const fieldId = await addLinkField()
+        const [first, last] = [await addRecord(), await addRecord()]
+        const send = async (...links: string[]) => {
+          const { status, body } = path === 'XLSX import'
+            ? await importRows(fieldId, links.map((link, row) => ['row ' + row, link]))
+            : await fx.call('aAdmin', 'POST', '/api/multitable/patch', { body: {
+              sheetId: owner.sheet, partialSuccess: true,
+              changes: links.map((value, row) => ({ recordId: [first, last][row], fieldId, value })),
+            } }).then(({ status, data }) => ({ status, body: data }))
+          return { status, code: body.error?.code, failed: body.data?.failures ?? body.data?.failed, imported: body.data?.imported }
+        }
+        // A cell holds the ids as text, where the character is written as an escape sequence.
+        const bad = JSON.stringify(['rec_' + String.fromCharCode(0)])
+        expect(await send(bad, fx.objects.b.ids.record!)).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
+        await checkStored(fieldId, 0)
+        const reply = await send(bad, target.record!)
+        // Which one failed, and what of the rest was done.
+        expect(reply).toMatchObject({ status: 200, failed: [{ message: 'Value contains a null character',
+          ...(path === 'XLSX import' ? { rowIndex: 0 } : { recordId: first }) }] })
+        expect([reply.failed.length, reply.imported]).toEqual([1, path === 'XLSX import' ? 1 : undefined])
+        await checkStored(fieldId, 1)
+      },
+    )
+
+    it('refuses a null character in a cell of people in its own row of a partial batch only', async () => {
+      const fieldId = randomUUID()
+      await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, 'person', '{}')", [fieldId, owner.sheet])
+      const send = async (...people: string[]) => {
+        const changes = await Promise.all(people.map(async id => ({ recordId: await addRecord(), fieldId, value: [id] })))
+        return fx.call('aAdmin', 'POST', '/api/multitable/patch', { body: { sheetId: owner.sheet, partialSuccess: true, changes } })
+      }
+      const bad = 'user_' + String.fromCharCode(0)
+      const outside = await send(bad, fx.users.bMember)
+      expect([outside.status, outside.code], outside.text).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
+      const reply = await send(bad, fx.users.aMember)
+      expect(reply.status, reply.text).toBe(200)
+      expect(reply.data.data.failed).toEqual([expect.objectContaining({ message: 'Value contains a null character' })])
+      const { rows } = await fx.db.query('SELECT data -> $2::text AS people FROM meta_records WHERE sheet_id = $1 AND data ? $2', [owner.sheet, fieldId])
+      expect(rows).toEqual([{ people: [fx.users.aMember] }])
+    })
+
+    it.each(['create', 'patch'])('under the writer fence a plugin is told of a link to nothing, and to try again when the record went meanwhile: %s', async kind => {
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+      const { createRecord, patchRecord } = await import('../../src/multitable/records')
+      const { acquireCanonicalSheetFence } = await import('../../src/multitable/canonical-sheet-fence')
+      const [sheetId, fieldId, recordId, gone] = [owner.sheet!, await addLinkField(), await addRecord(), randomUUID()]
+      const write = (linked: string) => inTransaction<unknown>(query => kind === 'create'
+        ? createRecord({ query, sheetId, data: { [fieldId]: [linked] } })
+        : patchRecord({ query, sheetId, recordId, changes: { [fieldId]: [linked] } }))
+      for (const linked of [randomUUID(), fx.objects.b.ids.record!, owner.record!]) {
+        await expect(write(linked)).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE', statusCode: 422 })
+      }
+      await fx.db.query("INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, '{}', 1)", [gone, target.sheet])
+      const editor = await fx.db.connect()
+      try {
+        await editor.query('BEGIN')
+        await acquireCanonicalSheetFence(editor.query.bind(editor), target.sheet!)
+        const written = write(gone).then(() => null, (error: unknown) => error)
+        await vi.waitFor(async () => {
+          const waiting = await fx.db.query(`SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`)
+          expect(waiting.rows).toHaveLength(1)
+        }, { timeout: 10_000, interval: 100 })
+        await editor.query('DELETE FROM meta_records WHERE id = $1', [gone])
+        await editor.query('COMMIT')
+        expect(await written).toMatchObject({ code: 'LINK_WRITER_FENCE_PLAN_CHANGED', statusCode: 409 })
+      } finally {
+        await editor.query('ROLLBACK')
+        editor.release()
+      }
+      await checkStored(fieldId, 0)
+    })
 
     it.each([
       { strict: true, editing: 'field' }, { strict: false, editing: 'field' },
@@ -666,6 +889,100 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     await fx.db.query('DELETE FROM multitable_charts WHERE id = $1', [chart])
   })
 
+  // The rule was let through; then the sheet it writes to goes under a base of another organization, before the write has begun.
+  describe('a target that changes hands between the check and the write', () => {
+    beforeEach(async () => {
+      const made = { base: randomUUID(), sheet: randomUUID(), field: randomUUID(), record: randomUUID() }
+      // Base write authority is explicit even for the platform administrator.
+      await fx.db.query('INSERT INTO meta_bases (id, name, org_id, owner_id) VALUES ($1, $1, $2, $3)', [made.base, fx.orgs.a, fx.users.aAdmin])
+      await fx.db.query('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [made.sheet, made.base])
+      await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, 'string', '{}')", [made.field, made.sheet])
+      await fx.db.query("INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, '{}', 1)", [made.record, made.sheet])
+      target = made
+    })
+    const into = (base: string | undefined) => fx.db.query('UPDATE meta_sheets SET base_id = $2 WHERE id = $1', [target.sheet, base])
+    const state = async () => (await fx.db.query(
+      'SELECT id, data, version, locked FROM meta_records WHERE sheet_id = $1 ORDER BY id', [target.sheet])).rows
+    const REFUSED = 'The referenced object is not available in this organization'
+
+    it.each([
+      ['update_record', 'fields', {}], ['create_record', 'data', {}], ['delete_record', '', {}], ['lock_record', '', { locked: true }], ['lock_record', '', { locked: false }],
+    ] as const)('%s writes nothing (%s %j)', async (type, values, config) => {
+      const { AutomationExecutor } = await import('../../src/multitable/automation-executor')
+      const { EventBus } = await import('../../src/integration/events/event-bus')
+      const targetRecordId = randomUUID()
+      await fx.db.query(`INSERT INTO meta_records (id, sheet_id, data, version, locked) VALUES ($1, $2, '{}', 1, $3)`,
+        [targetRecordId, target.sheet, 'locked' in config && !config.locked])
+      const run = async (moves: boolean) => {
+        const executor = new AutomationExecutor({
+          eventBus: new EventBus(),
+          queryFn: (sql, params) => fx.db.query(sql, params),
+          transaction: async handler => {
+            if (moves) await into(fx.objects.b.ids.base)
+            return inTransaction(query => handler({ query }))
+          },
+        })
+        return executor.runSingleAction({ type, config: {
+          ...config, ...(values ? { [values]: { [target.field!]: 'changed' } } : {}), targetBaseId: target.base, targetSheetId: target.sheet, ...(type === 'create_record' ? { sheetId: target.sheet } : { targetRecordId }),
+        } }, {
+          executionId: randomUUID(), sheetId: owner.sheet!, ruleId: owner.rule!, recordId: owner.record!,
+          actorId: fx.users.aAdmin, ruleCreatedBy: fx.users.aAdmin, recordData: {}, triggerEvent: {},
+        })
+      }
+      const before = await state()
+      try {
+        expect.soft(await run(true)).toMatchObject({ status: 'failed', error: REFUSED })
+        expect(await state()).toEqual(before)
+      } finally {
+        await into(target.base)
+      }
+      // Where it stays it is written.
+      expect(await run(false)).toMatchObject({ status: 'success' })
+      expect(await state()).not.toEqual(before)
+    })
+
+    it('is a refused gate to whoever asks, and no error', async () => {
+      const { AutomationExecutor } = await import('../../src/multitable/automation-executor')
+      const { EventBus } = await import('../../src/integration/events/event-bus')
+      const gate = async (baseIsBeside: boolean) => {
+        // The one statement of the wall that looks for the base among those of the organization.
+        const queryFn = async (sql: string, params?: unknown[]) => baseIsBeside || !sql.startsWith('SELECT b.id FROM meta_bases b')
+          ? fx.db.query(sql, params) : { rows: [] }
+        return new AutomationExecutor({ eventBus: new EventBus(), queryFn })
+          .evaluateCrossBaseWriteGate(queryFn, fx.users.aAdmin, owner.sheet!, target.sheet!, target.base)
+      }
+      await expect(gate(true)).resolves.toMatchObject({ crossBase: true, ok: true })
+      // An answer, not an exception: the caller writes down the reason of the refused step.
+      await expect(gate(false)).resolves.toEqual({ crossBase: true, ok: false, error: REFUSED })
+    })
+
+    it.each(['the sheet', 'a linked record'] as const)('a result is not written back to another organization: %s', async what => {
+      const { db } = await import('../../src/db/db')
+      const { EventBus } = await import('../../src/integration/events/event-bus')
+      const { AutomationService } = await import('../../src/multitable/automation-service')
+      const service = new AutomationService(new EventBus(), db, (sql, params) => fx.db.query(sql, params))
+      const [foreign, actor] = [fx.objects.b.ids, fx.users.aAdmin]
+      const [fieldId, recordId] = [randomUUID(), randomUUID()]
+      await fx.db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, 'link', $3)`,
+        [fieldId, target.sheet, { foreignSheetId: foreign.sheet, foreignBaseId: foreign.base }])
+      await fx.db.query("INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, '{}', 1)", [recordId, target.sheet])
+      const before = await state()
+      const write = (patch: Record<string, unknown>) => service['applyResultWritebackPatch'](target.sheet!, recordId, patch, {
+        sourceSheetId: owner.sheet!, lockActorId: actor, chainActorId: actor, realtimeActorId: actor, automationDepth: 1,
+        lockedMessage: 'locked', onMissing: 'throw',
+      })
+      try {
+        if (what === 'the sheet') await into(foreign.base)
+        await expect.soft(write(what === 'the sheet' ? { [target.field!]: 'approved' } : { [fieldId]: [foreign.record] }))
+          .rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE', statusCode: 422 })
+        expect(await state()).toEqual(before)
+      } finally {
+        await into(target.base)
+      }
+      await expect(write({ [target.field!]: 'approved' })).resolves.toBe(true)
+    })
+  })
+
   describe.each([
     { strict: true, other: true, refused: true },
     { strict: true, other: false, refused: false },
@@ -743,24 +1060,9 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     })
 
     it('checks an XLSX import before creating the first row', async () => {
-      const { buildXlsxBuffer } = await import('../../src/multitable/xlsx-service')
-      const { univerMetaRouter } = await import('../../src/routes/univer-meta')
-      const xlsx = await import('xlsx') as unknown as XlsxModule
       const fieldId = await addLinkField('foreignSheetId', strict ? fx.objects.mover.ids : target)
       const marker = randomUUID()
-      const app = express()
-      app.use((req, _res, next) => {
-        Object.assign(req, {
-          user: { id: fx.users.aAdmin, roles: ['admin'], perms: ['multitable:read', 'multitable:write'] }, authenticatedTenantId: fx.orgs.a,
-        })
-        next()
-      })
-      app.use(univerMetaRouter())
-      await checkResponse(id => {
-        const file = buildXlsxBuffer(xlsx, { sheetName: 'Rows', headers: ['Name', fieldId], rows: [[marker, ''], ['second', id]] })
-        return request(app).post(`/sheets/${owner.sheet}/import-xlsx`)
-          .field('mapping', JSON.stringify({ 0: owner.field, 1: fieldId })).attach('file', file, 'rows.xlsx')
-      }, target.record!, refused ? 422 : 200)
+      await checkResponse(id => importRows(fieldId, [[marker, ''], ['second', id]]), target.record!, refused ? 422 : 200)
       const { rows } = await fx.db.query('SELECT data -> $4::text AS link FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = $3', [owner.sheet, owner.field, marker, fieldId])
       expect(rows).toEqual(refused ? [] : [{ link: [] }])
       await checkStored(fieldId, refused ? 0 : 1)
@@ -770,7 +1072,9 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       const post = (path: string, body: unknown) => fx.call('aAdmin', 'POST', path, { body })
       const props = { baseId: target.base, sheetId: target.sheet }
       const made = await post('/api/approval-templates', {
-        key: randomUUID(), name: 'Linked', formSchema: { fields: [{ id: 'linked', type: 'record-link', label: 'Linked', required: true, props }] },
+        key: randomUUID(), name: 'Linked', formSchema: { fields: [{
+          id: 'linked', type: 'record-link', label: 'Linked', required: true, props: refused ? { baseId: owner.base, sheetId: owner.sheet } : props,
+        }] },
         approvalGraph: {
           nodes: [
             { key: 'start', type: 'start', config: {} },
@@ -782,17 +1086,19 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       })
       expect(made.status, made.text).toBe(201)
       const templateId = made.data.id
+      const link = (stored: object) => fx.db.query(`UPDATE approval_template_versions SET form_schema = jsonb_set(form_schema, '{fields,0,props}', $2::jsonb) WHERE template_id = $1`,
+        [templateId, JSON.stringify(stored)])
+      // No draft names it any more, so this one was stored before the switch.
+      if (refused) await link(props)
       const publish = () => post(`/api/approval-templates/${templateId}/publish`, { policy: { allowRevoke: true } })
       const published = await publish()
       expect(published.status, published.text).toBe(refused ? 422 : 200)
       if (refused) {
         // The same words for a sheet nobody has.
-        await fx.db.query(`UPDATE approval_template_versions SET form_schema = jsonb_set(form_schema, '{fields,0,props}', $2::jsonb) WHERE template_id = $1`,
-          [templateId, JSON.stringify({ baseId: owner.base, sheetId: randomUUID() })])
+        await link({ baseId: owner.base, sheetId: randomUUID() })
         const absent = await publish()
         expect.soft([absent.status, absent.code, absent.text]).toEqual([422, 'CROSS_ORG_REFERENCE', published.text])
-        await fx.db.query(`UPDATE approval_template_versions SET form_schema = jsonb_set(form_schema, '{fields,0,props}', $2::jsonb) WHERE template_id = $1`,
-          [templateId, JSON.stringify(props)])
+        await link(props)
         expect((await fx.db.query('SELECT active_version_id FROM approval_templates WHERE id = $1', [templateId])).rows).toEqual([{ active_version_id: null }])
         // Published before the switch: the submission is asked again.
         mode.strict = false
@@ -805,6 +1111,26 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       const absent = await submit(randomUUID())
       expect([absent.status, absent.code]).toEqual(strict ? [422, 'CROSS_ORG_REFERENCE'] : [400, 'VALIDATION_ERROR'])
       if (refused) expect(reply.text).toBe(absent.text)
+
+      const { ApprovalProductService } = await import('../../src/services/ApprovalProductService')
+      const product = new ApprovalProductService()
+      const answer = strict ? { statusCode: 422, code: 'CROSS_ORG_REFERENCE' } : { statusCode: 400, code: 'VALIDATION_ERROR' }
+      // A look that fails is answered like one that found nothing.
+      await expect(product['assertRecordLinkTargetsReadableByCreator']({ fields: [{ id: 'linked', type: 'record-link', label: 'Linked', props }] },
+        fx.users.aAdmin, async () => { throw new Error('unavailable') }, { authenticatedTenantId: fx.orgs.a })).rejects.toMatchObject(answer)
+      if (!refused) {
+        // Let through, and then its sheet is gone before the approval is written.
+        const { loadAuthorizedApprovalActor } = await import('../../src/multitable/automation-approval-bridge-service')
+        const requester = { ...await loadAuthorizedApprovalActor(fx.users.aAdmin), authenticatedTenantId: fx.orgs.a }
+        const move = (base: string | undefined) => fx.db.query('UPDATE meta_sheets SET base_id = $2 WHERE id = $1', [target.sheet, base])
+        try {
+          await expect(product.createApproval({ templateId, formData: { linked: { recordId: target.record } } }, requester, {
+            multitableBatchGroupId: randomUUID(), lock: async () => { await move(fx.objects.b.ids.base === target.base ? owner.base : fx.objects.b.ids.base) }, bind: async () => {},
+          })).rejects.toMatchObject(answer)
+        } finally {
+          await move(target.base)
+        }
+      }
       expect((await fx.db.query('SELECT count(*)::int AS made FROM approval_instances WHERE template_id = $1', [templateId])).rows)
         .toEqual([{ made: refused ? 0 : 1 }])
     })
@@ -867,6 +1193,34 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       })
       expect(reply.status, reply.text).toBe(strict ? 422 : 200)
       if (strict) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
+    })
+
+    if (strict && !other) it('takes no settings of a chart or a dashboard in a shape that hides what they name', async () => {
+      const { DashboardService } = await import('../../src/multitable/dashboard-service')
+      const service = new DashboardService()
+      const refusal = { code: 'CROSS_ORG_REFERENCE', statusCode: 422 }
+      const name = randomUUID()
+      const chart = (sheetId: string, dataSource: unknown, viewId?: string) => service.createChart(sheetId, { name, type: 'bar', viewId, dataSource } as never)
+      // The database would take the number for the text.
+      const digits = Date.now()
+      await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, 'string', '{}')", [String(digits), owner.sheet])
+      for (const source of [[{ groupByFieldId: owner.field }], JSON.stringify(JSON.stringify({ groupByFieldId: owner.field })), { groupByFieldId: digits }]) {
+        await expect.soft(chart(owner.sheet!, source), JSON.stringify(source)).rejects.toMatchObject(refusal)
+      }
+      // A sheet that no organization has: nothing stands beside it, not even what is its own.
+      const [sheet, view] = [randomUUID(), randomUUID()]
+      await fx.db.query("INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, NULL, 'Detached')", [sheet])
+      await fx.db.query("INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, $1, 'grid', '{}')", [view, sheet])
+      await expect.soft(chart(sheet, {}, view)).rejects.toMatchObject(refusal)
+      expect((await fx.db.query('SELECT id FROM multitable_charts WHERE name = $1', [name])).rows).toEqual([])
+
+      const id = randomUUID()
+      await fx.db.query('INSERT INTO multitable_dashboards (id, name, sheet_id) VALUES ($1, $1, $2)', [id, owner.sheet])
+      const nested = [{ chartId: owner.chart }]
+      for (const panels of [{ 0: nested[0] }, [nested], [{ id: 'panel', metricConfig: nested }], [{ id: 'panel', filterConfig: nested }]]) {
+        await expect.soft(service.updateDashboard(id, { panels } as never), JSON.stringify(panels)).rejects.toMatchObject(refusal)
+      }
+      expect((await fx.db.query('SELECT panels FROM multitable_dashboards WHERE id = $1', [id])).rows).toEqual([{ panels: [] }])
     })
 
     it('rechecks the remaining panels when deleting a chart and rolls back the deletion on refusal', async () => {
@@ -938,45 +1292,25 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       await fx.db.query(`INSERT INTO meta_records_trash (record_id, sheet_id, data, original_version, delete_revision_id)
         VALUES ($1, $2, $3, 1, $4)`, [recordId, owner.sheet, inbound ? {} : { [fieldId]: [target.record] }, revisionId])
       const reply = await fx.call('aAdmin', 'POST', `/api/multitable/records/${recordId}/restore`)
-      expect(reply.status, reply.text).toBe(refused ? 422 : 200)
-      if (refused) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
-      expect((await fx.db.query('SELECT 1 FROM meta_records WHERE id = $1', [recordId])).rows).toHaveLength(refused ? 0 : 1)
-      expect((await fx.db.query('SELECT 1 FROM meta_records_trash WHERE record_id = $1', [recordId])).rows).toHaveLength(refused ? 1 : 0)
+      // The field of the restored record is refused when it points outside. A link from outside is not this record's: it stays away.
+      const held = refused && !inbound
+      expect(reply.status, reply.text).toBe(held ? 422 : 200)
+      if (held) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
+      expect((await fx.db.query('SELECT 1 FROM meta_records WHERE id = $1', [recordId])).rows).toHaveLength(held ? 0 : 1)
+      expect((await fx.db.query('SELECT 1 FROM meta_records_trash WHERE record_id = $1', [recordId])).rows).toHaveLength(held ? 1 : 0)
       expect((await fx.db.query('SELECT 1 FROM meta_links WHERE field_id = $1', [fieldId])).rows).toHaveLength(refused ? 0 : 1)
     })
 
-    it.each(['cell', 'edge'] as const)('rechecks live endpoints on field undelete for a captured %s', async captured => {
-      vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNDELETE', 'true')
-      const fieldId = randomUUID()
-      const local = fx.objects.mover.ids
-      const before = { name: fieldId, type: 'link', property: { foreignSheetId: local.sheet, foreignBaseId: local.base }, order: 40 }
-      const { rows } = await fx.db.query(`INSERT INTO meta_config_revisions
-        (sheet_id, entity_type, entity_id, action, before, changed_keys, batch_id, actor_id)
-        VALUES ($1, 'field', $2, 'delete', $3, ARRAY['name','type','property','order'], gen_random_uuid(), $4) RETURNING id`,
-      [owner.sheet, fieldId, before, fx.users.aAdmin])
-      const revisionId = rows[0].id
+    it.each(['cell', 'edge'] as const)('a field comes back with the %s this organization can have', async captured => {
       // One of the linked records was deleted after the field.
-      const linked = [target.record, randomUUID()]
-      if (captured === 'cell') {
-        await fx.db.query(`INSERT INTO meta_field_value_tombstones (sheet_id, field_id, record_id, value, reason, config_revision_id)
-          VALUES ($1, $2, $3, $4, 'field_delete', $5)`, [owner.sheet, fieldId, owner.record, JSON.stringify(linked), revisionId])
-      } else {
-        await fx.db.query(`INSERT INTO meta_link_tombstones (sheet_id, field_id, record_id, foreign_record_id, reason, source_revision_id)
-          VALUES ($1, $2, $3, $4, 'field_delete', $5)`, [owner.sheet, fieldId, owner.record, target.record, revisionId])
-      }
-      const path = `/api/multitable/sheets/${owner.sheet}/config-restore`
-      const preview = await fx.call('aAdmin', 'POST', `${path}-preview`, { body: { revisionId } })
-      expect(preview.status, preview.text).toBe(200)
-      const reply = await fx.call('aAdmin', 'POST', `${path}-execute`, {
-        body: { revisionId, previewToken: preview.data.data.previewToken, confirm: 'undelete' },
-      })
-      expect(reply.status, reply.text).toBe(refused ? 422 : 200)
-      if (refused) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
-      expect((await fx.db.query('SELECT 1 FROM meta_fields WHERE id = $1', [fieldId])).rows).toHaveLength(refused ? 0 : 1)
+      const linked = [target.record!, await addDeletedRecord(target.sheet)]
+      const { fieldId, reply } = await undeleteLinkField(captured === 'cell' ? { cell: linked } : { edges: [target.record!] })
+      expect(reply.status, reply.text).toBe(200)
+      expect((await fx.db.query('SELECT 1 FROM meta_fields WHERE id = $1', [fieldId])).rows).toHaveLength(1)
       expect((await fx.db.query('SELECT 1 FROM meta_links WHERE field_id = $1', [fieldId])).rows)
         .toHaveLength(!refused && captured === 'edge' ? 1 : 0)
       expect((await fx.db.query('SELECT data -> $2::text AS cell FROM meta_records WHERE id = $1', [owner.record, fieldId])).rows)
-        .toEqual([{ cell: !refused && captured === 'cell' ? linked : null }])
+        .toEqual([{ cell: captured === 'edge' ? null : refused ? [] : linked }])
     })
 
     it.each([true, false])('restores a batch only after checking its links (allOrNothing=%s)', async allOrNothing => {
@@ -1102,6 +1436,51 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       expect((await fx.db.query('SELECT 1 FROM meta_recovery_token_burns WHERE sheet_id = $1', [sheetId])).rows).toHaveLength(refused ? 0 : 1)
     })
 
+    /** Everything else the view stores names the field of its own sheet: what decides is this column alone. */
+    it.each([
+      { column: 'sort_info', path: 'rules[*].fieldId', setting: 'sortInfo', naming: (id: string) => ({ rules: [{ fieldId: id, desc: true }] }) },
+      { column: 'group_info', path: 'fieldIds[*]', setting: 'groupInfo', naming: (id: string) => ({ fieldIds: [id] }) },
+      { column: 'group_info', path: 'fieldId', setting: 'groupInfo', naming: (id: string) => ({ fieldId: id }) },
+    ])('checks the field that only $column $path of a shared view names', async ({ column, setting, naming }) => {
+      const [sheetId, fieldId, second, viewId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()]
+      await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheetId, owner.base])
+      await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type) VALUES ($1, $3, $1, 'string'), ($2, $3, $2, 'string')", [fieldId, second, sheetId])
+      const own = {
+        filterInfo: { conditions: [{ fieldId, operator: 'is', value: 'x' }] }, sortInfo: { rules: [{ fieldId }] }, groupInfo: { fieldIds: [fieldId] },
+        hiddenFieldIds: [fieldId], config: { aggregations: { [fieldId]: 'count' } },
+      }
+      const create = (id: string, named: string) =>
+        fx.call('aAdmin', 'POST', '/api/multitable/views', { body: { id, sheetId, name: id, ...own, [setting]: naming(named) } })
+      const patch = (named: string) => fx.call('aAdmin', 'PATCH', `/api/multitable/views/${viewId}`, { body: { [setting]: naming(named) } })
+      const stored = async (id: string) => (await fx.db.query(
+        'SELECT filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1', [id])).rows
+      const revisions = async (id: string) => (await fx.db.query('SELECT action FROM meta_config_revisions WHERE entity_id = $1', [id])).rowCount
+      const made = await create(viewId, fieldId)
+      expect(made.status, made.text).toBe(201)
+      const before = await stored(viewId)
+      expect(before).toMatchObject([{ [column]: naming(fieldId) }])
+
+      const refusals: string[] = []
+      for (const id of refused ? [target.field!, randomUUID()] : [target.field!]) {
+        const about = `${id === target.field ? 'target field' : 'unknown field'} ${id}`
+        const created = randomUUID()
+        const posted = await create(created, id)
+        expect.soft([posted.status, posted.code], `create with ${about}: ${posted.text}`).toEqual(refused ? [422, 'CROSS_ORG_REFERENCE'] : [201, undefined])
+        expect.soft(await stored(created), `created with ${about}`).toEqual(refused ? [] : [{ ...before[0], [column]: naming(id) }])
+        const known = await revisions(viewId)
+        const patched = await patch(id)
+        expect.soft([patched.status, patched.code], `patch to ${about}: ${patched.text}`).toEqual(refused ? [422, 'CROSS_ORG_REFERENCE'] : [200, undefined])
+        expect.soft(await stored(viewId), `patched to ${about}`).toEqual(refused ? before : [{ ...before[0], [column]: naming(id) }])
+        expect.soft(await revisions(viewId)).toBe(refused ? known : known! + 1)
+        if (refused) refusals.push(posted.text, patched.text)
+      }
+      // A foreign id and an unknown one are refused in the same words.
+      if (refused) expect.soft(new Set(refusals).size, refusals.join()).toBe(1)
+      const saved = await patch(second)
+      expect(saved.status, saved.text).toBe(200)
+      expect(await stored(viewId)).toEqual([{ ...before[0], [column]: naming(second) }])
+    })
+
     it('resolves shared and personal view settings only against fields of the selected sheet', async () => {
       vi.stubEnv('MULTITABLE_ENABLE_PERSONAL_VIEWS', 'true')
       const sheetId = randomUUID()
@@ -1132,14 +1511,22 @@ describe.runIf(baseUrl)('multitable stored references', () => {
           })
           expect(rules, rules.text).toMatchObject(refusal)
         }
+        for (const foreignBaseId of [target.base!, randomUUID()]) {
+          const patch = await fx.call('aAdmin', 'PATCH', `${views}/${viewId}`, { body: { config: { source: { foreignBaseId } } } })
+          expect(patch, patch.text).toMatchObject(refusal)
+        }
         for (const group of [fx.targets.group, randomUUID()]) {
           const share = await fx.call('aAdmin', 'PATCH', `/api/multitable/sheets/${sheetId}/views/${viewId}/form-share`, {
             body: { accessMode: 'dingtalk', allowedMemberGroupIds: [group] },
           })
           expect(share, share.text).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
         }
-        const stored = await fx.db.query("SELECT hidden_field_ids, config->'publicForm' AS form FROM meta_views WHERE id = $1", [viewId])
-        expect(stored.rows).toEqual([{ hidden_field_ids: [], form: null }])
+        const stored = async () => (await fx.db.query(
+          "SELECT hidden_field_ids, config->'publicForm' AS form, config->'source' AS source FROM meta_views WHERE id = $1", [viewId])).rows
+        expect(await stored()).toEqual([{ hidden_field_ids: [], form: null, source: null }])
+        const local = { foreignBaseId: owner.base }
+        expect((await fx.call('aAdmin', 'PATCH', `${views}/${viewId}`, { body: { config: { source: local } } })).status).toBe(200)
+        expect(await stored()).toEqual([{ hidden_field_ids: [], form: null, source: local }])
         expect((await fx.db.query('SELECT 1 FROM meta_view_personal_configs WHERE view_id = $1', [viewId])).rowCount).toBe(0)
         expect((await fx.db.query("SELECT COALESCE(conditional_read_rules, '[]') AS rules FROM meta_sheets WHERE id = $1", [sheetId])).rows).toEqual([{ rules: [] }])
         return

@@ -156,9 +156,12 @@ export function auditOrgWriters(fixture: () => MultiOrgFixture, setStrict: (stri
 
     it('records the organization of a local directory connection made without a session', async () => {
       const { getOrCreateLocalIntegration } = await import('../../src/directory/directory-sync')
-      const { orgs } = fixture()
+      const { db, orgs } = fixture()
       const connection = await getOrCreateLocalIntegration(orgs.b)
       expect(await auditRows("resource_type = 'directory-integration' AND resource_id = $1", [connection.id])).toEqual([owned(orgs.b)])
+      await db.query("UPDATE directory_integrations SET status = 'inactive' WHERE id = $1", [connection.id])
+      expect((await getOrCreateLocalIntegration(orgs.b)).id).toBe(connection.id)
+      expect(await auditRows("action = 'directory.local_integration.reactivate' AND resource_id = $1", [connection.id])).toEqual([owned(orgs.b)])
     })
 
     it('records the organization of grants and reveals from their base, and nobody for a base without one', async () => {

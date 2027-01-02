@@ -277,7 +277,7 @@
       "workspaceId": 1
     },
     "services/ApprovalProductService.ts": {
-      "authenticatedTenantId": 4,
+      "authenticatedTenantId": 10,
       "'default'": 3,
       "resolveCalendarSlaOrgId": 8,
       "orgId ??": 1
@@ -753,6 +753,18 @@
         "const current = await loadWritableCustomRole(query, id, caller, authenticatedTenantId)"
       ],
       "reason": "MO-A3b keeps the custom roles of stock preparation inside the organization that made them; every step takes the verified session organization the service is called with, no request is read here."
+    },
+    {
+      "cell": "core|services/ApprovalProductService.ts|authenticatedTenantId",
+      "from": 4,
+      "to": 10,
+      "lines": [
+        "function everyTemplateOf({ authenticatedTenantId, actingOrgId }: OrgBoundAccess): ApprovalTemplateVisibilityActor {",
+        "return { userId: '', departmentIds: [], roles: [], permissions: [], isTemplateManager: true, authenticatedTenantId, actingOrgId }",
+        "authenticatedTenantId: actor.authenticatedTenantId,",
+        "const visibilityActor = { ...stored, authenticatedTenantId: actor.authenticatedTenantId, actingOrgId: actor.actingOrgId }"
+      ],
+      "reason": "MO-H7a hands the verified organization of the caller on to the reads of templates and approvals; the service itself reads no request, and there is no fallback to a shared organization."
     }
   ],
   "sealWaivers": []

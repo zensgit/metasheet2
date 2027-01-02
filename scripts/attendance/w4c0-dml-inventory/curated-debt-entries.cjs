@@ -742,6 +742,8 @@ const GENERIC_SHARED_ALLOWLIST = [
   { relPath: 'packages/core-backend/src/db/migrations/zzzz20260823100000_backfill_approval_instance_org_id.ts', reason: 'Lock-10 (S1) Migration B, revised at Lock-11 §10 D-8(β) — generic approval_instances.org_id residual backfill (classes 2/3, ordered, plus the (i)-guarded class-6 stamp), not attendance-specific — same shape as zzzz20260821100000 above' },
   { relPath: 'packages/core-backend/src/db/migrations/zzzz20260823149900_recovery09_close_approval_org_gap.ts', reason: 'Recovery09 generic approval_instances.org_id source-first gap repair before the older single-org closer, not attendance-specific' },
   { relPath: 'packages/core-backend/src/db/migrations/zzzz20260823150000_close_approval_instance_org_id_gap_window.ts', reason: 'Lock-11 §10.3 gap-closer (seventh by-reference ruling, item 1) — generic approval_instances.org_id backfill over the Migration-B->W1W2 creation window (created_at-scoped, (i)-guarded), not attendance-specific — same shape as zzzz20260823100000 above' },
+  { relPath: 'packages/core-backend/src/db/migrations/zzzz20261229238000_org_approvals.ts', reason: 'generic approval_instances.org_id backfill from the organization of the template or of the after-sales project, not attendance-specific' },
+  { relPath: 'packages/core-backend/scripts/copy-shared-approval-templates.ts', reason: 'generic command that points approvals to their own organization\'s copy of a template, not attendance-specific' },
 ]
 
 function isGenericSharedAllowlisted(site) {

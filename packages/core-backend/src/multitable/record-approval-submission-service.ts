@@ -55,7 +55,9 @@ import { randomUUID } from 'node:crypto'
 
 import { Logger } from '../core/logger'
 import type { ApprovalCompletionEventV1, ApprovalCompletionOutcome } from '../services/ApprovalCompletionEvent'
-import { loadReadableApprovalTemplateNames } from './automation-approval-template-access'
+import type { OrgBoundAccess } from '../org/object-org'
+import { CrossOrgReferenceError } from '../org/reference-wall'
+import { approvalTemplateInSheetOrg, loadReadableApprovalTemplateNames } from './automation-approval-template-access'
 import { insertRecordSubscriptionNotifications } from './record-subscription-service'
 import { publishMultitableSheetRealtime } from './realtime-publish'
 
@@ -438,6 +440,9 @@ export async function submitRecordApproval(
   const submissionId = randomUUID()
   const completionDeps = deps.completion ?? {}
 
+  // In strict mode the template is one of the organization of the record's sheet, or a system one.
+  if (!(await approvalTemplateInSheetOrg(query, input.templateId, input.sheetId))) throw new CrossOrgReferenceError()
+
   // STEP 1 — the durable `creating` row. This is the in-flight claim: it races on the partial unique
   // index BEFORE any approval instance exists, so a duplicate submit costs nothing but a 409.
   const insertClaim = async (): Promise<boolean> => {
@@ -774,6 +779,8 @@ export interface ListRecordApprovalsInput {
    * cannot silently opt out of the gate by forgetting a field; an empty string resolves no names at all.
    */
   viewerUserId: string
+  /** The organization the caller acts in: in strict mode only its templates and the system ones have a name here. */
+  viewerOrg?: OrgBoundAccess
   limit?: number
 }
 
@@ -841,9 +848,10 @@ async function loadApprovalTemplateNames(
   query: QueryFn,
   templateIds: string[],
   viewerUserId: string,
+  viewerOrg?: OrgBoundAccess,
 ): Promise<Map<string, string>> {
   try {
-    return await loadReadableApprovalTemplateNames(query, templateIds, viewerUserId)
+    return await loadReadableApprovalTemplateNames(query, templateIds, viewerUserId, viewerOrg)
   } catch (error) {
     if (!isMissingDirectoryTable(error)) throw error
     return new Map<string, string>()
@@ -930,6 +938,7 @@ export async function listRecordApprovalSubmissions(
     query,
     page.map(({ row }) => row.templateId),
     input.viewerUserId,
+    input.viewerOrg,
   )
   const submitterNames = await loadSubmitterDisplayNames(query, page.map(({ row }) => row.submittedBy))
 

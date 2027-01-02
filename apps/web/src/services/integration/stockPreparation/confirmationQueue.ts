@@ -15,6 +15,7 @@
 import { apiFetch } from '../../../utils/api'
 import { buildQuerySuffix, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
 import { StockPreparationConfirmApiError, parseStockPreparationConfirmResponse } from './confirmApi'
+import { captureStockPrepSession, readHandoffPage } from './privateRead'
 // TYPE-ONLY, so it is erased at compile time and cannot create a module cycle. The handle has ONE
 // definition on this surface — the board's — because the board and this directory return the very
 // same server-side object, and a second interface would be free to drift from it.
@@ -312,13 +313,14 @@ function parseExportRowCount(header: string | null): number | null {
  * GET /api/integration/stock-preparation/prep-lines/export
  */
 export async function exportStockPreparationPrepLines(
-  scope: IntegrationScope & { projectNo: string },
+  scope: IntegrationScope & { projectNo: string; layout?: 'reconciliation' },
   assertSession?: () => void,
 ): Promise<StockPreparationExportResult> {
   const query = buildQuerySuffix({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
     projectNo: scope.projectNo,
+    layout: scope.layout,
   })
   const path = `/api/integration/stock-preparation/prep-lines/export${query}`
   const response = await (assertSession ? apiFetch(path, { assertSession }) : apiFetch(path))
@@ -358,7 +360,9 @@ export async function exportStockPreparationPrepLines(
   const blob = await response.blob()
   return {
     blob,
-    filename: parseExportFilename(response.headers.get('Content-Disposition')),
+    filename: scope.layout && !response.headers.get('Content-Disposition')
+      ? 'bom-reconciliation.xlsx'
+      : parseExportFilename(response.headers.get('Content-Disposition')),
     activeRowCount: parseExportRowCount(response.headers.get('X-Stock-Prep-Export-Row-Count')),
   }
 }
@@ -392,7 +396,9 @@ export async function readStockPreparationOperatorDirectory(
     ...(options?.recentProjectNos?.length ? { recentProjectNos: options.recentProjectNos.join(',') } : {}),
     ...(options?.includePullTargets ? { includePullTargets: '1' } : {}),
   })
-  const response = await apiFetch(`/api/integration/stock-preparation/operator/projects${query}`)
+  const response = await apiFetch(`/api/integration/stock-preparation/operator/projects${query}`, {
+    assertSession: captureStockPrepSession().assertSession,
+  })
   return parseStockPreparationConfirmResponse<StockPreparationOperatorDirectory>(response)
 }
 
@@ -421,7 +427,9 @@ export async function listStockPreparationDecisions(
     projectNo: scope.projectNo,
     status: scope.status,
   })
-  const response = await apiFetch(`/api/integration/stock-preparation/confirmation-decisions${query}`)
+  const response = await apiFetch(`/api/integration/stock-preparation/confirmation-decisions${query}`, {
+    assertSession: captureStockPrepSession().assertSession,
+  })
   return parseStockPreparationConfirmResponse<StockPreparationDecisionQueue>(response)
 }
 
@@ -473,6 +481,7 @@ export interface StockPreparationHandoffStep {
 export interface StockPreparationHandoffStatus {
   configured: boolean
   projectNo: string
+  expectedTargetId: string | null
   steps: StockPreparationHandoffStep[]
   stepCount: number
   /** 0-based index of the CURRENT step; null when `configured` is false. */
@@ -496,9 +505,8 @@ export interface StockPreparationHandoffStatus {
    */
   resendableStepKey: string | null
   /**
-   * Step keys whose group notice can never be sent again — a later hop's claim moved the monotonic
-   * max past them. Read back from the append-only trail, because an interior gap has no other
-   * representation.
+   * Earlier unclaimed steps superseded by a later advance. The server combines the current
+   * cursor with the losses recorded when a later notice was claimed.
    */
   lostStepKeys: string[]
   /**
@@ -583,14 +591,14 @@ export function stockPreparationHandoffAdvanceWasReplay(
  */
 export async function readStockPreparationHandoff(
   scope: IntegrationScope & { projectNo: string },
-): Promise<StockPreparationHandoffStatus> {
+): Promise<StockPreparationHandoffStatus | undefined> {
   const query = buildQuerySuffix({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
     projectNo: scope.projectNo,
   })
-  const response = await apiFetch(`/api/integration/stock-preparation/handoff${query}`)
-  return parseStockPreparationConfirmResponse<StockPreparationHandoffStatus>(response)
+  return readHandoffPage(`/api/integration/stock-preparation/handoff${query}`,
+    parseStockPreparationConfirmResponse<StockPreparationHandoffStatus>)
 }
 
 /**
@@ -670,22 +678,27 @@ export function stockPreparationHandoffMayPress(
 
 /**
  * Move the turn on one step and let the next person know. The body allowlist is CLOSED server-side —
- * an unexpected key is REFUSED 400, not ignored — so this builds exactly the four permitted keys and
+ * an unexpected key is REFUSED 400, not ignored — so this builds only the permitted keys and
  * omits the scope ones when they are empty rather than sending a null the allowlist has to tolerate.
  * `fromStepKey` is what makes a double-press idempotent instead of a double-advance: the server
  * compares it to the step it actually holds and answers 409 when someone else moved first.
  * POST /api/integration/stock-preparation/handoff/advance
  */
 export async function advanceStockPreparationHandoff(
-  scope: IntegrationScope & { projectNo: string; fromStepKey: string },
+  scope: IntegrationScope & { projectNo: string; fromStepKey: string; expectedTargetId: string | null },
 ): Promise<StockPreparationHandoffAdvanceResult> {
+  if (!scope.expectedTargetId) {
+    throw new StockPreparationConfirmApiError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', 'expectedTargetId')
+  }
   const body: Record<string, unknown> = {
     projectNo: scope.projectNo,
     fromStepKey: scope.fromStepKey,
+    expectedTargetId: scope.expectedTargetId,
   }
   if (typeof scope.tenantId === 'string' && scope.tenantId.length > 0) body.tenantId = scope.tenantId
   if (typeof scope.workspaceId === 'string' && scope.workspaceId.length > 0) body.workspaceId = scope.workspaceId
   const response = await apiFetch('/api/integration/stock-preparation/handoff/advance', {
+    assertSession: captureStockPrepSession().assertSession,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -718,6 +731,7 @@ export async function confirmStockPreparationDecision(input: {
   if (typeof input.resolvedAuxValue === 'string' && input.resolvedAuxValue.length > 0) body.resolvedAuxValue = input.resolvedAuxValue
   if (typeof input.notes === 'string' && input.notes.length > 0) body.notes = input.notes
   const response = await apiFetch('/api/integration/stock-preparation/confirmation-decisions/confirm', {
+    assertSession: captureStockPrepSession().assertSession,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

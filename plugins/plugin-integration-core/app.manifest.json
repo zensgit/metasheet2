@@ -73,7 +73,7 @@
         "zh-CN": "备料沙箱目标表",
         "en": "PLM Stock Preparation Sandbox"
       },
-      "columnCount": 35,
+      "columnCount": 36,
       "ensure": {
         "idempotent": true,
         "method": "POST",

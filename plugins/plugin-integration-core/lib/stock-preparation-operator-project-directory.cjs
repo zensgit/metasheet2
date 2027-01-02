@@ -136,6 +136,8 @@ const PREP_LINE_EXPORT_AUDIT_ACTION = 'prep_line_export'
 // PR-5: the audit mode of a formal export the gate REFUSED (nothing delivered) — skipped by the
 // 「最近导出」 window and never a timestamp a reader could mistake for a delivery.
 const PREP_LINE_EXPORT_REFUSED_MODE = 'export_refused'
+// The production audit query excludes these before LIMIT. Keep the same rule for alternate stores.
+const notDelivered = entry => entry.mode === PREP_LINE_EXPORT_REFUSED_MODE || entry.mode === 'bom_reconciliation'
 
 /**
  * The audit window `lastExportAtByProjectNo` reads. The store clamps `limit` to its own
@@ -178,11 +180,12 @@ async function lastExportAtFor(audit, { tenantId, projectNo }) {
       tenantId,
       projectId: projectNo,
       action: PREP_LINE_EXPORT_AUDIT_ACTION,
+      sinceLastProjectDelete: true,
       limit: EXPORT_AUDIT_WINDOW,
     })
     const entries = result && Array.isArray(result.entries) ? result.entries : []
     // A refused export delivered nothing, as in the directory's reader below.
-    const delivered = entries.find((entry) => entry && entry.mode !== PREP_LINE_EXPORT_REFUSED_MODE)
+    const delivered = entries.find((entry) => entry && !notDelivered(entry))
     return delivered && delivered.createdAt ? normalizeAuditCreatedAt(delivered.createdAt) : null
   } catch {
     return null
@@ -214,6 +217,7 @@ async function lastExportAtByProjectNo(audit, { tenantId, limit = EXPORT_AUDIT_W
     const result = await audit.list({
       tenantId,
       action: PREP_LINE_EXPORT_AUDIT_ACTION,
+      sinceLastProjectDelete: true,
       limit,
     })
     const entries = result && Array.isArray(result.entries) ? result.entries : []
@@ -221,7 +225,7 @@ async function lastExportAtByProjectNo(audit, { tenantId, limit = EXPORT_AUDIT_W
     for (const entry of entries) {
       // PR-5: a REFUSED formal export (mode `export_refused`, the gate's audit row) delivered nothing —
       // it is not a 「最近导出」 and must not shadow the real one behind it in the window.
-      if (entry && entry.mode === PREP_LINE_EXPORT_REFUSED_MODE) continue
+      if (entry && notDelivered(entry)) continue
       // `project_id` is where the export route stamps the customer's projectNo. A row without one
       // cannot be attributed to a project, so it is skipped — never guessed at.
       const projectNo = optionalString(entry && entry.projectId)

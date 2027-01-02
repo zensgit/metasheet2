@@ -155,6 +155,56 @@ suite('multitable API token organizations', () => {
       VALUES ('closed', 'old', 'fake', 'unknown', 'other')`.execute(trx)).rejects.toMatchObject({ constraint: 'org_closed' })
   }))
 
+  /** Each refusal has the same code, so a case says which one it met. */
+  const downRefused = (reason: string) => ({ code: '55000', message: `API token down refused: ${reason}` })
+
+  it('refuses to go back once isolation has left shadow or the switch was made, whatever the tokens say', () => rolledBack(async trx => {
+    // Nothing else stands in the way: one organization, no token.
+    const refused = async (...leave: string[]) => {
+      await sql`SAVEPOINT in_shadow`.execute(trx)
+      for (const statement of leave) await sql.raw(statement).execute(trx)
+      await expect(migration.down(trx)).rejects.toMatchObject(downRefused('isolation has left shadow'))
+      await sql`ROLLBACK TO in_shadow`.execute(trx)
+    }
+    await refused(
+      "UPDATE org_isolation_rules SET mode = 'closed' WHERE rule = 'registry'",
+      "UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule IN ('single_home', 'directory_sources')",
+      "UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = 'isolation'",
+    )
+    await refused(
+      'SET LOCAL session_replication_role = replica',
+      "UPDATE org_isolation_rules SET mode = 'latched' WHERE rule = 'multi_org_data'",
+      'SET LOCAL session_replication_role = origin',
+    )
+  }))
+
+  it('fills the other tokens in when one lists a base or a sheet that no organization has', () => rolledBack(async trx => {
+    for (const later of orgMigrationsAfter('20261229233000')) await later.down(trx)
+    await migration.down(trx)
+    await addSecondOrg.execute(trx)
+    await bases.execute(trx)
+    await sheets.execute(trx)
+    await sql`INSERT INTO meta_bases (id, name) VALUES ('bn', 'of nobody')`.execute(trx)
+    await sql`INSERT INTO meta_sheets (id, name, base_id) VALUES ('sn', 'of nobody', 'bn')`.execute(trx)
+    expect((await sql`SELECT org_id FROM meta_bases WHERE id = 'bn'`.execute(trx)).rows).toEqual([{ org_id: null }])
+    await sql`INSERT INTO multitable_api_tokens (id, name, token_hash, token_prefix, created_by, base_ids, sheet_ids) VALUES
+      ('base', 'old', 'base', 'test', 'unknown', ARRAY['bb'], NULL),
+      ('base-of-nobody', 'old', 'base-of-nobody', 'test', 'unknown', ARRAY['bn'], NULL),
+      ('both-bases', 'old', 'both-bases', 'test', 'unknown', ARRAY['bn', 'bb'], NULL),
+      ('both-sheets', 'old', 'both-sheets', 'test', 'unknown', NULL, ARRAY['sn', 'sa']),
+      ('sheet-of-nobody', 'old', 'sheet-of-nobody', 'test', 'unknown', NULL, ARRAY['sn'])`.execute(trx)
+    await migration.up(trx)
+    // It gives no vote: neither against the others of the token nor to hold the rest of the backfill up.
+    expect((await sql`SELECT t.id, t.org_id, v.verdict FROM multitable_api_tokens t
+      LEFT JOIN org_backfill_verdict v ON v.table_name = 'multitable_api_tokens' AND v.row_id = t.id ORDER BY t.id`.execute(trx)).rows).toEqual([
+      { id: 'base', org_id: 'other', verdict: 'assigned' },
+      { id: 'base-of-nobody', org_id: null, verdict: null },
+      { id: 'both-bases', org_id: 'other', verdict: 'assigned' },
+      { id: 'both-sheets', org_id: 'default', verdict: 'assigned' },
+      { id: 'sheet-of-nobody', org_id: null, verdict: null },
+    ])
+  }))
+
   it('backfills and fills a lone registered organization, and restores the prior guard on down', () => rolledBack(async trx => {
     for (const later of orgMigrationsAfter('20261229233000')) await later.down(trx)
     await migration.down(trx)
@@ -213,7 +263,7 @@ suite('multitable API token organizations', () => {
     ])
     await sql`UPDATE multitable_api_tokens SET org_id = 'default' WHERE id = 'home'`.execute(trx)
     expect((await blockers.execute(trx)).rows).toEqual([{ checked: true, unattributed: 4, unresolved: 2, drift: 1 }])
-    await expect(migration.down(trx)).rejects.toMatchObject({ code: '55000' })
+    await expect(migration.down(trx)).rejects.toMatchObject(downRefused('ownership cannot be derived again'))
   }))
 
   it('holds the switch up while a token lists a base of another organization, and corrects it from evidence read anew', () => rolledBack(async trx => {
@@ -274,14 +324,14 @@ suite('multitable API token organizations', () => {
     await expect(sql`UPDATE multitable_api_tokens SET org_id = 'default' WHERE id = 'new'`.execute(trx))
       .rejects.toMatchObject({ constraint: 'org_id_immutable' })
     await sql`ROLLBACK TO enforced`.execute(trx)
-    await expect(migration.down(trx)).rejects.toMatchObject({ code: '55000' })
+    await expect(migration.down(trx)).rejects.toMatchObject(downRefused('isolation has left shadow'))
   }))
 
   it('keeps an approved disposition even when the same assignment could be derived', () => rolledBack(async trx => {
     await legacy('decided').execute(trx)
     await sql`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by)
       VALUES ('multitable_api_tokens', 'decided', 'default', 'review', 'disposition', 'test')`.execute(trx)
-    await expect(migration.down(trx)).rejects.toMatchObject({ code: '55000' })
+    await expect(migration.down(trx)).rejects.toMatchObject(downRefused('ownership evidence has been recorded'))
   }))
 
   it('refuses new tokens of a closed organization even in shadow', () => rolledBack(async trx => {
@@ -409,6 +459,42 @@ suite('multitable API token organizations', () => {
       expect((await stored(current)).revoked).toBe(false)
     })
 
+    it.each([['of another organization', { org_id: 'default' }], ['of somebody else', { created_by: 'member' }]])(
+      'neither revokes nor rotates a token that became one %s after it was read', async (_name, moved) => {
+        const { ApiTokenService } = await import('../../src/multitable/api-token-service')
+        const { issuanceCredentialFromSessionClaims } = await import('../../src/multitable/api-token-issuance')
+        const bearer = session('admin-b', 'other').slice('Bearer '.length)
+        const user = await auth.verifyToken(bearer)
+        const credential = issuanceCredentialFromSessionClaims(auth.readTokenPayload(bearer), 'admin-b', user!.access_generation as number)
+        const id = (await create(`Bearer ${bearer}`).expect(201)).body.data.token.id
+        const service = new ApiTokenService(currentSchema())
+        const parts = service as unknown as { tokensForManagement(org?: string): { where(...args: unknown[]): { executeTakeFirst(): Promise<unknown> } } }
+        const tokens = parts.tokensForManagement.bind(service)
+        const [column, value] = Object.entries(moved)[0]!
+        const change = (to: string) => pool.query(`UPDATE multitable_api_tokens SET ${column} = $2 WHERE id = $1`, [id, to])
+        vi.spyOn(parts, 'tokensForManagement').mockImplementation(org => ({
+          where: (...args) => ({
+            executeTakeFirst: async () => {
+              const row = await tokens(org).where(...args).executeTakeFirst()
+              await change(value)
+              return row
+            },
+          }),
+        }))
+        const count = async () => (await pool.query('SELECT count(*)::int AS n FROM multitable_api_tokens')).rows[0].n
+        const before = await count()
+        try {
+          await expect.soft(service.revokeToken(id, 'admin-b', 'other')).rejects.toThrow('revoked concurrently')
+          await pool.query('UPDATE multitable_api_tokens SET revoked = false, org_id = $2, created_by = $3 WHERE id = $1', [id, 'other', 'admin-b'])
+          await expect.soft(service.rotateToken(id, 'admin-b', credential, 'other')).rejects.toThrow('revoked concurrently')
+          expect((await stored(id)).revoked).toBe(false)
+          expect(await count()).toBe(before)
+        } finally {
+          vi.restoreAllMocks()
+          await pool.query('DELETE FROM multitable_api_tokens WHERE id = $1', [id])
+        }
+      })
+
     it('lists tokens a page at a time, newest first, without their hashes', async () => {
       const bearer = session('admin-b', 'other')
       await pool.query(`INSERT INTO multitable_api_tokens (id, name, token_hash, token_prefix, scopes, created_by, created_at, revoked, org_id)
@@ -485,6 +571,14 @@ suite('multitable API token organizations', () => {
       const rotated = await api().post(`${alias}/${id}/rotate`).set('Authorization', b).expect(200)
       const next = rotated.body.data.token.id
       expect.soft(await stored(next)).toEqual({ org_id: 'default', revoked: false, base_ids: ['bb'], sheet_ids: ['missing'] })
+      // Somebody else gets the answer they always got.
+      for (const [send, code] of [
+        [() => api().delete(`${main}/${next}`), 'REVOKE_FAILED'], [() => api().post(`${alias}/${next}/rotate`), 'ROTATE_FAILED'],
+      ] as const) {
+        const reply = await send().set('Authorization', session('admin-b', 'other'))
+        expect([reply.status, reply.body.error.code]).toEqual([500, code])
+      }
+      expect((await stored(next)).revoked).toBe(false)
       await api().delete(`${main}/${next}`).set('Authorization', b).expect(204)
       const unbound = await create(session('no-org')).set('x-tenant-id', 'other').expect(201)
       expect((await stored(unbound.body.data.token.id)).org_id).toBeNull()

@@ -15,6 +15,11 @@ vi.mock('../../src/org/multi-org-mode', async (original) => ({
   ...await original<typeof import('../../src/org/multi-org-mode')>(),
   isMultiOrgStrict: () => mode.strict,
 }))
+// The real check, which a case may answer for once.
+vi.mock('../../src/org/file-org', async (original) => {
+  const actual = await original<typeof import('../../src/org/file-org')>()
+  return { ...actual, isFileOfOrg: vi.fn(actual.isFileOfOrg) }
+})
 vi.mock('../../src/integrations/dingtalk/client', async (original) => {
   const actual = await original<typeof import('../../src/integrations/dingtalk/client')>()
   const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
@@ -47,6 +52,56 @@ describe.skipIf(!url)('audit and file ownership', () => {
   auditOrgWriters(() => fx, setStrict)
   filesOrgCases(() => fx, setStrict)
   outdoorPhotoOrgCases(() => fx, setStrict)
+
+  it('gives a delivery sent again by another organization to the one whose it is', async () => {
+    const { HARD_RULE_SPEC, readScanCatalog, runHardRuleCheck } = await import('../../src/org/hard-rule-scanner')
+    const query = (text: string, params?: unknown[]) => fx.db.query(text, params)
+    const check = HARD_RULE_SPEC.checks.find(entry => entry.id === 'json:operation_audit_logs.meta')!
+    const crossings = async () => runHardRuleCheck(query, HARD_RULE_SPEC, await readScanCatalog(query), check)
+    const before = await crossings()
+    const deliveryId = (await query(`INSERT INTO attendance_notification_deliveries
+        (org_id, source_type, source_key, recipient_user_id, recipient_role, channel, status, next_attempt_at)
+      VALUES ($1, 'reminder', $2, $3, 'employee', 'dingtalk_work_notification', 'sent', now()) RETURNING id::text`,
+    [fx.orgs.a, randomUUID(), fx.users.aMember])).rows[0].id as string
+    const unknown = randomUUID()
+    for (const [id, status] of [[deliveryId, 200], [unknown, 404]] as const) {
+      const reply = await fx.call('bAdmin', 'POST', `/api/attendance-admin/notification-deliveries/${id}/redeliver`)
+      expect(reply.status, reply.text).toBe(status)
+    }
+    const rows = async (id: string) => (await query(
+      `SELECT org_id, org_attribution, meta -> 'redelivery' ->> 'org_id' AS of FROM operation_audit_logs WHERE resource_id = $1`, [id])).rows
+    await vi.waitFor(async () => { for (const id of [deliveryId, unknown]) expect(await rows(id)).toHaveLength(1) }, { timeout: 5_000 })
+    expect.soft(await rows(deliveryId)).toEqual([{ org_id: fx.orgs.a, org_attribution: 'org', of: fx.orgs.a }])
+    // Nobody's: the one who asked is all there is to go by.
+    expect.soft(await rows(unknown)).toEqual([{ org_id: fx.orgs.b, org_attribution: 'org', of: null }])
+    const seen = async (actor: 'aMember' | 'bMember' | 'bAdmin') => {
+      const reply = await fx.call(actor, 'GET', `/api/audit-logs?resourceId=${deliveryId}`)
+      expect(reply.status, reply.text).toBe(200)
+      return reply.data.data.items.length
+    }
+    expect([await seen('aMember'), await seen('bMember'), await seen('bAdmin')]).toEqual([1, 0, 0])
+    expect(before).toMatchObject({ state: 'ran' })
+    expect(await crossings()).toEqual(before)
+  })
+
+  it('shows the grants and reveals of a base to its organization without those of any other time', async () => {
+    const baseId = fx.objects.b.ids.base!
+    const marker = `history-${randomUUID()}`
+    for (const [suffix, org, attribution] of [['own', fx.orgs.b, 'org'], ['elsewhere', fx.orgs.a, 'org'], ['unsaid', null, 'legacy'], ['platform', null, 'platform']] as const) {
+      await fx.db.query(`INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+        VALUES ($1, 'user', 'history_field_audit_grant.issue', 'meta_history_audit_grant', $2, $3::jsonb, $3::jsonb, $4, $5)`,
+      [fx.users.aAdmin, randomUUID(), JSON.stringify({ baseId, reason: `${marker}-${suffix}` }), org, attribution])
+    }
+    const reasons = async (actor: 'bMember' | 'bAdmin') => {
+      const reply = await fx.call(actor, 'GET', `/api/multitable/bases/${baseId}/history-audit-log?kind=grant&limit=200`)
+      expect(reply.status, reply.text).toBe(200)
+      return (reply.data.data.entries as Array<{ reason: string | null }>).map(entry => entry.reason).filter(reason => reason?.startsWith(marker))
+        .map(reason => reason!.slice(marker.length + 1)).sort()
+    }
+    for (const actor of ['bMember', 'bAdmin'] as const) expect.soft(await reasons(actor)).toEqual(['own'])
+    setStrict(false)
+    expect(await reasons('bMember')).toEqual(['elsewhere', 'own', 'platform', 'unsaid'])
+  })
 
   it('filters audit pages, counts and exports by the verified organization and explicit platform scope', async () => {
     const marker = 'audit-visibility-'
@@ -106,13 +161,23 @@ describe.skipIf(!url)('audit and file ownership', () => {
     expect((await fx.call('bAdmin', 'GET', admin + '?q=' + marker)).data.data.total).toBe(5)
   })
 
-  it('rejects invalid audit shapes on both live tables', async () => {
+  it('rejects invalid audit shapes on both live tables and in the archive', async () => {
     for (const [attribution, org] of [['org', null], ['org', '  '], ['platform', fx.orgs.a], ['other', null]]) {
       await expect(fx.db.query('INSERT INTO operation_audit_logs (action, org_attribution, org_id) VALUES (\'test\', $1, $2)',
         [attribution, org])).rejects.toMatchObject({ code: '23514' })
       await expect(fx.db.query(`INSERT INTO audit_logs (event_type, event_category, action, org_attribution, org_id)
         VALUES ('UPDATE', 'SYSTEM', 'test', $1, $2)`, [attribution, org])).rejects.toMatchObject({ code: '23514' })
     }
+    // The archive takes whole rows of the live table.
+    const archive = (attribution: string | null, org: string | null) => fx.db.query(`INSERT INTO audit_logs_archive
+      SELECT (jsonb_populate_record(NULL::audit_logs_archive, to_jsonb(a) || jsonb_build_object('org_attribution', $1::text, 'org_id', $2::text))).*
+        FROM audit_logs a ORDER BY a.id LIMIT 1 RETURNING id`, [attribution, org])
+    for (const [attribution, org] of [['org', null], ['org', '  '], ['platform', fx.orgs.a], ['other', null]] as const) {
+      await expect(archive(attribution, org)).rejects.toMatchObject({ code: '23514' })
+    }
+    const { rows } = await archive('platform', null)
+    expect(rows).toHaveLength(1)
+    await fx.db.query('DELETE FROM audit_logs_archive WHERE id = $1', [rows[0].id])
   })
 
   it('has no database function that writes an audit row of its own', async () => {
@@ -269,4 +334,32 @@ describe.skipIf(!url)('audit and file ownership', () => {
     expect(unreachable).toEqual({ status: 1, output: expect.stringContaining('ECONNREFUSED') })
     expect(unreachable.output).not.toContain('127.0.0.1')
   }, 60_000)
+
+  // The last one: a closed registry stays closed.
+  it('records the platform for a new organization and for the switches that hold for all of them', async () => {
+    const { CLOSE_REGISTRY_CONFIRMATION, CREATE_ORGANIZATION_CONFIRMATION } = await import('../../src/org/org-registry')
+    for (const name of ['MULTI_ORG_ENABLED', 'MULTI_ORG_DIRECTORY_SOURCES_ENABLED']) vi.stubEnv(name, 'true')
+    /** A rule is on, as if the database had been ready for it. */
+    const enforced = async (...rules: string[]) => {
+      await fx.db.query('ALTER TABLE org_isolation_rules DISABLE TRIGGER USER')
+      await fx.db.query("UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = ANY($1)", [rules])
+      await fx.db.query('ALTER TABLE org_isolation_rules ENABLE TRIGGER USER')
+    }
+    await enforced('single_home', 'directory_sources')
+    const orgId = 'made-' + randomUUID().slice(0, 8)
+    for (const [route, body, type, action, resource] of [
+      ['/orgs/rules/single-home', { mode: 'shadow' }, 'single-home-enforcement', 'switch', 'single_home'],
+      ['/directory/sources/enforcement', { mode: 'shadow' }, 'directory-sources-enforcement', 'switch', 'directory_sources'],
+      ['/orgs/registry/close', { confirmation: CLOSE_REGISTRY_CONFIRMATION }, 'organization-registry', 'close', 'registry'],
+      ['/orgs', { orgId, confirmOrgId: orgId, confirmation: CREATE_ORGANIZATION_CONFIRMATION, name: 'Made' }, 'organization', 'create', orgId],
+    ] as const) {
+      // An organization is made only while isolation is on.
+      if (action === 'create') await enforced('isolation')
+      const reply = await fx.call('bAdmin', 'POST', '/api/admin' + route, { body })
+      expect(reply.status, reply.text).toBe(action === 'create' ? 201 : 200)
+      const { rows } = await fx.db.query(
+        'SELECT org_id, org_attribution FROM audit_logs WHERE resource_type = $1 AND action = $2 AND resource_id = $3', [type, action, resource])
+      expect(rows, route).toEqual([{ org_id: null, org_attribution: 'platform' }])
+    }
+  })
 })

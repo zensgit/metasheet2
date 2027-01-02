@@ -314,22 +314,29 @@ export async function fetchCuratedApprovalMemberGroupIds(
  * makes the freeze real). A group id with no rows (deleted after publish, or genuinely empty)
  * simply contributes `[]` — NOT an error; §K1 fail-closes a foreign/dangling reference only at
  * publish, never at dispatch.
+ *
+ * In strict mode a group stands for its active members in the organization of the access, as many as
+ * `listBoundMemberGroups` counts, and a group of another organization for nobody.
  */
 export async function fetchMemberGroupSnapshot(
   groupIds: Iterable<string>,
   queryFn?: CuratedQueryFn,
+  access: OrgBoundAccess = {},
 ): Promise<Record<string, string[]>> {
   const ids = Array.from(new Set(Array.from(groupIds).map((id) => id.trim()).filter((id) => id.length > 0)))
   const snapshot: Record<string, string[]> = {}
   if (ids.length === 0) return snapshot
   for (const id of ids) snapshot[id] = []
   const run: CuratedQueryFn = queryFn ?? (query as unknown as CuratedQueryFn)
+  const params: unknown[] = [ids]
+  const here = orgPeopleCondition(access, 'user_id', params)
+    + orgGroupCondition(access, '(SELECT g.org_id FROM platform_member_groups g WHERE g.id = group_id)', params)
   const result = await run<{ group_id: string; user_id: string }>(
     `SELECT group_id, user_id
      FROM platform_member_group_members
-     WHERE group_id = ANY($1::uuid[])
+     WHERE group_id = ANY($1::uuid[])${here}
      ORDER BY group_id ASC, created_at ASC, user_id ASC`,
-    [ids],
+    params,
   )
   for (const row of result.rows) {
     const groupId = typeof row.group_id === 'string' ? row.group_id.trim() : ''
@@ -374,11 +381,12 @@ export async function unbindApprovalUsableMemberGroup(orgId: string, groupId: st
  * RA-1b CURATED-VOCABULARY: the curated set of role ids approved for formula `requester.role` routing —
  * `SELECT id FROM roles WHERE approval_usable = true`. This is THE source of truth for the publish + dry-run
  * HARD GATE (independent of any picker). Pass a transaction-scoped query fn at publish; defaults to the
- * pooled `query` for the dry-run route.
+ * pooled `query` for the dry-run route. In strict mode a role another organization made is not among them.
  */
-export async function fetchCuratedApprovalRoleIds(queryFn?: CuratedQueryFn): Promise<Set<string>> {
+export async function fetchCuratedApprovalRoleIds(queryFn?: CuratedQueryFn, access: OrgBoundAccess = {}): Promise<Set<string>> {
   const run: CuratedQueryFn = queryFn ?? (query as unknown as CuratedQueryFn)
-  const result = await run<{ id: string }>(`SELECT id FROM roles WHERE approval_usable = true`, [])
+  const params: unknown[] = []
+  const result = await run<{ id: string }>(`SELECT id FROM roles WHERE approval_usable = true${orgRoleCondition(access, 'id', params)}`, params)
   const curated = new Set<string>()
   for (const row of result.rows) {
     const id = typeof row.id === 'string' ? row.id.trim() : ''

@@ -58,9 +58,10 @@ import {
   restrictAttendanceMirrorCapabilities,
 } from './attendance-mirror-access'
 import {
-  APPROVAL_PROJECTION_BASE_ID,
+  approvalProjectionBaseCondition,
   restrictApprovalProjectionCapabilitiesPerRow,
-  isApprovalProjectionBaseId,
+  isApprovalProjectionBase,
+  isApprovalProjectionBaseIdCandidate,
   approvalProjectionParticipantPredicateSql,
 } from './approval-projection-constants'
 import {
@@ -955,15 +956,18 @@ export async function canConfigureSharedViewForAccess(
 
 export async function loadFieldPermissionScopeMap(
   query: QueryFn,
-  sheetId: string,
+  sheetId: string | readonly string[],
   userId: string,
 ): Promise<Map<string, FieldPermissionScope>> {
-  if (!userId || !sheetId) return new Map()
+  if (!userId || !sheetId || !sheetId.length) return new Map()
+  // meta_fields.id is the global primary key. The batched read uses the very same
+  // subject selection and most-restrictive merge as the single-sheet read.
+  const sheetFilter = typeof sheetId === 'string' ? 'fp.sheet_id = $2' : 'fp.sheet_id = ANY($2::text[])'
   try {
     const result = await query(
       `SELECT fp.field_id, fp.visible, fp.read_only
        FROM field_permissions fp
-       WHERE fp.sheet_id = $2
+       WHERE ${sheetFilter}
          AND (
            (fp.subject_type = 'user' AND fp.subject_id = $1)
            OR (
@@ -1000,6 +1004,7 @@ export async function loadFieldPermissionScopeMap(
     }
     return scopes
   } catch (err) {
+    if (typeof sheetId !== 'string') throw err
     if (
       isUndefinedTableError(err, 'field_permissions')
       || isUndefinedTableError(err, 'user_roles')
@@ -1007,6 +1012,11 @@ export async function loadFieldPermissionScopeMap(
     ) return new Map()
     throw err
   }
+}
+
+/** For sheets whose metadata was read in a single batch, with the projection bases among theirs (`loadApprovalProjectionBaseIds`). */
+export function rowLevelReadDenyEnabledForSheet(row: { enabled?: boolean; base_id?: string } | undefined, projectionBases: ReadonlySet<string>): boolean {
+  return row?.enabled === true || (row?.base_id !== undefined && projectionBases.has(row.base_id))
 }
 
 /**
@@ -1028,7 +1038,7 @@ export async function loadRowLevelReadDenyEnabled(query: QueryFn, sheetId: strin
       [sheetId],
     )
     const row = r.rows[0] as { enabled?: boolean; base_id?: string } | undefined
-    if (isApprovalProjectionBaseId(row?.base_id)) return true
+    if (isApprovalProjectionBaseIdCandidate(row?.base_id) && await isApprovalProjectionBase(query, row?.base_id)) return true
     return row?.enabled === true
   } catch (err) {
     if (
@@ -1062,14 +1072,17 @@ export async function loadApprovalProjectionParticipantSheetIds(
 ): Promise<Set<string>> {
   if (sheetIds.length === 0 || !userId) return new Set()
   try {
+    const params: unknown[] = [sheetIds]
+    const inProjectionBase = approvalProjectionBaseCondition('s.base_id', params)
+    params.push(userId)
     const result = await query(
       `SELECT DISTINCT s.id
          FROM meta_sheets s
          JOIN meta_records r ON r.sheet_id = s.id
         WHERE s.id = ANY($1::text[])
-          AND s.base_id = $2
-          AND ${approvalProjectionParticipantPredicateSql('r.data', 'r.sheet_id', '$3')}`,
-      [sheetIds, APPROVAL_PROJECTION_BASE_ID, userId],
+          AND ${inProjectionBase}
+          AND ${approvalProjectionParticipantPredicateSql('r.data', 'r.sheet_id', `$${params.length}`)}`,
+      params,
     )
     return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
   } catch {
@@ -1274,10 +1287,12 @@ export async function loadRecordPermissionScopeMap(
  * the requested ids only. Approval record-link batch projection MUST pass the linked record set so a
  * one-item list page never scans an unrelated million-row sheet. Omit `recordIds` for full-sheet
  * list/export surfaces that need the complete deny set.
+ * For a page spanning ordinary sheets, pass only the opted-in sheet IDs and
+ * the page's record IDs. Record IDs are globally unique (meta_records PK).
  */
 export async function loadDeniedRecordIds(
   query: QueryFn,
-  sheetId: string,
+  sheetId: string | readonly string[],
   userId: string,
   recordIds?: readonly string[],
 ): Promise<Set<string>> {
@@ -1290,6 +1305,13 @@ export async function loadDeniedRecordIds(
     ))
     : null
   if (requested && requested.length === 0) return new Set<string>()
+  if (typeof sheetId !== 'string') {
+    // A participant projection has its own single-sheet filter. Refuse it
+    // here rather than ever substituting the ordinary-sheet batch path.
+    if (!requested || !sheetId.length || (await loadApprovalProjectionSheetIds(query, [...sheetId])).size) {
+      throw new Error('Unsupported record permission scope')
+    }
+  }
 
   const denied = new Set<string>()
   // (a) grant-deny: explicit 'none' record_permissions via any of the actor's subjects.
@@ -1298,7 +1320,7 @@ export async function loadDeniedRecordIds(
       ? await query(
         `SELECT DISTINCT rp.record_id
          FROM record_permissions rp
-         WHERE rp.sheet_id = $2
+         WHERE ${typeof sheetId === 'string' ? 'rp.sheet_id = $2' : 'rp.sheet_id = ANY($2::text[])'}
            AND rp.record_id = ANY($3::text[])
            AND rp.access_level = 'none'
            AND (
@@ -1348,6 +1370,7 @@ export async function loadDeniedRecordIds(
       if (typeof row.record_id === 'string' && row.record_id) denied.add(row.record_id)
     }
   } catch (err) {
+    if (typeof sheetId !== 'string') throw err
     if (
       !isUndefinedTableError(err, 'record_permissions')
       && !isUndefinedTableError(err, 'user_roles')
@@ -1359,6 +1382,10 @@ export async function loadDeniedRecordIds(
   // rule-denied record is masked/excluded EXACTLY like a grant-denied one by every surface that
   // consumes this set (admin-bypass + no-cardinality-leak inherited from #18). DENY-WINS by union.
   // When `recordIds` is provided, evaluation is bounded to those rows (no full-sheet scan).
+  if (typeof sheetId !== 'string') {
+    for (const id of await loadBatchRuleDeniedRecordIds(query, sheetId, requested!)) denied.add(id)
+    return denied
+  }
   for (const id of await loadRuleDeniedRecordIds(query, sheetId, requested ?? undefined)) denied.add(id)
   // (c) T36-1 projection per-row (Plan A): on a projection sheet, every row where the actor is
   // neither requester nor terminal decider is denied — unioned in like (a)/(b), so all W1-2-locked
@@ -1430,6 +1457,41 @@ export async function loadRuleDeniedRecordIds(
     if (typeof row.id !== 'string' || !row.id) continue
     const data = row.data && typeof row.data === 'object' ? (row.data as Record<string, unknown>) : {}
     if (evaluateRecordDenied({ data }, rf.rules, rf.fieldsById).denied) denied.add(row.id)
+  }
+  return denied
+}
+
+/** Same parser and evaluator as the live single-sheet loader. Fetch only the
+ * rule operands for this page, with each sheet's own field types. */
+async function loadBatchRuleDeniedRecordIds(query: QueryFn, sheetIds: readonly string[], recordIds: string[]) {
+  const denied = new Set<string>()
+  const result = await query('SELECT id, conditional_read_rules AS rules FROM meta_sheets WHERE id = ANY($1::text[])', [sheetIds])
+  const bySheet = new Map<string, NonNullable<Awaited<ReturnType<typeof loadConditionalRulesAndFields>>>>()
+  if (result.rows.length !== new Set(sheetIds).size) throw new Error('Missing sheet rule scope')
+  for (const row of result.rows as Array<{ id: string; rules: unknown }>) {
+    // As in loadConditionalRulesAndFields, silently skip malformed entries.
+    // Valid rules with missing fields still deny at evaluation time.
+    const { rules } = parseConditionalRulesCached(row.rules)
+    if (rules.length) bySheet.set(row.id, { rules, fieldsById: {} })
+  }
+  if (!bySheet.size) return denied
+  const operands = Object.fromEntries([...bySheet].map(([id, { rules }]) => [id, [...new Set(rules.map(rule => rule.fieldId))]]))
+  const sheets = [...bySheet.keys()]
+  const fields = await query('SELECT sheet_id, id, type FROM meta_fields WHERE sheet_id = ANY($1::text[]) AND id = ANY($2::text[])',
+    [sheets, Object.values(operands).flat()])
+  for (const { sheet_id, id, type } of fields.rows as Array<{ sheet_id: string; id: string; type: string }>) {
+    bySheet.get(sheet_id)!.fieldsById[id] = { id, type }
+  }
+  const records = await query(
+    `SELECT r.sheet_id, r.id,
+            (SELECT jsonb_object_agg(f.id,r.data->f.id) FROM jsonb_array_elements_text($3::jsonb->r.sheet_id) AS f(id)) AS data
+       FROM meta_records r WHERE r.sheet_id = ANY($1::text[]) AND r.id = ANY($2::text[])`,
+    [sheets, recordIds, JSON.stringify(operands)],
+  )
+  for (const row of records.rows as Array<{ sheet_id: string; id: string; data: Record<string, unknown> }>) {
+    const rf = bySheet.get(row.sheet_id)
+    if (!rf || !row.data) throw new Error('Missing record rule scope')
+    if (evaluateRecordDenied(row, rf.rules, rf.fieldsById).denied) denied.add(row.id)
   }
   return denied
 }
@@ -1824,14 +1886,15 @@ export async function filterReadableSheetRowsForAccess<T extends { id: string }>
 }
 
 /**
- * A (2026-07-03): of the given sheet ids, which belong to the admin-only approval projection base. Only
+ * A (2026-07-03): of the given sheet ids, which belong to an admin-only approval projection base. Only
  * queried for non-admins (admins bypass the guard), so the extra lookup never touches the admin hot path.
  */
 export async function loadApprovalProjectionSheetIds(query: QueryFn, sheetIds: string[]): Promise<Set<string>> {
   if (sheetIds.length === 0) return new Set()
+  const params: unknown[] = [sheetIds]
   const result = await query(
-    `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2`,
-    [sheetIds, APPROVAL_PROJECTION_BASE_ID],
+    `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND ${approvalProjectionBaseCondition('base_id', params)}`,
+    params,
   )
   return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
 }
@@ -2237,7 +2300,7 @@ async function resolveBaseWritableInsideFence(
  *
  * FAIL-CLOSED, for the admin too:
  *   - no identity / empty base id → false;
- *   - the approval projection base and any e-learning projection base id (id shape, stricter than the registry
+ *   - an approval projection base and any e-learning projection base id (id shape, stricter than the registry
  *     lookup `resolveBaseWritable` performs) → false, no matter who asks;
  *   - a missing / soft-deleted base → false (the same existence read `resolveBaseWritable` starts with — NIT-1).
  * Other callers of `resolveBaseWritable` keep the owner-or-code policy without the role arm.
@@ -2251,7 +2314,7 @@ export async function resolveCopyTargetWritable(
   if (!normalizedUserId) return false // fail-closed: no identity → no write (admin flag alone is not an identity)
   const normalizedBaseId = typeof baseId === 'string' ? baseId.trim() : ''
   if (!normalizedBaseId || isAssignmentResultsStorageId(normalizedBaseId)) return false
-  if (isApprovalProjectionBaseId(normalizedBaseId) || isElearningProjectionBaseIdCandidate(normalizedBaseId)) return false
+  if (await isApprovalProjectionBase(query, normalizedBaseId) || isElearningProjectionBaseIdCandidate(normalizedBaseId)) return false
 
   if (isMultiOrgStrict() && !(await isBaseInsideFence(query, normalizedBaseId, access))) return false
   if (!access.isAdminRole) return resolveBaseWritableInsideFence(normalizedUserId, query, normalizedBaseId)

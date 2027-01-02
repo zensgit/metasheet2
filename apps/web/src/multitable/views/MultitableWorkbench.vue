@@ -346,7 +346,7 @@
           v-if="showYidaTargets"
           ref="yidaTargets"
           class="meta-toolbar__view-action"
-          :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+          :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, currentUserId])"
           :sheet-id="workbench.activeSheetId.value" :fields="workbench.fields.value" :views="visibleWorkbenchViews"
           :open-settings-on-entry="yidaSettingsRequested" @settings-entry="consumeYidaSettingsEntry"
           :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels" :read-cell="readYidaCell"
@@ -358,7 +358,7 @@
           <MetaBatchPush
             :project-no-field-id="bomRelationsBlock?.projectNoFieldId"
             :link-revision="workflowLinkRevision"
-            :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+            :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, currentUserId])"
             :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :sheet-fields="workbench.fields.value" :selected-ids="handoffSelection" :client="workbench.client"
           >
             <MetaLinkedWorkflowStart :project-no-field-id="bomRelationsBlock?.projectNoFieldId" :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" :fields="twoLayerVisibleFields" :rows="grid.rows.value" />
@@ -401,6 +401,7 @@
         <MetaBatchRowsBanner
           v-if="batchRows !== undefined && !showDashboardView && !assistantFollowUpActive"
           :is-zh="isZh" :refused="batchRowsRefused" :total="grid.batchRowsTotal?.value ?? null"
+          :partial="grid.batchRowsPartial?.value"
           :shown="grid.loading.value || viewLoadError ? null : grid.page.value.total"
           @show-all="onShowWholeTable"
         />
@@ -424,7 +425,7 @@
         <template v-if="workbench.activeSheetId.value && !showDashboardView && !assistantFollowUpActive && !recordViewDenied && !capabilitiesStale">
           <MetaWorkflowLinks
             v-if="canConfigureWorkflowLinks && showWorkflowLinks"
-            :key="JSON.stringify(['links', workbench.activeSheetId.value, gridPageSizeUserId])"
+            :key="JSON.stringify(['links', workbench.activeSheetId.value, currentUserId])"
             :client="workbench.client" :sheet-id="workbench.activeSheetId.value" :sheet-name="activeSheetName"
             :fields="twoLayerVisibleFields.filter(field => !effectiveFieldPermissions[field.id]?.readOnly)"
             @close="showWorkflowLinks = false"
@@ -436,6 +437,7 @@
             :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value])"
             :sheet-id="workbench.activeSheetId.value" :initial-batch-id="linkedHandoffId" :client="workbench.client"
             :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh" :fill-page="stockPrepFillPage"
+            :displayed-records="gridTableRef?.displayedRecords ?? []"
             @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
           />
         </template>
@@ -621,6 +623,7 @@
           :manual-row-menu-applicability="manualRowMenuApplicability"
           :paste-row-count="pasteRowCount"
           :can-prefill-manual-row="manualRowPrefillAvailable"
+          :can-use-fill-history="fillHistoryFields.length > 0"
           :manual-row-filter-available="manualRowsFilterAvailable"
           :effective-demand-dates="effectiveDemandDates"
           :manual-rows-only="manualRowsOnly"
@@ -664,6 +667,7 @@
           @add-manual-child="onAddManualChild"
           @delete-rows="onDeleteMenuRows"
           @prefill-manual-row="onPrefillManualRow"
+          @use-fill-history="openFillHistory"
           @set-frozen="onSetFrozen"
           @set-frozen-rows="onSetFrozenRows"
           @set-aggregation="onSetAggregation"
@@ -784,6 +788,12 @@
       :result-message="bulkEditDialog.resultMessage"
       @apply="onBulkEditApply"
       @cancel="onBulkEditCancel"
+    />
+    <MetaFillHistoryDialog
+      v-if="fillHistorySession"
+      :session="fillHistorySession"
+      @close="fillHistorySession = null"
+      @saved="onFillHistorySaved"
     />
     <MetaBulkFillDialog
       :visible="bulkEditDialog.visible && bulkEditDialog.mode === 'set'"
@@ -1071,21 +1081,16 @@
 import { notificationFormOpener, revealFocusedControl } from '../utils/reveal-focused-control'
 import { copyText } from '../../utils/clipboard'
 import { isWriteRefused } from '../../utils/networkErrors'
-import { ref, shallowRef, reactive, computed, inject, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, shallowRef, reactive, computed, inject, provide, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { RouterLink, useRouter, isNavigationFailure, NavigationFailureType, routeLocationKey } from 'vue-router'
 import { AppRouteNames } from '../../router/types'
 import { useAuth } from '../../composables/useAuth'
 import { useLocale } from '../../composables/useLocale'
 import { scheduleIdle } from '../../utils/scheduleIdle'
 import { randomUuid } from '../../utils/uuid'
-import type { CalendarVisibleRange } from '../../composables/useCalendarDays'
-import {
-  EffectiveCalendarFetchError,
-  effectiveCalendarItemToChip,
-  fetchEffectiveCalendar,
-  isCalendarEffectiveItemNoteworthy,
-  type CalendarEffectiveChip,
-} from '../../services/attendance/effectiveCalendar'
+import { fetchEffectiveCalendar, projectCalendarHolidays } from '../../services/attendance/effectiveCalendar'
+import { calendarDayMarksKey } from '../../shared/date/calendarDayMarks'
+import { useWorkbenchCalendarHolidays } from '../composables/useWorkbenchCalendarHolidays'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import {
   workbenchLabel as wb,
@@ -1137,6 +1142,7 @@ import {
   bulkSuccess as fmtBulkSuccess,
   bulkVersionConflict as fmtBulkVersionConflict,
   bulkEditLabel,
+  fillHistoryLabel,
 } from '../utils/meta-bulk-edit-labels'
 import type {
   CellChange,
@@ -1283,6 +1289,8 @@ import MetaToast, { type ToastAction } from '../components/MetaToast.vue'
 import MetaImportModal from '../components/MetaImportModal.vue'
 import MetaBulkEditDialog from '../components/MetaBulkEditDialog.vue'
 import MetaBulkFillDialog from '../components/MetaBulkFillDialog.vue'
+import MetaFillHistoryDialog from '../components/MetaFillHistoryDialog.vue'
+import type { FillHistorySession } from '../utils/fill-history-plan'
 import MetaBatchPush from '../components/MetaBatchPush.vue'
 import MetaWorkflowLinks from '../components/MetaWorkflowLinks.vue'
 import MetaMaterialChangeRules from '../components/MetaMaterialChangeRules.vue'
@@ -1321,13 +1329,10 @@ import {
   createFieldNameTooLong as fmtCreateFieldNameTooLong,
   importPersonValueTooBroad as fmtImportPersonValueTooBroad,
 } from '../utils/meta-import-labels'
-import { filterPropertyVisibleFields } from '../utils/field-permissions'
+import { filterPropertyVisibleFields, isFieldAlwaysReadOnly, isFieldBulkEditable } from '../utils/field-permissions'
 import { writableFormSubmission } from '../utils/form-submission'
 import { isLinkField, isNativePersonField, isPersonField } from '../utils/link-fields'
-import {
-  calendarHolidaySyncNotice,
-  type CalendarHolidayFetchState,
-} from '../utils/calendar-holiday-notice'
+import { calendarHolidaySyncNotice } from '../utils/calendar-holiday-notice'
 import { addPeopleLookupToken, inferPeopleLookupKind, resolvePeopleImportValue } from '../utils/people-import'
 import { parseFrozenIds } from '../utils/frozen-columns'
 import { parseFrozenTopRowCount } from '../utils/frozen-rows'
@@ -1425,6 +1430,7 @@ onBeforeUnmount(() => {
 const demandDateSessionEpoch = ref(0)
 const bellSessionRevision = ref(0)
 const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
+  invalidateCalendarHolidaySession()
   demandDateSessionEpoch.value += 1
   bellSessionRevision.value += 1
   bases.value = []
@@ -1501,11 +1507,8 @@ const canOpenWorkflowDesigner = computed(
 // its `isPersonalMode` getter can be threaded into useMultitableGrid's write-routing switch (G-FE-2).
 const personalViewsEnabled = computed(() => capabilitySource.value?.personalViewsEnabled === true)
 const personalView = usePersonalViewToggle({ client: workbench.client, enabled: () => personalViewsEnabled.value })
-// Rows-per-page is a per-viewer choice kept in localStorage per user + sheet (客户反馈 2026-10-21). Its own ref,
-// declared before the grid: the grid's first load runs during useMultitableGrid() itself and reads it through
-// resolvePageSize, before `currentUserId` further down exists. Null until the user id resolves (onMounted) =>
-// the default size; the resolve then applies the stored size (see onGridPageSizeOwnerResolved).
-const gridPageSizeUserId = ref<string | null>(null)
+// The grid reads the active user's page size during setup, before the first identity lookup settles.
+const currentUserId = ref<string | null>(null)
 // An attachment upload or delete is a write the grid's history does not hold yet: the drawer, and a grid upload,
 // patch the field once it is done (the grid's cell editor patches a remove or clear when it closes; the form view
 // keeps it in its draft). The grid's undo and redo wait for it as they do for a cell patch (`holdsHistory`).
@@ -1539,7 +1542,7 @@ const grid = useMultitableGrid({
   sessionEpoch: demandDateSessionEpoch,
   isPersonalMode: personalView.isPersonalMode,
   isSharedViewConfigLocked: (viewId) => isSharedViewSettingsLocked(viewId),
-  resolvePageSize: (sheetId) => readGridPageSize(gridPageSizeUserId.value, sheetId),
+  resolvePageSize: (sheetId) => readGridPageSize(currentUserId.value, sheetId),
   // #6075 round 3 (S2): a rejected sort/filter write (403 for a viewer without canManageViews, 400 hidden-filter
   // mismatch, network) — the reload after it shows the view's stored rules again, so the edit would otherwise just
   // vanish. Shown with the toast the other grid write failures use; values-free copy (no rules, no server prose).
@@ -1562,8 +1565,10 @@ const grid = useMultitableGrid({
     formErrorMessage.value = null
     formFieldErrors.value = {}
     resetRecordCopies()
+    if (calendarHolidayOwnerMoved()) invalidateCalendarHolidaySession()
   },
   holdsHistory: () => attachmentWrites > 0 || gridTableRef.value?.attachmentEditPending?.() === true,
+  canReplayFill: (fieldId): boolean | null => fillHistoryAccess.value?.some(field => field.id === fieldId) ?? null,
 })
 
 // W2 exact-anchor recovery entry wiring. Both capability signals already encode canManageSheetAccess; the picker
@@ -2308,7 +2313,6 @@ const toastRef = ref<InstanceType<typeof MetaToast> | null>(null)
 // rendered, inspector closed or showing another record). Same idiom as `toastRef.showError` above.
 const recordInspectorRef = ref<InstanceType<typeof MetaRecordInspector> | null>(null)
 const commentDraft = ref('')
-const currentUserId = ref<string | null>(null)
 // #5795: NOT a roster any more. The mention-candidate endpoint is search-required and capped, so this
 // only remembers people the mention editors' searches returned on the active sheet (newest first,
 // capped) — a secondary label source for buildEditingMentionSuggestions (the list response's own
@@ -2333,19 +2337,24 @@ let templateLibraryLoadedMark = 0
 function markTemplateLibraryStale(): void {
   templateLibraryDirtyMark += 1
 }
-const calendarHolidays = ref<CalendarEffectiveChip[]>([])
-const calendarHolidayFetchState = ref<CalendarHolidayFetchState>('idle')
-// Composite cache key `${from}|${to}|${userId}` — when userId arrives later
-// (auth resolving after MetaCalendarView's first visible-range emit) the new
-// key forces a refetch instead of skipping on stale (range-only) match.
-let calendarEffectiveCacheKey: string | null = null
-let calendarHolidayLoadVersion = 0
-// Last range emitted by MetaCalendarView — replayed once currentUserId
-// resolves so the user does not see an empty calendar for the gap window.
-const lastCalendarVisibleRange = ref<CalendarVisibleRange | null>(null)
+const {
+  calendarHolidays, calendarDayMarks, state: calendarState, range: calendarRange,
+  load: onCalendarVisibleRangeChange, invalidate: invalidateCalendarHolidaySession,
+  ownerMoved: calendarHolidayOwnerMoved, claimUser: claimCalendarUser,
+} = useWorkbenchCalendarHolidays({
+  currentUserId,
+  source: { read: fetchEffectiveCalendar, project: projectCalendarHolidays },
+  isVisible: () => activeViewType.value === 'calendar' && !showDashboardView.value && !assistantFollowUpActive.value,
+  alive: () => workbenchAlive,
+  captureOwner: () => pickerSessions.capture(),
+  holdsOwner: (owner) => pickerSessions.holds(owner),
+  ownsRows: () => grid.isWriteIdentityCurrent(grid.captureWriteIdentity()),
+  resolveUser: () => auth.getCurrentUserId(false, { revalidate: true }),
+})
+provide(calendarDayMarksKey, calendarDayMarks)
 const calendarHolidayNotice = computed(() => calendarHolidaySyncNotice({
-  state: calendarHolidayFetchState.value,
-  range: lastCalendarVisibleRange.value,
+  state: calendarState.value,
+  range: calendarRange.value,
   isZh: isZh.value,
 }))
 const installingTemplateId = ref<string | null>(null)
@@ -2364,7 +2373,8 @@ type PendingExternalContext = {
   openRouteRecord?: (applied: WorkbenchContext) => void
 }
 const pendingExternalContext = ref<PendingExternalContext | null>(null)
-let externalContextApplyGeneration = 0
+let contextMoveGeneration = 0
+let activeMove: Promise<boolean> | null = null
 let replayingExternalContext: {
   request: PendingExternalContext
   result: Promise<boolean>
@@ -2953,16 +2963,15 @@ const gridCanLoadMore = computed(() => gridUsesInfiniteScroll.value && grid.canL
 function onSetGridPageSize(size: number) {
   if (grid.filterInvalid?.value && !toolbarViewSettingsLockedHint.value) return
   const next = clampGridPageSize(size)
-  writeGridPageSize(gridPageSizeUserId.value, workbench.activeSheetId.value, next)
+  writeGridPageSize(currentUserId.value, workbench.activeSheetId.value, next)
   void grid.setPageSize(next)
 }
-// The user id arrives after the first load (which ran at the default size): apply this sheet's stored size now.
-function onGridPageSizeOwnerResolved(userId: string | null) {
-  gridPageSizeUserId.value = userId
+// The first accepted identity can come from either the initial lookup or a renewed session.
+watch(currentUserId, (userId) => {
   const sheetId = workbench.activeSheetId.value
   if (!userId || !sheetId) return
   void grid.setPageSize?.(readGridPageSize(userId, sheetId) ?? DEFAULT_GRID_PAGE_SIZE)
-}
+}, { flush: 'sync' })
 const selectedRecordLinkSummaries = computed<Record<string, LinkedRecordSummary[]>>(() => {
   const recordId = selectedRecordId.value
   if (!recordId) return {}
@@ -4082,7 +4091,7 @@ async function onAddRecord() {
     let opened = false
     const stop = watch(selectedRecordId, (id) => { if (id === newRecordId) opened = true }, { flush: 'sync' })
     try {
-      await resolveDeepLink(newRecordId, { isCurrentOpen })
+      await openSavedRow(newRecordId, { isCurrentOpen })
     } finally {
       stop()
     }
@@ -4164,7 +4173,7 @@ async function onDuplicateRecord(recordId?: string | null) {
     const before = operation.sheetId === (workbench.activeSheetId.value || undefined) ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
     if (newRecordId) {
       showSuccess(before + wb('toast.recordDuplicated', isZh.value))
-      await resolveDeepLink(newRecordId, {
+      await openSavedRow(newRecordId, {
         isCurrentOpen: () => navigation === rowsNavigation && operation.isCurrent() && selectedRecordId.value === selectedAtCopy
           && notificationNavigation === navigationAtCopy,
       })
@@ -4368,7 +4377,7 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   else showSuccess(before + fmtRowsPasted(done, isZh.value))
   if (done || unknown) await refreshAfterPaste(operation.isCurrent)
   if (report || !isSameUser()) return
-  if (created.length === 1 && isCurrentOpen()) await resolveDeepLink(created[0], { isCurrentOpen })
+  if (created.length === 1 && isCurrentOpen()) await openSavedRow(created[0], { isCurrentOpen })
 }
 
 /** Also after leaving and coming back: the page shown may have been read before the rows were added. */
@@ -4538,6 +4547,10 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     }
   }
   manualRowDialog.value = { ...manualRowDialog.value, submitting: true, error: null, fieldErrors: {} }
+  const selectionAtSave = selectedRecordId.value
+  const navigationAtSave = notificationNavigation
+  const selectionUnchanged = () => selectedRecordId.value === selectionAtSave
+    && notificationNavigation === navigationAtSave
   let record: MetaRecord
   try {
     const result = parentRef ? await workbench.client.createManualRow(sheetId, data, parentRef) : await workbench.client.createManualRow(sheetId, data)
@@ -4556,29 +4569,15 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     return
   }
   if (!isActive()) return
-  const selectionAtSave = selectedRecordId.value
-  const navigationAtSave = notificationNavigation
-  const selectionUnchanged = () => selectedRecordId.value === selectionAtSave
-    && notificationNavigation === navigationAtSave
   showSuccess(manualRowLabel('toast.created', isZh.value))
   resetManualRowDialog()
   // Refresh even if navigation fails and the user stays here. The grid drops a late page for a different view.
   await grid.loadViewData(grid.page.value.offset)
   if (!record?.id) return
-  if (!preview) {
-    if (sheetId === workbench.activeSheetId.value) await resolveDeepLink(record.id, { isCurrentOpen: selectionUnchanged })
-    return
-  }
-  if (pendingExternalContext.value) return
-  const replay = replayingExternalContext
-  const generation = replay?.generation ?? externalContextApplyGeneration
-  // Only a confirmed failed replay can leave the new record to open on the source sheet.
-  if (replay && (await replay.result.catch(() => undefined)) !== false) return
-  const isCurrentOpen = () => preview.isCurrent()
-    && externalContextApplyGeneration === generation
-    && !pendingExternalContext.value && !replayingExternalContext
-    && !manualRowDialog.value.visible && selectionUnchanged()
-  if (isCurrentOpen()) await resolveDeepLink(record.id, { isCurrentOpen })
+  await openSavedRow(record.id, {
+    isCurrentOpen: () => sheetId === workbench.activeSheetId.value && (!preview || preview.isCurrent())
+      && !manualRowDialog.value.visible && selectionUnchanged(),
+  })
 }
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
@@ -4607,7 +4606,7 @@ async function onManualCopyRecord(recordId?: string | null, copied?: CopiedParen
     if (!operation.isCurrent()) return
     showSuccess(manualRowLabel('toast.copied', isZh.value))
     await grid.loadViewData(grid.page.value.offset)
-    if (record?.id) await resolveDeepLink(record.id, {
+    if (record?.id) await openSavedRow(record.id, {
       isCurrentOpen: () => operation.isCurrent() && selectedRecordId.value === selectedAtCopy
         && notificationNavigation === navigationAtCopy,
     })
@@ -6705,11 +6704,25 @@ async function sheetOperation<T>(operation: () => Promise<T>): Promise<T> {
     sheetOperations.value--
   }
 }
-async function moveContext<T>(move: () => Promise<T>): Promise<T> {
+async function openSavedRow(recordId: string, options: { isCurrentOpen: () => boolean }) {
+  if (pendingExternalContext.value || !options.isCurrentOpen()) return
+  const generation = contextMoveGeneration
+  const move = replayingExternalContext?.generation === generation ? replayingExternalContext.result : activeMove
+  // Only a failed switch leaves the saved row to open on the source sheet.
+  if (move && (await move.catch(() => undefined)) !== false) return
+  const isCurrentOpen = () => generation === contextMoveGeneration && !activeMove
+    && !pendingExternalContext.value && !replayingExternalContext && options.isCurrentOpen()
+  if (isCurrentOpen()) await resolveDeepLink(recordId, { isCurrentOpen })
+}
+
+async function moveContext(move: () => Promise<boolean>): Promise<boolean> {
+  const generation = ++contextMoveGeneration
   contextMove.value = true
   try {
-    return await move()
+    activeMove = move()
+    return await activeMove
   } finally {
+    if (generation === contextMoveGeneration) activeMove = null
     if (!workbench.loading.value) contextMove.value = false
   }
 }
@@ -6854,7 +6867,6 @@ function resolveAppliedExternalContextEcho(request: { baseId: string; sheetId: s
 async function applyExternalContext(input: { baseId: string; sheetId: string; viewId: string }) {
   const isCurrent = captureBaseSession()
   if (!isCurrent()) return false
-  externalContextApplyGeneration += 1
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
@@ -6887,7 +6899,7 @@ async function replayPendingExternalContextIfReady() {
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
   const result = applyExternalContext(replay.context)
-  const application = { request: replay, result, generation: externalContextApplyGeneration }
+  const application = { request: replay, result, generation: contextMoveGeneration }
   replayingExternalContext = application
   let ok: boolean
   try {
@@ -7638,7 +7650,7 @@ const exportInitialFormat = ref<'csv' | 'xlsx'>('xlsx')
 // Selected row ids surfaced from the grid's existing multi-select (selection-change).
 const exportSelectedRecordIds = ref<Set<string>>(new Set())
 const handoffSelection = ref<string[]>([])
-watch([workbench.activeSheetId, workbench.activeViewId, gridPageSizeUserId, canConfigureWorkflowLinks], () => { showWorkflowLinks.value = false })
+watch([workbench.activeSheetId, workbench.activeViewId, currentUserId, canConfigureWorkflowLinks], () => { showWorkflowLinks.value = false })
 // Use only loaded, displayed records and fresh visible labels for both projections.
 // The off-page title cache used by batch restore can outlive the current permission scope.
 const visiblePageFields = computed(() => filterPropertyVisibleFields(scopedGridFields.value)
@@ -7647,6 +7659,90 @@ const visiblePageFields = computed(() => filterPropertyVisibleFields(scopedGridF
 // A dashboard round trip remounts the handoff panel but can reuse the original grid.
 // Verify the grid's row owner as well as workspace hints that are independent of login.
 const fillWorkspace = readStockPrepBrowserScope()
+const fillHistorySession = shallowRef<FillHistorySession | null>(null)
+// null means the current page cannot establish permissions yet. Keep undo/redo
+// retryable even though the menu must be hidden in both this case and a denial.
+const fillHistoryAccess = computed<MetaField[] | null>(() => {
+  const capabilities = workbench.capabilities.value
+  const history = capabilities?.stockPreparationFillHistory
+  const sheet = workbench.activeSheetId.value
+  const view = workbench.activeViewId.value
+  if (!sheet || !view || workbench.capabilitiesSheetId?.value !== sheet || activeViewType.value !== 'grid'
+    || showDashboardView.value || assistantFollowUpActive.value || !grid.rowsMatchQuery?.value
+    || grid.error.value || workbench.loading.value || workbench.error.value
+    || fillWorkspace === null || readStockPrepBrowserScope() !== fillWorkspace) return null
+  if (!history || !Array.isArray(history.fieldIds) || !history.fieldIds.length
+    || capabilities?.canRead !== true || capabilities.canEditRecord !== true
+    || history.readOnlyViewIds?.includes(view) || isSharedViewSettingsLocked(view)
+    || grid.viewPermission.value?.canAccess === false || workbench.viewPermissions.value[view]?.canAccess === false
+    || currentViewPermission.value?.canAccess === false) return []
+  if (currentViewPermission.value?.canAccess !== true) return null
+  return visiblePageFields.value.filter(field => history.fieldIds.includes(field.id) && ['select', 'string', 'number'].includes(field.type)
+    && !workbench.fieldPermissions.value[field.id]?.readOnly
+    && !isFieldAlwaysReadOnly(field) && isFieldBulkEditable({
+      field, canEdit: true, fieldPermission: effectiveFieldPermissions.value[field.id],
+    }))
+})
+// The menu needs an editable row on this page. A previous batch can belong to another page.
+const fillHistoryFields = computed<MetaField[]>(() => {
+  const fields = fillHistoryAccess.value
+  if (!fields?.length) return []
+  if (grid.rowActions.value?.canEdit !== true && !Object.values(grid.rowActionOverrides.value).some(row => row.canEdit)) return []
+  // Replay checks the same grants in patchRange, where missing grants can be retried.
+  return fields.filter(field => grid.fieldPermissions.value[field.id]?.readOnly === false)
+})
+// Invalidate synchronously, even for a switch away and back in the same tick.
+watch([workbench.activeSheetId, workbench.activeViewId, rowsOwnerGeneration, demandDateSessionEpoch, currentUserId,
+  () => JSON.stringify(fillHistoryFields.value), () => fillHistoryFields.value.length ? visiblePageFields.value : null,
+], () => { fillHistorySession.value = null }, { flush: 'sync' })
+watch(() => grid.rows.value, rows => {
+  if (!fillHistorySession.value) return
+  const present = new Set(rows.map(row => row.id))
+  if (fillHistorySession.value.targets.some(({ row }) => !present.has(row.id))) fillHistorySession.value = null
+}, { flush: 'sync' })
+
+function openFillHistory(recordIds: string[]) {
+  const fields = fillHistoryFields.value
+  if (fillHistorySession.value || !fields.length || !recordIds.length || new Set(recordIds).size !== recordIds.length) return
+  if (recordIds.length > 200) return showError(fillHistoryLabel('limit', isZh.value))
+  const sheetId = workbench.activeSheetId.value
+  const viewId = workbench.activeViewId.value
+  const identity = grid.captureWriteIdentity()
+  const sameSession = captureBaseSession()
+  const visible = new Set(visiblePageFields.value.map(field => field.id))
+  const codeId = manualRowDependentsCodeFieldId.value
+  const displayed: readonly Pick<MetaRecord, 'id' | 'version'>[] | undefined = gridTableRef.value?.displayedRecords
+  const positions = new Map<string, number>(displayed?.map(({ id }, i) => [id, pageStartIndex.value + i + 1]))
+  const currentRows = new Map(grid.rows.value.map(row => [row.id, row]))
+  const targets: FillHistorySession['targets'] = []
+  for (const id of recordIds) {
+    const row = currentRows.get(id)
+    if (!row) return showError(fillHistoryLabel('changed', isZh.value))
+    const locked = row.locked || grid.resolveRowActions(id)?.canEdit !== true
+    const code = codeId && visible.has(codeId) ? row.data[codeId] : null
+    const label = [positions.get(id), typeof code === 'string' && code.trim()].filter(Boolean).join(' · ')
+    const data = Object.fromEntries(fields.map(field => [field.id, row.data[field.id]]))
+    targets.push({ label: label || `#${targets.length + 1}`, row: { id, version: row.version, data, locked } })
+  }
+  if (!targets.some(target => !target.row.locked)) return
+  const current = (): boolean => workbenchAlive && fillHistorySession.value === session && sameSession()
+    && fillWorkspace !== null && readStockPrepBrowserScope() === fillWorkspace && grid.isWriteIdentityCurrent(identity)
+  const session: FillHistorySession = {
+    fields, targets, current,
+    async read(signal) {
+      const { rows } = await workbench.client.readStockPrepFillHistory(sheetId, recordIds, viewId, signal)
+      return rows
+    },
+    commit: changes => grid.patchRange(changes, { current, mode: 'fill' }),
+  }
+  fillHistorySession.value = session
+}
+
+function onFillHistorySaved() {
+  fillHistorySession.value = null
+  showSuccess(fillHistoryLabel('saved', isZh.value), historyLinkAction(grid.lastBatchId.value))
+}
+
 const stockPrepFillPage = computed<StockPrepFillPage | null>(() => {
   if (!canReadRowHandoffs.value || !canShowRowHandoffs.value || activeViewType.value !== 'grid'
     || !grid.rowsMatchQuery?.value || grid.loading.value || grid.error.value || viewLoadError.value
@@ -8765,66 +8861,6 @@ async function onGoToTemplateCenter(event?: MouseEvent | KeyboardEvent) {
   showError(wb('toast.templateCenterBlocked', isZh.value))
 }
 
-async function loadCalendarHolidays(range: CalendarVisibleRange) {
-  const from = String(range.from || '').trim()
-  const to = String(range.to || '').trim()
-  if (!from || !to) return
-  // Record the latest emitted range BEFORE the auth-readiness gate so the
-  // currentUserId watcher can replay it (Step 4 Codex constraint #3: visible
-  // range can fire before currentUserId resolves; we must not silently skip).
-  lastCalendarVisibleRange.value = range
-  const userId = currentUserId.value
-  if (!userId) {
-    calendarHolidayFetchState.value = 'waiting-for-user'
-    return
-  }
-  const cacheKey = `${from}|${to}|${userId}`
-  if (calendarEffectiveCacheKey === cacheKey) return
-  calendarEffectiveCacheKey = cacheKey
-  const loadVersion = ++calendarHolidayLoadVersion
-  calendarHolidayFetchState.value = 'loading'
-  try {
-    const result = await fetchEffectiveCalendar({
-      from,
-      to,
-      userId,
-      suppressUnauthorizedRedirect: true,
-    })
-    if (loadVersion !== calendarHolidayLoadVersion) return
-    const items = Array.isArray(result?.items) ? result.items : []
-    calendarHolidays.value = items
-      .filter(isCalendarEffectiveItemNoteworthy)
-      .map(effectiveCalendarItemToChip)
-    calendarHolidayFetchState.value = calendarHolidays.value.length ? 'ready' : 'empty'
-  } catch (error) {
-    // Failure (network, 401/403 suppressed, server) must not block calendar
-    // rendering — clear chips but leave the cell grid intact. Bust the cache
-    // key so a later auth/retry can succeed.
-    if (loadVersion === calendarHolidayLoadVersion) {
-      calendarHolidays.value = []
-      calendarHolidayFetchState.value = 'error'
-      calendarEffectiveCacheKey = null
-    }
-    if (error instanceof EffectiveCalendarFetchError) {
-      // Non-fatal; surface to console for debugging, no user-facing toast.
-      console.debug('[MultitableWorkbench] effective-calendar load failed', error.status, error.message)
-    }
-  }
-}
-
-function onCalendarVisibleRangeChange(range: CalendarVisibleRange) {
-  void loadCalendarHolidays(range)
-}
-
-// When currentUserId resolves AFTER MetaCalendarView has already emitted its
-// first visible-range (the typical race on mount), replay the cached range so
-// the calendar chips populate without waiting for the next user-driven nav.
-watch(currentUserId, (next) => {
-  if (next && lastCalendarVisibleRange.value) {
-    void loadCalendarHolidays(lastCalendarVisibleRange.value)
-  }
-})
-
 watch(
   [activeViewType, () => workbench.activeViewId.value, selectedRecordId],
   ([type, viewId]) => {
@@ -8983,10 +9019,8 @@ onMounted(async () => {
   // desktop is unaffected (the wide branch never writes state). Pre-paint sync would need SSR/layout-
   // effect machinery not used in this app — accepted as a known cosmetic limit (P2-2c gate NIT-2).
   window.addEventListener('resize', syncRailViewportState)
-  void auth.getCurrentUserId().then((userId) => {
-    currentUserId.value = userId
-    onGridPageSizeOwnerResolved(userId)
-  }).catch(() => undefined)
+  const publishCalendarUser = claimCalendarUser()
+  void auth.getCurrentUserId().then(publishCalendarUser).catch(() => undefined)
   // A11: one values-free availability read per mount (one retry on network/5xx), off the critical
   // path (never awaited). Any throw — including a client without the method — settles on 'unknown'.
   void resolveAiAvailability(() => workbench.client.aiAvailability()).then((state) => {

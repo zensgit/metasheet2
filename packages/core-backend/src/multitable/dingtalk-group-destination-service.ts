@@ -220,10 +220,14 @@ export class DingTalkGroupDestinationService {
   }
 
   private destinations(actingOrgId?: string) {
-    const rows = this.db.selectFrom('dingtalk_group_destinations')
-    if (!isMultiOrgStrict()) return rows
-    return rows.where(sql<boolean>`owner_org_id = ${actingOrgId || null}
-      AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = dingtalk_group_destinations.owner_org_id AND o.status = 'active')
+    if (!isMultiOrgStrict()) return this.db.selectFrom('dingtalk_group_destinations')
+    return this.ownedDestinations().where('owner_org_id', '=', actingOrgId || null)
+  }
+
+  /** Strict mode: the destinations that belong to an active organization with all they name, whichever it is. */
+  private ownedDestinations() {
+    return this.db.selectFrom('dingtalk_group_destinations').where(sql<boolean>`
+      EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = dingtalk_group_destinations.owner_org_id AND o.status = 'active')
       AND (org_id IS NULL OR org_id = owner_org_id)
       AND (sheet_id IS NULL OR EXISTS (
         SELECT 1 FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
@@ -660,6 +664,18 @@ export class DingTalkGroupDestinationService {
       `DingTalk group destination notification sent to ${maskDingTalkWebhookUrl(decryptDingTalkDestinationWebhookUrl(row.webhook_url))}`,
     )
     return { ok: true }
+  }
+
+  /** Strict mode: of these destinations, the ones `sendToDestination` sends to now, each with its organization. One statement. */
+  async organizationsServedBy(ids: readonly string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map()
+    const rows = await this.ownedDestinations()
+      .select(['id', 'owner_org_id'])
+      .where('id', 'in', [...ids])
+      .where('enabled', '=', true)
+      .where('org_id', 'is not', null)
+      .execute()
+    return new Map(rows.map((row) => [row.id, row.owner_org_id!]))
   }
 
   private async recordDelivery(input: {

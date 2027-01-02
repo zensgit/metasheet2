@@ -17,14 +17,20 @@
  * `breach_notified_at IS NULL` set and the scheduler retries them on the
  * next tick. This makes the pipeline at-least-once across process
  * restarts and leader takeovers.
+ *
+ * Strict mode: a reminder goes to the channels of the approval's organization
+ * and to no other. Without one it is skipped and stays pending; the scheduler
+ * tries it again once its organization has a channel (`organizationsWithChannel`).
  */
 
 import { Logger } from '../core/logger'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   getApprovalMetricsService,
   type ApprovalBreachContext,
   type ApprovalMetricsService,
 } from './ApprovalMetricsService'
+import { organizationsOfDestinations } from './breach-channels'
 import type {
   BreachChannelResult,
   BreachMessage,
@@ -126,15 +132,24 @@ export class ApprovalBreachNotifier {
       perChannel[channel.name] = { channel: channel.name, sent: 0, failed: 0, errors: [] }
     }
 
+    const strict = isMultiOrgStrict()
+    const channelsByOrg = strict ? await this.channelsByOrganization() : null
+
     let notified = 0
     let totalSent = 0
     let totalFailed = 0
+    let withoutChannel = 0
     const successfulIds: string[] = []
     for (const id of unique) {
       const ctx = contextById.get(id)
+      const channels = channelsByOrg ? channelsByOrg.get(ctx?.orgId) ?? [] : this.channels
+      if (channels.length === 0) {
+        withoutChannel += 1
+        continue
+      }
       const message = this.composeMessage(id, ctx)
       const settlements = await Promise.all(
-        this.channels.map(async (channel) => {
+        channels.map(async (channel) => {
           const result = await this.dispatch(channel, message)
           return { channel, result }
         }),
@@ -156,6 +171,11 @@ export class ApprovalBreachNotifier {
         successfulIds.push(id)
         notified += 1
       }
+    }
+
+    if (withoutChannel > 0) {
+      skipped += withoutChannel
+      this.logger.warn(`No breach reminder for ${withoutChannel} approvals: no channel configured for their organization`)
     }
 
     if (successfulIds.length > 0) {
@@ -199,12 +219,18 @@ export class ApprovalBreachNotifier {
       this.logger.warn(`Node reminder context fetch failed for ${id}: ${error instanceof Error ? error.message : String(error)}`)
     }
 
+    const channels = isMultiOrgStrict() ? (await this.channelsByOrganization()).get(ctx?.orgId) ?? [] : this.channels
+    if (channels.length === 0) {
+      this.logger.warn(`No node reminder for ${id}: no channel configured for its organization`)
+      return { ...empty, requested: 1, skipped: 1 }
+    }
+
     const message = this.composeNodeReminderMessage(id, ctx, assigneeIds)
     const perChannel: NotifyResultPerChannel[] = []
     let sent = 0
     let failed = 0
     const settlements = await Promise.all(
-      this.channels.map(async (channel) => ({ channel, result: await this.dispatch(channel, message) })),
+      channels.map(async (channel) => ({ channel, result: await this.dispatch(channel, message) })),
     )
     for (const { channel, result } of settlements) {
       if (result.ok) {
@@ -216,6 +242,33 @@ export class ApprovalBreachNotifier {
       }
     }
     return { requested: 1, notified: sent > 0 ? 1 : 0, skipped: 0, sent, failed, perChannel }
+  }
+
+  /** Strict mode: the organizations that have a channel now. */
+  async organizationsWithChannel(): Promise<string[]> {
+    return [...(await this.channelsByOrganization()).keys()]
+  }
+
+  /**
+   * Strict mode: the channels of every organization that has one of its own, read in one statement however many
+   * organizations and destinations there are. While that read fails, no group destination is asked to send.
+   */
+  private async channelsByOrganization(): Promise<Map<string | undefined, BreachNotificationChannel[]>> {
+    const destinationIds = this.channels.flatMap((channel) => (channel.destinationId === undefined ? [] : [channel.destinationId]))
+    let organizations = new Map<string, string>()
+    if (destinationIds.length > 0) {
+      try {
+        organizations = await organizationsOfDestinations(destinationIds)
+      } catch (error) {
+        this.logger.warn(`Breach destinations not available: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    const channels = new Map<string | undefined, BreachNotificationChannel[]>()
+    for (const channel of this.channels) {
+      const orgId = channel.destinationId === undefined ? 'default' : organizations.get(channel.destinationId)
+      if (orgId) channels.set(orgId, [...(channels.get(orgId) ?? []), channel])
+    }
+    return channels
   }
 
   private async dispatch(
@@ -253,7 +306,7 @@ export class ApprovalBreachNotifier {
       `- 当前节点：${node}`,
       `- 详情链接：${link || '(未配置 PUBLIC_APP_URL)'}`,
     ].join('\n')
-    return { instanceId, title, body, link, severity: 'warning' }
+    return { instanceId, title, body, link, severity: 'warning', orgId: ctx?.orgId }
   }
 
   private composeNodeReminderMessage(
@@ -272,7 +325,7 @@ export class ApprovalBreachNotifier {
       `- 当前节点：${node}`,
       `- 详情链接：${link || '(未配置 PUBLIC_APP_URL)'}`,
     ].join('\n')
-    return { instanceId, title, body, link, severity: 'warning' }
+    return { instanceId, title, body, link, severity: 'warning', orgId: ctx?.orgId }
   }
 
   private buildLink(instanceId: string): string {

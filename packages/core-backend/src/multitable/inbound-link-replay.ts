@@ -41,41 +41,9 @@
  * does not already declare — no new access, no write to N.data, no revision for N.)
  */
 
-import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
+import { andBesideSql } from '../org/reference-wall'
 
 type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>
-
-/**
- * Both field and record undelete replay only the tombstones selected by their INSERT predicates.
- * Restrict the INSERT to the checked IDs in case another edge becomes eligible between statements.
- */
-export async function checkedLinkTombstones(
-  query: QueryFn,
-  candidates: string,
-  params: unknown[],
-): Promise<string> {
-  if (!isMultiOrgStrict()) return ''
-  const { rows } = await query(
-    `SELECT t.id,
-            (SELECT sheet_id FROM meta_records WHERE id = t.record_id) AS source,
-            (SELECT sheet_id FROM meta_records WHERE id = t.foreign_record_id) AS target,
-            (SELECT sheet_id FROM meta_fields WHERE id = t.field_id) AS field
-       ${candidates}`,
-    params,
-  )
-  const ids: string[] = []
-  const sheets = new Set<string>()
-  for (const row of rows as Array<{ id: string; source: string | null; target: string | null; field: string | null }>) {
-    if (!row.source || !row.target || !row.field) throw new CrossOrgReferenceError()
-    ids.push(row.id)
-    sheets.add(row.source).add(row.target).add(row.field)
-  }
-  const sheetIds = [...sheets]
-  if (sheetIds[0]) await assertSheetReferences(query, { sheetId: sheetIds[0] }, sheetIds)
-  params.push(ids)
-  return ` AND t.id = ANY($${params.length}::uuid[])`
-}
 
 export interface InboundReplaySkips {
   /** N (the pointing record) no longer exists. */
@@ -147,6 +115,10 @@ export async function replayInboundLinks(
     ? ''
     : `AND f.sheet_id = ANY($2::text[])
         AND n.sheet_id = ANY($2::text[])`
+  // Strict mode: a neighbour of another organization, or its field, counts as one that is gone. `t.sheet_id` is the
+  // sheet of the restored record.
+  const neighborBeside = andBesideSql('t.sheet_id', 'n.sheet_id')
+  const fieldBeside = andBesideSql('t.sheet_id', 'f.sheet_id')
   // Diagnostic pass: classify every anchor row by its FIRST failing precondition. Kept in exact
   // predicate lockstep with the INSERT below — RB12 mutations red both if they drift.
   const diag = await query(
@@ -168,8 +140,8 @@ export async function replayInboundLinks(
        END AS verdict,
        count(*)::int AS n
      FROM meta_link_tombstones t
-     LEFT JOIN meta_records n ON n.id = t.record_id
-     LEFT JOIN meta_fields f ON f.id = t.field_id
+     LEFT JOIN meta_records n ON n.id = t.record_id${neighborBeside}
+     LEFT JOIN meta_fields f ON f.id = t.field_id${fieldBeside}
      WHERE t.source_revision_id = $1 AND t.reason = 'record_delete'
      GROUP BY 1`,
     participantParams,
@@ -199,9 +171,12 @@ export async function replayInboundLinks(
   // The write: same anchor, all seven base guards plus the optional fenced-participant guard as INSERT
   // predicates. `id` mirrors the outbound replay's `lnk_<uuid>` shape ('lnk_' + 36 uuid chars = 40 ≤
   // its 50-char slice).
-  const candidates = `FROM meta_link_tombstones t
-       JOIN meta_records n ON n.id = t.record_id
-       JOIN meta_fields f ON f.id = t.field_id
+  const ins = await query(
+    `INSERT INTO meta_links (id, field_id, record_id, foreign_record_id)
+     SELECT 'lnk_' || gen_random_uuid(), t.field_id, t.record_id, t.foreign_record_id
+       FROM meta_link_tombstones t
+       JOIN meta_records n ON n.id = t.record_id${neighborBeside}
+       JOIN meta_fields f ON f.id = t.field_id${fieldBeside}
       WHERE t.source_revision_id = $1
         AND t.reason = 'record_delete'
         AND f.type = 'link'
@@ -213,12 +188,7 @@ export async function replayInboundLinks(
            WHERE ml.field_id = t.field_id
              AND ml.record_id = t.record_id
              AND ml.foreign_record_id = t.foreign_record_id
-        )`
-  const checked = await checkedLinkTombstones(query, candidates, participantParams)
-  const ins = await query(
-    `INSERT INTO meta_links (id, field_id, record_id, foreign_record_id)
-     SELECT 'lnk_' || gen_random_uuid(), t.field_id, t.record_id, t.foreign_record_id
-       ${candidates}${checked}`,
+        )`,
     participantParams,
   )
 

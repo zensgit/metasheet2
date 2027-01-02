@@ -174,6 +174,33 @@ test('payload edits produce a new immutable operation on the same target, never 
   assert.equal(f.snapshot()[TARGET].length, 1); assert.equal(f.snapshot()[AUDIT].length, 2)
 })
 
+test('bound days mapped to one option distinguish operations by row while preserving earlier replay', async () => {
+  const f = await fixture(), input = await example()
+  const days = ['2026-09-17', '2026-09-18']
+  input.config.fieldCatalog.at(-1).selection = { mode: 'map', entries: days.map(from => ({ from, values: ['normal'] })) }
+  const rows = JSON.parse(input.rowsText).map((row, i) => ({ ...row, componentCode: 'PART-' + i, priority: days[i] }))
+  const records = rows.map(row => ({ recordId: row.componentCode, keyValue: row.componentCode, projectNo: row.projectNo }))
+  const binding = { sheetId: 'sheet', keyFieldId: 'fld_componentCode', records,
+    fieldBindings: Object.fromEntries(input.config.fieldMap.map(({ source }) => [source, 'fld_' + source])) }
+  const legacy = await f.store.createDraft({ ...input, rowsText: JSON.stringify(rows), sourceBinding: binding })
+  const sourceBinding = { ...binding, dateAliases: ['priority'] }
+  const first = await f.store.createDraft({ ...input, rowsText: JSON.stringify(rows), sourceBinding })
+  assert.notEqual(first.operationId, legacy.operationId)
+  const changed = rows.map((row, i) => ({ ...row, priority: days[1 - i] }))
+  const next = await f.store.createDraft({ ...input, rowsText: JSON.stringify(changed), sourceBinding })
+  assert.notEqual(next.operationId, first.operationId)
+  const reordered = await f.store.createDraft({ ...input, rowsText: JSON.stringify([...changed].reverse()),
+    sourceBinding: { ...sourceBinding, records: [...records].reverse() } })
+  assert.deepEqual(reordered, { ...next, reused: true })
+  const state = f.snapshot()
+  const identities = draft => state[ROW].filter(row => row.operation_id === draft.operationId)
+    .map(({ row_key: _key, operation_id: _id, ...rest }) => rest)
+  assert.deepEqual(identities(next), identities(legacy))
+  for (const draft of [legacy, first, next]) {
+    assert.equal((await f.fresh().replay({ operationId: draft.operationId })).replayVerified, true)
+  }
+})
+
 test('key definition cannot fork the same locator; owner change cannot mint another namespace', async () => {
   const f = await fixture(), input = await example()
   const made = await f.store.createDraft(input), before = f.snapshot()
@@ -538,8 +565,9 @@ test('actual in-memory guard downgrades make their direct error/factory/race ass
     security, context: scope,
   }), { code: 'YIDA_DRAFT_UNAVAILABLE' }))
 
-  mutant = await memoryMutant('      const compiled = compileYidaStoredDraft(input)\n      try { return await createDraftInTransaction(trx, input, compiled) }',
-    '      try { const compiled = compileYidaStoredDraft(input); return await createDraftInTransaction(trx, input, compiled) }')
+  const compile = "const compiled = compileYidaStoredDraft(input, { registration: purpose === 'registration' })"
+  mutant = await memoryMutant(`      ${compile}\n      try { return await createDraftInTransaction(trx, input, compiled) }`,
+    `      try { ${compile}; return await createDraftInTransaction(trx, input, compiled) }`)
   const write = mutant.createInternalYidaDraftTransactionWriter({ security: f.security, context: scope })
   await mutationRed('actual-compiler-before-persistence-closure', () => assert.rejects(write({}, {}), error => {
     assert.equal(error.name, 'YidaDraftPlanError'); assert.equal(error.code, 'YIDA_DRAFT_INPUT'); return true

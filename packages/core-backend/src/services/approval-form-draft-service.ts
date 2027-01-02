@@ -18,7 +18,8 @@
  * and every query is scoped `WHERE user_id = $1`. There is no `orgId`/`tenantId` parameter on any
  * function in this file and no query here ever references an org column — deliberately: org must
  * never participate in this table's visibility (see the migration's docblock for the full
- * reasoning). Do not add one "for safety" — that is precisely the anti-pattern §2 rules out.
+ * reasoning). Do not add one "for safety" — that is precisely the anti-pattern §2 rules out. Whether
+ * the TEMPLATE is one the session may use is asked by the routes, of the template.
  *
  * EMPTINESS ("no meaningful value ⇒ delete, not write") IS THE CLIENT'S JOB, NOT REIMPLEMENTED
  * HERE. `formDraft.ts`'s `saveFormDraft` already computes "meaningful" once; giving the server a

@@ -85,6 +85,10 @@ export async function dispatchApprovalDepartureTransfersForRun(
   }
 
   for (const signal of signalRows.rows) {
+    if (strict && !signal.left_org_id?.trim()) {
+      result.failedCount += 1
+      continue
+    }
     let resolvedManagerId: string | null = null
     const context = input.managerContexts.get(signal.directory_account_id)
     if (!context || context.integrationId !== input.integrationId) {

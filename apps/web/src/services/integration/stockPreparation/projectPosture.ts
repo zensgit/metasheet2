@@ -114,7 +114,7 @@ export function stockPrepPullGap(
 // Word for word the server's PULL_INCOMPLETE_POSTURE.
 export const PULL_INCOMPLETE: Readonly<Record<StockPrepPullGap, StockPrepPosture>> = Object.freeze({
   unfinished: { key: 'pull_incomplete', zh: '上次没有写完', en: 'Last write did not finish', tone: 'danger' },
-  partial: { key: 'pull_incomplete', zh: '有些行没有写进去', en: 'Some rows were not written', tone: 'warning' },
+  partial: { key: 'pull_incomplete', zh: '写入结果待核对', en: 'Check the write result', tone: 'warning' },
   held: { key: 'pull_incomplete', zh: '上次拉取未写入', en: 'Last pull not written', tone: 'warning' },
 })
 

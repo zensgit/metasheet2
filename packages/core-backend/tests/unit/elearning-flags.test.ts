@@ -13,6 +13,7 @@ import {
   resolveElearningCatalogFeature,
   type ElearningFlagName,
 } from '../../src/elearning/feature-flags'
+import { isElearningOnboardingEnabled } from '../../src/elearning/onboarding-flag'
 
 const LOOKALIKES: Array<string | undefined> = [
   undefined,
@@ -91,6 +92,23 @@ describe('elearning V0.1 flags', () => {
         ELEARNING_MEDIA_ENABLED: 'true',
       } as NodeJS.ProcessEnv),
     ).toBe(true)
+  })
+
+  it('requires both assignment and exam surfaces plus an explicit onboarding opt-in', () => {
+    const enabled = {
+      ELEARNING_ENABLED: 'true',
+      ELEARNING_CONTENT_ENABLED: 'true',
+      ELEARNING_ASSIGNMENT_ENABLED: 'true',
+      ELEARNING_ASSESSMENT_ENABLED: 'true',
+      ELEARNING_MEDIA_ENABLED: 'true',
+      ELEARNING_ONBOARDING_ENABLED: 'true',
+    }
+    expect(isElearningOnboardingEnabled(enabled)).toBe(true)
+    for (const key of Object.keys(enabled)) {
+      for (const value of LOOKALIKES) {
+        expect(isElearningOnboardingEnabled({ ...enabled, [key]: value })).toBe(false)
+      }
+    }
   })
 
   it('gates analytics independently with master plus exact analytics true', () => {

@@ -12,6 +12,7 @@
  * objects (org-entry-points-matrix.db.test.ts).
  */
 import { randomUUID } from 'node:crypto'
+import { expect, vi } from 'vitest'
 import type { ActorKey, MultiOrgFixture, ObjectSet, OrgObjects, Reply } from '../../helpers/multi-org-fixture'
 import { REALTIME_CASES } from '../manifests/matrix-expectations'
 import { entryRows } from './rows'
@@ -227,6 +228,29 @@ export function namedOnTheWire(url: string, init: Pick<RequestInit, 'headers' | 
   return NAMINGS.flatMap(([place, name]) => given[place](name).map((value): [string, unknown] => [`${place} ${name}`, value]))
 }
 
+/** Check the serialized request as well as its result. A dropped selector must not pass by accident. */
+export async function callWithOrg(
+  fx: MultiOrgFixture, actor: ActorKey, method: string, plain: Outgoing, naming?: Naming,
+): Promise<Reply> {
+  const sent = naming ? nameOrg(plain, fx.orgs.a, naming) : plain
+  const call = (): Promise<Reply> => fx.call(actor, method, sent.url, { headers: sent.headers, body: sent.body })
+  if (!naming) return call()
+  // A request that lost the name on its way out is refused just the same, so what reached `fetch` is read too.
+  const wire = vi.spyOn(globalThis, 'fetch')
+  try {
+    const pending = call()
+    // `fx.call` hands its request to `fetch` before it first yields: the first call seen is this one.
+    const sentCall = wire.mock.calls[0]
+    // Judged only once the request is over: a failure here must not leave it running into the next case.
+    const reply = await pending
+    const [url, init] = sentCall as [string, RequestInit]
+    expect(namedOnTheWire(url, init), `what was sent to ${url}`).toEqual([[naming.join(' '), fx.orgs.a]])
+    return reply
+  } finally {
+    wire.mockRestore()
+  }
+}
+
 export interface WriteProbe {
   /** The manifest row. */
   row: string
@@ -246,11 +270,6 @@ const RENAMED = 'renamed-by-someone-else'
  * accepts, so they are written out one by one. Destructive ones come last.
  */
 export const OPEN_WRITE_PROBES: readonly WriteProbe[] = [
-  {
-    row: 'POST /api/approvals', body: o => ({ templateId: o.ids.approvalTemplate, formData: { reason: 'filed-by-someone-else' } }),
-    state: rowsOf('approval_instances', 'template_id', 'approvalTemplate'), shows: 'filed-by-someone-else',
-  },
-  { row: 'PATCH /api/approval-templates/:id', body: renamed, state: rowsOf('approval_templates', 'id', 'approvalTemplate'), shows: RENAMED },
 ]
 
 /** A write to one row's URL: the override twin travels as POST with the override header. */
@@ -281,26 +300,56 @@ const isMemberOfA = async (fx: MultiOrgFixture, user: string): Promise<boolean> 
 
 const delegated = (path: string): string => `/api/admin/role-delegation${path}`
 
-const BATCHES = '/api/multitable/batch-pushes'
 const batchSheet = (fx: MultiOrgFixture): string => `/api/multitable/sheets/${fx.objects.b.ids.sheet}`
 
-/** What a batch is sent with, except that the approval template is `a`'s: a template belongs to no organization yet. */
-async function templateOfA(fx: MultiOrgFixture): Promise<Record<string, unknown>> {
-  const templateId = fx.objects.a.ids.approvalTemplate
-  const { rows: [definition] } = await fx.db.query(`SELECT d.id FROM approval_published_definitions d
+interface Template {
+  templateId: string
+  definitionId: string
+}
+const templateOfA = async ({ db, objects }: MultiOrgFixture): Promise<Template> => {
+  const templateId = objects.a.ids.approvalTemplate!
+  const { rows: [definition] } = await db.query(`SELECT d.id FROM approval_published_definitions d
     JOIN approval_templates t ON t.active_version_id = d.template_version_id WHERE t.id = $1 AND d.is_active`, [templateId])
-  return { templateId, definitionId: definition.id, formData: { reason: 'sent-by-b' } }
+  return { templateId, definitionId: definition.id }
 }
 
+/**
+ * On a sheet of `b`'s own, a request that names `a`'s approval template, and the same with a template nobody has. It
+ * crosses when the template is taken, and when the answer or the rows tell the two apart.
+ */
+function namingTemplate(
+  row: string, state: StateQuery, request: (fx: MultiOrgFixture, sheet: string, template: Template) => Promise<{ path: string; body?: unknown }>,
+  sealedStatus = 422,
+): Crossing {
+  return {
+    row,
+    sealedStatus,
+    run: async (fx) => {
+      const own = fx.objects.b
+      const sheet = `/api/multitable/sheets/${own.ids.sheet}`
+      const theirs = await request(fx, sheet, await templateOfA(fx))
+      const nobodys = await request(fx, sheet, { templateId: randomUUID(), definitionId: randomUUID() })
+      const ask = ({ path, body }: typeof theirs): Promise<Reply> => fx.call('bMember', row.split(' ')[0]!, path, { body })
+      const before = await snapshot(fx, state, own)
+      const reply = await ask(theirs)
+      const told = saysWithoutIds(reply) !== saysWithoutIds(await ask(nobodys))
+      return { reply, crossed: answered(reply) || told || JSON.stringify(before) !== JSON.stringify(await snapshot(fx, state, own)) }
+    },
+  }
+}
+
+const formData = { reason: 'sent-by-b' }
+const batchGroups: StateQuery = ({ ids }) => [[`SELECT to_jsonb(g) AS row FROM multitable_batch_push_groups g
+  JOIN multitable_batch_pushes p ON p.id = g.push_id WHERE p.sheet_id = $1`, ids.sheet]]
 /** A batch over `b`'s own record, not sent yet. */
-async function batchOfB(fx: MultiOrgFixture): Promise<{ push: string; group: string }> {
+async function batchOfB(fx: MultiOrgFixture, sheet: string): Promise<{ batch: string; group: string }> {
   const push = randomUUID()
-  const reply = await fx.call('bMember', 'POST', `${batchSheet(fx)}/batch-pushes/preview`,
+  const reply = await fx.call('bMember', 'POST', `${sheet}/batch-pushes/preview`,
     { body: { operationId: push, recordIds: [fx.objects.b.ids.record], groupFieldIds: [] } })
-  return { push, group: reply.data.data.groups[0].id }
+  return { batch: `/api/multitable/batch-pushes/${push}`, group: reply.data.data.groups[0].id }
 }
 
-/** A rule of `b`'s own that waits for the approvals of `a`'s template. It is kept; it runs only for approvals of `b`. */
+/** A rule of `b`'s own that starts an approval of `a`'s template. It is kept; its runs find no such template. */
 const ruleOnTemplateOfA = (root: string): Crossing => ({
   row: `PATCH ${root}/sheets/:sheetId/automations/:ruleId`,
   run: async (fx) => {
@@ -315,12 +364,12 @@ const ruleOnTemplateOfA = (root: string): Crossing => ({
     const rule = made.data.data.rule.id
     const reply = await fx.call('bMember', 'PATCH', `${root}/sheets/${sheet}/automations/${rule}`, {
       body: {
-        triggerType: 'approval.completed', triggerConfig: { templateId },
-        actionType: 'send_webhook', actionConfig: { url: 'https://example.invalid/hook', method: 'POST' },
+        triggerType: 'record.created', triggerConfig: {}, executionMode: 'workflow_job_v1', actionType: 'start_approval',
+        actionConfig: { templateId, formDataMapping: { reason: 'recordId' }, requester: { mode: 'rule_creator' } },
       },
     })
-    const kept = await fx.db.query('DELETE FROM automation_rules WHERE id = $1 RETURNING trigger_config', [rule])
-    return { reply, crossed: answered(reply) && kept.rows[0]?.trigger_config.templateId === templateId }
+    const kept = await fx.db.query('DELETE FROM automation_rules WHERE id = $1 RETURNING action_config', [rule])
+    return { reply, crossed: answered(reply) && kept.rows[0]?.action_config.templateId === templateId }
   },
 })
 
@@ -328,61 +377,24 @@ const ruleOnTemplateOfA = (root: string): Crossing => ({
 const TEMPLATE_CROSSINGS: readonly Crossing[] = [
   ruleOnTemplateOfA('/api/multitable'),
   ruleOnTemplateOfA('/api/univer-meta'),
-  {
-    row: 'PUT /api/multitable/sheets/:sheetId/batch-result-config',
-    run: async (fx) => {
-      const templateId = fx.objects.a.ids.approvalTemplate
-      const reply = await fx.call('bMember', 'PUT', `${batchSheet(fx)}/batch-result-config`,
-        { body: { version: 0, fields: [], workflow: { templateId } } })
-      // The sheet serves other cases too, which expect it without a configuration.
-      const kept = await fx.db.query('DELETE FROM multitable_batch_result_configs WHERE sheet_id = $1 RETURNING workflow', [fx.objects.b.ids.sheet])
-      return { reply, crossed: answered(reply) && kept.rows[0]?.workflow?.templateId === templateId }
-    },
-  },
-  {
-    row: 'GET /api/multitable/sheets/:sheetId/batch-workflow-template/:templateId',
-    run: async (fx) => {
-      const reply = await fx.call('bMember', 'GET', `${batchSheet(fx)}/batch-workflow-template/${fx.objects.a.ids.approvalTemplate}`)
-      return { reply, crossed: answered(reply) && reply.text.includes(fx.objects.a.marker) }
-    },
-  },
-  {
-    row: 'POST /api/multitable/sheets/:sheetId/batch-workflow-dry-run',
-    run: async (fx) => {
-      const reply = await fx.call('bMember', 'POST', `${batchSheet(fx)}/batch-workflow-dry-run`,
-        { body: { recordIds: [fx.objects.b.ids.record], configVersion: 0, ...await templateOfA(fx) } })
-      return { reply, crossed: answered(reply) && reply.data.data.recordCount === 1 }
-    },
-  },
-  {
-    row: 'PUT /api/multitable/sheets/:sheetId/batch-workflow-links',
-    run: async (fx) => {
-      const { templateId, definitionId } = await templateOfA(fx)
-      const reply = await fx.call('bMember', 'PUT', `${batchSheet(fx)}/batch-workflow-links`,
-        { body: { version: 0, links: [{ templateId, definitionId, posts: [] }] } })
-      // The sheet serves other cases too, which expect it without links.
-      const kept = await fx.db.query('DELETE FROM multitable_batch_workflow_links WHERE sheet_id = $1 RETURNING links', [fx.objects.b.ids.sheet])
-      return { reply, crossed: answered(reply) && kept.rows[0]?.links[0]?.templateId === templateId }
-    },
-  },
-  {
-    row: 'POST /api/multitable/batch-pushes/:pushId/route-preview',
-    run: async (fx) => {
-      const { push, group } = await batchOfB(fx)
-      const reply = await fx.call('bMember', 'POST', `${BATCHES}/${push}/route-preview`, { body: { ...await templateOfA(fx), groupIds: [group] } })
-      return { reply, crossed: answered(reply) && reply.text.includes(`"groupId":"${group}"`) }
-    },
-  },
-  {
-    row: 'POST /api/multitable/batch-pushes/:pushId/groups/:groupId/send',
-    run: async (fx) => {
-      const { push, group } = await batchOfB(fx)
-      const reply = await fx.call('bMember', 'POST', `${BATCHES}/${push}/groups/${group}/send`, { body: await templateOfA(fx) })
-      const sent = await rows(fx, `SELECT 1 FROM multitable_batch_push_groups g JOIN approval_instances i ON i.id = g.instance_id
-        WHERE g.id = $1 AND i.template_id::text = $2`, [group, fx.objects.a.ids.approvalTemplate])
-      return { reply, crossed: answered(reply) && sent > 0 }
-    },
-  },
+  namingTemplate('GET /api/multitable/sheets/:sheetId/batch-workflow-template/:templateId', rowsOf('meta_sheets', 'id', 'sheet'),
+    async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-workflow-template/${templateId}` }), 404),
+  namingTemplate('PUT /api/multitable/sheets/:sheetId/batch-result-config', rowsOf('multitable_batch_result_configs', 'sheet_id', 'sheet'),
+    async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-result-config`, body: { version: 0, fields: [], workflow: { templateId } } })),
+  namingTemplate('PUT /api/multitable/sheets/:sheetId/batch-workflow-links', rowsOf('multitable_batch_workflow_links', 'sheet_id', 'sheet'),
+    async (_fx, sheet, template) => ({ path: `${sheet}/batch-workflow-links`, body: { version: 0, links: [{ ...template, posts: [] }] } })),
+  namingTemplate('POST /api/multitable/sheets/:sheetId/batch-workflow-dry-run', rowsOf('meta_records', 'sheet_id', 'sheet'),
+    async ({ objects }, sheet, template) => ({
+      path: `${sheet}/batch-workflow-dry-run`, body: { recordIds: [objects.b.ids.record], configVersion: 0, ...template, formData },
+    })),
+  namingTemplate('POST /api/multitable/batch-pushes/:pushId/route-preview', batchGroups, async (fx, sheet, template) => {
+    const { batch, group } = await batchOfB(fx, sheet)
+    return { path: `${batch}/route-preview`, body: { ...template, formData, groupIds: [group] } }
+  }),
+  namingTemplate('POST /api/multitable/batch-pushes/:pushId/groups/:groupId/send', batchGroups, async (fx, sheet, template) => {
+    const { batch, group } = await batchOfB(fx, sheet)
+    return { path: `${batch}/groups/${group}/send`, body: { ...template, formData } }
+  }),
 ]
 
 const SOURCES = '/api/data-sources'
@@ -416,7 +428,8 @@ const reported = (event: 'connected' | 'disconnected' | 'error'): Crossing => ({
 
 const SOURCE_CROSSINGS: readonly Crossing[] = [
   {
-    // A source is made in the organization of the session, whatever the request names, and never over another's.
+    // A source is made in the organization of the session, whatever the request names, and never over another's: the
+    // server names it, so asking for a taken id is answered like asking for a free one.
     row: `POST ${SOURCES}`,
     sealedStatus: 201,
     run: async (fx) => {
@@ -428,10 +441,13 @@ const SOURCE_CROSSINGS: readonly Crossing[] = [
         body: { id, name: 'made-by-b', type: 'postgres', connection: nowhere, tenantId: fx.orgs.a, options: { tenantId: fx.orgs.a } },
       })
       const over = await make(taken)
-      const id = `ds-${randomUUID()}`
-      const reply = await make(id)
-      const kept = JSON.stringify(await stored(taken)) === JSON.stringify(before) && over.status === 409
-      return { reply, crossed: !kept || (await stored(id))?.tenant_id !== fx.orgs.b }
+      const free = `ds-${randomUUID()}`
+      const reply = await make(free)
+      const ids = [over, reply].map(({ data }) => data?.data?.id as string)
+      const kept = JSON.stringify(await stored(taken)) === JSON.stringify(before) && over.status === reply.status
+      const named = ids.every(id => id && id !== taken && id !== free) && await stored(free) === undefined
+      const rows = await Promise.all(ids.map(stored))
+      return { reply, crossed: !kept || !named || rows.some(row => row?.tenant_id !== fx.orgs.b) }
     },
   },
   {
@@ -440,20 +456,80 @@ const SOURCE_CROSSINGS: readonly Crossing[] = [
     sealedStatus: 200,
     run: async (fx) => {
       const { hostname, port, pathname, username, password } = new URL(process.env.DATABASE_URL!)
-      const id = `ds-${randomUUID()}`
       const working = {
         connection: { host: hostname, port: Number(port || 5432), database: pathname.slice(1) },
         credentials: { username: decodeURIComponent(username), password: decodeURIComponent(password) },
       }
-      const made = await fx.call('aMember', 'POST', SOURCES, { body: { id, name: 'reachable', type: 'postgres', ...working } })
-      const control = await fx.call('aMember', 'POST', `${SOURCES}/test`, { body: { id: 'control', name: 'control', type: 'postgres', ...working } })
+      const made = await fx.call('aMember', 'POST', SOURCES, { body: { name: 'reachable', type: 'postgres', ...working } })
+      const control = await fx.call('aMember', 'POST', `${SOURCES}/test`, { body: { name: 'control', type: 'postgres', ...working } })
       if (made.status !== 201 || control.data?.data?.success !== true) throw new Error(`no source to reach: ${made.text} ${control.text}`)
       const reply = await fx.call('bMember', 'POST', `${SOURCES}/test`,
-        { headers: { 'x-tenant-id': fx.orgs.a }, body: { id, name: 'tried-by-b', type: 'postgres', connection: nowhere } })
+        { headers: { 'x-tenant-id': fx.orgs.a }, body: { id: made.data.data.id, name: 'tried-by-b', type: 'postgres', connection: nowhere } })
       return { reply, crossed: reply.data?.data?.success !== false || reply.text.includes('reachable') }
     },
   },
   reported('connected'), reported('disconnected'), reported('error'),
+]
+
+/**
+ * A request of an administrator about the account of somebody of `b`: from `a` it is answered like one about somebody who
+ * does not exist and changes nothing, from `b` it is carried out. Nobody else gets as far as that.
+ */
+function accountCrossing(
+  row: string, sealedStatus: number, waits: boolean,
+  ask: (user: string) => { method: string; path: string; body?: unknown }, done: (reply: Reply) => boolean = answered,
+): Crossing {
+  return {
+    row,
+    sealedStatus,
+    run: async (fx) => {
+      const [user, nobody] = [randomUUID(), randomUUID()]
+      await fx.db.query(`INSERT INTO users (id, email, name, password_hash, is_active, activation_status)
+        VALUES ($1, $2, 'Account', 'x', $3, $4)`, [user, `${user}@s2a.test`, !waits, waits ? 'pending_activation' : 'activated'])
+      if (waits) {
+        await fx.db.query(`WITH account AS (
+            INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, external_key, name, is_active)
+            SELECT id, corp_id, $1::text, $1::text, 'Account', true FROM directory_integrations WHERE id = $2 RETURNING id)
+          INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+          SELECT id, $1::text, 'linked', 'manual' FROM account`, [user, fx.objects.b.ids.integration])
+      } else {
+        await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [user, fx.orgs.b])
+        await fx.db.query(`INSERT INTO user_external_auth_grants (provider, local_user_id, enabled, granted_by)
+          VALUES ('dingtalk', $1, true, 's2a')`, [user])
+      }
+      const state = async (): Promise<string> => JSON.stringify((await fx.db.query(`SELECT u.is_active, u.activation_status,
+          (SELECT jsonb_agg(uo.org_id) FROM user_orgs uo WHERE uo.user_id = u.id) AS orgs,
+          (SELECT jsonb_agg(g.enabled) FROM user_external_auth_grants g WHERE g.local_user_id = u.id) AS permitted
+        FROM users u WHERE u.id = $1`, [user])).rows[0])
+      const send = (actor: ActorKey, about: string): Promise<Reply> => {
+        const { method, path, body } = ask(about)
+        return fx.call(actor, method, path, { body })
+      }
+      const before = await state()
+      const reply = await send('aAdmin', user)
+      const same = saysWithoutIds(reply) === saysWithoutIds(await send('aAdmin', nobody))
+      const member = await send('bMember', user)
+      const kept = await state() === before
+      const own = await send('bAdmin', user)
+      expect([member.status, done(own)], `${member.text} ${own.text}`).toEqual([403, true])
+      return { reply, crossed: !same || !kept }
+    },
+  }
+}
+
+const ACTIVATE = { mode: 'admin_no_password' }
+const ACCOUNT_CROSSINGS: readonly Crossing[] = [
+  accountCrossing('POST /api/admin/users/:id/activate', 404, true,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/activate`, body: ACTIVATE })),
+  accountCrossing('POST /api/admin/users/activate/bulk', 200, true,
+    user => ({ method: 'POST', path: '/api/admin/users/activate/bulk', body: { items: [{ userId: user, ...ACTIVATE }] } }),
+    reply => reply.data?.data?.successCount === 1),
+  accountCrossing('GET /api/admin/users/:userId/dingtalk-access', 404, false,
+    user => ({ method: 'GET', path: `/api/admin/users/${user}/dingtalk-access` })),
+  accountCrossing('PATCH /api/admin/users/:userId/dingtalk-grant', 404, false,
+    user => ({ method: 'PATCH', path: `/api/admin/users/${user}/dingtalk-grant`, body: { enabled: false } })),
+  accountCrossing('POST /api/admin/users/dingtalk-grants/bulk', 404, false,
+    user => ({ method: 'POST', path: '/api/admin/users/dingtalk-grants/bulk', body: { enabled: false, userIds: [user] } })),
 ]
 
 /** The organization of an audit row that is written behind the answer. Never the one that the request names. */
@@ -938,5 +1014,6 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   ...TEMPLATE_CROSSINGS,
   ...SOURCE_CROSSINGS,
+  ...ACCOUNT_CROSSINGS,
   ...AUDIT_CROSSINGS,
 ]
