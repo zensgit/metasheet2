@@ -39,6 +39,8 @@
  * unionId (design §7).
  */
 import { Logger } from '../core/logger'
+import { systemApprovalTemplateSql } from '../db/seeds/system-approval-templates'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { ApprovalCompletionEventV1 } from './ApprovalCompletionEvent'
 import type { ApprovalTaskCreatedEventV1 } from './ApprovalTaskCreatedEvent'
 import { isDingTalkTodoMirrorEnabled } from '../integrations/dingtalk/todo-mirror-flag'
@@ -47,6 +49,24 @@ export type TodoMirrorQueryFn = (
   sql: string,
   params?: unknown[],
 ) => Promise<{ rows: unknown[]; rowCount?: number | null }>
+
+export interface OwnedTodoApproval {
+  requestNo: string | null
+  templateId: string | null
+  templateName: string | null
+}
+
+/** An event and a pending delivery may both predate a correction in shadow. Read display values from
+ * the approval in the delivery organization. A business template must belong to that same organization. */
+export async function readOwnedTodoApproval(query: TodoMirrorQueryFn, instanceId: string, orgId: string): Promise<OwnedTodoApproval | null> {
+  const result = await query(`SELECT i.request_no AS "requestNo", i.template_id::text AS "templateId", t.name AS "templateName"
+      FROM approval_instances i
+      LEFT JOIN approval_templates t ON t.id = i.template_id
+       AND ((t.org_attribution = 'org' AND t.org_id = i.org_id)
+         OR (t.org_attribution = 'system' AND t.org_id IS NULL AND ${systemApprovalTemplateSql('t')}))
+     WHERE i.id = $1 AND i.org_id = $2 AND (i.template_id IS NULL OR t.id IS NOT NULL)`, [instanceId, orgId])
+  return result.rows.length === 1 ? result.rows[0] as OwnedTodoApproval : null
+}
 
 /** Mirrored in the migration (`DINGTALK_TODO_MIRRORS_TABLE`); cross-checked by the migration spec. */
 export const DINGTALK_TODO_MIRRORS_TABLE = 'dingtalk_todo_mirrors'
@@ -300,13 +320,15 @@ export async function applyTodoMirrorTaskCreated(
     return { handled: false, skippedReason: 'no_org' }
   }
 
+  const approval = isMultiOrgStrict() ? await readOwnedTodoApproval(query, instanceId, orgId) : event.approval
+  if (!approval) return { handled: false, skippedReason: 'no_org' }
   const entryEpoch = normalizeEpoch(event.task?.entryEpoch)
   const supersededRows = await supersedeOtherSeats(query, { instanceId, orgId, nodeKey, entryEpoch, recipientUserId })
   const insertedRows = await insertPendingSeat(query, {
     orgId,
     instanceId,
-    requestNo: event.approval?.requestNo ?? null,
-    templateId: event.approval?.templateId ?? null,
+    requestNo: approval.requestNo ?? null,
+    templateId: approval.templateId ?? null,
     nodeKey,
     entryEpoch,
     recipientUserId,

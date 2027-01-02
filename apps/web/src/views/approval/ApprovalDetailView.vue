@@ -3997,6 +3997,11 @@ watch(
    approve/reject/comment (deferred actions hidden), so the remaining controls
    are laid out as full-width, comfortably tappable rows. */
 @media (max-width: 768px) {
+  .approval-detail__header :deep(.ms-page-header__titles) {
+    flex-basis: 50%;
+    overflow-wrap: anywhere;
+  }
+
   .approval-detail__body {
     grid-template-columns: 1fr;
   }

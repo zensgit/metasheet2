@@ -76,10 +76,11 @@ export class ApprovalBreachDingTalkChannel implements BreachNotificationChannel 
   }
 
   async send(message: BreachMessage): Promise<BreachChannelResult> {
-    if (isMultiOrgStrict() || !this.webhookUrl) {
+    // The environment names no organization: in strict mode this robot is the one of `default`.
+    if (!this.webhookUrl || (isMultiOrgStrict() && message.orgId !== 'default')) {
       return { ok: false, error: 'webhook not configured' }
     }
-    const payload = buildDingTalkMarkdown(message.title, this.composeBody(message))
+    const payload = buildDingTalkMarkdown(message.title, composeBody(message))
     const signedUrl = buildSignedDingTalkWebhookUrl(this.webhookUrl, this.secret)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
@@ -112,12 +113,12 @@ export class ApprovalBreachDingTalkChannel implements BreachNotificationChannel 
       clearTimeout(timer)
     }
   }
+}
 
-  private composeBody(message: BreachMessage): string {
-    const link = message.link.trim()
-    if (link.length === 0) return message.body
-    return `${message.body}\n\n[查看详情](${link})`
-  }
+export function composeBody(message: BreachMessage): string {
+  const link = message.link.trim()
+  if (link.length === 0) return message.body
+  return `${message.body}\n\n[查看详情](${link})`
 }
 
 async function readBodyText(response: Response): Promise<string> {

@@ -31,6 +31,7 @@ describe.each([
   ['tests/integration/notification-verification-test-send.db.test.ts', 'tests/integration/attendance-role-template-runtime.db.test.ts'],
   ['tests/integration/notification-verification-production.db.test.ts', 'tests/integration/notification-verification-test-send.db.test.ts'],
   ['tests/integration/notification-capability-production.db.test.ts', 'tests/integration/notification-verification-production.db.test.ts'],
+  ['tests/integration/approval-personal-notices.db.test.ts', 'tests/integration/notification-capability-production.db.test.ts'],
 ])('notification real-DB suite wiring: %s', (DB_SPEC, PREDECESSOR) => {
   it('exists', () => {
     expect(existsSync(path.join(BACKEND, DB_SPEC))).toBe(true)

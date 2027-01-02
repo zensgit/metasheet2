@@ -7,6 +7,7 @@ import { tenantContext } from '../db/sharding/tenant-context'
 import { pluginProjectAccess } from '../multitable/provisioning'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { CrossOrgReferenceError } from '../org/reference-wall'
+import { isOrgActive } from '../org/org-membership'
 import type {
   ApprovalActionRequest,
   UnifiedApprovalDTO,
@@ -501,10 +502,16 @@ export class AfterSalesApprovalBridgeService {
       throw new Error('Database not available')
     }
 
+    const db = this.db
     const command = normalizeCommand(rawCommand)
     if (isMultiOrgStrict()) {
       const orgId = tenantContext.getTenantId()
       if (!orgId || pluginProjectAccess(command.subject.projectId).actingOrgId !== orgId) throw new CrossOrgReferenceError()
+    }
+    // The project names its organization (`<organization>:after-sales`). The check above holds it to the caller's.
+    const organization = /^(.+):after-sales$/.exec(command.subject.projectId)?.[1] ?? null
+    if (isMultiOrgStrict() && !(organization && await isOrgActive((sql, values) => db.query(sql, values), organization))) {
+      throw new Error('The project has no active organization')
     }
     const params: unknown[] = [REFUND_WORKFLOW_KEY, command.businessKey]
     const existing = await this.db.query<{ id: string }>(
@@ -537,8 +544,9 @@ export class AfterSalesApprovalBridgeService {
         `INSERT INTO approval_instances
          (id, status, version, source_system, external_approval_id, workflow_key, business_key, title,
           requester_snapshot, subject_snapshot, policy_snapshot, metadata,
-          current_step, total_steps, source_updated_at, last_synced_at, sync_status, sync_error, created_at, updated_at)
-         VALUES ($1, 'pending', 0, $2, NULL, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, 1, $10, NULL, now(), 'ok', NULL, now(), now())`,
+          current_step, total_steps, source_updated_at, last_synced_at, sync_status, sync_error, created_at, updated_at, org_id)
+         VALUES ($1, 'pending', 0, $2, NULL, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, 1, $10, NULL, now(), 'ok', NULL, now(), now(),
+          (SELECT org_id FROM orgs WHERE org_id = $11 AND status = 'active'))`,
         [
           approvalId,
           command.sourceSystem,
@@ -554,6 +562,7 @@ export class AfterSalesApprovalBridgeService {
             topic: command.topic,
           }),
           command.assignmentRoles?.length || DEFAULT_ASSIGNMENT_ROLES.length,
+          organization,
         ],
       )
 

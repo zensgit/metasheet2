@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { isCopiedAtOwnPath, parseBuilderStage } from './frontend-docker-context-closure.test.mjs'
+import { dockerExcludes, isCopiedAtOwnPath, parseBuilderStage } from './frontend-docker-context-closure.test.mjs'
 
 // Every tarball pnpm-lock.yaml resolves must come from the repository, not from a remote host.
 // The SheetJS xlsx 0.20.3 tarball (official channel, #3737 D3-a) used to be fetched from the
@@ -26,7 +26,7 @@ import { isCopiedAtOwnPath, parseBuilderStage } from './frontend-docker-context-
 // Not modelled (each needs its own rule here first): git or directory resolutions, registry
 // tarballs given without a `tarball:` key (those come from the configured registry), ADD or
 // RUN --mount instead of COPY, an install chained into another RUN, installs outside the builder
-// stage, .dockerignore files (refused, as #6511 does), and the package verifiers' own required lists.
+// stage, unreviewed ignore patterns and the package verifiers' own required lists.
 
 const repo = path.resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const DOCKERFILES = ['Dockerfile.backend', 'Dockerfile.frontend']
@@ -82,8 +82,12 @@ export function checkVendoredInstallClosure(root, { lockfile = 'pnpm-lock.yaml',
     const file = path.join(root, name)
     if (!fs.existsSync(file)) { problems.push(`${name}: missing`); continue }
     const text = lines(fs.readFileSync(file, 'utf8'))
-    for (const ignoreFile of ['.dockerignore', `${name}.dockerignore`]) {
-      if (fs.existsSync(path.join(root, ignoreFile))) problems.push(`${ignoreFile} filters the ${name} build context; teach this guard its patterns before adding one`)
+    let excluded
+    try {
+      excluded = dockerExcludes(root, name)
+    } catch (error) {
+      problems.push(error.message)
+      continue
     }
     const froms = text.map((line, index) => (/^FROM\s/i.test(line.trim()) ? index : -1)).filter(index => index >= 0)
     const installs = text.map((line, index) => (!line.trim().startsWith('#') && PNPM_INSTALL_LIKE.test(line) ? index : -1)).filter(index => index >= 0)
@@ -101,6 +105,7 @@ export function checkVendoredInstallClosure(root, { lockfile = 'pnpm-lock.yaml',
     // Only what the builder stage has copied when the install runs counts.
     const beforeInstall = parseBuilderStage(text.slice(0, install).join('\n'))
     for (const rel of vendored) {
+      if (excluded(rel)) problems.push(`${name}: ${rel} is excluded from the install context`)
       if (!isCopiedAtOwnPath(rel, beforeInstall)) problems.push(`${name}: ${rel} is not copied, at its own path, before \`RUN pnpm install\` (add e.g. \`COPY vendor ./vendor\` above it)`)
     }
   }
@@ -164,6 +169,11 @@ test('fixture: a closed tree passes, and each open shape is named', () => {
     write('Dockerfile.a', docker('COPY vendor ./vendor', 'RUN pnpm install --frozen-lockfile'))
     write('.dockerignore', 'vendor\n')
     assert.match(check().join('\n'), /\.dockerignore filters the Dockerfile\.a build context/)
+    fs.copyFileSync(path.join(repo, '.dockerignore'), path.join(root, '.dockerignore'))
+    assert.deepEqual(check(), [])
+    write('Dockerfile.a.dockerignore', 'vendor\n')
+    assert.match(check().join('\n'), /Dockerfile\.a\.dockerignore filters the Dockerfile\.a build context/)
+    fs.rmSync(path.join(root, 'Dockerfile.a.dockerignore'))
     fs.rmSync(path.join(root, '.dockerignore'))
 
     write('build.sh', builder('pnpm-lock.yaml'))

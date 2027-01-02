@@ -2414,10 +2414,10 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     listTemplatesBySectionSpy.mockResolvedValue({ data: [], total: 0 })
     listApprovalTemplateGroupsSpy.mockResolvedValue([])
     localStorage.removeItem('user')
-    localStorage.setItem('approval-recent-templates:actorA', JSON.stringify([
+    localStorage.setItem('approval-recent-templates:actorA:org-a', JSON.stringify([
       { templateId: 'tpl_stale', name: 'PREVIOUS-ACCOUNT-SHORTCUT', category: null, at: 1 },
     ]))
-    localStorage.setItem('approval-recent-templates:actorB', JSON.stringify([
+    localStorage.setItem('approval-recent-templates:actorB:org-c', JSON.stringify([
       { templateId: 'tpl_fresh', name: 'NEW-ACCOUNT-SHORTCUT', category: null, at: 2 },
     ]))
     useAuth().setToken(jwtFor('actorA', 'org-a'))
@@ -2454,6 +2454,35 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
 
     expect(container!.textContent).not.toContain('PREVIOUS-ACCOUNT-SHORTCUT')
     expect(container!.textContent).toContain('NEW-ACCOUNT-SHORTCUT')
+  })
+
+  it('drops a recent-templates answer that arrives after another tab changed the organization', async () => {
+    listTemplateCategoriesSpy.mockResolvedValue([])
+    listTemplatesBySectionSpy.mockResolvedValue({ data: [], total: 0 })
+    listApprovalTemplateGroupsSpy.mockResolvedValue([])
+    localStorage.removeItem('user')
+    const shortcuts = JSON.stringify([{ templateId: 'tpl', name: 'SHORTCUT', category: null, at: 1 }])
+    for (const key of ['actor', 'actor:org-a', 'actor:org-b']) localStorage.setItem(`approval-recent-templates:${key}`, shortcuts)
+    useAuth().setToken(jwtFor('actor', 'org-a'))
+    let answer: ((v: unknown) => void) | null = null
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+      if (String(path).endsWith('/api/auth/me')) {
+        return await new Promise((resolve) => { answer = resolve as (v: unknown) => void })
+      }
+      if (String(path).endsWith('/api/auth/session-orgs')) {
+        return jsonResponse(200, { success: true, data: { orgs: ['org-a', 'org-b'], currentOrgId: 'org-a' } })
+      }
+      throw new Error(`unexpected fetch: ${path}`)
+    }))
+
+    await mountView()
+    await flushUi(4)
+    // The tabs share the token, and nothing has told this page yet.
+    localStorage.setItem('auth_token', jwtFor('actor', 'org-b'))
+    answer!(jsonResponse(200, { success: true, data: { user: { id: 'actor' } } }))
+    await flushUi(12)
+
+    expect(container!.textContent).not.toContain('SHORTCUT')
   })
 
 })

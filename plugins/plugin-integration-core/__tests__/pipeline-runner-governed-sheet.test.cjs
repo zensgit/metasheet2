@@ -24,6 +24,8 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { OPERATOR_ID, sheetReadPort, withSheetReadPort, withElapsedTime } = require('./support/sheet-read-authority-kit.cjs')
+const userRun = { runAs: 'user', operatorId: OPERATOR_ID }
 
 const LIB = path.join(__dirname, '..', 'lib')
 const { createAdapterRegistry, createReadResult } = require(path.join(LIB, 'contracts.cjs'))
@@ -119,13 +121,14 @@ const SOURCE_RECORDS = [
   { code: 'rgs-02', revision: 'r1', qty: '4', name: 'CELLVALUE_NUT', updatedAt: '2026-10-26T02:00:00.000Z' },
 ]
 
-function harness({ targetAnswer = () => NOT_GOVERNED, feedbackAnswer = () => NOT_GOVERNED, erpFeedback = null, targetProbeOverride = null } = {}) {
+function harness({ targetAnswer = () => NOT_GOVERNED, feedbackAnswer = () => NOT_GOVERNED, erpFeedback = null, targetProbeOverride = null, port = sheetReadPort({ readableFieldIds: ['FNumber'] }), rows = SOURCE_RECORDS } = {}) {
   const db = createMockDb()
   const host = recordingContext()
+  host.context = withSheetReadPort(host.context, port)
   const targetProbe = targetProbeOverride || scriptedProbe(targetAnswer)
   const feedbackProbe = scriptedProbe(feedbackAnswer)
   const pipeline = {
-    id: 'pipe_rgs', tenantId: TENANT, workspaceId: null, projectId: `${TENANT}:integration-core`,
+    id: 'pipe_rgs', tenantId: TENANT, workspaceId: null, projectId: `${TENANT}:integration-core`, createdBy: 'u_creator',
     sourceSystemId: 'source_1', sourceObject: 'materials', targetSystemId: 'target_1', targetObject: 'main',
     mode: 'incremental', status: 'active', idempotencyKeyFields: ['code', 'revision'],
     options: { batchSize: 100, watermark: { type: 'updated_at', field: 'updatedAt', tiebreaker: 'code' }, ...(erpFeedback ? { erpFeedback } : {}) },
@@ -148,7 +151,7 @@ function harness({ targetAnswer = () => NOT_GOVERNED, feedbackAnswer = () => NOT
       async testConnection() { return { ok: true } },
       async listObjects() { return [] },
       async getSchema() { return { fields: [] } },
-      async read() { return createReadResult({ records: SOURCE_RECORDS.slice() }) },
+      async read() { return createReadResult({ records: rows.slice() }) },
       async upsert() { throw new Error('source upsert') },
     }))
     .registerAdapter('metasheet:multitable', (input) => {
@@ -181,7 +184,7 @@ async function settle(promise) {
 
 test('R-01 a live run into a governed target: PipelineRunnerError whose cause names the code and the object key (no cell value, no sheet id); run failed with that errorSummary; NO dead letter; watermark not advanced; zero host writes', async () => {
   const h = harness({ targetAnswer: () => GOVERNED })
-  const outcome = await settle(h.runner.runPipeline({ tenantId: TENANT, workspaceId: null, pipelineId: 'pipe_rgs', mode: 'incremental', triggeredBy: 'manual' }))
+  const outcome = await settle(h.runner.runPipeline({ ...userRun, tenantId: TENANT, workspaceId: null, pipelineId: 'pipe_rgs', mode: 'incremental', triggeredBy: 'manual' }))
   assert.equal(outcome.ok, false)
   const error = outcome.error
   assert.equal(error.name, 'PipelineRunnerError')
@@ -213,7 +216,7 @@ test('R-05 a live run whose governed-sheet probe cannot read: the cause names ST
       projectTargetStore: { async getPilotStateBySheetId() { return null } },
     })
     const h = harness({ targetProbeOverride: realProbe })
-    const outcome = await settle(h.runner.runPipeline({ tenantId: TENANT, workspaceId: null, pipelineId: 'pipe_rgs', mode: 'incremental', triggeredBy: 'manual' }))
+    const outcome = await settle(h.runner.runPipeline({ ...userRun, tenantId: TENANT, workspaceId: null, pipelineId: 'pipe_rgs', mode: 'incremental', triggeredBy: 'manual' }))
     assert.equal(outcome.ok, false)
     assert.equal(outcome.error.name, 'PipelineRunnerError')
     const cause = outcome.error.details.cause
@@ -236,7 +239,7 @@ test('R-02 a dead-letter replay into a governed target: the error propagates, th
     tenantId: TENANT, workspaceId: null, runId: 'run_original', pipelineId: 'pipe_rgs',
     sourcePayload: SOURCE_RECORDS[0], transformedPayload: null, errorCode: 'VALIDATION_FAILED', errorMessage: 'old mapping failed',
   })
-  const outcome = await settle(h.runner.replayDeadLetter({ tenantId: TENANT, workspaceId: null, id: 'dl_1' }))
+  const outcome = await settle(h.runner.replayDeadLetter({ ...userRun, tenantId: TENANT, workspaceId: null, id: 'dl_1' }))
   assert.equal(outcome.ok, false)
   assert.equal(outcome.error.name, 'PipelineRunnerError')
   assert.ok(String(outcome.error.details && outcome.error.details.cause).includes(CODES.REFUSED))
@@ -257,7 +260,7 @@ test('R-03 a dry run into a governed target: previewUpsert runs, upsert does not
 test('R-04 target not governed, ERP feedback object governed: the run succeeds and writes; erpFeedback carries reason ERP_FEEDBACK_GOVERNED_SHEET_REFUSED with zero feedback writes; failOnError => ERP_FEEDBACK_THROWN with the code in `error`; the run status is unchanged', async () => {
   const feedbackOptions = { objectId: FEEDBACK_OBJECT, projectId: `${TENANT}:integration-core`, keyField: 'FNumber' }
   const h = harness({ feedbackAnswer: () => GOVERNED, erpFeedback: feedbackOptions })
-  const result = await h.runner.runPipeline({ tenantId: TENANT, workspaceId: null, pipelineId: 'pipe_rgs', mode: 'incremental', triggeredBy: 'manual' })
+  const result = await h.runner.runPipeline({ ...userRun, tenantId: TENANT, workspaceId: null, pipelineId: 'pipe_rgs', mode: 'incremental', triggeredBy: 'manual' })
   assert.equal(result.run.status, 'succeeded')
   assert.equal(writesOf(h.host.calls).length, 2, 'the two target rows were written')
   assert.ok(writesOf(h.host.calls).every(([, sheetId]) => sheetId === TARGET_SHEET), 'every write landed on the target sheet, none on the feedback sheet')
@@ -265,11 +268,11 @@ test('R-04 target not governed, ERP feedback object governed: the run succeeds a
   assert.equal(feedback.ok, false)
   assert.equal(feedback.reason, 'ERP_FEEDBACK_GOVERNED_SHEET_REFUSED')
   assert.equal(Object.prototype.hasOwnProperty.call(feedback, 'code'), false, 'the runner projection keeps a fixed field set')
-  assert.deepEqual(h.feedbackProbe.calls, [{ via: 'assert', sheetId: `sheet_for_${FEEDBACK_OBJECT}`, tenantId: TENANT, surface: 'erp_feedback', objectId: FEEDBACK_OBJECT }])
-  assert.equal(h.host.calls.filter(([name]) => name === 'resolveFieldIds').length, 0, 'the feedback writer stopped before its field resolve')
+  assert.deepEqual(h.feedbackProbe.calls, Array(2).fill({ via: 'assert', sheetId: `sheet_for_${FEEDBACK_OBJECT}`, tenantId: TENANT, surface: 'erp_feedback', objectId: FEEDBACK_OBJECT }))
+  assert.equal(h.host.calls.filter(([name]) => name === 'resolveFieldIds').length, 0, 'governance precedes the key lookup on both checks')
 
   const strict = harness({ feedbackAnswer: () => GOVERNED, erpFeedback: { ...feedbackOptions, failOnError: true } })
-  const strictResult = await strict.runner.runPipeline({ tenantId: TENANT, workspaceId: null, pipelineId: 'pipe_rgs', mode: 'incremental', triggeredBy: 'manual' })
+  const strictResult = await strict.runner.runPipeline({ ...userRun, tenantId: TENANT, workspaceId: null, pipelineId: 'pipe_rgs', mode: 'incremental', triggeredBy: 'manual' })
   assert.equal(strictResult.run.status, 'succeeded', 'a feedback failure never changes the run status (as before PR-6)')
   const [thrown] = strictResult.run.details.erpFeedback
   assert.equal(thrown.reason, 'ERP_FEEDBACK_THROWN')
@@ -277,5 +280,71 @@ test('R-04 target not governed, ERP feedback object governed: the run succeeds a
   assert.equal(thrown.error.includes(`sheet_for_${FEEDBACK_OBJECT}`), false)
   assert.equal(writesOf(strict.host.calls).filter(([, sheetId]) => sheetId !== TARGET_SHEET).length, 0)
 })
+
+test('page stops before the first row', async () => {
+  const port = sheetReadPort(null)
+  const h = harness({ port, erpFeedback: { objectId: FEEDBACK_OBJECT, keyField: 'FNumber' } })
+  await assert.rejects(h.runner.runPipeline({ ...userRun, tenantId: TENANT, pipelineId: 'pipe_rgs' }), { name: 'PipelineRunnerError' })
+  const [run] = h.db.tables.get('integration_runs')
+  assert.equal(run.status, 'failed')
+  assert.equal(run.rows_written, 0)
+  assert.deepEqual(h.host.calls, [['findObjectSheet', FEEDBACK_OBJECT], ['resolveFieldIds']])
+  assert.deepEqual(h.counts(), { previewCalls: 0, upsertCalls: 0 })
+  assert.deepEqual(h.feedbackProbe.calls, [{ via: 'assert', sheetId: `sheet_for_${FEEDBACK_OBJECT}`, tenantId: TENANT, surface: 'erp_feedback', objectId: FEEDBACK_OBJECT }])
+  assert.deepEqual(h.db.tables.get('integration_watermarks'), [])
+  assert.deepEqual(h.db.tables.get('integration_dead_letters'), [])
+})
+
+test('interrupted page keeps its first row and itemizes the rest', () => withElapsedTime(async advance => {
+  const rows = [...SOURCE_RECORDS, { ...SOURCE_RECORDS[1], code: 'rgs-03' }]
+  const port = sheetReadPort((_input, call) => call === 1 ? { readableFieldIds: ['FNumber'] } : null)
+  const h = harness({ port, rows })
+  const api = h.host.context.api.multitable.records
+  const create = api.createRecord
+  api.createRecord = input => {
+    advance(5001)
+    return create(input)
+  }
+  const { run, metrics } = await h.runner.runPipeline({ ...userRun, tenantId: TENANT, pipelineId: 'pipe_rgs' })
+  assert.deepEqual([run.status, metrics.rowsWritten, metrics.rowsFailed], ['partial', 1, 2])
+  assert.deepEqual(h.host.calls, [['queryRecords', TARGET_SHEET], ['createRecord', TARGET_SHEET]])
+  assert.equal(port.calls.length, 2)
+  assert.deepEqual(h.db.tables.get('integration_watermarks'), [])
+  const letters = h.db.tables.get('integration_dead_letters')
+  assert.deepEqual(letters.map(row => [row.source_payload.code, row.error_code]), [['rgs-02', 'FORBIDDEN'], ['rgs-03', 'FORBIDDEN']])
+}))
+
+for (const mode of ['manual', 'schedule', 'automation', 'replay']) {
+  test(`existing target row, ${mode}`, async () => {
+    const columns = { readableFieldIds: ['FNumber'] }
+    let current = null
+    const port = sheetReadPort(({ userId }) => userId === OPERATOR_ID ? current : columns)
+    const h = harness({ port })
+    h.host.context.api.multitable.records.queryRecords = async (input) => {
+      h.host.calls.push(['queryRecords', input.sheetId])
+      return [{ id: 'existing', version: 1, data: { FNumber: input.filters.FNumber } }]
+    }
+    if (mode === 'replay') {
+      await h.deadLetterStore.createDeadLetter({
+        tenantId: TENANT, workspaceId: null, runId: 'original', pipelineId: 'pipe_rgs',
+        sourcePayload: SOURCE_RECORDS[0], errorCode: 'VALIDATION_FAILED', errorMessage: 'old mapping',
+      })
+    }
+    const run = (identity) => mode === 'replay'
+      ? h.runner.replayDeadLetter({ tenantId: TENANT, id: 'dl_1', ...identity })
+      : h.runner.runPipeline({ tenantId: TENANT, pipelineId: 'pipe_rgs', mode: 'incremental', triggeredBy: mode, ...identity })
+    await assert.rejects(run(userRun), { name: 'PipelineRunnerError' })
+    assert.deepEqual(port.calls, [{ userId: OPERATOR_ID, sheetId: TARGET_SHEET, purpose: 'target-lookup' }])
+    current = columns
+    await assert.rejects(run({ runAs: 'service', operatorId: OPERATOR_ID }), { name: 'PipelineRunnerError' })
+    assert.deepEqual(h.host.calls, [])
+    assert.deepEqual(h.db.tables.get('integration_watermarks'), [])
+    if (mode === 'replay') assert.equal(h.db.tables.get('integration_dead_letters')[0].status, 'open')
+    await run(userRun)
+    const count = mode === 'replay' ? 1 : 2
+    assert.deepEqual(writesOf(h.host.calls), Array(count).fill(['patchRecord', TARGET_SHEET]))
+    if (mode === 'replay') assert.equal(h.db.tables.get('integration_dead_letters')[0].status, 'replayed')
+  })
+}
 
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('pipeline-runner-governed-sheet.test.cjs', tests)

@@ -15,6 +15,10 @@
  * (`x-tenant-id` or otherwise) — org must never participate in this table's visibility. See the
  * service module and the migration for the full reasoning.
  *
+ * THE TEMPLATE HAS AN ORGANIZATION. In strict mode a draft is reachable only for a template of the
+ * organization the session acts in, or a system one: any other id is answered 404 like one that does
+ * not exist, before the service is asked, and the list leaves its drafts out.
+ *
  * NEVER-THROW-TO-THE-USER (contract §4 D): every handler is wrapped so a DB failure returns a
  * values-free 5xx JSON body, never an unhandled exception — the FRONTEND wrapper
  * (`apps/web/src/approvals/serverFormDraft.ts`) is what actually implements "silent degrade" by
@@ -26,6 +30,9 @@ import { Router } from 'express'
 import { authenticate } from '../middleware/auth'
 import { rbacGuard } from '../rbac/rbac'
 import { pool } from '../db/pg'
+import { actingOrgOf } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { approvalTemplateOrgCondition } from '../org/object-org'
 import {
   clearApprovalFormDraft,
   listApprovalFormDrafts,
@@ -52,6 +59,19 @@ function draftErrorResponse(code: string, message: string) {
 
 function unauthenticatedResponse(res: Response): Response {
   return res.status(401).json(draftErrorResponse('UNAUTHENTICATED', 'Authentication required'))
+}
+
+/** Of these templates, those the session may keep a draft for. Compatibility mode: all of them, without a statement. */
+async function templatesInside(req: Request, templateIds: string[]): Promise<ReadonlySet<string>> {
+  if (!isMultiOrgStrict() || !pool || templateIds.length === 0) return new Set(templateIds)
+  const params: unknown[] = [templateIds]
+  const inside = approvalTemplateOrgCondition({ authenticatedTenantId: actingOrgOf(req) ?? undefined }, params)
+  const { rows } = await pool.query<{ id: string }>(`SELECT id::text AS id FROM approval_templates WHERE id::text = ANY($1::text[])${inside}`, params)
+  return new Set(rows.map((row) => row.id))
+}
+
+function templateNotFoundResponse(res: Response): Response {
+  return res.status(404).json(draftErrorResponse('APPROVAL_TEMPLATE_NOT_FOUND', 'Approval template not found'))
 }
 
 function handleDraftError(res: Response, rawError: unknown, fallbackCode: string, fallbackMessage: string): Response {
@@ -92,7 +112,8 @@ export function approvalFormDraftsRouter(): Router {
       const userId = resolveApprovalActorId(req)
       if (!userId) return unauthenticatedResponse(res)
       const drafts = await listApprovalFormDrafts(pool, userId)
-      return res.json({ ok: true, data: { drafts } })
+      const inside = await templatesInside(req, drafts.map((draft) => draft.templateId))
+      return res.json({ ok: true, data: { drafts: drafts.filter((draft) => inside.has(draft.templateId)) } })
     } catch (error) {
       return handleDraftError(res, error, 'APPROVAL_FORM_DRAFT_LIST_FAILED', 'Failed to list approval form drafts')
     }
@@ -103,6 +124,7 @@ export function approvalFormDraftsRouter(): Router {
       if (!pool) return res.status(503).json(draftErrorResponse('SERVICE_UNAVAILABLE', 'DB not configured'))
       const userId = resolveApprovalActorId(req)
       if (!userId) return unauthenticatedResponse(res)
+      if ((await templatesInside(req, [req.params.templateId])).size === 0) return templateNotFoundResponse(res)
       const draft = await loadApprovalFormDraft(pool, userId, req.params.templateId)
       return res.json({ ok: true, data: { draft } })
     } catch (error) {
@@ -115,6 +137,7 @@ export function approvalFormDraftsRouter(): Router {
       if (!pool) return res.status(503).json(draftErrorResponse('SERVICE_UNAVAILABLE', 'DB not configured'))
       const userId = resolveApprovalActorId(req)
       if (!userId) return unauthenticatedResponse(res)
+      if ((await templatesInside(req, [req.params.templateId])).size === 0) return templateNotFoundResponse(res)
       const signature = req.body?.signature
       const data = req.body?.data
       if (typeof signature !== 'string' || !signature) {
@@ -137,6 +160,7 @@ export function approvalFormDraftsRouter(): Router {
       if (!pool) return res.status(503).json(draftErrorResponse('SERVICE_UNAVAILABLE', 'DB not configured'))
       const userId = resolveApprovalActorId(req)
       if (!userId) return unauthenticatedResponse(res)
+      if ((await templatesInside(req, [req.params.templateId])).size === 0) return templateNotFoundResponse(res)
       await clearApprovalFormDraft(userId, req.params.templateId)
       return res.status(204).end()
     } catch (error) {

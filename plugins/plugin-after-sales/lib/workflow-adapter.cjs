@@ -117,14 +117,40 @@ function resolveRequestedAssignee(ticket) {
   }
 }
 
-/** The organization a message is about, for the handlers that do not look the installation up. */
-function messageTenantId(context, payload) {
-  return resolveTenantIdFromPayload(payload) || resolveTenantIdFromContext(context)
+/** The installation a message says it is about, for the handlers that do not look it up. */
+function messageScope(context, payload) {
+  const tenantId = resolveTenantIdFromPayload(payload) || resolveTenantIdFromContext(context)
+  return { tenantId, projectId: getScalarString(payload, 'projectId') || (tenantId ? installer.getProjectId(tenantId, DEFAULT_APP_ID) : '') }
 }
 
-async function resolveRoleRecipients(context, roleSlugs, tenantId) {
-  const slugs = Array.from(new Set((roleSlugs || []).filter((role) => typeof role === 'string' && role.trim()).map((role) => role.trim())))
-  if (slugs.length === 0) return {}
+/**
+ * Whom a message of this installation goes to by role; null when it goes to nobody at all. The roles are the deployment's:
+ * the host looks up which organization the project belongs to, whatever the message says, and leaves out who is not of it.
+ */
+async function recipientsOfMessage(context, roleSlugs, { tenantId, projectId }) {
+  const found = await loadRoleRecipients(context, roleSlugs)
+  const rows = found || []
+  let kept = null
+  const keepOrgMembers = context.services?.keepOrgMembers
+  if (keepOrgMembers) {
+    try {
+      const members = await keepOrgMembers(projectId, tenantId, rows.map((row) => row.user_id))
+      kept = members && new Set(members)
+    } catch (error) {
+      context.logger?.warn?.('after-sales message organization lookup failed', error)
+    }
+    if (!kept) {
+      context.logger?.warn?.('after-sales message not sent: its project is not confirmed to belong to the organization it names', { projectId })
+      return null
+    }
+  }
+  return found ? groupRecipients(roleSlugs, kept ? rows.filter((row) => kept.has(row.user_id)) : rows) : {}
+}
+
+const unconfirmed = (topic) => ({ topic, skipped: true, reason: 'organization-not-confirmed' })
+
+async function loadRoleRecipients(context, slugs) {
+  if (slugs.length === 0) return []
 
   const queryRoleRecipients = async (includeActiveFilter) => {
     const activeUserFilter = includeActiveFilter ? '\n           AND COALESCE(u.is_active, TRUE) = TRUE' : ''
@@ -163,34 +189,31 @@ async function resolveRoleRecipients(context, roleSlugs, tenantId) {
       rows = await queryRoleRecipients(false)
     }
 
-    // The roles are the deployment's; the host leaves out who is not of the organization the message is about.
-    const keepOrgMembers = context.services?.keepOrgMembers
-    if (keepOrgMembers) {
-      const kept = new Set(await keepOrgMembers(tenantId, (rows || []).map((row) => row.user_id)))
-      rows = (rows || []).filter((row) => kept.has(row.user_id))
-    }
-
-    const recipientsByRole = {}
-    for (const role of slugs) {
-      recipientsByRole[role] = []
-    }
-
-    for (const row of rows || []) {
-      const roleId = typeof row.role_id === 'string' ? row.role_id : ''
-      const userId = typeof row.user_id === 'string' ? row.user_id : ''
-      const email = typeof row.email === 'string' ? row.email : ''
-      if (!roleId || !userId || !recipientsByRole[roleId]) continue
-      recipientsByRole[roleId].push({ id: userId, type: 'user' })
-      if (email) {
-        recipientsByRole[roleId].push({ id: email, type: 'email' })
-      }
-    }
-
-    return recipientsByRole
+    return rows || []
   } catch (error) {
     context.logger?.warn?.('after-sales role recipient lookup failed', error)
-    return {}
+    return null
   }
+}
+
+function groupRecipients(slugs, rows) {
+  const recipientsByRole = {}
+  for (const role of slugs) {
+    recipientsByRole[role] = []
+  }
+
+  for (const row of rows) {
+    const roleId = typeof row.role_id === 'string' ? row.role_id : ''
+    const userId = typeof row.user_id === 'string' ? row.user_id : ''
+    const email = typeof row.email === 'string' ? row.email : ''
+    if (!roleId || !userId || !recipientsByRole[roleId]) continue
+    recipientsByRole[roleId].push({ id: userId, type: 'user' })
+    if (email) {
+      recipientsByRole[roleId].push({ id: email, type: 'email' })
+    }
+  }
+
+  return recipientsByRole
 }
 
 async function resolveRuntimeInstallContext(context, payload, options = {}) {
@@ -363,7 +386,8 @@ function createWorkflowRuntime(context, options = {}) {
     },
 
     async onTicketAssigned(payload = {}) {
-      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'], messageTenantId(context, payload))
+      const roleRecipients = await recipientsOfMessage(context, ['supervisor'], messageScope(context, payload))
+      if (!roleRecipients) return unconfirmed('after-sales.ticket.assigned')
       return sendNotification(context, {
         topic: 'after-sales.ticket.assigned',
         payload,
@@ -380,7 +404,8 @@ function createWorkflowRuntime(context, options = {}) {
           reason: 'automation-disabled',
         }
       }
-      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'], runtimeContext.tenantId)
+      const roleRecipients = await recipientsOfMessage(context, ['supervisor'], runtimeContext)
+      if (!roleRecipients) return unconfirmed('after-sales.service.recorded')
       return sendNotification(context, {
         topic: 'after-sales.service.recorded',
         payload: {
@@ -433,7 +458,8 @@ function createWorkflowRuntime(context, options = {}) {
     },
 
     async onApprovalPending(payload = {}) {
-      const roleRecipients = await resolveRoleRecipients(context, ['finance', 'supervisor'], messageTenantId(context, payload))
+      const roleRecipients = await recipientsOfMessage(context, ['finance', 'supervisor'], messageScope(context, payload))
+      if (!roleRecipients) return unconfirmed('after-sales.approval.pending')
       return sendNotification(context, {
         topic: 'after-sales.approval.pending',
         payload,
@@ -450,7 +476,8 @@ function createWorkflowRuntime(context, options = {}) {
           reason: 'automation-disabled',
         }
       }
-      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'], runtimeContext.tenantId)
+      const roleRecipients = await recipientsOfMessage(context, ['supervisor'], runtimeContext)
+      if (!roleRecipients) return unconfirmed('after-sales.ticket.overdue')
       return sendNotification(context, {
         topic: 'after-sales.ticket.overdue',
         payload: {
@@ -464,13 +491,15 @@ function createWorkflowRuntime(context, options = {}) {
     },
 
     async onFollowUpDue(payload = {}) {
+      const roleRecipients = await recipientsOfMessage(context, [], messageScope(context, payload))
+      if (!roleRecipients) return unconfirmed('after-sales.followup.due')
       return sendNotification(context, {
         topic: 'after-sales.followup.due',
         payload: {
           ...payload,
           followUpOwner: payload.followUpOwner ?? getNamespacedObject(payload, 'followUp').owner,
         },
-        roleRecipients: {},
+        roleRecipients,
       })
     },
   })

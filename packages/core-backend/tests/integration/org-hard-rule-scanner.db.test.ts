@@ -42,6 +42,8 @@ import type { ScanCheck, ScanSpec, ScanTarget } from '../../src/org/hard-rule-ty
 import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../../src/org/hard-rule-vectors'
 import { readReadiness } from '../../src/org/readiness'
 import { Logger } from '../../src/core/logger'
+import { extractFormulaRefs } from '../../src/multitable/formula-references'
+import { parseRelationAggregationCall } from '../../src/multitable/relation-aggregation'
 import { strictRevocationSource } from '../../src/security-events/validation'
 import { approvalDetailPath } from '../../src/services/approval-remind-notification'
 import { batchPostPath } from '../../src/services/approval-batch-inbox'
@@ -250,6 +252,15 @@ suite('MO-H0 hard-rule scan', () => {
   const query = (sql: string, params?: unknown[]) => client.query(sql, params as unknown[])
 
   describe('the schema as shipped', () => {
+    it('runs the inbox checks in full, now that a sheet has the organization of its base', async () => {
+      const catalog = await readScanCatalog(query)
+      for (const id of ['p-live:meta_record_subscription_notifications.user_id',
+        ...['record_id', 'sheet_id', 'comment_id', 'revision_id'].map(column => `x:meta_record_subscription_notifications.${column}`)]) {
+        const check = HARD_RULE_SPEC.checks.find(c => c.id === id)!
+        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check), id).toMatchObject({ state: 'ran', partial: false })
+      }
+    })
+
     it('runs every check or names the organization column a later slice adds, without a database error', async () => {
       const report = await readHardRuleScan(query)
       expect(report.ran + Object.values(report.pending).reduce((sum, n) => sum + n, 0)).toBe(report.checks)
@@ -296,11 +307,17 @@ suite('MO-H0 hard-rule scan', () => {
     }, 120_000)
 
     it('is not clean when a check could compare only some kinds of object', async () => {
-      // `any` looks a value up in every object table, including those still awaiting an organization column.
+      // `any` looks a value up in every object table, including one that has no organization column yet.
       const spec: ScanSpec = { tables: HARD_RULE_SPEC.tables, anchors: {}, nothingToCompare: {}, checks: [
         { id: 'json:approval_instances.metadata', kind: 'json', table: 'approval_instances', column: 'metadata', owner: 'MO-H6a', paths: [['$.x', 'any']] },
       ] }
-      expect(await readHardRuleScan(query, spec)).toMatchObject({ checks: 1, ran: 1, partial: 1, violations: 0, clean: false })
+      await client.query('BEGIN')
+      try {
+        await client.query('ALTER TABLE approval_templates DROP COLUMN org_id CASCADE')
+        expect(await readHardRuleScan(query, spec)).toMatchObject({ checks: 1, ran: 1, partial: 1, violations: 0, clean: false })
+      } finally {
+        await client.query('ROLLBACK')
+      }
     }, 60_000)
   })
 
@@ -715,6 +732,17 @@ suite('MO-H0 hard-rule scan', () => {
       expect(good).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
     })
 
+    it.each([
+      ['elearning_onboarding_batches', 'assignment_id', 'elearning_assignments'],
+      ['elearning_onboarding_followups', 'assignment_id', 'elearning_assignments'],
+      ['elearning_onboarding_rules', 'course_version_id', 'elearning_course_versions'],
+    ] as const)('checks a registered organization against the onboarding parent of %s', async (table, column, parent) => {
+      // The scratch schema allows an inconsistent import that the composite FK normally rejects.
+      await proves(checkOf(`org:${table}.org_id`), async org => {
+        await seeder.insert(table, { org_id: A, [column]: await object(parent, org) })
+      })
+    })
+
     const referenceChecks = HARD_RULE_SPEC.checks.filter((c): c is Extract<ScanCheck, { kind: 'x' }> => c.kind === 'x')
     it.each(referenceChecks.map(c => [c.id, c] as const))('%s', async (_id, check) => {
       const { target } = check
@@ -864,6 +892,11 @@ suite('MO-H0 hard-rule scan', () => {
         good: async () => { await formulas(A) },
         expected: { violations: 2 },
       },
+      'v:V-04.expression-of-conversion': {
+        bad: async () => { await conversions(B) },
+        good: async () => { await conversions(A) },
+        expected: { violations: 2 },
+      },
       'v:V-18.plugin-table-on-shared-base': {
         bad: async () => { await pluginSheet(B) },
         good: async () => { await pluginSheet('default') },
@@ -883,6 +916,15 @@ suite('MO-H0 hard-rule scan', () => {
         bad: async () => { await seeder.insert('users', { id: 'h0-nobody', is_active: true }) },
         good: async () => { await seeder.insert('users', { id: 'h0-nobody', is_active: false }) },
         expected: { listed: 1 },
+      },
+      'v:V-36.made-role-without-organization': {
+        bad: async () => { await seeder.insert('roles', { id: 'stock-prep_c_0000000a' }) },
+        good: async () => {
+          await seeder.insert('roles', { id: 'stock-prep_c_0000000b' })
+          await seeder.insert('role_home_org', { role_id: 'stock-prep_c_0000000b', org_id: A })
+          await seeder.insert('roles', { id: 'h0-catalog-role' })
+        },
+        expected: { unresolved: 1 },
       },
       'v:V-37.scope-template-spanning-organizations': {
         bad: async () => { await scopeTemplate([A, B]); await scopeTemplate([A], B); await scopeTemplate([], A, B) },
@@ -964,6 +1006,17 @@ suite('MO-H0 hard-rule scan', () => {
         if (recorded) await seeder.insert('formula_dependencies', { sheet_id: sheet, field_id: id, depends_on_field_id: 'fld_h0-named', depends_on_sheet_id: sheet })
       }
     }
+    /** Two conversions of a field of A, from and to a formula that names a field of `org`; text of another type names none. */
+    async function conversions(org: string): Promise<void> {
+      const sheet = await object('meta_sheets', A)
+      await seeder.row('meta_fields', org, { id: 'fld_h0-named', type: 'string', property: '{}' })
+      const formula = ['formula', JSON.stringify({ expression: '={fld_h0-named}+{fld_h0-gone}' })] as const
+      const text = ['string', JSON.stringify({ expression: '={fld_h0-named}' })] as const
+      for (const [source, target] of [[formula, text], [text, formula]]) {
+        await seeder.insert('meta_field_retype_conversions', { convert_revision_id: randomUUID(), sheet_id: sheet, field_id: 'fld_h0-converted', record_count: 0,
+          source_type: source[0], source_property: source[1], target_type: target[0], target_property: target[1] })
+      }
+    }
     /** A chart of `h0-sheet-one` showing a view of `sheet`. */
     async function viewChart(sheet: string): Promise<void> {
       await seeder.insert('meta_views', { id: 'h0-view', sheet_id: sheet })
@@ -1031,6 +1084,35 @@ suite('MO-H0 hard-rule scan', () => {
       })).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
     })
 
+    it('takes only the arguments of a relation call that are fields, as the parser of formulas does', async () => {
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'v:V-04.expression')!
+      const [link, target, match, text] = ['fld_h0-link', 'fld_h0-target', 'fld_h0-match', 'fld_h0-value']
+      // The operator and the value compared with are text: they may be spelled like the id of a field.
+      for (const [expression, fields] of [
+        [`=RELSUMIF("${link}","${target}","${match}","is","${text}")`, [link, target, match]],
+        [`= relavgif ( "${link}" , "${target}" , "${match}" , "${text}" , 1 ) `, [link, target, match]],
+        [`=RELLOOKUP("${link}","${target}","${match}","is",{${text}})`, [link, target, match, text]],
+        [`=RELVALUES("${link}","${target}","${match}","is","a, (${text})")`, [link, target, match]],
+        [`=RELCOUNTIF("${link}","${match}","is","${text}")`, [link, match]],
+        [`=RELCOUNTIF("${link}","${match}","${text}","${target}")`, [link, match]],
+        // No relation call: too many or too few arguments, a call inside, another function.
+        [`=RELCOUNTIF("${link}","${target}","${match}","is",1)`, []],
+        [`=RELSUMIF("${link}","${target}","${match}","is")`, []],
+        [`=RELSUMIF("${link}","${target}","${match}","is",SUM(1))`, []],
+        [`=CONCAT("${link}","${target}","${match}","is","${text}")`, []],
+      ] as const) {
+        const call = parseRelationAggregationCall(expression.slice(1))
+        const parsed = [...extractFormulaRefs(expression), ...(call ? [call.linkFieldId, call.targetFieldId, call.criteria.fieldId] : [])]
+        expect([...new Set(parsed)].sort(), expression).toEqual([...fields].sort())
+        const found = await planted(check, async () => {
+          const sheet = await object('meta_sheets', A)
+          for (const id of [link, target, match, text]) await seeder.row('meta_fields', B, { id, type: 'string', property: '{}' })
+          await seeder.insert('meta_fields', { id: 'fld_h0-formula', sheet_id: sheet, type: 'formula', property: JSON.stringify({ expression }) })
+        })
+        expect.soft(found, expression).toEqual({ violations: fields.length, dangling: 0, unresolved: 0, listed: fields.length })
+      }
+    })
+
     it('counts a value that two paths of one row find only once', async () => {
       // `meta_views.config` reads `foreignSheetId` both as a sheet and, through `$.*`, as a value of unknown kind.
       const check = HARD_RULE_SPEC.checks.find(one => one.id === 'json:meta_views.config')!
@@ -1055,12 +1137,31 @@ suite('MO-H0 hard-rule scan', () => {
           await seeder.insert(check.person.table, { [check.person.key]: value, [check.person.userColumn]: user })
         }
         const over: Row = { [check.column]: seeder.wrap(check.table, check.column, value), [condition.column]: ENDED[condition.is] }
+        // finished_at is generated. Plant the inputs that make PostgreSQL set it.
+        if (check.table === 'approval_personal_notices' && condition.column === 'finished_at') {
+          over.status = 'sent'
+          over.updated_at = ENDED.set
+        }
         if (check.when) over[check.when.column] = check.when.value
         if (!hasOrg(check.table) && sibling) Object.assign(over, await targetRow(sibling.target as Extract<ScanTarget, { kind: 'table' }>, sibling.column, A))
         await seeder.row(check.table, A, over)
       })
       expect(found.violations, `${check.id}: ${condition.column}`).toBe(0)
       if (hasOrg(check.table) || sibling) expect(found.listed, `${check.id}: ${condition.column}`).toBe(1)
+    })
+
+    it.each([
+      ['pending', true], ['preparing', true], ['sending', true],
+      ['sent', false], ['skipped', false], ['failed', false], ['outcome_unknown', false],
+    ] as const)('checks a %s approval notice recipient only while delivery remains live', async (status, live) => {
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'p-live:approval_personal_notices.recipient_user_id')!
+      const found = await planted(check, async () => {
+        const row = await seeder.row(check.table, A, {
+          recipient_user_id: await seeder.person([B]), status, updated_at: ENDED.set,
+        })
+        expect(row.finished_at).toEqual(live ? null : new Date(String(ENDED.set)))
+      })
+      expect(found).toEqual({ violations: live ? 1 : 0, dangling: 0, unresolved: 0, listed: live ? 0 : 1 })
     })
 
     it('counts a completed approval seat as history, a queued one as live, and a role seat as no person', async () => {
@@ -1228,13 +1329,20 @@ suite('MO-H0 hard-rule scan', () => {
       }
     })
 
-    it('reads the assignees of a role node as roles, not as people', async () => {
-      const found = await planted(checkOf('json:approval_published_definitions.runtime_graph'), async () => {
+    it('reads the assignees of a role node as roles, not as people, and compares those that somebody made', async () => {
+      const approvers = (roleId: string, org?: string) => planted(checkOf('json:approval_published_definitions.runtime_graph'), async () => {
+        if (org) await seeder.insert('role_home_org', { role_id: roleId, org_id: org })
         await seeder.row('approval_published_definitions', A, {
-          runtime_graph: JSON.stringify({ nodes: [{ config: { assigneeType: 'role', assigneeIds: ['h0-role-finance'] } }] }),
+          runtime_graph: JSON.stringify({ nodes: [
+            { config: { assigneeType: 'role', assigneeIds: [roleId] } },
+            { config: { targetType: 'role', targetIds: [roleId] } },
+          ] }),
         })
       })
-      expect(found).toEqual(NOTHING)
+      expect(await approvers('h0-role-finance')).toEqual(NOTHING)
+      expect(await approvers('stock-prep_c_0000000c')).toEqual(NOTHING)
+      expect(await approvers('stock-prep_c_0000000c', A)).toEqual(NOTHING)
+      expect(await approvers('stock-prep_c_0000000c', B)).toEqual({ ...NOTHING, violations: 1 })
     })
 
     it('says nothing about a grant to a member group once the grant has ended', async () => {
@@ -1337,6 +1445,57 @@ suite('MO-H0 hard-rule scan', () => {
       })
       expect(await notice(A)).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
       expect(await notice(B)).toEqual({ violations: 1, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    it.each([
+      ['elearning_assignments', '学习任务\n/learn'],
+      ['elearning_assignments', '已有学员完成培训，请查看培训记录。\n/admin/elearning'],
+      ['elearning_course_versions', '新人培训规则执行异常，请检查课程及规则设置。\n/admin/elearning'],
+      ['elearning_course_versions', '新人培训催办或跟进通知发送失败，系统会自动重试，请检查培训记录。\n/admin/elearning'],
+      ['elearning_course_versions', '新人培训钉钉通知发送失败或结果待确认，请检查通知配置和培训记录。\n/admin/elearning'],
+    ] as const)('checks the recipient and record of a sheetless %s notice: %s', async (table, message) => {
+      const other = table === 'elearning_assignments' ? 'elearning_course_versions' : 'elearning_assignments'
+      const notice = async (org: string) => {
+        const id = await object(table, org)
+        // Same identifier, different kind and organization: the other row must not decide ownership.
+        await seeder.row(other, org === A ? B : A, { id })
+        await seeder.insert('meta_record_subscription_notifications', {
+          sheet_id: '', record_id: id, event_type: 'notification.sent', message, user_id: await seeder.person([A]),
+        })
+      }
+      await proves(checkOf('p-live:meta_record_subscription_notifications.user_id'), notice)
+      const record = checkOf('x:meta_record_subscription_notifications.record_id')
+      expect(await planted(record, () => notice(A))).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+      expect(await planted(record, async () => {
+        await seeder.insert('meta_record_subscription_notifications', {
+          sheet_id: '', record_id: await object(other, A), event_type: 'notification.sent', message,
+        })
+      })).toMatchObject({ dangling: 1 })
+    })
+
+    it('leaves the inbox checks pending when a base has no organization column, instead of counting nothing', async () => {
+      const without = new Map(catalog)
+      const bases = new Map(catalog.get('meta_bases')!)
+      bases.delete('org_id')
+      without.set('meta_bases', bases)
+      for (const id of ['p-live:meta_record_subscription_notifications.user_id', 'x:meta_record_subscription_notifications.record_id']) {
+        const check = checkOf(id)
+        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, without, check))
+          .toEqual({ state: 'pending', slice: check.owner, missing: 'meta_bases.org_id' })
+      }
+    })
+
+    it('does not resolve an invalid learning route or malformed UUID to an organization', async () => {
+      const malformed = async () => {
+        const user = await seeder.person([A])
+        for (const [id, message] of [[await object('elearning_assignments', A), 'task\n/learn-other'], ['not-a-uuid', 'task\n/learn']]) {
+          await seeder.insert('meta_record_subscription_notifications', {
+            sheet_id: '', record_id: id, event_type: 'notification.sent', message, user_id: user,
+          })
+        }
+      }
+      expect(await planted(checkOf('p-live:meta_record_subscription_notifications.user_id'), malformed)).toMatchObject({ unresolved: 2 })
+      expect(await planted(checkOf('x:meta_record_subscription_notifications.record_id'), malformed)).toMatchObject({ dangling: 2 })
     })
 
     // The detail route carries its id as `encodeURIComponent` wrote it.

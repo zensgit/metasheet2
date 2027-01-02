@@ -35299,6 +35299,15 @@ module.exports = {
       }
     }
 
+    // The host knows whether organizations are kept apart, and whose a file is (MO-H12). The photo has to be of the
+    // organization the request is recorded in, which the writer derives from the membership of the person. The route may
+    // still say another one while attendance does not enforce the organization of the session.
+    async function isPhotoOfOrg(trx, photoFileId, route) {
+      const files = context.services?.fileOrganization
+      return files ? files.isFileOfOrg(trx, photoFileId, () => deriveAttendanceApprovalOrgStampV1(trx,
+        { subjectUserId: route.actorId, requestNamedOrgId: route.requestNamedOrgId })) : true
+    }
+
     async function prepareOutdoorRequestCreate(trx, rawInput) {
       const route = outdoorCreateRouteInputSchema.parse(rawInput)
       const { outdoorPolicy, eventType, workDate, note } = route
@@ -35329,7 +35338,8 @@ module.exports = {
           const photoContentType = typeof photoMeta.contentType === 'string' ? photoMeta.contentType : ''
           photoContentTypeValid = photoContentType.startsWith('image/')
         }
-        if (!photoRow || photoRow.owner_id !== route.actorId || !photoContentTypeValid) {
+        if (!photoRow || photoRow.owner_id !== route.actorId || !photoContentTypeValid
+          || !await isPhotoOfOrg(trx, rawPhotoFileId, route)) {
           throw new HttpError(422, 'OUTDOOR_PHOTO_INVALID', '照片证据无效')
         }
         photoFileId = rawPhotoFileId
@@ -35459,7 +35469,8 @@ module.exports = {
         const contentType = photoMeta.sniffed === true
           ? photoMeta.sniffedContentType
           : photoMeta.contentType
-        if (!photoRow || photoRow.owner_id !== route.actorId || typeof contentType !== 'string' || !contentType.startsWith('image/')) {
+        if (!photoRow || photoRow.owner_id !== route.actorId || typeof contentType !== 'string' || !contentType.startsWith('image/')
+          || !await isPhotoOfOrg(trx, photoFileId, route)) {
           throw new HttpError(409, 'OUTDOOR_SOURCE_CHANGED', 'Outdoor photo evidence changed during request creation')
         }
       }

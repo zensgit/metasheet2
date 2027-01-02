@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { ApprovalProductService } from '../services/ApprovalProductService'
 import type { QueryFn } from './record-write-service'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { isSheetInsideFence } from '../org/object-org'
+import { actingForSheet, approvalTemplateOrgCondition, isSheetInsideFence } from '../org/object-org'
 import { assertSheetLiveForUpdate, SheetNotLiveError } from './sheet-liveness'
 import { loadAuthorizedApprovalActor } from './automation-approval-bridge-service'
 import { lookupTemplateValue, renderAutomationTemplate } from './automation-executor'
@@ -186,13 +186,15 @@ export async function enqueueHandoffFlow(q: QueryFn, input: EnqueueInput): Promi
   const config = input.config
   if (!config || (input.phase === 'entry') !== isEntryConfig(config))
     refuse('HANDOFF_FLOW_CONFIG_INVALID', '请核对交接流程策略')
+  const params: unknown[] = [config.templateId]
+  const inOrganization = approvalTemplateOrgCondition(await actingForSheet(q, batch.sheet_id), params)
   const definition = (
     await q(
       `SELECT pd.id,pd.template_version_id,pd.runtime_graph,v.form_schema FROM approval_templates t
       JOIN approval_template_versions v ON v.id=t.active_version_id
       JOIN approval_published_definitions pd ON pd.template_id=t.id AND pd.template_version_id=t.active_version_id
-      WHERE t.id=$1 AND t.status='published' AND pd.is_active`,
-      [config.templateId],
+      WHERE t.id=$1 AND t.status='published' AND pd.is_active${inOrganization}`,
+      params,
     )
   ).rows[0] as
     | {

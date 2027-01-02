@@ -463,6 +463,24 @@ describe('ApprovalDetailView — UI-6 detail tab anchors + audit-derived record 
     await flushUi()
   }
 
+  it('reserves title space alongside the back button on narrow screens without removing utilities', async () => {
+    setViewport(true)
+    mockActiveApproval.value = baseInstance({ title: '示例 · 物料申请' })
+    await mountView()
+
+    const header = container!.querySelector('.approval-detail__header')!
+    expect(header.querySelector('.ms-page-header__titles h1')?.textContent).toBe('示例 · 物料申请')
+    expect(Array.from(header.querySelectorAll('button'), button => button.textContent?.trim()))
+      .toEqual(['返回列表', '复制摘要', '打印'])
+
+    // jsdom does not lay out flex lines. Check the scoped mobile rule alongside the mounted header.
+    const { default: source } = await import('../src/views/approval/ApprovalDetailView.vue?raw')
+    const mobile = source.split('@media (max-width: 768px)')[1].split('@media print')[0]
+    const titles = mobile.match(/\.approval-detail__header\s+:deep\(\.ms-page-header__titles\)\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(titles).toContain('flex-basis: 50%')
+    expect(titles).toContain('overflow-wrap: anywhere')
+  })
+
   // -----------------------------------------------------------------------------------------
   // 1. Tab anchors
   // -----------------------------------------------------------------------------------------
@@ -687,6 +705,23 @@ describe('ApprovalDetailView — UI-6 detail tab anchors + audit-derived record 
       const autoRow = rows[rows.length - 1] // last real history row (hist_3, autoApproved)
       expect(autoRow.textContent).toContain('系统自动审批')
       expect(autoRow.querySelector('.approval-detail__meta-badge--auto')?.textContent?.trim()).toBe('自动审批')
+    })
+
+    it.each([
+      ['zh-CN', '催办'],
+      ['en', 'Reminded'],
+    ] as const)('localizes remind in the timeline and record table (%s)', async (locale, label) => {
+      useLocale().setLocale(locale)
+      mockHistory.value = [{ ...historyFixture()[0], action: 'remind', fromStatus: 'pending', metadata: {} }]
+      await mountView()
+      const timeline = container!.querySelector('.approval-detail__timeline-header [data-stub="ElTag"]')?.textContent?.trim()
+
+      q(container!, 'approval-detail-record-view-table')!.click()
+      await flushUi()
+      const rows = recordTableRows(container!)
+      expect(rows).toHaveLength(2) // synthetic submission, then the reminder
+      const table = rows[1].querySelector('.approval-detail__record-result span')?.textContent
+      expect({ timeline, table }).toEqual({ timeline: label, table: label })
     })
 
     it('shows deduplicated handler history as automatic handling in the table', async () => {

@@ -24,16 +24,19 @@ vi.mock('../../src/integrations/dingtalk/client', async (original) => {
 const url = process.env.DATABASE_URL
 if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
 
-const REFUSED = { status: 403, code: 'GRANT_TARGET_OUTSIDE_ORG' }
+/** The person is named in the path, or in the body. */
+const NOT_FOUND = { status: 404, code: 'NOT_FOUND' }
+const NOT_HERE = { status: 422, code: 'PRINCIPAL_NOT_IN_ORG' }
 const PULLER = 'stock-prep_puller'
 const PASSWORD = 'Zz9!grantSecret'
 
 async function compatibility<T>(work: () => Promise<T>): Promise<T> {
+  const { strict } = mode
   mode.strict = false
   try {
     return await work()
   } finally {
-    mode.strict = true
+    mode.strict = strict
   }
 }
 
@@ -100,7 +103,10 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     send: (actor: ActorKey, userId: string) => Promise<Reply>
     /** This write leaves the permission cache as it is, for everybody. */
     keepsCache?: true
+    /** The body names the person, not the path. */
+    inBody?: true
   }
+  const refusalOf = (writer: Writer) => writer.inBody ? NOT_HERE : NOT_FOUND
   const delegation = (actor: ActorKey, method: string, userId: string, path: string, body: Record<string, unknown>) =>
     fx.call(actor, method, `/api/admin/role-delegation/users/${userId}/${path}`, { body })
   const operation = async (actor: ActorKey, userId: string, change: Record<string, unknown>): Promise<Reply> => {
@@ -127,18 +133,18 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     { body: { scope: 'global', roleId: 'attendance_approver', ...(single ? {} : { userIds }) } })
 
   const checked: Writer[] = [
-    { name: 'authorization operation: give a role', actor: 'delegate',
+    { name: 'authorization operation: give a role', inBody: true, actor: 'delegate',
       send: (by, user) => operation(by, user, { action: { kind: 'role.assign', roleId: PULLER } }) },
-    { name: 'authorization operation: take a role', actor: 'delegate', before: user => holds(user, PULLER),
+    { name: 'authorization operation: take a role', inBody: true, actor: 'delegate', before: user => holds(user, PULLER),
       send: (by, user) => operation(by, user, { action: { kind: 'role.revoke', roleId: PULLER } }) },
-    { name: 'authorization operation: open a namespace', actor: 'delegate',
+    { name: 'authorization operation: open a namespace', inBody: true, actor: 'delegate',
       send: (by, user) => operation(by, user, { action: { kind: 'admission.set' }, admissionChanges: [{ namespace: 'stock-prep', enabled: true }] }) },
     { name: 'attendance administration: give a role', actor: 'aAdmin', keepsCache: true, send: (_by, user) => attendance('assign', [user], true) },
     { name: 'attendance administration: take a role', actor: 'aAdmin', keepsCache: true, before: user => holds(user, 'attendance_approver'),
       send: (_by, user) => attendance('unassign', [user], true) },
-    { name: 'attendance administration: give a role to several', actor: 'aAdmin', keepsCache: true,
+    { name: 'attendance administration: give a role to several', inBody: true, actor: 'aAdmin', keepsCache: true,
       send: (_by, user) => attendance('assign', [user], false) },
-    { name: 'attendance administration: take a role from several', actor: 'aAdmin', keepsCache: true,
+    { name: 'attendance administration: take a role from several', inBody: true, actor: 'aAdmin', keepsCache: true,
       before: user => holds(user, 'attendance_approver'),
       send: (_by, user) => attendance('unassign', [user], false) },
   ]
@@ -208,7 +214,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     { name: 'permissions: take a code', actor: 'aAdmin',
       before: user => q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [user]),
       send: (_by, user) => admin('POST', '/api/permissions/revoke', { userId: user, permission: 'approvals:read', reason: 'test' }) },
-    { name: 'authorization operation: give a role', actor: 'aAdmin',
+    { name: 'authorization operation: give a role', inBody: true, actor: 'aAdmin',
       send: (by, user) => operation(by, user, { action: { kind: 'role.assign', roleId: PULLER } }) },
   ]
 
@@ -258,7 +264,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       const before = await stored(user)
       dropped.length = 0
       const reply = await writer.send(writer.actor, user)
-      expect.soft({ status: reply.status, code: reply.code }, `${user} ${reply.text.slice(0, 200)}`).toEqual(REFUSED)
+      expect.soft({ status: reply.status, code: reply.code }, `${user} ${reply.text.slice(0, 200)}`).toEqual(refusalOf(writer))
       expect.soft(await stored(user), user).toEqual(before)
       expect.soft(dropped, user).toEqual([])
       bodies.add(reply.text)
@@ -302,11 +308,10 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       const before = await stored(user)
       dropped.length = 0
       const reply = await writer.send(writer.actor, user)
-      expect.soft({ status: reply.status, code: reply.code }, `${user} ${reply.text.slice(0, 200)}`)
-        .toEqual(user === people.guest ? REFUSED : { status: 404, code: 'NOT_FOUND' })
+      expect.soft({ status: reply.status, code: reply.code }, `${user} ${reply.text.slice(0, 200)}`).toEqual(NOT_FOUND)
       expect.soft(await stored(user), user).toEqual(before)
       expect.soft(dropped, user).toEqual([])
-      if (user !== people.guest) bodies.add(reply.text)
+      bodies.add(reply.text)
     }
     expect(bodies.size).toBe(1)
     await reset(people.local)
@@ -402,7 +407,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       await other.query('COMMIT')
       const reply = await waiting
       // An authorization operation takes its locks at once or not at all.
-      const code = writer.name.startsWith('authorization') ? 'AUTHORIZATION_INPUT_BUSY' : REFUSED.code
+      const code = writer.name.startsWith('authorization') ? 'AUTHORIZATION_INPUT_BUSY' : refusalOf(writer).code
       expect(reply.data, reply.text).toMatchObject({ error: { code } })
       expect(await stored(people.local)).toEqual(before)
       expect(dropped).toEqual([])
@@ -442,7 +447,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
   it.each([...checked, ...listed, ...grouped].filter(({ before }) => before))('$actor – $name: the refusal does not say what a member at home elsewhere holds', async (writer) => {
     await reset(people.guest)
     const reply = await writer.send(writer.actor, people.guest)
-    expect({ status: reply.status, code: reply.code }, reply.text).toEqual(REFUSED)
+    expect({ status: reply.status, code: reply.code }, reply.text).toEqual(refusalOf(writer))
   })
 
   it('without an organization nobody is given a right', async () => {
@@ -450,7 +455,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     const query = (sql: string, params?: unknown[]) => fx.db.query(sql, params)
     for (const org of [undefined, null, '']) {
       expect(await keepGrantTargets(query, org, [people.local, people.homeless])).toEqual([])
-      await expect(assertGrantTargets(query, org, [people.local])).rejects.toMatchObject(REFUSED)
+      await expect(assertGrantTargets(query, org, [people.local])).rejects.toMatchObject({ name: 'GrantTargetOutsideOrgError' })
     }
   })
 
@@ -462,9 +467,55 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       }
       const before = [await stored(people.local), await stored(people.foreign)]
       const reply = await attendance(path, [people.local, people.foreign], false)
-      expect.soft({ status: reply.status, code: reply.code }, reply.text).toEqual(REFUSED)
+      expect.soft({ status: reply.status, code: reply.code }, reply.text).toEqual(NOT_HERE)
       expect.soft([await stored(people.local), await stored(people.foreign)]).toEqual(before)
     }
+  })
+
+  it('the receipt of an operation on somebody who has left is not there for the delegate, the platform administrator still reads it', async () => {
+    const root = '/api/admin/authorization-operations'
+    const read = async (actor: ActorKey, id: string) => {
+      const { status, text } = await fx.call(actor, 'GET', `${root}/${id}`)
+      return { status, text: text.replaceAll(id, 'the operation') }
+    }
+    const decide = async (actor: ActorKey, kind: string) => {
+      const request = { targetUserId: people.local, admissionChanges: [], action: { kind, roleId: PULLER } }
+      const { data: { expectedVersion } } = await fx.call(actor, 'POST', `${root}/preview`, { body: request })
+      const clientOperationId = randomUUID()
+      const done = await fx.call(actor, 'POST', root, { body: { ...request, expectedVersion, clientOperationId } })
+      expect(done.status, done.text).toBe(200)
+      return clientOperationId
+    }
+    const moveHome = async (org: string): Promise<void> => {
+      const client = await fx.db.connect()
+      try {
+        await client.query('BEGIN')
+        await client.query('SET LOCAL session_replication_role = replica')
+        await client.query('UPDATE user_home_org SET org_id = $2 WHERE user_id = $1', [people.local, org])
+        await client.query('COMMIT')
+      } finally {
+        client.release()
+      }
+    }
+    await reset(people.local)
+    const given = await decide('delegate', 'role.assign')
+    const taken = await decide('aAdmin', 'role.revoke')
+    const before = [await read('delegate', given), await read('aAdmin', taken)]
+    for (const { text } of before) expect(JSON.parse(text)).toMatchObject({ status: 'committed' })
+    await moveHome(fx.orgs.b)
+    try {
+      const answer = await read('delegate', given)
+      expect(JSON.parse(answer.text)).toEqual({ status: 'unknown_or_pending', clientOperationId: 'the operation' })
+      // The whole answer: of an operation nobody made, and of one somebody else made. It stays 200 on purpose, although the
+      // id stands in the path: this asks whether the outcome is known, and an operation still under way is answered so, too.
+      expect(answer.status).toBe(200)
+      for (const id of [randomUUID(), taken]) expect(await read('delegate', id)).toEqual(answer)
+      expect(JSON.parse((await read('aAdmin', taken)).text)).toMatchObject({ status: 'committed' })
+      expect(JSON.parse((await compatibility(() => read('delegate', given))).text)).toMatchObject({ status: 'committed' })
+    } finally {
+      await moveHome(fx.orgs.a)
+    }
+    expect(await read('delegate', given)).toEqual(before[0])
   })
 
   it('a scope names a department of the organization, one of another organization is an unknown department', async () => {
@@ -564,7 +615,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       const refused = await enter(elsewhere)
       expect({ status: refused.status, code: refused.code }, refused.text).toEqual({ status: 403, code: 'SESSION_ORG_REQUIRED' })
       // It is the stored row that opens the namespace, and only the platform administrator can close it from here.
-      expect((await delegation('aAdmin', 'PATCH', people.guest, 'namespaces/stock-prep/admission', { enabled: false })).code).toBe(REFUSED.code)
+      expect((await delegation('aAdmin', 'PATCH', people.guest, 'namespaces/stock-prep/admission', { enabled: false })).code).toBe(NOT_FOUND.code)
       expect((await enter(home)).status).toBe(200)
       expect((await admin('PATCH', `/api/admin/users/${people.guest}/namespaces/stock-prep/admission`, { enabled: false })).status).toBe(200)
       expect((await enter(home)).status).toBe(403)
@@ -575,21 +626,24 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
 
   describe('people found by the role they hold', () => {
     const role = `grant_reader_${suffix}`
+    const graph = (config: Record<string, unknown>) => ({
+      nodes: [
+        { key: 'start', type: 'start', config: {} },
+        { key: 'step', type: 'approval', name: 'Step', config: { approvalMode: 'single', ...config } },
+        { key: 'end', type: 'end', config: {} },
+      ],
+      edges: [{ key: 'first', source: 'start', target: 'step' }, { key: 'last', source: 'step', target: 'end' }],
+    })
     const start = async (config: Record<string, unknown>, requesterChoices?: Record<string, string[]>): Promise<Reply> => {
       const template = await fx.call('aMember', 'POST', '/api/approval-templates', { body: {
         key: `grant-${randomUUID()}`, name: 'Reader', description: 'Reader',
         formSchema: { fields: [{ id: 'reason', type: 'text', label: 'Reason', required: true }] },
-        approvalGraph: {
-          nodes: [
-            { key: 'start', type: 'start', config: {} },
-            { key: 'step', type: 'approval', name: 'Step', config: { approvalMode: 'single', ...config } },
-            { key: 'end', type: 'end', config: {} },
-          ],
-          edges: [{ key: 'first', source: 'start', target: 'step' }, { key: 'last', source: 'step', target: 'end' }],
-        },
+        approvalGraph: graph({ assigneeType: 'user', assigneeIds: [fx.users.aMember] }),
       } })
       expect(template.status, template.text).toBe(201)
-      const published = await fx.call('aMember', 'POST', `/api/approval-templates/${template.data.id}/publish`, { body: { policy: { allowRevoke: true } } })
+      // As one that was written and published before the organizations were separated: it may name anybody.
+      await q('UPDATE approval_template_versions SET approval_graph = $2 WHERE template_id = $1', [template.data.id, JSON.stringify(graph(config))])
+      const published = await compatibility(() => fx.call('aMember', 'POST', `/api/approval-templates/${template.data.id}/publish`, { body: { policy: { allowRevoke: true } } }))
       expect(published.status, published.text).toBe(200)
       return fx.call('aMember', 'POST', '/api/approvals', { body: { templateId: template.data.id, formData: { reason: 'r' }, ...(requesterChoices ? { requesterChoices } : {}) } })
     }
@@ -600,7 +654,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       const choose = (user: string) => start(
         { assigneeSources: [{ kind: 'requester_choice', mode: 'single', scope: { type: 'role', roleIds: [role] } }], emptyAssigneePolicy: 'error' }, { step: [user] })
       const refused = await choose(people.foreign)
-      expect({ status: refused.status, code: refused.code }, refused.text).toEqual({ status: 422, code: 'APPROVAL_REQUESTER_CHOICE_OUT_OF_SCOPE' })
+      expect({ status: refused.status, code: refused.code }, refused.text).toEqual({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
       expect((await choose(people.unknown)).text).toBe(refused.text)
       expect((await choose(people.local)).status).toBe(201)
       expect((await compatibility(() => choose(people.foreign))).status).toBe(201)
@@ -714,7 +768,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
   describe('sees every holder of a role', () => {
     const role = `stock-prep_c_${suffix}`
     const custom = (actor: ActorKey) => fx.call(actor, 'PATCH', `/api/integration/stock-preparation/members/custom-roles/${role}`,
-      { body: { permissionCodes: ['stock-prep:read', 'stock-prep:pull'] } })
+      { body: { permissionCodes: ['stock-prep:read', 'stock-prep:pull'], expectedPermissionCodes: ['stock-prep:read'] } })
     beforeAll(async () => {
       vi.stubEnv('STOCK_PREP_MEMBERS_PAGE_ENABLED', 'true')
       await q('INSERT INTO roles (id, name) VALUES ($1, $1)', [role])
@@ -748,7 +802,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
 
     it('the cache of the role catalogue: a stale right would stay in force', async () => {
       await seeded()
-      const reply = await fx.call('aAdmin', 'PUT', `/api/roles/${role}`, { body: { permissions: [] } })
+      const reply = await fx.call('aAdmin', 'PUT', `/api/roles/${role}`, { body: { permissions: [], expectedPermissions: ['stock-prep:read'] } })
       expect(reply.status, reply.text).toBe(200)
       expect(dropped).toEqual([people.foreign])
     })
@@ -778,13 +832,25 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
   })
 
   // Last: another server object replaces the listeners of the one the requests above go to.
-  it('the host keeps the members of the organization for the messages of the after-sales plugin', async () => {
+  it('the host keeps the members of the organization an after-sales project belongs to, whatever the message says', async () => {
     const { MetaSheetServer } = await import('../../src/index')
     const host = new MetaSheetServer({ port: 0, host: '127.0.0.1' }) as any
     const { keepOrgMembers } = host.createPluginContext({ manifest: { name: 'plugin-after-sales', version: '0.0.0' }, path: '/nonexistent/plugin-after-sales' }).services
+    const { getObjectSheetId } = await import('../../src/multitable/provisioning')
     const named = [people.local, people.foreign, people.homeless]
-    expect(await keepOrgMembers(fx.orgs.a, named)).toEqual([people.local])
-    expect(await keepOrgMembers(undefined, named)).toEqual([])
-    expect(await compatibility(() => keepOrgMembers(fx.orgs.a, named))).toEqual(named)
+    const project = `${fx.orgs.a}:after-sales`
+    expect(await keepOrgMembers(project, fx.orgs.a, named)).toBeNull()
+    const sheet = getObjectSheetId(project, 'serviceTicket')
+    await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheet, fx.objects.a.ids.base])
+    try {
+      expect(await keepOrgMembers(project, fx.orgs.a, named)).toEqual([people.local])
+      expect(await keepOrgMembers(project, fx.orgs.b, named)).toBeNull()
+      expect(await keepOrgMembers(project, '', named)).toBeNull()
+      await fx.db.query('UPDATE meta_sheets SET base_id = $2 WHERE id = $1', [sheet, fx.objects.b.ids.base])
+      expect(await keepOrgMembers(project, fx.orgs.a, named)).toBeNull()
+      expect(await compatibility(() => keepOrgMembers(project, 'another', named))).toEqual(named)
+    } finally {
+      await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [sheet])
+    }
   })
 })

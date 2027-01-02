@@ -39,6 +39,7 @@ export const SYN_PROJECT_A = 'SYN-PROJ-0001'
 export const SYN_PROJECT_B = 'SYN-PROJ-0002'
 export const SYN_PROJECT_A_NAME = '示例项目 A'
 export const SYN_PROJECT_B_NAME = '示例项目 B'
+export const SYN_INVENTORY_REMAINING_MS = 23 * 60 * 60 * 1000
 export const SYN_DECISION_ID = 'syn-decision-0001'
 export const SYN_DISPATCH_RECORD_ID = 'syn-record:0003'
 export const SYN_INDEPENDENT_INCREMENT_RECORD_ID = 'syn-record:0010'
@@ -1793,6 +1794,35 @@ const ROUTES: Array<{ method: string; path: string; respond: Responder }> = [
     method: 'GET',
     path: '/api/integration/stock-preparation/members',
     respond: ({ route }) => json(route, 404, refusal('STOCK_PREP_MEMBERS_PAGE_DISABLED')),
+  },
+  {
+    method: 'GET',
+    path: '/api/integration/stock-preparation/default-warehouse',
+    respond: ({ route }) => json(route, 200, envelope({ warehouseCode: null, version: 0, updatedAt: null })),
+  },
+  {
+    method: 'GET',
+    path: '/api/integration/stock-preparation/shortage',
+    respond: ({ route, url }) => json(route, 200, envelope({
+      inventorySnapshot: 'syn-inventory-0001', dataAsOf: '2026-12-30T01:00:00.000Z', warehouseCode: 'SYN-W01',
+      inventoryRemainingMs: SYN_INVENTORY_REMAINING_MS,
+      warehouseInStock: true, projectCount: 2, excludedIssuedRowCount: 0, complete: true,
+      incompleteProjectCount: 0, incompleteProjects: [], computedAt: '2026-12-30T02:00:00.000Z',
+      total: 1, reviewCount: 0, projectDetailLimit: 200,
+      codeMatch: { distinctCodes: 1, matchedCodes: 1, missingCodeRows: 0 },
+      page: Number(url.searchParams.get('page') ?? 1), pageSize: 50,
+      items: [{ componentCode: 'SYN-PART-0001', designUnit: '件', projectCount: 1,
+        projects: [{ projectNo: SYN_PROJECT_A, quantity: '4.2500' }], status: 'ready',
+        demand: '4.2500', netAvailable: '1.0000', shortage: '3.2500', inTransit: '2.0000' }],
+    })),
+  },
+  {
+    method: 'POST',
+    path: '/api/integration/stock-preparation/inventory/refresh',
+    respond: ({ route }) => json(route, 200, envelope({
+      configured: true, reason: null, hasSnapshot: true, dataAsOf: '2026-12-30T02:00:00.000Z',
+      finishedAt: '2026-12-30T02:01:00.000Z', expired: false, count: 1,
+    })),
   },
   {
     // 批次标识 BI-7 (R-65; ruling C6): 数据来源与体检's pull-batch settings panel reads its settings once on first render

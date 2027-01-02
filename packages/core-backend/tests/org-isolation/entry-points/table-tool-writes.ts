@@ -4,10 +4,10 @@
  * sealed-writes.ts says; as in multitable-writes.ts, no refusal is named.
  */
 import { randomUUID } from 'node:crypto'
-import type { ActorKey, MultiOrgFixture, OrgObjects } from '../../helpers/multi-org-fixture'
+import type { ActorKey, MultiOrgFixture, ObjectSet, OrgObjects } from '../../helpers/multi-org-fixture'
 import { noModels } from '../../../src/services/qian-tenant'
 import {
-  chosenModel, emptyTable, followUpDraft, followUpTable, handledBatch, learningDay, manualRow, modelProfile, modelsOf,
+  approvalRequest, chosenModel, emptyTable, followUpDraft, followUpTable, handledBatch, learningDay, manualRow, modelProfile, modelsOf,
   openPurchases, ownBatch, ownModel, projectTable, sharedViewDraft, spareModel, tableDraft,
 } from './multitable-objects'
 import { M, changed, fresh, ownSheet, withAliases, write, type Own } from './multitable-writes'
@@ -56,12 +56,37 @@ const PROJECT_TABLE_WRITES: Readonly<Record<string, SealedWrite>> = {
 
 const sender = inPlaceOf('multitable_batch_pushes', 'actor_id', 'batchPush')
 const groups = rowsOf('multitable_batch_push_groups', 'push_id', 'batchPush')
+const request = (fx: MultiOrgFixture, set: ObjectSet) => approvalRequest(fx, idOf(fx, set, 'approvalTemplate'))
 
 const BATCH_WRITES: Readonly<Record<string, SealedWrite>> = {
+  [`PUT ${M}/sheets/:sheetId/batch-result-config`]: write({
+    objects: ownSheet, state: rowsOf('multitable_batch_result_configs', 'sheet_id', 'sheet'),
+    body: (fx, set, { ids }) => ({ version: 0, fields: [], workflow: { templateId: idOf(fx, set, 'approvalTemplate'), groupFieldIds: [ids.field] } }),
+    shows: (rows, sent) => rows.some(({ workflow }) =>
+      workflow.templateId === sent.workflow.templateId && workflow.groupFieldIds[0] === sent.workflow.groupFieldIds[0]),
+  }),
+  [`PUT ${M}/sheets/:sheetId/batch-workflow-links`]: write({
+    objects: ownSheet, state: rowsOf('multitable_batch_workflow_links', 'sheet_id', 'sheet'),
+    body: async (fx, set) => {
+      const { templateId, definitionId } = await request(fx, set)
+      return { version: 0, links: [{ templateId, definitionId, posts: [] }] }
+    },
+    shows: (rows, sent) => rows.some(row => row.links[0]?.templateId === sent.links[0].templateId),
+  }),
+  [`POST ${M}/sheets/:sheetId/batch-workflow-dry-run`]: write({
+    state: recordRow,
+    body: async (fx, set, { ids }) => ({ recordIds: [ids.record], configVersion: 0, ...await request(fx, set) }),
+    answers: () => '"recordCount":1',
+  }),
   [`POST ${M}/sheets/:sheetId/batch-pushes/preview`]: write({
     state: rowsOf('multitable_batch_pushes', 'sheet_id', 'sheet'),
     body: (_fx, _set, { ids }) => ({ operationId: randomUUID(), recordIds: [ids.record], groupFieldIds: [] }),
     shows: (rows, sent) => rows.some(row => row.id === sent.operationId),
+  }),
+  [`POST ${M}/batch-pushes/:pushId/route-preview`]: write({
+    objects: ownBatch, state: groups, seat: sender,
+    body: async (fx, set, { ids }) => ({ ...await request(fx, set), groupIds: [ids.batchPushGroup] }),
+    answers: (_marker, { ids }) => `"groupId":"${ids.batchPushGroup}"`,
   }),
   [`POST ${M}/batch-pushes/:pushId/groups/:groupId/refresh`]: write({
     objects: async (fx, set) => {
@@ -71,6 +96,11 @@ const BATCH_WRITES: Readonly<Record<string, SealedWrite>> = {
     },
     state: groups, seat: sender,
     shows: rows => rows.some(row => row.records[0].version === 2),
+  }),
+  [`POST ${M}/batch-pushes/:pushId/groups/:groupId/send`]: write({
+    objects: ownBatch, state: groups, seat: sender,
+    body: request,
+    shows: rows => rows.some(row => row.instance_id !== null),
   }),
   [`POST ${M}/batch-push-context/:instanceId/results`]: write({
     objects: handledBatch, state: recordRow,

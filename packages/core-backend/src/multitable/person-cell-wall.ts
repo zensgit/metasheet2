@@ -45,7 +45,8 @@ export async function assertPersonCells(
     for (const { data, previous } of writes) {
       if (!Object.hasOwn(data, field.id)) continue
       const old = new Set(personIds(previous?.[field.id]))
-      for (const id of personIds(data[field.id])) if (!old.has(id)) people.add(id)
+      // No account has an id with a null character, and no cell can keep one: the row that has it is refused by itself.
+      for (const id of personIds(data[field.id])) if (!old.has(id) && !id.includes('\0')) people.add(id)
     }
     if (people.size) additions.set(field.id, people)
   }

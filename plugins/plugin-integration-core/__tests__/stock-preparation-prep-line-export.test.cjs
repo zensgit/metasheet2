@@ -15,8 +15,7 @@
 //   R12 the workbook carries all SEVENTEEN columns, in the agreed order, for a seeded project
 //   R13 procurementDone/warehouseDone render 是/否 text, never a native boolean, and an unset flag
 //       is a blank cell rather than 否
-//   R14 procurementReplyDate/actualArrivalDate pass through unchanged, exactly like the pre-existing
-//       demandDate column
+//   R14 already canonical YYYY-MM-DD dates pass through unchanged
 //   R15 a sheet whose target predates #5447 (no bindings for the five columns) still exports the
 //       original twelve, with the five reported in unresolvedColumns — never a 500
 //
@@ -74,6 +73,7 @@ const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
 // read with the sheet's lock generation. Both are required (501 by name without them), so the mount wires them.
 const { createInMemoryProjectWriteLock } = require('./support/stock-preparation-project-write-lock-kit.cjs')
 const { withRefreshGovernance } = require('./support/stock-preparation-refresh-governance-wiring.cjs')
+const { sheetWriteScopeKey } = require(path.join(LIB, 'stock-preparation-project-write-lock.cjs'))
 const { STOCK_PREP_OPERATE, STOCK_PREP_READ } = require(path.join(LIB, 'stock-preparation-workbench-access.cjs'))
 const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
 // The ONE stock-prep table action every route in this family defaults to — the same constant the
@@ -538,8 +538,9 @@ function tableActionConfigFor(target) {
   }
 }
 
-function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false } = {}) {
-  const { records, target } = moduleSubstrate({ boundSheet })
+function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false, seedOrder, unitAlias, revoke = () => false } = {}) {
+  const { records, target } = moduleSubstrate({ boundSheet, seedOrder })
+  if (unitAlias) target.fieldIdMap.designUnit = target.fieldIdMap[unitAlias]
   const routes = new Map()
   const auditAppends = []
   const xlsxExport = fakeXlsxExport()
@@ -573,6 +574,13 @@ function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false } = {}) {
       multitable: { records: countingRecords, provisioning },
     },
     storage: new Map(),
+    services: { multitableSheetReadAuthority: {
+      async authorize({ userId, sheetId }) {
+        assert.equal(userId, OPERATOR.id)
+        assert.equal(sheetId, boundSheet)
+        return { readableFieldIds: Object.values(target.fieldIdMap), hiddenFieldIds: await revoke(services.stockPreparationProjectWriteLock) ? [target.fieldIdMap.path] : [] }
+      },
+    } },
     config: { stockPreparationTableActions: [tableActionConfigFor(target)] },
   }
   const services = baseServices()
@@ -650,6 +658,190 @@ function decodedBody(res) {
   return JSON.parse(res.sentBuffer.toString('utf8'))
 }
 
+// Reconciliation is never a print projection. Two identical siblings and their subtrees must survive.
+async function routeReconcilesBomPositions() {
+  const query = { projectNo: PROJECT_A, layout: 'reconciliation' }
+  const { makeIdempotencyKey } = bomExpansionInternals
+  const row = (id, tokens, configs, code, overrides = {}) => mainRow(PROJECT_A, {
+    idempotencyKey: makeIdempotencyKey(PROJECT_A, tokens.at(-1), tokens.at(-2), tokens, configs),
+    componentSourceId: tokens.at(-1), parentSourceId: tokens.at(-2) ?? null, path: JSON.stringify(tokens),
+    componentCode: code, rawQuantity: 1, totalQuantity: 1, designUnit: '件', ...overrides,
+  }, id)
+  const root = row('r', ['R'], undefined, '001')
+  const left = row('l', ['R', 'A'], ['L'], '002')
+  const right = row('r2', ['R', 'A'], ['R'], '002')
+  const leaf = (id, pos, overrides) => row(id, ['R', 'A', 'C'], [pos, 'a/b'], '0007', {
+    rawQuantity: '0.125', totalQuantity: '0.125', designUnit: 'kg', ...overrides,
+  })
+  const seed = [root, left, right, leaf('c1', 'L'), leaf('c2', 'R')]
+  const fetch = async (rows, opts = {}, scope = query, user = OPERATOR) => {
+    const h = mount({ seedOrder: () => rows.map(item => ({ ...item, sheetId: SANDBOX_SHEET })), ...opts })
+    const res = await call(h.routes, 'GET', EXPORT_PATH, { user, query: scope })
+    return { ...h, res }
+  }
+  const read = async (rows, opts) => {
+    const h = await fetch(rows, opts)
+    assert.equal(h.res.statusCode, 200, JSON.stringify(h.res.body))
+    assert.match(h.res.headers['Content-Disposition'], /bom-reconciliation-/)
+    const file = decodedBody(h.res)
+    assert.equal(file.sheetName, 'BOM对账-' + PROJECT_A)
+    assert.deepEqual(file.headers, ['生产编号', '来源', '图号', '单位', '单层用量', '总数量', 'BOM 行标识', '父行标识', 'BOM 路径', '安装位置路径', '核对提示'])
+    return file.rows.map(cells => Object.fromEntries(file.headers.map((header, i) => [header, cells[i]])))
+  }
+  const result = await read([...seed, mainRow(PROJECT_B), mainRow(PROJECT_A, { active: false }, 'inactive')])
+  assert.equal(result.length, 5)
+  assert.deepEqual(result.map(item => item['图号']), ['001', '002', '0007', '002', '0007'])
+  assert.equal(new Set(result.map(item => item['BOM 行标识'])).size, 5)
+  assert.deepEqual(result, await read([...seed].reverse()))
+  const byPosition = (list, configs) => list.find(item => item['安装位置路径'] === JSON.stringify(configs))
+  for (const pos of ['L', 'R']) {
+    const unit = byPosition(result, [pos])
+    const child = byPosition(result, [pos, 'a/b'])
+    assert.equal(child['父行标识'], unit['BOM 行标识'])
+    assert.equal(unit['父行标识'], byPosition(result, [])['BOM 行标识'])
+    assert.equal(child['BOM 路径'], '["R","A","C"]')
+    assert.deepEqual([child['图号'], child['单位'], child['总数量']], ['0007', 'kg', '0.125'])
+    assert.equal(child['核对提示'], '按安装位置核对')
+    assert.match(child['BOM 行标识'], /^bom-v1-[a-f0-9]{64}$/)
+  }
+  const revised = await read([root, left, leaf('replaced', 'L', { designUnit: '克', totalQuantity: 125 })])
+  assert.equal(byPosition(revised, ['L', 'a/b'])['BOM 行标识'], byPosition(result, ['L', 'a/b'])['BOM 行标识'])
+  const pending = await read([
+    root, left, row('copy', ['R', 'B'], ['L'], '003'), leaf('child', 'L'),
+    row('legacy', ['R', 'D'], undefined, '004'),
+    row('orphan', ['R', 'Z', 'E'], ['Z', 'E'], '005'),
+    row('invalid', ['R', 'F'], ['F'], '006', { path: '["R","wrong"]' }),
+    row('hand', ['R', 'M'], ['M'], '008', { idempotencyKey: 'manual:v1:hand', totalQuantity: 0 }),
+  ])
+  assert.equal(pending.length, 8)
+  assert.equal(pending.filter(item => item['BOM 行标识']).length, 1)
+  assert.equal(pending.find(item => item['图号'] === '008')['总数量'], '0')
+  assert.ok(pending.filter(item => item['图号'] !== '001').every(item => item['核对提示'].includes('待核')))
+  assert.equal((await fetch([root], { unitAlias: 'componentCode' })).res.statusCode, 422)
+  const missing = await read([root, row('bad', ['R', 'A'], ['L'], '002', { designUnit: ' kg ' })])
+  assert.equal(byPosition(missing, ['L'])['单位'], '')
+  assert.match(byPosition(missing, ['L'])['核对提示'], /单位/)
+  const disputed = await read([
+    root, right, leaf('c2', 'R'), row('duplicate', ['R', 'A'], ['R'], '002', {
+      idempotencyKey: makeIdempotencyKey(PROJECT_A, 'A', 'R', ['R', 'A'], ['R']) + '::duplicate:position:other',
+    }),
+  ])
+  assert.equal(disputed.filter(item => item['BOM 行标识']).length, 1)
+  for (const config of ['left::duplicate:marker', 'left}::duplicate:marker']) {
+    const key = makeIdempotencyKey(PROJECT_A, 'A', 'R', ['R', 'A'], [config])
+    const branch = [root, row('parent', ['R', 'A'], [config], '002'), leaf('leaf', config)]
+    assert.equal((await read(branch)).filter(item => item['BOM 行标识']).length, 3)
+    const withCopy = await read([...branch, row('kept', ['R', 'A'], [config], '002', {
+      idempotencyKey: key + '::duplicate:sourceDetail:sha16:1234567890abcdef',
+    })])
+    assert.equal(withCopy.filter(item => item['BOM 行标识']).length, 1)
+    assert.match(withCopy.find(item => item['图号'] === '0007')['核对提示'], /上级未定位/)
+  }
+  const cyclic = await read([root, row('cyclic', ['R', 'R'], ['loop'], '001')])
+  assert.equal(cyclic.filter(item => item['BOM 行标识']).length, 1)
+  const alias = leaf('shadow', 'L')
+  alias.data.designUnit = '卷'
+  assert.equal((await fetch([root, left, alias])).res.statusCode, 422)
+  const audit = await fetch(seed, { realAuditStore: true })
+  assert.equal(audit.res.statusCode, 200)
+  assert.equal(audit.auditRows[0].row.mode, 'bom_reconciliation')
+  assert.doesNotMatch(JSON.stringify(audit.auditRows[0].row.detail), /0007|a\/b|bom-v1|kg|0\.125/)
+  for (const layout of ['other', ['reconciliation'], '']) {
+    const invalid = await fetch(seed, {}, { ...query, layout })
+    assert.equal(invalid.res.statusCode, 400)
+    assert.equal(invalid.hostReads.length, 0)
+  }
+  assert.equal((await fetch(seed, {}, query, READ_ONLY)).res.statusCode, 403)
+  // A zero-write pull acquires and releases its lease during the final permission check.
+  // The workbook exists at this point, but the final generation read must still reject it.
+  let checks = 0
+  const moved = await fetch(seed, { revoke: async lock => {
+    if (++checks === 2) {
+      const grant = await lock.acquire(sheetWriteScopeKey(SANDBOX_SHEET), {
+        purpose: 'small_apply', tenantId: TENANT_ID, runId: 'synthetic-late-pull',
+      })
+      await lock.createGuard(grant).release()
+    }
+    return false
+  } })
+  assert.equal(moved.xlsxExport.calls.length, 1)
+  assert.equal(moved.res.statusCode, 409)
+  assert.equal(moved.res.body.error.code, 'STOCK_PREP_EXPORT_STATE_CHANGED')
+  assert.equal(moved.res.sentBuffer, null)
+  assert.deepEqual(moved.auditAppends.map(entry => entry.mode), ['export_refused'])
+  for (const revokeAt of [1, 2]) {
+    let count = 0
+    const denied = await fetch(seed, { revoke: () => ++count === revokeAt })
+    assert.equal(denied.res.statusCode, 403)
+    assert.equal(denied.res.sentBuffer, null)
+    assert.equal(denied.auditAppends[0].mode, 'export_refused')
+    if (revokeAt === 1) assert.equal(denied.hostReads.length, 0)
+  }
+}
+
+async function routeExportsGridDates() {
+  const instant = '2026-12-24T16:30:00Z'
+  const { routes, xlsxExport } = mount({ seedOrder: () => [
+    mainRow(PROJECT_A, {
+      componentCode: 'child', path: bomPath('parent', 'child'), demandDate: null, leadTimeDays: 2,
+      actualArrivalDate: instant, procurementReplyDate: instant, ext_stockPrepDate: instant,
+    }, 'child'),
+    mainRow(PROJECT_A, { componentCode: 'parent', path: bomPath('parent'), demandDate: '2026-12-25' }, 'parent'),
+    mainRow(PROJECT_A, { componentCode: 'orphan', demandDate: null, notes: '保留备注', actualArrivalDate: '旧文本' }, 'orphan'),
+    mainRow(PROJECT_A, { active: false }, 'inactive'),
+    mainRow(PROJECT_B, {}, 'other'),
+  ] })
+  const requests = []
+  // The host owns the grid's calculation, field permissions and business timezone.
+  xlsxExport.datesFor = (req, scope) => ({
+    formatDateOnly: value => value === instant ? '2026-12-25' : null,
+    async readDemandDates(ids) {
+      requests.push(req.user === OPERATOR && scope.tenantId === TENANT_ID && scope.projectNo === PROJECT_A
+        && scope.sheetId === SANDBOX_SHEET && ids.slice().sort().join() === 'child,orphan,parent')
+      return {
+        available: true, manualDateFieldId: targetFor(SANDBOX_SHEET).fieldIdMap.demandDate,
+        dates: [
+          { recordId: 'orphan', status: 'needs_review', valid: false, effectiveDemandDate: null },
+          { recordId: 'child', status: 'calculated', valid: true, effectiveDemandDate: '2026-12-23' },
+          { recordId: 'parent', status: 'manual', valid: true, effectiveDemandDate: '2026-12-25' },
+        ],
+      }
+    },
+  })
+  const download = async user => call(routes, 'GET', EXPORT_PATH, { user, query: { projectNo: PROJECT_A } })
+  assert.equal((await download(READ_ONLY)).statusCode, 403)
+  assert.equal(requests.length, 0)
+  const built = decodedBody(await download(OPERATOR))
+  assert.deepEqual(built.headers, EXPORT_COLUMNS.map(c => c.label))
+  const row = code => built.rows.find(cells => cells[columnIndex('componentCode')] === code)
+  assert.deepEqual(['demandDate', 'actualArrivalDate', 'procurementReplyDate', 'ext_stockPrepDate']
+    .map(key => row('child')[columnIndex(key)]), ['2026-12-23', '2026-12-25', '2026-12-25', '2026-12-25'])
+  assert.equal(row('parent')[columnIndex('demandDate')], '2026-12-25')
+  assert.equal(row('orphan')[columnIndex('demandDate')], '待核对')
+  assert.equal(row('orphan')[columnIndex('notes')], '保留备注')
+  assert.equal(row('orphan')[columnIndex('actualArrivalDate')], '旧文本')
+  assert.deepEqual(requests, [true])
+}
+
+async function routeRefusesChangedDateInputs() {
+  const { routes, xlsxExport } = mount({ seedOrder: () => treeRows() })
+  let requested, snapshot
+  xlsxExport.datesFor = () => ({
+    async readDemandDates(ids, versions) {
+      requested = ids
+      snapshot = new Map(versions)
+      return { available: false, rowsChanged: true, dates: [] }
+    },
+  })
+  const res = await call(routes, 'GET', EXPORT_PATH, { user: OPERATOR, query: { projectNo: PROJECT_TREE } })
+  assert.equal(res.statusCode, 409)
+  assert.equal(res.body.error.code, 'STOCK_PREP_EXPORT_STATE_CHANGED')
+  assert.equal(xlsxExport.calls.length, 0)
+  assert.equal(requested.length, 6)
+  // Only six lines print, but the calculation uses the complete project tree.
+  assert.deepEqual(snapshot, new Map(treeRows().map(row => [row.id, row.version])))
+}
+
 async function routeReturnsExactColumnsForSeededProject() {
   const { routes } = mount()
   const res = await call(routes, 'GET', EXPORT_PATH, { user: OPERATOR, query: { tenantId: TENANT_ID, projectNo: PROJECT_A } })
@@ -697,6 +889,20 @@ async function routeZeroActiveRowsYieldsHeadersOnlyNotAnError() {
   const built = decodedBody(res)
   assert.deepEqual(built.headers, EXPORT_COLUMNS.map((c) => c.label))
   assert.deepEqual(built.rows, [])
+}
+
+async function routeUnitAliasCannotHideExistingFields() {
+  async function workbook(unitAlias) {
+    const { routes } = mount({ unitAlias })
+    const res = await call(routes, 'GET', EXPORT_PATH, { user: OPERATOR, query: { tenantId: TENANT_ID, projectNo: PROJECT_A } })
+    assert.equal(res.statusCode, 200)
+    return decodedBody(res)
+  }
+  const expected = await workbook()
+  assert.equal(expected.rows.length, 2, '只导出两条有效件')
+  for (const field of ['active', 'projectNo', 'componentCode', 'totalQuantity']) {
+    assert.deepEqual(await workbook(field), expected, `单位误绑到 ${field} 时保留原列和有效行筛选`)
+  }
 }
 
 async function routeUnknownProjectIsTheFamiliarNotFoundShape() {
@@ -1113,8 +1319,7 @@ async function routeGateRefusesBeforeAnyHostIo() {
 //     itself, so a bug in the projection's own definition cannot pass by circularity.
 // R13 procurementDone/warehouseDone render 是/否 text (never a native boolean); a flag nobody has
 //     set yet is a blank cell, never 否.
-// R14 procurementReplyDate/actualArrivalDate pass through unchanged — exactly like the pre-existing
-//     demandDate column, which gets no special formatting either.
+// R14 dates already stored as YYYY-MM-DD pass through unchanged.
 // R15 a target that predates #5447 (no bindings for the five new logical ids — the shape of a
 //     deployment provisioned before this change) still exports the original twelve columns, with
 //     the five reported in unresolvedColumns. Never a 500.
@@ -1194,9 +1399,58 @@ async function moduleDateCompletionColumnsPassThroughLikeDemandDate() {
   const row = result.rows.find((cells) => cells[columnIndex('componentCode')] === 'DWG-A1')
   assert.equal(row[columnIndex('procurementReplyDate')], '2026-09-05', 'R14: 采购回复日期 passes through unchanged')
   assert.equal(row[columnIndex('actualArrivalDate')], '2026-09-12', 'R14: 实际到货日期 passes through unchanged')
-  // Same formatting rule as the pre-existing demandDate column: a stored string comes out untouched.
+  // A calendar day as written stays on that day.
   assert.equal(row[columnIndex('demandDate')], '2026-09-10', 'R14: demandDate — the existing convention these two new date columns follow')
   assert.equal(row[columnIndex('makeOrBuy')], '外购', 'the select column (自制/外购) also passes through as its stored string')
+}
+
+async function moduleDateFallbacksKeepUsableRows() {
+  const { records, target } = moduleSubstrate({ seedOrder: () => [
+    mainRow(PROJECT_A, { componentCode: 'one', demandDate: null, procurementReplyDate: '旧文本' }, 'one'),
+    mainRow(PROJECT_A, { componentCode: 'two', demandDate: '2026-12-25' }, 'two'),
+  ] })
+  const run = (readDemandDates, bound = target) => exportStockPreparationPrepLines({
+    recordsApi: records, target: bound, projectNo: PROJECT_A, permission: 'admin',
+    dates: {
+      readDemandDates,
+      formatDateOnly(value) {
+        if (value === '旧文本') throw new Error('synthetic formatter failure')
+        return null
+      },
+    },
+  })
+  const demandCells = result => result.rows.map(row => row[columnIndex('demandDate')])
+  const failed = await run(async () => { throw new Error('synthetic projection failure') })
+  const unavailable = '需求日期暂无法计算，请核对'
+  assert.deepEqual(demandCells(failed), [unavailable, '2026-12-25'])
+  for (const read of [undefined, async () => ({ applicable: false, available: false, dates: [] })]) {
+    assert.deepEqual(demandCells(await run(read)), [null, '2026-12-25'])
+  }
+  for (const read of [async () => ({ available: false, dates: [] }),
+    async () => ({ available: true, manualDateFieldId: target.fieldIdMap.demandDate, dates: [] })]) {
+    assert.deepEqual(demandCells(await run(read)), [unavailable, '2026-12-25'])
+  }
+  assert.equal(failed.rows[0][columnIndex('procurementReplyDate')], '旧文本')
+  assert.equal(JSON.stringify(failed).includes('synthetic'), false)
+  // A date kept for review is not a confirmed date. The file must not look more certain than the grid.
+  const review = await run(async () => ({
+    available: true, manualDateFieldId: target.fieldIdMap.demandDate,
+    dates: [{ recordId: 'one', valid: false, status: 'needs_review', effectiveDemandDate: '2026-12-20' }],
+  }))
+  assert.deepEqual(demandCells(review), ['2026-12-20（待核对）', '2026-12-25'])
+  // A different physical field cannot supply a date, even for the same record id.
+  for (const available of [false, true]) {
+    const result = await run(async () => ({
+      available, manualDateFieldId: 'other',
+      dates: [{ recordId: 'one', valid: true, status: 'manual', effectiveDemandDate: '2026-10-01' }],
+    }))
+    assert.deepEqual(demandCells(result), [unavailable, '2026-12-25'])
+  }
+  const unbound = targetWithout(target, ['demandDate'])
+  const legacy = await run(async () => ({ available: false }), unbound)
+  assert.ok(legacy.unresolvedColumns.includes('demandDate'))
+  assert.deepEqual(demandCells(legacy), [unavailable, unavailable])
+  assert.deepEqual(demandCells(await run(async () => ({ applicable: false }), unbound)), [null, null])
 }
 
 async function moduleTargetPredatingPR5447StillExportsAndReportsTheFive() {
@@ -1948,6 +2202,44 @@ async function modulePackedNameKeepsDistinctSpecifications() {
   }
 }
 
+// 同图号、同规格、同用量的两件只有单位不同，各自的独有子件也必须保留。
+async function moduleSiblingUnitsKeepDistinctSubtrees() {
+  const F = require('./support/stock-preparation-manual-rows-export-fixtures.cjs')
+  const physical = targetFor(SANDBOX_SHEET)
+  const sibling = { parentComponentCode: 'ROOT', componentCode: 'PART', ext_nameAndSpec: '螺栓 M8' }
+  async function check(target, firstUnit, secondUnit, collapse, staleUnit) {
+    const rows = [
+      F.plm('root', ['A'], { componentCode: 'ROOT' }),
+      F.plm('first', ['A', 'B'], { ...sibling, designUnit: firstUnit }),
+      F.plm('firstChild', ['A', 'B', 'E'], { parentComponentCode: 'PART', componentCode: 'NUT' }),
+      F.plm('second', ['A', 'C'], { ...sibling, designUnit: secondUnit }),
+      F.plm('child', ['A', 'C', 'D'], { parentComponentCode: 'PART', componentCode: 'WASHER' }),
+    ]
+    const records = target.fieldIdMap.projectNo
+      ? rows.map(({ id, data }) => physicalRow(STAGING, MAIN_OBJECT_ID, data, id)) : rows
+    if (staleUnit !== undefined) records.find(row => row.id === 'second').data.designUnit = staleUnit
+    const result = await exportStockPreparationPrepLines({
+      recordsApi: F.recordsApiOver(records), target, projectNo: F.PROJECT_NO, permission: 'admin',
+    })
+    assert.deepEqual(result.rows.map(row => row[columnIndex('componentCode')]),
+      collapse ? ['ROOT', 'PART', 'NUT'] : ['ROOT', 'PART', 'NUT', 'PART', 'WASHER'])
+    assert.equal(result.collapsedRowCount, collapse ? 2 : 0)
+    assert.deepEqual(result.headers, EXPORT_HEADERS_IN_ORDER)
+    assert.deepEqual(result.unresolvedColumns, [])
+  }
+  for (const target of [F.target(), physical]) {
+    await check(target, 'kg', 'kg', true)
+    await check(target, 'kg', 'pcs', false)
+    await check(target, 'kg', 'KG', false)
+    await check(target, 'kg', undefined, false)
+    await check(target, null, '  ', true)
+    await check(target, 1, 1, false)
+    await check(target, ' kg', ' kg', false)
+  }
+  await check(physical, 'kg', 'pcs', false, 'kg')
+  await check(targetWithout(physical, ['designUnit']), undefined, undefined, true, 'kg')
+}
+
 // ---------------------------------------------------------------------------
 // R23 — 树节点的身份是**行路径**,不是部件 id(终审 r1 blocker 1)。
 //
@@ -2431,6 +2723,8 @@ async function main() {
   await moduleCompletionFlagsRenderYesNoTextAndBlankWhenUnset()
   await moduleLegacyCompletionText()
   await moduleDateCompletionColumnsPassThroughLikeDemandDate()
+  await routeRefusesChangedDateInputs()
+  await moduleDateFallbacksKeepUsableRows()
   await moduleTargetPredatingPR5447StillExportsAndReportsTheFive()
 
   await moduleExportOrderIsTheAgreedHierarchyOrder()
@@ -2439,10 +2733,13 @@ async function main() {
   await moduleExportOrderIsTotalEvenForRowsWithNoIdempotencyKey()
   await moduleExportWithoutAnyParentBindingDegradesToDrawingOrder()
 
+  await routeReconcilesBomPositions()
   await routeReturnsExactColumnsForSeededProject()
+  await routeExportsGridDates()
   await routeScopingProofOtherProjectRowsNeverAppear()
   await routeRefusesUnderPrivilegedPrincipals()
   await routeZeroActiveRowsYieldsHeadersOnlyNotAnError()
+  await routeUnitAliasCannotHideExistingFields()
   await routeUnknownProjectIsTheFamiliarNotFoundShape()
   await routeAuditEntryIsValuesFree()
   await routeExportsAndAuditsAFreeTextProjectNumber()
@@ -2463,6 +2760,7 @@ async function main() {
   await moduleSameDrawingDifferentSpecIsNotCollapsed()
   await moduleDeclaredSpecColumnNeverCollapsesTwoDifferentStandardParts()
   await modulePackedNameKeepsDistinctSpecifications()
+  await moduleSiblingUnitsKeepDistinctSubtrees()
 
   await moduleSharedSubassemblyPrintsUnderEveryParentRow()
   await moduleDedupeScopeIsTheParentRowNotTheParentPart()

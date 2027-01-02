@@ -386,6 +386,43 @@ export type AutomationLabelKey =
   | 'parallelBranch.addField'
   | 'parallelBranch.addAction'
   | 'parallelBranch.addBranch'
+  | 'mergeRows.label'
+  | 'mergeRows.hint'
+  | 'mergeRows.title'
+  | 'mergeRows.titlePlaceholder'
+  | 'mergeRows.defaultTitle'
+  | 'mergeRows.titleTemplateError'
+  | 'mergeRows.titleLengthError'
+  | 'mergeRows.view'
+  | 'mergeRows.missingView'
+  | 'mergeRows.needView'
+  | 'mergeRows.needMessage'
+  | 'mergeRows.quiet'
+  | 'mergeRows.maxWait'
+  | 'mergeRows.quietError'
+  | 'mergeRows.maxWaitError'
+  | 'mergeRows.triggerError'
+  | 'mergeRows.stepError'
+  | 'mergeRows.configError'
+  | 'mergeRows.preview'
+  | 'mergeRows.simulated'
+  | 'mergeRows.groupPreview'
+  | 'mergeRows.groupVisibility'
+  | 'mergeApproval.short'
+  | 'mergeApproval.label'
+  | 'mergeApproval.hint'
+  | 'mergeApproval.only'
+  | 'mergeApproval.creator'
+  | 'mergeApproval.repeat'
+  | 'mergeApproval.workflow'
+  | 'mergeApproval.reselect'
+  | 'mergeApproval.limit'
+  | 'mergeApproval.unavailable'
+  | 'mergeApproval.noWorkflow'
+  | 'mergeApproval.loadError'
+  | 'mergeApproval.triggerError'
+  | 'mergeApproval.configError'
+  | 'mergeApproval.simulated'
   | 'testRun.warning'
   | 'testRun.confirmSuffix'
   | 'testRun.confirmTitle'
@@ -442,6 +479,8 @@ export type AutomationLabelKey =
   | 'manager.viewLogs'
   | 'manager.viewFlow'
   | 'manager.templatesOpen'
+  | 'manager.trainingTitle'
+  | 'manager.trainingDescription'
   | 'manager.templatesTitle'
   | 'manager.templatesHint'
   | 'manager.templateLockedBadge'
@@ -1006,6 +1045,43 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'parallelBranch.addField',
   'parallelBranch.addAction',
   'parallelBranch.addBranch',
+  'mergeRows.label',
+  'mergeRows.hint',
+  'mergeRows.title',
+  'mergeRows.titlePlaceholder',
+  'mergeRows.defaultTitle',
+  'mergeRows.titleTemplateError',
+  'mergeRows.titleLengthError',
+  'mergeRows.view',
+  'mergeRows.missingView',
+  'mergeRows.needView',
+  'mergeRows.needMessage',
+  'mergeRows.quiet',
+  'mergeRows.maxWait',
+  'mergeRows.quietError',
+  'mergeRows.maxWaitError',
+  'mergeRows.triggerError',
+  'mergeRows.stepError',
+  'mergeRows.configError',
+  'mergeRows.preview',
+  'mergeRows.simulated',
+  'mergeRows.groupPreview',
+  'mergeRows.groupVisibility',
+  'mergeApproval.short',
+  'mergeApproval.label',
+  'mergeApproval.hint',
+  'mergeApproval.only',
+  'mergeApproval.creator',
+  'mergeApproval.repeat',
+  'mergeApproval.workflow',
+  'mergeApproval.reselect',
+  'mergeApproval.limit',
+  'mergeApproval.unavailable',
+  'mergeApproval.noWorkflow',
+  'mergeApproval.loadError',
+  'mergeApproval.triggerError',
+  'mergeApproval.configError',
+  'mergeApproval.simulated',
   'testRun.warning',
   'testRun.confirmSuffix',
   'testRun.confirmTitle',
@@ -1061,6 +1137,8 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'manager.viewLogs',
   'manager.viewFlow',
   'manager.templatesOpen',
+  'manager.trainingTitle',
+  'manager.trainingDescription',
   'manager.templatesTitle',
   'manager.templatesHint',
   'manager.templateLockedBadge',
@@ -1772,6 +1850,97 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'parallelBranch.addField': { en: '+ Field', zh: '+ 字段' },
   'parallelBranch.addAction': { en: '+ Action', zh: '+ 动作' },
   'parallelBranch.addBranch': { en: '+ Branch', zh: '+ 分支' },
+  'mergeRows.label': { en: 'Merge rows', zh: '合并多行' },
+  'mergeRows.hint': {
+    en: 'Rows triggered close together share one message. Opening it shows only that batch. Conditions are still checked for each row.',
+    zh: '短时间内触发的多行合成一条消息，点开只看这一批。条件仍逐行判断。',
+  },
+  'mergeRows.title': { en: 'Message title', zh: '消息标题' },
+  'mergeRows.titlePlaceholder': { en: 'Leave blank to use the rule name', zh: '留空使用规则名称' },
+  'mergeRows.defaultTitle': { en: 'Automation notification', zh: '自动化通知' },
+  'mergeRows.titleTemplateError': {
+    en: 'Use fixed text for the merged title. Remove {{...}} references.',
+    zh: '合并消息的标题只能使用固定文字，请删除 {{...}} 变量。',
+  },
+  'mergeRows.titleLengthError': { en: 'Use at most 200 characters for the title.', zh: '合并消息的标题不能超过 200 个字符。' },
+  'mergeRows.view': { en: 'View to open', zh: '打开的视图' },
+  'mergeRows.missingView': { en: 'The original view is unavailable. Choose another view.', zh: '原视图不可用，请重新选择' },
+  'mergeRows.needView': { en: 'Select a grid view on this sheet.', zh: '请选择本表的网格视图。' },
+  'mergeRows.needMessage': { en: 'Enter a notification message to send for each row.', zh: '取消合并后，请填写逐行发送的通知内容。' },
+  'mergeRows.quiet': { en: 'Wait after the last row (seconds)', zh: '最后一行后等待（秒）' },
+  'mergeRows.maxWait': { en: 'Maximum wait (seconds)', zh: '最长等待（秒）' },
+  'mergeRows.quietError': { en: 'Enter a whole number from 2 to 60 seconds.', zh: '等待时间须为 2 到 60 秒之间的整数。' },
+  'mergeRows.maxWaitError': {
+    en: 'Enter whole seconds, at least the wait after the last row and at most 300.',
+    zh: '最长等待时间须为整数，不能短于最后一行后的等待时间，也不能超过 300 秒。',
+  },
+  'mergeRows.triggerError': {
+    en: 'This trigger cannot merge rows. Choose a record creation, record update, field change, form submission or date field trigger, or turn off Merge rows.',
+    zh: '当前触发器不支持合并多行。请选择新增记录、更新记录、字段值变更、提交表单或日期字段触发，或取消勾选「合并多行」。',
+  },
+  'mergeRows.stepError': {
+    en: 'Remove step output references and any step key on the merged message, or turn off Merge rows.',
+    zh: '请移除步骤结果引用和合并消息的步骤标识，或取消勾选「合并多行」。',
+  },
+  'mergeRows.configError': {
+    en: 'This merge configuration is unsupported. Turn Merge rows off and on to set it up again.',
+    zh: '合并设置不受支持，请取消勾选「合并多行」后重新设置。',
+  },
+  'mergeRows.preview': { en: '{title}: 20 rows need attention', zh: '{title}：有 20 行待处理' },
+  'mergeRows.groupPreview': { en: '{title}: A batch of records needs attention', zh: '{title}：有一批记录待处理' },
+  'mergeRows.groupVisibility': {
+    en: 'Each reader sees only the rows they have permission to read.',
+    zh: '每位群成员打开消息后，只能看到自己有权查看的行。',
+  },
+  'mergeApproval.short': { en: 'Batch approval', zh: '整批审批' },
+  'mergeApproval.label': { en: 'Start one approval per batch', zh: '整批发起一个审批' },
+  'mergeApproval.hint': {
+    en: 'Rows triggered close together start one approval, just like a manual batch push.',
+    zh: '短时间内触发的多行合成一个审批，和手工"批量下推"一样。',
+  },
+  'mergeApproval.only': { en: 'Batch approval must be the only action in this rule.', zh: '整批审批必须是规则中唯一的动作。' },
+  'mergeApproval.creator': {
+    en: 'Only the rule creator can change or enable this rule.',
+    zh: '只有规则创建人可以修改或启用这条规则。',
+  },
+  'mergeApproval.repeat': {
+    en: 'A row that triggers again while its approval in this workflow is still open is skipped. After that approval ends, it can start a new one.',
+    zh: '同一行在这个流程里的审批还没结束时再次触发，会跳过；审批结束后再触发，照常发起。',
+  },
+  'mergeApproval.workflow': { en: 'Batch workflow for this sheet', zh: '本表批量下推流程' },
+  'mergeApproval.reselect': { en: 'Select workflow again', zh: '重新选择流程' },
+  'mergeApproval.limit': {
+    en: 'Workflows that require form input, manual assignee selection, post entry or assignment by owner column cannot run automatically.',
+    zh: '需要填写表单、手选办理人、岗位填写或按负责人列分派的流程不支持整批审批。',
+  },
+  'mergeApproval.unavailable': {
+    en: 'The selected workflow is unavailable. Select another workflow.',
+    zh: '原流程不可用，请重新选择流程。',
+  },
+  'mergeApproval.noWorkflow': {
+    en: 'Set up a linked or default batch workflow for this sheet first.',
+    zh: '请先为本表关联批量下推流程或设置默认流程。',
+  },
+  'mergeApproval.loadError': {
+    en: 'Could not load batch workflows for this sheet. Check your access and try again.',
+    zh: '无法读取本表批量下推流程，请检查权限后重试。',
+  },
+  'mergeApproval.triggerError': {
+    en: 'Batch approval requires a record creation, record update, field change, form submission or date field trigger.',
+    zh: '整批审批只支持新增记录、更新记录、字段值变更、提交表单或日期字段触发。',
+  },
+  'mergeApproval.configError': {
+    en: 'Unsupported batch approval settings. Turn batch approval off and on to configure it again.',
+    zh: '整批审批设置不受支持，请取消勾选「整批发起一个审批」后重新设置。',
+  },
+  'mergeApproval.simulated': {
+    en: 'A test run only simulates batch approval. No approval is created.',
+    zh: '试运行只模拟整批审批，不会创建审批。',
+  },
+  'mergeRows.simulated': {
+    en: 'Test Run only simulates merged messages. No rows are batched and no message is sent.',
+    zh: '测试运行只模拟合并消息，不会将行加入批次，也不会发送消息。',
+  },
   // 客户反馈 2026-10-21 item 1 follow-up: the UI test run is always a simulation (client.testAutomationRule
   // posts no mode, so the route runs `simulate`); the copy says so instead of warning about real sends.
   'testRun.warning': {
@@ -1841,6 +2010,8 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'manager.viewLogs': { en: 'View Logs', zh: '查看日志' },
   'manager.viewFlow': { en: 'Flow view', zh: '流程视图' },
   'manager.templatesOpen': { en: 'From a template', zh: '从模板新建' },
+  'manager.trainingTitle': { en: 'New hire training', zh: '新人培训' },
+  'manager.trainingDescription': { en: 'Learning admins can assign courses, schedule reminders and allow exam retakes for new hires across the organization.', zh: '学习管理员可为本组织新人自动指派课程，设置催办和补考。' },
   'manager.templatesTitle': { en: 'Templates', zh: '模板' },
   'manager.templatesHint': { en: 'A template only fills a new draft in the editor. Nothing is saved or enabled until you save it yourself.', zh: '模板只在编辑器里生成一份新草稿；你自己保存之前，什么都不会保存或启用。' },
   'manager.templateLockedBadge': { en: 'Locked', zh: '未开放' },
@@ -3244,6 +3415,117 @@ function nonNegativeCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null
 }
 
+// automation-log-service.ts supplies both a code and Chinese display text. The
+// display text takes precedence when a pending retry overrides the usual wording.
+const BATCH_STATUSES = {
+  open: ['等待合并', 'Waiting to merge'],
+  sealed: ['等待发送', 'Waiting to send'],
+  sending: ['正在发送', 'Sending'],
+  sent: ['已发送', 'Sent'],
+  partly: ['部分发送', 'Partially sent'],
+  failed: ['发送失败', 'Send failed'],
+  cancelled: ['已取消', 'Cancelled'],
+  unknown: ['发送结果待核实', 'Delivery unconfirmed'],
+  retry: ['等待重试', 'Waiting to retry'],
+} as const
+
+const APPROVAL_STATUSES = {
+  ...BATCH_STATUSES,
+  sealed: ['等待发起审批', 'Waiting to start approval'],
+  sending: ['正在发起审批', 'Starting approval'],
+  sent: ['已发起审批', 'Approval started'],
+  failed: ['审批发起失败', 'Failed to start approval'],
+} as const
+
+const BATCH_REASONS = {
+  sheet_deleted: ['数据表已删除', 'Sheet deleted'],
+  rule_deleted: ['规则已删除', 'Rule deleted'],
+  rule_disabled: ['规则已停用', 'Rule disabled'],
+  action_removed: ['消息动作已删除', 'Message action removed'],
+  action_changed: ['消息动作已更改', 'Message action changed'],
+  merge_disabled: ['已关闭合并多行', 'Row merging disabled'],
+  view_unavailable: ['视图不可用', 'View unavailable'],
+  records_deleted: ['记录已删除', 'Records deleted'],
+  no_readable_rows: ['没有可以查看的行', 'No visible rows'],
+  creator_unauthorized: ['规则创建人已无权限', 'Rule creator no longer has access'],
+  no_recipients: ['没有接收人', 'No recipients'],
+  member_group_missing: ['成员组不存在', 'Member group missing'],
+  roster_unavailable: ['无法读取成员名单', 'Could not load members'],
+  recipient_not_authorized: ['接收人不在可选人员范围内', 'Recipient is outside the allowed group'],
+  dingtalk_not_linked: ['未绑定可用的钉钉账号', 'No active DingTalk account linked'],
+  dingtalk_unavailable: ['钉钉暂不可用', 'DingTalk temporarily unavailable'],
+  dingtalk_refused: ['钉钉拒绝发送', 'DingTalk rejected the message'],
+  dingtalk_unknown: ['无法确认钉钉是否收到消息，未自动重发', 'DingTalk receipt unconfirmed. No automatic resend.'],
+  internal_error: ['系统出错，多次重试仍未成功', 'System error after multiple retries'],
+  approval_template_changed: ['批量下推流程或发布版本已变化或不可用，请重新选择流程', 'The workflow or its published version changed or is unavailable. Select the workflow again.'],
+  approval_rule_changed: ['合并审批规则已更改', 'The batch approval rule changed.'],
+  approval_rows_changed: ['本批记录已变化，请重新核对', 'The rows in this batch changed. Check them again.'],
+  approval_pending: ['上一个审批还没结束，已跳过', 'Skipped: the previous approval is still open.'],
+  approval_failed: ['审批未发起，请检查流程设置和发起权限', 'Approval did not start. Check the workflow settings and permission to start approvals.'],
+} as const
+
+function batchLabel(labels: Record<string, readonly [string, string]>, value: unknown, isZh: boolean): string | null {
+  if (typeof value !== 'string' || !value) return null
+  const pair = Object.hasOwn(labels, value) ? labels[value] : Object.values(labels).find(([zh]) => zh === value)
+  return pair?.[isZh ? 0 : 1] ?? null
+}
+
+export function batchReasonLabel(reason: unknown, isZh: boolean): string | null {
+  if (reason === '系统出错') return isZh ? '系统出错' : 'System error'
+  return batchLabel(BATCH_REASONS, reason, isZh)
+}
+
+export function isSimulatedMerge(output: unknown): boolean {
+  if (!output || typeof output !== 'object' || !('plan' in output)) return false
+  const plan = output.plan
+  return plan !== null && typeof plan === 'object' && 'wouldMerge' in plan && plan.wouldMerge === true
+}
+
+/** A successful step only collected the row. The live delivery result may be absent. */
+export function automationBatchStepText(output: unknown, isZh: boolean, actionType?: string): string | null {
+  if (!output || typeof output !== 'object' || Array.isArray(output)) return null
+  const approval = actionType === 'start_approval'
+  const group = actionType === 'send_dingtalk_group_message'
+  if (isSimulatedMerge(output)) return automationLabel(approval ? 'mergeApproval.simulated' : 'mergeRows.simulated', isZh)
+  const { message, batchResult } = output as Record<string, unknown>
+  if (message !== '已加入批次' && !batchResult) return null
+  const joined = isZh ? '已加入批次' : 'Added to batch'
+  if (!batchResult || typeof batchResult !== 'object' || Array.isArray(batchResult)) return joined
+  const headline = [joined]
+  const batch = batchResult as Record<string, unknown>
+  const statuses = approval ? APPROVAL_STATUSES : BATCH_STATUSES
+  const status = batchLabel(statuses, batch.label, isZh) ?? batchLabel(statuses, batch.status, isZh)
+  const reason = batchReasonLabel(batch.reasonText, isZh)
+    ?? batchReasonLabel(batch.label === '等待重试' && batch.reason === 'internal_error' ? '系统出错' : batch.reason, isZh)
+  if (status) headline.push(status)
+  if (reason) headline.push(reason)
+  const counts: string[] = []
+  const rows = nonNegativeCount(batch.rows)
+  if (rows !== null) counts.push(isZh ? `${rows} 行` : `${rows} ${rows === 1 ? 'row' : 'rows'}`)
+  // Approval counts describe the single request. Only message counts describe recipients.
+  if (approval) {
+    const skipped = nonNegativeCount(batch.skipped)
+    // When every row was skipped the reason already says so.
+    if (skipped && batch.reason !== 'approval_pending') counts.push(isZh
+      ? `${skipped} 行的上一个审批还没结束，已跳过`
+      : `${skipped} skipped: previous approval still open`)
+    return [headline.join(' · '), counts.join(' · ')].filter(Boolean).join('\n')
+  }
+  for (const [key, zh, en] of [
+    ['sent', '已发送', 'sent'], ['failed', '失败', 'failed'],
+    ['skipped', '已跳过', 'skipped'], ['unknown', '待核实', 'unconfirmed'],
+  ] as const) {
+    const count = nonNegativeCount(batch[key])
+    if (count === null) continue
+    if (group) {
+      const groups = `${count} ${count === 1 ? 'group' : 'groups'}`
+      const detail = key === 'sent' ? `Sent to ${groups}` : `${groups} ${en}`
+      counts.push(isZh ? `${zh} ${count} 个群` : detail)
+    } else counts.push(isZh ? `${zh} ${count} 人` : `${count} ${en}`)
+  }
+  return [headline.join(' · '), counts.join(' · ')].filter(Boolean).join('\n')
+}
+
 /**
  * 客户反馈 2026-10-21 (a): reads a send_dingtalk_person_message step output that skipped at least one
  * recipient. Counts only — the ids in `skippedUserIds` are never read here.
@@ -3296,11 +3578,13 @@ const LEGACY_DINGTALK_NOT_LINKED_ERROR = /^\s*DingTalk account not linked for us
  * - A legacy DingTalk person-message error (it listed the raw user ids) becomes a values-free sentence, any locale.
  * - zh: a step whose output carries the values-free unreachable reason code already reads as the Chinese
  *   count sentence (automationStepOutputView), so the English error line is not shown.
- * - Anything else: the error as stored (callers still pass it through summarizeStepError).
+ * - en: translate the two fixed batch collector errors. Other errors stay as stored.
  */
 export function automationStepErrorText(error: unknown, output: unknown, isZh: boolean): string {
   if (error === null || error === undefined || error === '') return ''
   const text = String(error)
+  if (!isZh && text === '加入批次失败') return 'Failed to add the row to the batch.'
+  if (!isZh && text === '当前步骤不能合并多行') return 'This step cannot merge rows.'
   if (LEGACY_DINGTALK_NOT_LINKED_ERROR.test(text)) return automationLabel('log.reason.dingtalkLegacyNotLinked', isZh)
   if (
     isZh

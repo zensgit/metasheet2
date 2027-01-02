@@ -235,11 +235,16 @@ function placementsPage(all: Placement[], visible: Row[], query: string): Respon
 
 /** `PUT …/:taskId` `{ groupId, position }` as the contract applies it. */
 function applyPlace(groups: Group[], placements: Placement[], visible: Row[], taskId: string, rawBody: string | undefined): Response {
-  const { groupId, position } = JSON.parse(rawBody ?? '{}') as { groupId: string | null; position: number }
+  const { groupId, position, expectedGroupId } = JSON.parse(rawBody ?? '{}') as { groupId: string | null; position: number; expectedGroupId?: string | null }
   const target = groupId === null ? groups.find((group) => group.isDefault) : groups.find((group) => group.id === groupId)
   if (!target) return codeResponse('INVALID_GROUP')
   const ids = new Set(visible.map((item) => item.id))
   const targetId = target.id ?? LANDED
+  if (expectedGroupId !== undefined) {
+    const fallback = groups.find((group) => group.isDefault)?.id
+    const now = placements.find((placement) => placement.taskId === taskId)?.groupId ?? fallback
+    if (now !== (expectedGroupId ?? fallback)) return codeResponse('TASK_GROUP_CHANGED', 409)
+  }
   const others = placements
     .filter((placement) => placement.groupId === targetId && placement.taskId !== taskId && ids.has(placement.taskId))
     .sort(byPlacement)
@@ -1299,21 +1304,21 @@ describe('/tasks — keyboard moves (design §6.3)', () => {
   it('up: one PUT naming the default group null and the index one less; the board shows the server\'s order after', async () => {
     const el = await mountAt('/tasks')
     await clickIn(el, 't2', 'tasks-group-move-up')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0,"expectedGroupId":null}'])
     expect(layout(el)[0]).toEqual(['tg_def', ['t2', 't5', 't6'], ['t3']])
   })
 
   it('down inside a custom group names that group', async () => {
     const el = await mountAt('/tasks')
     await clickIn(el, 't4', 'tasks-group-move-down')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t4 {"groupId":"tg_a","position":1}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t4 {"groupId":"tg_a","position":1,"expectedGroupId":"tg_a"}'])
     expect(layout(el)[1]).toEqual(['tg_a', ['t1', 't4'], []])
   })
 
   it('a tail row joins the order at its end', async () => {
     const el = await mountAt('/tasks')
     await clickIn(el, 't3', 'tasks-group-add-to-order')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t3 {"groupId":null,"position":3}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t3 {"groupId":null,"position":3,"expectedGroupId":null}'])
     expect(layout(el)[0]).toEqual(['tg_def', ['t5', 't2', 't6', 't3'], []])
   })
 
@@ -1410,11 +1415,20 @@ describe('/tasks — keyboard moves (design §6.3)', () => {
     down.click()
     await flush()
     await pick(el, 't1', 'tg_b')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0,"expectedGroupId":null}'])
     // The refused pick does not stay in the select: it still shows the task's group.
     expect((inRow(el, 't1', 'tasks-group-move-to') as HTMLSelectElement).value).toBe('tg_a')
     answer.resolve(applyPlace(userGroups, userPlacements, assigned, 't2', '{"groupId":null,"position":0}'))
     await flush()
+  })
+
+  it('a sort on an old page does not take a task back out of the group it was moved to since', async () => {
+    const el = await mountAt('/tasks')
+    userPlacements = [...userPlacements.filter((placement) => placement.taskId !== 't2'), at('tg_b', 't2', 0)]
+    await clickIn(el, 't2', 'tasks-group-move-up')
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0,"expectedGroupId":null}'])
+    expect(text(el, 'tasks-groups-banner')).toContain('这条任务已被移到别的分组，没有调整顺序。已显示最新分组。')
+    expect(layout(el)).toEqual([['tg_def', ['t5', 't6'], ['t3']], ['tg_a', ['t4', 't1'], []], ['tg_b', ['t2'], []]])
   })
 
   it('two moves in the same tick send one request', async () => {
@@ -1422,7 +1436,7 @@ describe('/tasks — keyboard moves (design §6.3)', () => {
     inRow(el, 't2', 'tasks-group-move-up').click()
     inRow(el, 't4', 'tasks-group-move-down').click()
     await flush()
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0,"expectedGroupId":null}'])
   })
 
   it('an ok re-reads the groups and the placements once each, and not the rows', async () => {
@@ -1447,7 +1461,7 @@ describe('/tasks — keyboard moves (design §6.3)', () => {
     const el = await mountAt('/tasks')
     expect(layout(el)[0]).toEqual(['tg_def', ['t5', 't2', 't6'], ['t3']])
     await clickIn(el, 't6', 'tasks-group-move-up')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":1}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":1,"expectedGroupId":null}'])
   })
 })
 
@@ -1595,7 +1609,7 @@ describe('/tasks — the personal default group\'s first write', () => {
     const el = await mountAt('/tasks')
     expect(section(el, '').getAttribute('data-default')).toBe('true')
     await clickIn(el, 't2', 'tasks-group-add-to-order')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0,"expectedGroupId":null}'])
     expect(reads(USER_GROUPS)).toBe(2)
     expect(layout(el)).toEqual([[LANDED, ['t2'], ['t1', 't3', 't4']]])
     expect(disabled(must(section(el, LANDED), 'tasks-group-rename'))).toBe(false)
@@ -1608,8 +1622,8 @@ describe('/tasks — the personal default group\'s first write', () => {
     await clickIn(el, 't2', 'tasks-group-add-to-order')
     await clickIn(el, 't3', 'tasks-group-add-to-order')
     expect(writes()).toEqual([
-      'PUT /api/task-groups/items/t2 {"groupId":null,"position":0}',
-      'PUT /api/task-groups/items/t3 {"groupId":null,"position":1}',
+      'PUT /api/task-groups/items/t2 {"groupId":null,"position":0,"expectedGroupId":null}',
+      'PUT /api/task-groups/items/t3 {"groupId":null,"position":1,"expectedGroupId":null}',
     ])
   })
 
@@ -1631,21 +1645,21 @@ describe('/tasks — drag and drop (design §6.2)', () => {
   it('before a row: that row\'s index', async () => {
     const el = await mountAt('/tasks')
     await drag(el, 't1', { row: 't4' })
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t1 {"groupId":"tg_a","position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t1 {"groupId":"tg_a","position":0,"expectedGroupId":"tg_a"}'])
     expect(layout(el)[1]).toEqual(['tg_a', ['t1', 't4'], []])
   })
 
   it('on a row\'s lower half: after it', async () => {
     const el = await mountAt('/tasks')
     await drag(el, 't5', { row: 't6', after: true })
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t5 {"groupId":null,"position":2}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t5 {"groupId":null,"position":2,"expectedGroupId":null}'])
     expect(layout(el)[0]).toEqual(['tg_def', ['t2', 't6', 't5'], ['t3']])
   })
 
   it('past the task\'s own place, the index counts the rows without the task', async () => {
     const el = await mountAt('/tasks')
     await drag(el, 't5', { row: 't6' })
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t5 {"groupId":null,"position":1}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t5 {"groupId":null,"position":1,"expectedGroupId":null}'])
     expect(layout(el)[0]).toEqual(['tg_def', ['t2', 't5', 't6'], ['t3']])
   })
 
@@ -1701,7 +1715,7 @@ describe('/tasks — drag and drop (design §6.2)', () => {
     expect(start.defaultPrevented).toBe(true)
     rowOf(el, 't1').dispatchEvent(dragEvent('drop'))
     await flush()
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0,"expectedGroupId":null}'])
     answer.resolve(applyPlace(userGroups, userPlacements, assigned, 't2', '{"groupId":null,"position":0}'))
     await flush()
   })
@@ -1836,7 +1850,7 @@ describe('account-scoped group responses', () => {
       const el = await mountAt(path)
       await clickIn(el, 't2', 'tasks-group-add-to-order')
       const target = personal ? '/api/task-groups/items/t2' : '/api/task-lists/tl_1/group-items/t2'
-      expect(writes()).toEqual(['PUT ' + target + ' {"groupId":null,"position":0}'])
+      expect(writes()).toEqual(['PUT ' + target + ' {"groupId":null,"position":0,"expectedGroupId":null}'])
       expect(layout(el)[0][1]).toEqual(['t2'])
       switchBoard(path)
       late.resolve(jsonResponse(200, { taskId: 't2', groupId: personal ? LANDED : 'tg_l1', position: 0 }))
@@ -2072,7 +2086,7 @@ describe('/tasks — group writes', () => {
     await click(section(el, 'tg_a'), 'tasks-group-delete-confirm-yes')
     must(section(el, 'tg_a'), 'tasks-group-delete-error')
     await clickIn(el, 't2', 'tasks-group-move-up')
-    expect(writes()).toEqual(['DELETE /api/task-groups/tg_a', 'PUT /api/task-groups/items/t2 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['DELETE /api/task-groups/tg_a', 'PUT /api/task-groups/items/t2 {"groupId":null,"position":0,"expectedGroupId":null}'])
     expect(shown(el, 'tasks-group-delete-error')).toBeNull()
   })
 
@@ -2740,7 +2754,7 @@ describe('C8 — automatic board refresh safety', () => {
     rowOf(el, 't6').dispatchEvent(dragEvent('drop', 1))
     handle.dispatchEvent(dragEvent('dragend'))
     await flush()
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":2}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":2,"expectedGroupId":null}'])
     expect(layout(el)[0]).toEqual(['tg_def', ['t5', 't6', 't2'], ['t3']])
   })
 
@@ -3170,6 +3184,33 @@ describe('/task-lists/:id — filtered board', () => {
     listPlacements.tl_1 = ['t1', 't2', 't3'].map((id, index) => at('tg_x', id, index))
   })
 
+  it('keeps hidden placements and disables dragging while filtering by assignee', async () => {
+    const person = { userId: 'u1', name: 'Alex', completedAt: null }
+    listRows.tl_1 = [row('t1', { assignees: [person] }), row('t2', { assignees: [] }), row('t3', { assignees: [person] })]
+    const el = await mountAt('/task-lists/tl_1')
+    const select = must(el, 'tasks-list-detail-assignee') as HTMLSelectElement
+    select.value = 'u1'
+    select.dispatchEvent(new Event('change'))
+    await flush()
+    expect(layout(el)[1]).toEqual(['tg_x', ['t1', 't3'], []])
+    expect(handles(el)).toEqual(['false', 'false'])
+    expect(moveState(el, 't1').down).toBe(true)
+    await drag(el, 't3', { row: 't1' })
+    expect(writes()).toEqual([])
+  })
+
+  it('blocks drag sorting under the overdue filter and restores it on clear', async () => {
+    const old = { due_date: '2000-01-01', due_time: null, time_zone: 'UTC' }
+    listRows.tl_1 = [row('t1', old), row('t2'), row('t3', old)]
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-summary-overdue')
+    expect(handles(el)).toEqual(['false', 'false'])
+    await drag(el, 't3', { row: 't1' })
+    expect(writes()).toEqual([])
+    await click(el, 'tasks-list-detail-clear-filters')
+    expect(handles(el)).toEqual(['true', 'true', 'true'])
+  })
+
   it.each(['status', 'title'])('counts hidden placed and unsorted rows and moves past a hidden position under a %s filter', async (filter) => {
     const el = await mountAt('/task-lists/tl_1')
     const before = calls().length
@@ -3187,7 +3228,7 @@ describe('/task-lists/:id — filtered board', () => {
     expect(text(el, 'tasks-groups-hidden-by-filter')).toBe('另有 2 项不在当前筛选结果中')
     inRow(el, 't1', 'tasks-group-move-down').focus()
     await clickIn(el, 't1', 'tasks-group-move-down')
-    expect(writes()).toEqual(['PUT /api/task-lists/tl_1/group-items/t1 {"groupId":"tg_x","position":2}'])
+    expect(writes()).toEqual(['PUT /api/task-lists/tl_1/group-items/t1 {"groupId":"tg_x","position":2,"expectedGroupId":"tg_x"}'])
     expect(document.activeElement).toBe(inRow(el, 't1', 'tasks-group-move-to'))
     expect(layout(el)[1]).toEqual(['tg_x', ['t3', 't1'], []])
 
@@ -3462,7 +3503,7 @@ describe('/task-lists/:id — moves and group writes', () => {
   it('the list\'s default group has an id and is still sent as null', async () => {
     const el = await mountAt('/task-lists/tl_1')
     await clickIn(el, 't2', 'tasks-group-add-to-order')
-    expect(writes()).toEqual(['PUT /api/task-lists/tl_1/group-items/t2 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-lists/tl_1/group-items/t2 {"groupId":null,"position":0,"expectedGroupId":null}'])
     expect(layout(el)[0]).toEqual(['tg_l1', ['t2'], ['t1']])
     expect(reads(listGroupsRead())).toBe(2)
     expect(reads(listPlacementsRead())).toBe(2)
@@ -3477,7 +3518,7 @@ describe('/task-lists/:id — moves and group writes', () => {
     await drag(el, 't2', { row: 't3' })
     expect(writes()).toEqual([
       'PUT /api/task-lists/tl_1/group-items/t1 {"groupId":"tg_x","position":1}',
-      'PUT /api/task-lists/tl_1/group-items/t2 {"groupId":null,"position":0}',
+      'PUT /api/task-lists/tl_1/group-items/t2 {"groupId":null,"position":0,"expectedGroupId":null}',
       'PUT /api/task-lists/tl_1/group-items/t2 {"groupId":"tg_x","position":0}',
     ])
     expect(layout(el)).toEqual([
@@ -3787,7 +3828,7 @@ describe('/tasks — title search and the board', () => {
     })
     await typeSearch(el, 'task')
     await clickIn(el, 't6', 'tasks-group-move-up')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":0,"expectedGroupId":null}'])
     // The server's order: t6, t5, t2 — the hidden task keeps its place in the index space.
     expect(userPlacements.filter((p) => p.groupId === 'tg_def').sort((a, b) => a.position - b.position).map((p) => p.taskId)).toEqual(['t6', 't5', 't2'])
   })
@@ -3882,7 +3923,7 @@ describe('/tasks — the status filter and the board (G2-core)', () => {
     seedWithPlacedDone()
     const el = await mountAt('/tasks')
     await clickIn(el, 't6', 'tasks-group-move-up')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":0,"expectedGroupId":null}'])
     expect(layout(el)[0]).toEqual(['tg_def', ['t6', 't5'], ['t3']])
     expect(text(el, 'tasks-groups-live')).toBe('已移到第 1 位')
     // The server's order: t6, t5, t2 — the hidden task keeps its place in the index space.
@@ -3893,7 +3934,7 @@ describe('/tasks — the status filter and the board (G2-core)', () => {
     seedWithPlacedDone()
     const el = await mountAt('/tasks')
     await clickIn(el, 't5', 'tasks-group-move-down')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t5 {"groupId":null,"position":2}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t5 {"groupId":null,"position":2,"expectedGroupId":null}'])
     expect(layout(el)[0]).toEqual(['tg_def', ['t6', 't5'], ['t3']])
     expect(text(el, 'tasks-groups-live')).toBe('已移到第 2 位')
   })
@@ -3902,7 +3943,7 @@ describe('/tasks — the status filter and the board (G2-core)', () => {
     seedWithPlacedDone()
     const el = await mountAt('/tasks')
     await clickIn(el, 't1', 'tasks-group-move-up')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t1 {"groupId":"tg_a","position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t1 {"groupId":"tg_a","position":0,"expectedGroupId":"tg_a"}'])
     await pick(el, 't4', '')
     expect(writes()[1]).toBe('PUT /api/task-groups/items/t4 {"groupId":null,"position":3}')
     expect(layout(el)[0]).toEqual(['tg_def', ['t5', 't6', 't4'], ['t3']])
@@ -3959,7 +4000,7 @@ describe('/tasks — the status filter and the board (G2-core)', () => {
     expect(shown(el, 'tasks-groups-hidden-by-filter')).toBeNull()
     expect(layout(el)[0]).toEqual(['tg_def', ['t5', 't2', 't6'], ['t3']])
     await clickIn(el, 't6', 'tasks-group-move-up')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":1}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":1,"expectedGroupId":null}'])
     expect(layout(el)[0]).toEqual(['tg_def', ['t5', 't6', 't2'], ['t3']])
   })
 
@@ -4001,7 +4042,7 @@ describe('/tasks — the status filter and the board (G2-core)', () => {
     expect(shown(el, 'tasks-groups-reorder-off')).toBeNull()
     expect(layout(el)).toEqual(GROUPED_LAYOUT)
     await clickIn(el, 't2', 'tasks-group-move-up')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0,"expectedGroupId":null}'])
   })
 })
 
@@ -4975,7 +5016,7 @@ describe('/tasks — the due filter, the order and the board', () => {
     expect(text(el, 'tasks-groups-hidden-by-filter')).toBe('另有 1 项已分组任务不在当前筛选结果中，未显示')
     expect(shown(el, 'tasks-list-refresh')).toBeNull()
     await clickIn(el, 't6', 'tasks-group-move-up')
-    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":0}'])
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":0,"expectedGroupId":null}'])
     expect(userPlacements.filter((p) => p.groupId === 'tg_def').sort((a, b) => a.position - b.position).map((p) => p.taskId)).toEqual(['t6', 't5', 't2'])
   })
 
@@ -5081,7 +5122,7 @@ describe('/tasks — the due filter, the order and the board', () => {
       expect(shownAll(el, 'tasks-list-item-link').map((link) => link.textContent?.trim())).toEqual(['Title-new'])
       expect(disabled(inRow(el, 'new', 'tasks-group-add-to-order'))).toBe(true)
       await pick(el, 'new', 'tg_b')
-      const original = 'PUT /api/task-groups/items/t6 {"groupId":null,"position":1}'
+      const original = 'PUT /api/task-groups/items/t6 {"groupId":null,"position":1,"expectedGroupId":null}'
       expect(writes()).toEqual([original])
       userPlacements = [at('tg_a', 'new', 0)]
       answer.resolve(jsonResponse(status, status === 200 ? { taskId: 't6', groupId: 'tg_def', position: 1 } : {}))

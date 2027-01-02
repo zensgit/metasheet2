@@ -417,6 +417,7 @@ export interface ApprovalInstanceRow {
   request_no: string | null
   form_snapshot: Record<string, unknown> | null
   current_node_key: string | null
+  org_id?: string | null
   created_at: Date
   updated_at: Date
 }

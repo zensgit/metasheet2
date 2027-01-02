@@ -1,0 +1,1078 @@
+{
+  "schema": "suggested-synthetic-projection-v1",
+  "status": "product-default",
+  "expectationStatus": "产品默认",
+  "notes": [
+    "合成输入只供测试，不是生产 API。数值为十进制文本，应按产品默认规则在边界转换。",
+    "未显式提供的租户、账套与库存快照沿用本例顶层范围。fresh、completeScope 由受信任的上游判断，不能由用户端自行声明。",
+    "review 返回不携带数值。原因是测试标签，可显式映射到实现的受控错误码。分组结果按键比较，输入顺序不影响结果。"
+  ],
+  "cases": [
+    {
+      "id": "S01",
+      "note": "两个项目共用一份库存",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "ready",
+        "lineCount": 2,
+        "groups": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "demand": "100",
+            "netAvailable": "70",
+            "shortage": "30",
+            "inTransit": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S02",
+      "note": "第二版替换首项，独立对照 S01",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1v2",
+            "stockPrepLineId": "L1v2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "80"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "ready",
+        "lineCount": 2,
+        "groups": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "demand": "120",
+            "netAvailable": "70",
+            "shortage": "50",
+            "inTransit": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S03",
+      "note": "倒序并重传一行",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          },
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "ready",
+        "lineCount": 2,
+        "groups": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "demand": "100",
+            "netAvailable": "70",
+            "shortage": "30",
+            "inTransit": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S04",
+      "note": "同键异值",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "61"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "conflicting_line",
+        "groups": null
+      }
+    },
+    {
+      "id": "S05",
+      "note": "不同仓不能互抵，W1 余10不能抵 W2 缺30",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W2",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          },
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W2",
+            "issueUnit": "pcs",
+            "netAvailable": "10",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "ready",
+        "lineCount": 2,
+        "groups": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "demand": "60",
+            "netAvailable": "70",
+            "shortage": "0",
+            "inTransit": "0"
+          },
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W2",
+            "issueUnit": "pcs",
+            "demand": "40",
+            "netAvailable": "10",
+            "shortage": "30",
+            "inTransit": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S06",
+      "note": "零可用是有效记录",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "0",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "ready",
+        "lineCount": 2,
+        "groups": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "demand": "100",
+            "netAvailable": "0",
+            "shortage": "100",
+            "inTransit": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S07",
+      "note": "没有记录，不能补零",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": []
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "missing_stock",
+        "groups": null
+      }
+    },
+    {
+      "id": "S08",
+      "note": "过期库存",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": false
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "stale_stock",
+        "groups": null
+      }
+    },
+    {
+      "id": "S09",
+      "note": "仅有另一种单位的库存，没有换算关系",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "box",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "unit_mismatch",
+        "groups": null
+      }
+    },
+    {
+      "id": "S10",
+      "note": "可用已扣占用，在途单列",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "25",
+            "fresh": true,
+            "reservedAlreadyDeducted": "8"
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "ready",
+        "lineCount": 2,
+        "groups": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "demand": "100",
+            "netAvailable": "70",
+            "shortage": "30",
+            "inTransit": "25"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S11",
+      "note": "只授权可见一行，不透露另一行或总体数量",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": false,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "scope_incomplete",
+        "groups": null
+      }
+    },
+    {
+      "id": "S12",
+      "note": "小数合计无尾差",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "kg",
+            "issueQtyFinal": "0.1"
+          },
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "kg",
+            "issueQtyFinal": "0.2"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "kg",
+            "netAvailable": "0.3",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "ready",
+        "lineCount": 2,
+        "groups": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "kg",
+            "demand": "0.3",
+            "netAvailable": "0.3",
+            "shortage": "0",
+            "inTransit": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S13",
+      "note": "上游只有部分结果",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "partial",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "partial_input",
+        "groups": null
+      }
+    },
+    {
+      "id": "S14",
+      "note": "其他账套混入",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true,
+            "ledger": "BOOK2"
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "scope_mismatch",
+        "groups": null
+      }
+    },
+    {
+      "id": "S15",
+      "note": "同料同项目不同位置须分别计入",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L3",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "ready",
+        "lineCount": 2,
+        "groups": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "demand": "100",
+            "netAvailable": "70",
+            "shortage": "30",
+            "inTransit": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S16",
+      "note": "同快照同组库存不一致",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          },
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "71",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "conflicting_stock",
+        "groups": null
+      }
+    },
+    {
+      "id": "S17",
+      "note": "负数需求不能直接冲减",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L3",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "-40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "invalid_quantity",
+        "groups": null
+      }
+    },
+    {
+      "id": "S18",
+      "note": "跨租户混入",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40",
+            "tenant": "T2"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "scope_mismatch",
+        "groups": null
+      }
+    },
+    {
+      "id": "S19",
+      "note": "同仓不同料要分组",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M2",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          },
+          {
+            "erpMaterialInternalId": "M2",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "15",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "ready",
+        "lineCount": 2,
+        "groups": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "demand": "60",
+            "netAvailable": "70",
+            "shortage": "0",
+            "inTransit": "0"
+          },
+          {
+            "erpMaterialInternalId": "M2",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "demand": "40",
+            "netAvailable": "15",
+            "shortage": "25",
+            "inTransit": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S20",
+      "note": "行缺单位，不能用库存单位猜测",
+      "input": {
+        "tenant": "T1",
+        "ledger": "BOOK1",
+        "inventorySnapshot": "I1",
+        "completeScope": true,
+        "upstream": "ready",
+        "lines": [
+          {
+            "projectInstance": "P1",
+            "snapshotBatchId": "S1",
+            "stockPrepLineId": "L1",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "issueQtyFinal": "60"
+          },
+          {
+            "projectInstance": "P2",
+            "snapshotBatchId": "S2",
+            "stockPrepLineId": "L2",
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "",
+            "issueQtyFinal": "40"
+          }
+        ],
+        "inventory": [
+          {
+            "erpMaterialInternalId": "M1",
+            "warehouse": "W1",
+            "issueUnit": "pcs",
+            "netAvailable": "70",
+            "inTransit": "0",
+            "fresh": true
+          }
+        ]
+      },
+      "expectationStatus": "产品默认",
+      "expected": {
+        "status": "review",
+        "reason": "missing_unit",
+        "groups": null
+      }
+    }
+  ]
+}

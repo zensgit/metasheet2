@@ -29,6 +29,15 @@ type PlatformAppResponse = PlatformAppSummary & {
   instance: PlatformAppInstanceRecord | null
 }
 
+// The app catalog can be read without installation management rights. Keep
+// per-event preferences and internal delivery cutoffs on the installation path.
+function catalogInstance(req: Request, instance: PlatformAppInstanceRecord | null): PlatformAppInstanceRecord | null {
+  if (instance?.appId !== 'elearning') return instance
+  if (instance.tenantId !== req.authenticatedTenantId || instance.workspaceId !== req.authenticatedTenantId
+    || instance.pluginId !== 'plugin-elearning' || instance.instanceKey !== 'primary') return null
+  return { ...instance, config: { notificationsEnabled: instance.config.notificationsEnabled } }
+}
+
 /**
  * 云课堂 visibility. The master switch comes first and has no exception: while ELEARNING_ENABLED is
  * not exactly 'true' every /api/elearning/* route is unmounted (index.ts), so a card would lead
@@ -186,7 +195,7 @@ export function createPlatformAppsRouter(options: PlatformAppsRouterOptions): Ro
       return res.json({
         list: apps.map((item) => ({
           ...item,
-          instance: instanceByAppId.get(item.id) ?? null,
+          instance: catalogInstance(req, instanceByAppId.get(item.id) ?? null),
         })).filter((app) => visibleInstallation(req, app)),
       })
     } catch (error) {
@@ -214,6 +223,7 @@ export function createPlatformAppsRouter(options: PlatformAppsRouterOptions): Ro
       }
       const attached = await attachInstance(orgId ?? resolveTenantId(req), app)
       if (orgId && attached.instance?.tenantId !== orgId) attached.instance = null
+      attached.instance = catalogInstance(req, attached.instance)
       if (!visibleInstallation(req, attached)) return res.status(404).json({ error: 'Platform app not found' })
       return res.json(attached)
     } catch (error) {

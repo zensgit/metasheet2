@@ -293,10 +293,12 @@ function sourcePayload(id: string): Record<string, unknown> {
   }
 }
 
-async function createAsOwner(id: string): Promise<void> {
+/** Asks for `id` and answers the id it has: in strict organization mode the server gives one. */
+async function createAsOwner(id: string): Promise<string> {
   const res = await as(OWNER).post('/api/data-sources').send(sourcePayload(id))
   expect(res.status).toBe(201)
   expectNoPoison(res.body)
+  return res.body.data.id
 }
 
 function auditCalls(action?: string, resourceId?: string) {
@@ -1110,9 +1112,9 @@ describe('DataSourceManager.countExternalSystemReferencesByIds (batched; same se
 describe('strict data source organization', () => {
   it('limits management, health and owner reads to the verified session organization', async () => {
     vi.mocked(isMultiOrgStrict).mockReturnValue(true)
-    const id = 'dsv-org'
     try {
-      await createAsOwner(id)
+      const id = await createAsOwner('dsv-org')
+      expect(id).not.toBe('dsv-org')
       expect((await as(ADMIN).get('/api/data-sources/' + id)).status).toBe(200)
       const select = (user: Record<string, unknown>) => as(user).post('/api/data-sources/' + id + '/select').send({ table: 'items' })
       expect((await select(OWNER)).status).toBe(200)

@@ -89,6 +89,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/attendance/w4c3b-central-approval-hooks.ts': { sites: { rowLock: 1 }, state: 'writer-unverified' },
   'packages/core-backend/src/auth/AuthService.ts': { sites: { rowLock: 2, write: 2, factWrite: 1, factHelper: 1, lockHelper: 1 }, state: 'module-entry', note: 'Session renewal enters through the single-user reader entry. The last sign-in time write is outside any declared transaction.' },
   'packages/core-backend/src/auth/admin-dingtalk-grants.ts': { sites: { factWrite: 1 }, state: 'writer-unverified', note: 'The external sign-in grant upsert receives a transaction from the administrator single or bulk grant switch, or the directory member grant. The helper has no declaration of its own.' },
+  'packages/core-backend/src/auth/account-locale.ts': { sites: { lockHelper: 1 }, state: 'module-entry', note: 'A preference change locks its own account through the shared reader entry before writing the preference.' },
   'packages/core-backend/src/auth/admin-grant-browser-context.ts': { sites: { rowLock: 2 }, state: 'writer-unverified' },
   'packages/core-backend/src/auth/admin-grant-local-credential.ts': { sites: { rowLock: 2, write: 1, declaration: 1 }, state: 'declares', note: 'Declared: the required password change with provenance, after the settings of its transaction and before its first lock.' },
   'packages/core-backend/src/auth/admin-grant-target-ceremony.ts': { sites: { watermarkWrite: 1 }, state: 'writer-unverified' },
@@ -165,6 +166,11 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/integrations/dingtalk/approval-card-config.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/integrations/dingtalk/work-notification-settings.ts': { sites: { factWrite: 1 }, state: 'writer-unverified' },
   'packages/core-backend/src/multitable/api-token-service.ts': { sites: { lockHelper: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/multitable/batch-push-service.ts': {
+    sites: { rowLock: 1 },
+    state: 'reader-unverified',
+    note: 'checkOwners takes a shared lock on active assignees in ID order during batch submission. It does not write user facts.',
+  },
   'packages/core-backend/src/multitable/batch-workflow-links.ts': {
     sites: { rowLock: 1 },
     state: 'reader-unverified',
@@ -186,12 +192,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/routes/elearning-assignment-results.ts': {
     sites: { rowLock: 1, declaration: 1 },
     state: 'declares',
-    note: 'The results reader and exporter declare the actor shared before locking the account, membership and session.',
-  },
-  'packages/core-backend/src/routes/multitable-batch-push.ts': {
-    sites: { rowLock: 1 },
-    state: 'reader-unverified',
-    note: 'checkOwners takes a shared lock on active assignees in ID order during batch submission. It does not write user facts.',
+    note: 'Results and onboarding declare the actor shared before locking the account, membership and session. Onboarding includes the profile subject or the planned batch owner and learners in that declaration.',
   },
   'packages/core-backend/src/routes/org-profile.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'The profile update reads the acting user with FOR SHARE before updating the organization profile.' },
   'packages/core-backend/src/routes/roles.ts': { sites: { factWrite: 8, factHelper: 1, declaration: 3 }, state: 'declares', note: 'Declared, each as the first lock of its transaction: create and update (the operator, shared), delete (every member of the role, exclusive, and the operator, shared; the members are read before the transaction, held against the capacity limit together with the operator, and read again under the role row lock).' },
@@ -207,6 +208,22 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/services/elearning-certificate-surface.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-credit-adjustment-postgres.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-direct-assignment.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/services/elearning-onboarding-certificates.ts': {
+    sites: { declaration: 1 }, state: 'declares',
+    note: 'Certificate issuance declares all plan owners and prospective graduates shared before owner checks and the locking graduate query.',
+  },
+  'packages/core-backend/src/services/elearning-onboarding-followup.ts': {
+    sites: { declaration: 1 }, state: 'declares',
+    note: 'Follow-ups declare the rule owner and planned learners shared before verifying the owner and rechecking the recipients with row locks.',
+  },
+  'packages/core-backend/src/services/elearning-onboarding-inbox.ts': {
+    sites: { rowLock: 1 }, state: 'reader-unverified',
+    note: 'The inbox helper locks active recipient accounts on the supplied assignment transaction. It does not declare users itself.',
+  },
+  'packages/core-backend/src/services/elearning-onboarding.ts': {
+    sites: { declaration: 1 }, state: 'declares',
+    note: 'The timer declares the owner and planned learners shared before running a batch. Manual runs and work type changes use the shared declaration in the results session reader.',
+  },
   'packages/core-backend/src/services/elearning-question-practice-postgres.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-training-plan-assignment.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/stock-prep-model-settings.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Model configuration changes verify the active administrator account, role grant and organization membership with FOR SHARE.' },
@@ -240,6 +257,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'scripts/ops/staging-attendance-report-digest-rd45-smoke.mjs': { sites: { write: 2, factWrite: 7 }, state: 'ops-script' },
   'scripts/ops/staging-attendance-report-sync-a2-smoke.mjs': { sites: { write: 2, factWrite: 2 }, state: 'ops-script' },
   'scripts/ops/staging-tasks-smoke.mjs': { sites: { write: 2, factWrite: 10 }, state: 'ops-script' },
+  'scripts/ops/stock-prep-offline-users.mjs': { sites: { tableLock: 1, write: 1, factWrite: 3 }, state: 'ops-script', note: 'The offline installer seeds accounts and grants only after requiring an empty local database.' },
   'scripts/ops/stock-preparation-migrate-legacy-operator-role.mjs': { sites: { factWrite: 8 }, state: 'ops-script' },
 })
 

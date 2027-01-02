@@ -29,7 +29,9 @@ const {
   STOCK_PREPARATION_MVP_TABLE_TEMPLATES,
   STOCK_PREPARATION_MVP_REQUIRED_OBJECT_IDS,
 } = require('./stock-preparation-templates.cjs')
-const { planBomSnapshotDiffForReview, CHANGE_TYPES, DIFF_TYPES, REVIEW_STATUSES } = require('./stock-preparation-snapshot-diff.cjs')
+const {
+  planBomSnapshotDiffForReview, planProjectSnapshotDiffForReview, CHANGE_TYPES, DIFF_TYPES, REVIEW_STATUSES,
+} = require('./stock-preparation-snapshot-diff.cjs')
 const { optionalString, isPlainObject } = require('./stock-preparation-common.cjs')
 const { toDecimal, multiplyDecimals, decimalText, isRounding } = require('./stock-preparation-quantity.cjs')
 const { createTargetScopedRecordsApi } = require('./stock-preparation-table-actions.cjs')
@@ -661,19 +663,29 @@ async function listSnapshotDiffRows({
     api, prov, stagingProjectId, batchSheet, lineSheet, currentSnapshotBatchId, businessProjectId, requestedBase,
   })
 
-  const plan = planBomSnapshotDiffForReview({
+  const pair = {
     previousSnapshotBatchId: baseSnapshotBatchId || NO_PREDECESSOR_SENTINEL,
     currentSnapshotBatchId,
     previousLines,
     currentLines,
-  }, { compareSpecs })
+  }
+  const plan = planBomSnapshotDiffForReview(pair, { compareSpecs })
 
   const heldRowCount = plan.diffs.filter((diff) => diff.reviewStatus === REVIEW_STATUSES.HELD).length
   let rows = plan.diffs
   if (reviewStatusFilter) rows = rows.filter((diff) => diff.reviewStatus === reviewStatusFilter)
   if (diffTypeFilter) rows = rows.filter((diff) => diff.diffType === diffTypeFilter)
   if (rows.length > MAX_DIFF_ROWS) {
-    throw new StockPreparationTargetProvisioningError(422, 'SNAPSHOT_READS_ROWS_TOO_LARGE', 'snapshot diff row read exceeded the row bound', { maxRows: MAX_DIFF_ROWS })
+    const details = { maxRows: MAX_DIFF_ROWS }
+    // Only a comparison that used to fit can be recovered in full by reading each
+    // type separately. A split adds one row and cannot make any one type exceed the old total.
+    const { byDiffType } = plan.evidence.result
+    if (!reviewStatusFilter && !diffTypeFilter
+      && rows.length - Math.min(byDiffType.added || 0, byDiffType.removed || 0) <= MAX_DIFF_ROWS
+      && planProjectSnapshotDiffForReview(pair).diffs.length <= MAX_DIFF_ROWS) {
+      Object.assign(details, { byDiffType, heldRowCount })
+    }
+    throw new StockPreparationTargetProvisioningError(422, 'SNAPSHOT_READS_ROWS_TOO_LARGE', 'snapshot diff row read exceeded the row bound', details)
   }
 
   return {
@@ -808,6 +820,13 @@ async function readSnapshotChangeBase(archive, batch) {
 
 const BUSINESS_SNAPSHOT_PAGE_SIZE = 100
 
+// Pages are cut from a sorted list, so every server must sort alike. localeCompare follows the system language.
+function compareText(a, b) {
+  const left = a ?? ''
+  const right = b ?? ''
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 // This business projection is only for the registered, audited snapshot reader.
 // Keep the underlying archive identities, metadata and source paths private.
 function projectReceivedSnapshot(batch, pageIndex = 0) {
@@ -819,7 +838,7 @@ function projectReceivedSnapshot(batch, pageIndex = 0) {
   const start = pageIndex * pageSize
   const storedText = value => typeof value === 'string' ? value : null
   const rows = [...batch.lines.values()].sort((a, b) =>
-    (storedText(a.childDrawingNo) ?? '').localeCompare(storedText(b.childDrawingNo) ?? '') || a.snapshotLineId.localeCompare(b.snapshotLineId))
+    compareText(storedText(a.childDrawingNo), storedText(b.childDrawingNo)) || compareText(a.snapshotLineId, b.snapshotLineId))
     .slice(start, start + pageSize).map(line => ({
       snapshotLineId: line.snapshotLineId,
       componentCode: storedText(line.childDrawingNo),
@@ -1346,11 +1365,9 @@ function collectSnapshotChangeDetails(trees) {
 
 function projectSnapshotChangeDetails(trees, pageIndex) {
   const { counts, notCompared, rows, reviewItems } = collectSnapshotChangeDetails(trees)
-  const byCode = (a, b) => (a.componentCode ?? '').localeCompare(b.componentCode ?? '')
-  rows.sort((a, b) => byCode(a, b) || a.snapshotLineId.localeCompare(b.snapshotLineId))
-  reviewItems.sort((a, b) => byCode(a, b) || a.reason.localeCompare(b.reason)
-    || (a.componentName ?? '').localeCompare(b.componentName ?? '')
-    || (a.specification ?? '').localeCompare(b.specification ?? ''))
+  rows.sort((a, b) => compareText(a.componentCode, b.componentCode) || compareText(a.snapshotLineId, b.snapshotLineId))
+  reviewItems.sort((a, b) => compareText(a.componentCode, b.componentCode) || compareText(a.reason, b.reason)
+    || compareText(a.componentName, b.componentName) || compareText(a.specification, b.specification))
   const count = Math.max(1, Math.ceil(Math.max(rows.length, reviewItems.length) / BUSINESS_SNAPSHOT_PAGE_SIZE))
   const start = pageIndex * BUSINESS_SNAPSHOT_PAGE_SIZE
   return {
@@ -1415,7 +1432,7 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
         }
       }
     }
-    const plan = planBomSnapshotDiffForReview({
+    const plan = planProjectSnapshotDiffForReview({
       previousSnapshotBatchId: base.snapshotBatchId, currentSnapshotBatchId: batch.snapshotBatchId,
       previousLines: [...base.lines.values()], currentLines: [...batch.lines.values()],
     })
@@ -1467,8 +1484,7 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
   const count = Math.max(1, Math.ceil(rows.length / BUSINESS_SNAPSHOT_PAGE_SIZE))
   const details = projectSnapshotChangeDetails(trees, pageIndex)
   if (pageIndex >= Math.max(count, details.page.count)) return null
-  rows.sort((a, b) => (a.componentCode ?? '').localeCompare(b.componentCode ?? '')
-    || a.snapshotLineId.localeCompare(b.snapshotLineId))
+  rows.sort((a, b) => compareText(a.componentCode, b.componentCode) || compareText(a.snapshotLineId, b.snapshotLineId))
   const start = pageIndex * BUSINESS_SNAPSHOT_PAGE_SIZE
   return {
     snapshotBatchId: batch.snapshotBatchId, snapshotVersion: batch.snapshotVersion,

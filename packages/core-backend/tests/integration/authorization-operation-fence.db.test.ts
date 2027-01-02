@@ -273,6 +273,8 @@ suite('authorization operation table fence on a migrated synthetic database', ()
       await assertAuthorizationOperationSchema(query)
       await other.query(`DROP TRIGGER di_org_register ON public.directory_integrations;
         DROP TRIGGER uo_10_org_register ON public.user_orgs;
+        DROP TRIGGER approval_instances_20_org_register ON public.approval_instances;
+        DROP TRIGGER approval_instances_20_org_register_update ON public.approval_instances;
         ALTER TABLE public.directory_integrations DROP CONSTRAINT di_org_fk;
         DROP FUNCTION public.mo_org_autoregister()`)
       await assertAuthorizationOperationSchema(query)

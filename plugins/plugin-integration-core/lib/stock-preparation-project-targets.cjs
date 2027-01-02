@@ -60,6 +60,7 @@ const { retargetCustomerPack } = require('./stock-preparation-customer-pack.cjs'
 const {
   installCustomerPack,
   preflightCustomerPackInstallCapabilities,
+  pendingPackOptionFields,
 } = require('./stock-preparation-customer-pack-installer.cjs')
 const { LIVE_STATUSES: PACK_INSTALL_LIVE_STATUSES } = require('./stock-preparation-pack-install-store.cjs')
 // G1 field defect (R67): the contract option sets (server-held), written onto THIS project sheet.
@@ -351,9 +352,8 @@ async function provisionProjectSheet({ context, projectId, tenantId, projectNo, 
 // a host without the read port every column is patched (the host merge is idempotent).
 const HUMAN_WRITE_LOCK_PROPERTY_KEY = 'humanWriteLock'
 const HUMAN_WRITE_LOCK_PLM_SYSTEM = 'plm_system'
-const PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS = Object.freeze(
-  STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.filter((field) => field.ownership === 'plm_system').map((field) => field.id),
-)
+const PROJECT_SHEET_PLM_SYSTEM_FIELDS = STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.filter(field => field.ownership === 'plm_system')
+const PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS = Object.freeze(PROJECT_SHEET_PLM_SYSTEM_FIELDS.map(field => field.id))
 
 // The stock-prep writable namespace every project sheet (derived or adopted) lives in. The overview's id
 // (`plm_stock_preparation_project_overview`) is outside it, and is named explicitly below as well.
@@ -386,15 +386,16 @@ async function readProjectSheetPlmSystemColumnLock({ provisioning, projectId, ob
   if (!isPlmLockTargetObjectId(objectId)) {
     throw new StockPreparationProjectTargetError(500, 'STOCK_PREPARATION_PROJECT_TARGET_PLM_LOCK_OBJECT_REFUSED', 'only a project\'s registered stock-preparation sheet carries the PLM column lock', { objectIdShape: 'not_project_sheet' })
   }
-  const fieldCount = PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS.length
+  let fieldCount = PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS.length
   if (!provisioning || typeof provisioning.getObjectField !== 'function') {
     return { fieldCount, marked: 0, missing: fieldCount, unmarked: 0, readBeforeWrite: false }
   }
   let marked = 0
   let missing = 0
   let unmarked = 0
-  for (const fieldId of PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS) {
+  for (const { id: fieldId, optionalColumn } of PROJECT_SHEET_PLM_SYSTEM_FIELDS) {
     const current = await provisioning.getObjectField({ projectId, objectId, fieldId })
+    if (!current && optionalColumn) { fieldCount -= 1; continue }
     if (!current) { missing += 1; continue }
     if (hasPlmSystemLock(current.property)) marked += 1
     else unmarked += 1
@@ -718,9 +719,9 @@ async function packColumnsPresent({ provisioning, projectId, objectId, pack }) {
 /**
  * Writes. Install every planned pack onto THIS project sheet. A pack is SKIPPED only when the project
  * object's own ledger row is live at the catalog's version AND its declared `ext_` columns are still
- * on the sheet; otherwise it is (re)installed — the installer is additive, so a reinstall adds what
- * is missing and changes nothing else. A failure is one typed code with the pack id and the
- * installer's own code.
+ * on the sheet with no interrupted select initialization. A same-version repair only initializes
+ * new selects. A version change still syncs the full pack. A failure is one typed code with the
+ * pack id and the installer's own code.
  *
  * THE BINDING TO THIS PROJECT is enforced once, by `retargetCustomerPack` (it refuses any objectId
  * that is not the one derived for this tenant and project), before any host call for the pack. The
@@ -754,6 +755,7 @@ async function installProjectSheetCustomerPacks({
       )
     }
     let mode = 'install'
+    let optionMode = 'initialize'
     if (packInstallStore && typeof packInstallStore.getInstall === 'function') {
       const existing = await packInstallStore.getInstall({ tenantId, projectId, objectId, packId: pack.packId })
       // The ledger column is TEXT (migration 076: `pack_version TEXT`; the store stringifies on the
@@ -761,10 +763,21 @@ async function installProjectSheetCustomerPacks({
       // would never recognise its own install and re-run the installer every time.
       if (existing && PACK_INSTALL_LIVE_STATUSES.includes(existing.status)) {
         mode = 'reinstall'
-        if (String(existing.packVersion) === String(pack.packVersion)
-          && await packColumnsPresent({ provisioning, projectId, objectId, pack })) {
-          outcomes.push({ packId: pack.packId, packVersion: pack.packVersion, outcome: 'already_installed', createdFieldCount: 0, stampedFieldCount: 0 })
-          continue
+        optionMode = String(existing.packVersion) === String(pack.packVersion) ? 'repair' : 'replace'
+        if (optionMode === 'repair' && await packColumnsPresent({ provisioning, projectId, objectId, pack })) {
+          try {
+            const skippedOptionFields = []
+            const pending = await pendingPackOptionFields({ provisioning, projectId, pack, optionMode, skippedOptionFields })
+            if (pending.size === 0) {
+              outcomes.push({
+                packId: pack.packId, packVersion: pack.packVersion, outcome: 'already_installed', createdFieldCount: 0, stampedFieldCount: 0,
+                ...(skippedOptionFields.length ? { skippedOptionFields } : {}),
+              })
+              continue
+            }
+          } catch (error) {
+            throw wrapPackInstallError(error, pack.packId)
+          }
         }
       }
     }
@@ -783,6 +796,7 @@ async function installProjectSheetCustomerPacks({
         // No workspace dimension on project sheets (ADR §1.2), the same as the registry itself.
         workspaceId: null,
         mode,
+        optionMode,
         fieldPermissions: fieldPermissions || undefined,
       })
     } catch (error) {
@@ -794,6 +808,7 @@ async function installProjectSheetCustomerPacks({
       outcome: mode === 'reinstall' ? 'reinstalled' : 'installed',
       createdFieldCount: Array.isArray(summary && summary.createdFields) ? summary.createdFields.length : 0,
       stampedFieldCount: Array.isArray(summary && summary.stampedExistingFields) ? summary.stampedExistingFields.length : 0,
+      ...(summary?.skippedOptionFields ? { skippedOptionFields: summary.skippedOptionFields } : {}),
     })
   }
   return {
