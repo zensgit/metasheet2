@@ -604,7 +604,8 @@ export async function installMultitableTemplate(
   })
 
   const makeId = input.idGenerator ?? generatedId
-  const baseId = (input.baseId?.trim() || makeId('base')).slice(0, 50)
+  // In strict organization mode nobody names the base but the server, as when one is made on its own.
+  const baseId = ((orgId === undefined && input.baseId?.trim()) || makeId('base')).slice(0, 50)
   const baseName = (input.baseName?.trim() || template.name).slice(0, 255)
 
   // S2: single-source conflict pre-check (SELECT-only). The write-time

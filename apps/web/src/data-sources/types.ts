@@ -150,7 +150,8 @@ export interface DataSourceConnectionInput {
 
 /** Payload for `POST /api/data-sources`. Credentials are write-only (sent on create, never read back). */
 export interface CreateDataSourcePayload {
-  id: string
+  /** Left out where the server names the source (strict organization mode). The answer says the id it has. */
+  id?: string
   name: string
   type: DataSourceType
   connection: DataSourceConnectionInput
