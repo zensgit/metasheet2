@@ -1460,6 +1460,32 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       }
     })
 
+    it('activation in compatibility mode chooses neither of two connection organizations that differ in white space only', async () => {
+      await setMode('shadow')
+      const base = `corptwo${uid()}`
+      const user = await newUser({ activation: 'pending_activation' })
+      for (const org of [`\u00a0${base}`, base]) {
+        await newOrg(org)
+        const corp = `corp-two-${uid()}`
+        await q(`WITH i AS (INSERT INTO directory_integrations (org_id, provider, name, corp_id, status, sync_enabled)
+            VALUES ($1, 'dingtalk', $2, $2, 'active', false) RETURNING id),
+          a AS (INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, external_key, name, is_active)
+            SELECT id, $2, $2, $2, 'held', true FROM i RETURNING id)
+          INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+            SELECT id, $3, 'linked', 'manual' FROM a`, [org, corp, user.id])
+      }
+      process.env.MULTI_ORG_ENABLED = 'false'
+      try {
+        const activate = (orgId?: string) => activation.activatePendingUser({ userId: user.id, mode: 'admin_no_password', adminUserId: ADMIN_ID, ...(orgId ? { orgId } : {}) })
+          .then(() => 'activated', (error: { code?: string }) => error.code)
+        expect([await activate(base), await activate()]).toEqual(['ACTIVATE_ORG_MISMATCH', 'ACTIVATE_ORG_AMBIGUOUS'])
+        expect(await q(`SELECT org_id FROM user_orgs WHERE user_id = $1`, [user.id])).toEqual([])
+      } finally {
+        process.env.MULTI_ORG_ENABLED = 'true'
+        await setMode('enforcing')
+      }
+    })
+
     it('compatibility mode signs in, renews and verifies with the organization id read by `trim`, as before', async () => {
       await setMode('shadow')
       const base = `corpcompat${uid()}`
