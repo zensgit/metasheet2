@@ -1066,6 +1066,15 @@ function buildId(prefix: string): string {
   return `${prefix}_${randomUUID()}`
 }
 
+/**
+ * The id a request asks for when it makes a base or a sheet. In strict organization mode the server names them: whatever
+ * is asked for, well formed or not, is as good as nothing, for the answer to a taken id would say that another
+ * organization has it.
+ */
+function requestedRootId() {
+  return isMultiOrgStrict() ? z.unknown().transform(() => undefined) : z.string().min(1).max(50).optional()
+}
+
 function getPublicFormConfig(view?: UniverMetaViewConfig | null): PublicFormConfig | null {
   const config = view?.config
   if (!isPlainObject(config)) return null
@@ -10713,7 +10722,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   router.post('/bases', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
     const schema = z.object({
-      id: z.string().min(1).max(50).optional(),
+      id: requestedRootId(),
       name: z.string().min(1).max(255),
       icon: z.string().min(1).max(64).optional(),
       color: z.string().min(1).max(32).optional(),
@@ -19319,7 +19328,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   router.post('/sheets', async (req: Request, res: Response) => {
     const schema = z.object({
-      id: z.string().min(1).max(50).optional(),
+      id: requestedRootId(),
       baseId: z.string().min(1).max(50).optional(),
       name: z.string().min(1).max(255).optional(),
       description: z.string().max(2000).optional(),
