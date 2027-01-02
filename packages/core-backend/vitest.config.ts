@@ -286,6 +286,8 @@ export default defineConfig({
       'tests/integration/identity-link-existing-org.db.test.ts',
       // The account of a person, administered from their own organization: its own scratch database; approval-db lane of plugin-tests.yml.
       'tests/integration/admin-account-own-org.db.test.ts',
+      'tests/integration/identity-credential-change-confirmation.db.test.ts',
+      'tests/integration/dingtalk-login-enterprise-match.db.test.ts',
       // MO-S1 strict sessions: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/strict-session.db.test.ts',
       // MO-S2a entry matrix (own scratch database); approval-db lane of plugin-tests.yml.

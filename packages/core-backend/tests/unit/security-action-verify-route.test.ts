@@ -437,3 +437,25 @@ describe('POST /api/auth/security-actions/verify', () => {
     expect(serviceMocks.issue).not.toHaveBeenCalled()
   })
 })
+
+describe('GET /api/auth/security-actions/target', () => {
+  const read = () => via(appWithStubGate()).get('/api/auth/security-actions/target')
+    .query({ purpose: 'external_identity_bind', connectionId: CONNECTION, directoryAccountId: TARGET })
+
+  it('refuses with 401 when no session context can be built', async () => {
+    serviceMocks.readContext.mockReturnValue(null)
+    const response = await read()
+    expect(response.status).toBe(401)
+    expect(response.body).toEqual({ ok: false, error: { code: 'SECURITY_ACTION_SESSION_REQUIRED', message: 'Security action refused' } })
+    expect(response.headers['cache-control']).toBe('no-store')
+  })
+
+  it('answers a failure with 503, no-store and a fixed message, and logs only the code', async () => {
+    serviceMocks.readContext.mockImplementation(() => { throw new Error('driver detail that must stay private') })
+    const response = await read()
+    expect(response.status).toBe(503)
+    expect(response.body).toEqual({ ok: false, error: { code: 'SECURITY_ACTION_UNAVAILABLE', message: 'Security action refused' } })
+    expect(response.headers['cache-control']).toBe('no-store')
+    expect(loggerSpy.lines).toEqual(['security action target unavailable (code=SECURITY_ACTION_UNAVAILABLE)'])
+  })
+})

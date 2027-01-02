@@ -9625,6 +9625,122 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/security-actions/target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show the signed-in user the directory account they are asked to confirm
+         * @description Uses the same sign-in and feature gates as /api/auth/security-actions/verify, and answers only in strict multi-organization mode. Shows three things about one directory account: its name, its active departments on the requested connection and its enterprise. What a caller is shown: an active member of the organization of the session, only accounts of a connection of that organization that is in force. For external_identity_bind that is an account linked to the caller or to nobody, so a member who names an unlinked account of their organization sees these three things about it; for login_grant_enable only an account linked to the caller. An account that does not exist, belongs to another organization or another person, has left, or whose connection is not in force is answered 404, one and the same answer for all of them. Ten reads per person in fifteen minutes. This read issues no proof. Responses must not be cached.
+         */
+        get: {
+            parameters: {
+                query: {
+                    purpose: "external_identity_bind" | "login_grant_enable";
+                    connectionId: string;
+                    directoryAccountId: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Directory account presented for confirmation */
+                200: {
+                    headers: {
+                        "Cache-Control"?: "no-store";
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: {
+                                name: string;
+                                departments: string[];
+                                enterprise: string;
+                            };
+                        };
+                    };
+                };
+                /** @description No usable session */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description Refused (purpose unavailable) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description No such directory account for this person (also one that exists and is not theirs to see) */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description No organization to answer for */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description details.fields lists missing or malformed parameters */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description Read limit reached. Retry-After reports the same number of seconds as details.retryAfter */
+                429: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description Read unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/security-actions/verify": {
         parameters: {
             query?: never;
@@ -9636,7 +9752,7 @@ export interface paths {
         put?: never;
         /**
          * Re-verify the signed-in user for one security action
-         * @description Mounted only when SECURITY_ACTION_PROOF_ENABLED is exactly 'true'. Returns a 300-second single-use proof bound to the session, the authenticated organization, the purpose and the target. A purpose whose prerequisites are not delivered is refused before any data is read. Before authentication the route gives no answer of its own. Responses are not cacheable.
+         * @description Mounted only when SECURITY_ACTION_PROOF_ENABLED is exactly 'true'. Returns a 300-second single-use proof bound to the session, the authenticated organization, the purpose and the target. A purpose whose prerequisites are not delivered is refused before any data is read, and so is every purpose outside strict multi-organization mode. The proof of external_identity_bind or login_grant_enable is handed to the administrator, who sends it with the change it confirms. Before authentication the route gives no answer of its own. Responses are not cacheable.
          */
         post: {
             parameters: {
@@ -9654,7 +9770,12 @@ export interface paths {
                         connectionId: string;
                         /**
                          * Format: uuid
-                         * @description Required for every purpose except external_identity_bind, and refused for it.
+                         * @description The directory account the change is about. Required for external_identity_bind and login_grant_enable, and refused for the other purposes.
+                         */
+                        directoryAccountId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Required for external_identity_unbind and login_grant_disable, and refused for the other purposes.
                          */
                         targetIdentityId?: string;
                         /** @description Present exactly when targetIdentityId is present. */

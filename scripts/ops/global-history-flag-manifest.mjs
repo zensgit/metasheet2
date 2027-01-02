@@ -1694,7 +1694,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "Default OFF; exact literal 'true' only, byte-identical (no trim, no case folding; unset, '', false, TRUE, ' true', 'true ', 1 and yes stay OFF). While OFF the router factory returns null, so POST /api/auth/security-actions/verify is not mounted, and every action-proof service entry point refuses before any SQL statement. Turn it on only after `migrate.js --confirm zzzz20261106120000_create_security_action_challenges` exits 0. While ON, the route issues a 300-second single-use proof only for a purpose whose own prerequisites are delivered; in this revision no purpose is, so every verify request is refused before any data is read and the table receives no row. Not a grant: it enables no binding, login grant or session change. Deploying and enabling are separate owner decisions.",
+      "Default OFF; exact literal 'true' only, byte-identical (no trim, no case folding; unset, '', false, TRUE, ' true', 'true ', 1 and yes stay OFF). While OFF the router factory returns null, so POST /api/auth/security-actions/verify and GET /api/auth/security-actions/target are not mounted, and every action-proof service entry point refuses before any SQL statement. Turn it on only after `migrate.js --confirm zzzz20261106120000_create_security_action_challenges` exits 0. While ON, the route issues a 300-second single-use proof only for a purpose whose own prerequisites are delivered, and only in strict multi-organization mode: there the person concerned confirms with their own local password that an administrator links their account with a directory account (external_identity_bind) or switches on their sign-in (login_grant_enable). While OFF, strict multi-organization mode refuses these two changes for every existing account. The second route only shows them which directory account that is. Outside that mode every request of both routes is refused before any data is read and the table receives no row. Not a grant: it enables no binding, login grant or session change by itself. Deploying and enabling are separate owner decisions.",
     source: 'packages/core-backend/src/auth/security-action-proof-flag.ts#isSecurityActionProofEnabled; packages/core-backend/src/routes/security-actions.ts#securityActionsRouter',
   },
   {
@@ -1779,6 +1779,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
       'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED',
       'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
       'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
+      'DINGTALK_AUTH_REQUIRE_GRANT',
     ],
     conflictsWith: ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM', 'ENABLE_METRICS_STREAM'],
     danger: 'high',
@@ -1790,7 +1791,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
         kind: 'requires',
         id: 'multi-org-without-prerequisites',
         description:
-          'MULTI_ORG_ENABLED is on but the stock-preparation tenant claim, integration-scoped DingTalk credentials or realtime revalidation is not: strict mode would leave an organization selector or a shared credential in place.',
+          'MULTI_ORG_ENABLED is on but the stock-preparation tenant claim, integration-scoped DingTalk credentials, realtime revalidation or the DingTalk login permission requirement is not: strict mode would leave an organization selector or a shared credential in place, or let an account without a recorded permission sign in with DingTalk.',
       },
       {
         kind: 'conflicts',
@@ -1824,6 +1825,18 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       "DingTalk sign-in creates a local account for an unknown person. Default OFF; trimmed, case-folded 1/true/yes/on/enabled turn it on. Must be off under MULTI_ORG_ENABLED.",
     source: 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts#shouldAutoProvision',
+  },
+  {
+    key: 'DINGTALK_AUTH_REQUIRE_GRANT',
+    type: 'boolean',
+    activationValue: 'true',
+    activationValues: ['1', 'true', 'yes', 'on', 'enabled'],
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "DingTalk sign-in asks for a recorded login permission. Default OFF, where an account with no record signs in and one whose permission is off does not; trimmed, case-folded 1/true/yes/on/enabled turn it on. Must be on under MULTI_ORG_ENABLED. Turning it on refuses accounts that have no record yet, so switch their permission on first.",
+    source: 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts#shouldRequireGrant',
   },
   {
     key: 'DINGTALK_ALLOWED_CORP_IDS',

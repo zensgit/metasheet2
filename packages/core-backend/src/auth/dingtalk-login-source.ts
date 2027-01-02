@@ -1,4 +1,5 @@
 import { transaction } from '../db/pg'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { StrictLoginGrantCaller } from './strict-login-grant-store'
 
 export type DingTalkLoginSource = Readonly<{
@@ -10,6 +11,11 @@ export type DingTalkLoginSource = Readonly<{
   explicit: boolean
   strict: boolean
   webLoginRevision?: string
+  /**
+   * Strict multi-organization mode: the organization that holds the enterprise of the connection. Only who is at home
+   * there signs in, with an identity of that enterprise, and the session is of that organization.
+   */
+  boundOrgId?: string
 }>
 
 type Selector = { connectionId?: unknown; corpId?: unknown }
@@ -51,6 +57,12 @@ export async function checkEmptyDingTalkScope(client: StrictLoginGrantCaller): P
   })
 }
 
+/** Strict mode: the organization is active and holds the enterprise. Loaded on use, because that module reaches this one. */
+async function requireBoundSource(client: StrictLoginGrantCaller, orgId: string, connectionId: string): Promise<void> {
+  const { isDirectoryAdmitting } = await import('../directory/org-directory-sources')
+  if (!await isDirectoryAdmitting(client, orgId, [connectionId])) refuseDingTalkSource()
+}
+
 /** The application this process signs DingTalk users in with, and the enterprise it is pinned to, from its environment. */
 export function readDingTalkLoginAppEnv(env: Environment = process.env): { appKey: string; configuredCorp: string | null } {
   return {
@@ -65,9 +77,14 @@ export const DINGTALK_LOGIN_SOURCE_SQL = `SELECT id::text, org_id, corp_id, stat
           AND ($2::text IS NULL OR corp_id = $2)
         ORDER BY id LIMIT 2`
 
+/**
+ * The source of a sign-in. In strict multi-organization mode it is exactly one connection, of an enterprise that is bound
+ * to the connection's organization; everything else is refused before DingTalk is asked.
+ */
 export function resolveDingTalkLoginSource(
   selector: Selector = {},
   env: Environment = process.env,
+  multiOrgStrict: boolean = isMultiOrgStrict(),
 ): Promise<DingTalkLoginSource> {
   const id = checkedSelector(selector.connectionId)
   const corp = checkedSelector(selector.corpId)
@@ -82,14 +99,18 @@ export function resolveDingTalkLoginSource(
     const row = rows.length === 1 ? rows[0] : undefined
     if (row && appKey && (row.status !== 'active' || !row.corp_id || !row.org_id)) refuseDingTalkSource()
     if (!row || row.status !== 'active' || !row.corp_id || !row.org_id || !appKey) {
-      if (explicit) refuseDingTalkSource()
+      if (explicit || multiOrgStrict) refuseDingTalkSource()
       await checkEmptyDingTalkScope(client)
       return { connectionId: null, orgId: null, corpId: configuredCorp, appKey, configuredCorp, explicit, strict: false }
     }
     if ((id && row.id !== id) || (corp && row.corp_id !== corp)) refuseDingTalkSource()
+    if (multiOrgStrict) await requireBoundSource(client, row.org_id, row.id)
     const { readConnectionLoginScope } = await import('./strict-login-grant-store')
     const state = await readConnectionLoginScope(client, row.id)
-    return { connectionId: row.id, corpId: row.corp_id, orgId: row.org_id, appKey, configuredCorp, explicit, strict: state.scope !== null }
+    return {
+      connectionId: row.id, corpId: row.corp_id, orgId: row.org_id, appKey, configuredCorp, explicit, strict: state.scope !== null,
+      ...(multiOrgStrict ? { boundOrgId: row.org_id } : {}),
+    }
   }))
 }
 
@@ -126,6 +147,7 @@ export async function checkOrdinaryDingTalkSource(client: StrictLoginGrantCaller
       [source.connectionId, source.orgId, source.corpId, source.appKey, source.configuredCorp],
     )
     if (current.rows.length !== 1) refuseDingTalkSource()
+    if (source.boundOrgId) await requireBoundSource(client, source.boundOrgId, source.connectionId)
     const { readConnectionLoginScope } = await import('./strict-login-grant-store')
     if ((await readConnectionLoginScope(client, source.connectionId)).scope) refuseDingTalkSource()
   })

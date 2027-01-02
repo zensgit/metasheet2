@@ -14,6 +14,7 @@ import {
   SECURITY_ACTION_METHODS,
   SECURITY_ACTION_POLICY_REVISION,
   SECURITY_ACTION_PREREQUISITES,
+  SECURITY_ACTION_PURPOSE_PREREQUISITES,
   SECURITY_ACTION_PURPOSE_REGISTRY,
   SECURITY_ACTION_PURPOSES,
 } from '../../src/auth/external-login-assurance'
@@ -35,6 +36,8 @@ const POLICY_IMPORTER_ALLOWLIST: ReadonlyArray<ImportEdge> = [
   ['auth/security-action-privilege.ts', './external-login-assurance'],
   ['auth/security-action-proof.ts', './external-login-assurance'],
   ['auth/security-action-proof.ts', './external-login-assurance'],
+  // The view of the account to confirm asks which purposes exist and which can be confirmed; it decides nothing.
+  ['auth/security-action-target-view.ts', './external-login-assurance'],
   // Strict entry reads only SECURITY_ACTION_POLICY_REVISION. A second specifier from this file is a new edge.
   ['auth/strict-dingtalk-entry.ts', './external-login-assurance'],
 ]
@@ -253,43 +256,55 @@ describe('security action purpose registry', () => {
     saved.clear()
   })
 
-  it('keeps every purpose unavailable in production and pins every prerequisite false', () => {
+  /** What gives an account a way to sign in; its proof is handed to the administrator who carries it out. */
+  const HANDED_OVER = ['external_identity_bind', 'login_grant_enable']
+  const HANDED_OVER_FIELDS = ['proofService', 'localCredentialProvenanceConstraint', 'verificationAttemptLimits']
+  const ALL_FIELDS = ['proofService', 'localCredentialProvenanceConstraint', 'authorizationInputSerialization', 'browserBinding', 'verificationAttemptLimits'] as const
+
+  it('makes the two purposes that give a way to sign in available, no other one, and pins every prerequisite', () => {
     for (const purpose of [...SECURITY_ACTION_PURPOSES, ...UNKNOWN_PURPOSES]) {
-      expect(isSecurityActionPurposeAvailable(purpose)).toBe(false)
+      expect(isSecurityActionPurposeAvailable(purpose)).toBe(HANDED_OVER.includes(purpose as string))
     }
-    expect(SECURITY_ACTION_PREREQUISITES.proofService).toBe(false)
-    expect(SECURITY_ACTION_PREREQUISITES.localCredentialProvenanceConstraint).toBe(false)
+    expect(SECURITY_ACTION_PREREQUISITES.proofService).toBe(true)
+    expect(SECURITY_ACTION_PREREQUISITES.localCredentialProvenanceConstraint).toBe(true)
     expect(SECURITY_ACTION_PREREQUISITES.authorizationInputSerialization).toBe(false)
     expect(SECURITY_ACTION_PREREQUISITES.browserBinding).toBe(false)
-    expect(SECURITY_ACTION_PREREQUISITES.verificationAttemptLimits).toBe(false)
+    expect(SECURITY_ACTION_PREREQUISITES.verificationAttemptLimits).toBe(true)
     expect(SECURITY_ACTION_PREREQUISITES.externalReauthMethod).toBe(false)
     expect(SECURITY_ACTION_PREREQUISITES.purposeTargets).toEqual({
-      external_identity_bind: false, external_identity_unbind: false, login_grant_enable: false, login_grant_disable: false,
+      external_identity_bind: true, external_identity_unbind: false, login_grant_enable: true, login_grant_disable: false,
     })
     expect(Object.keys(SECURITY_ACTION_PREREQUISITES).sort()).toEqual(
       ['authorizationInputSerialization', 'browserBinding', 'externalReauthMethod', 'localCredentialProvenanceConstraint', 'proofService', 'purposeTargets', 'verificationAttemptLimits'],
     )
     expect(Object.isFrozen(SECURITY_ACTION_PREREQUISITES)).toBe(true)
     expect(Object.isFrozen(SECURITY_ACTION_PREREQUISITES.purposeTargets)).toBe(true)
+    expect(SECURITY_ACTION_PURPOSE_PREREQUISITES).toEqual(Object.fromEntries(SECURITY_ACTION_PURPOSES.map((purpose) =>
+      [purpose, HANDED_OVER.includes(purpose) ? HANDED_OVER_FIELDS : ALL_FIELDS])))
+    expect(Object.isFrozen(SECURITY_ACTION_PURPOSE_PREREQUISITES)).toBe(true)
+    for (const purpose of SECURITY_ACTION_PURPOSES) expect(Object.isFrozen(SECURITY_ACTION_PURPOSE_PREREQUISITES[purpose])).toBe(true)
   })
 
-  it('keeps every purpose unavailable whatever the environment says', () => {
+  it('answers the same whatever the environment says', () => {
     for (const key of ENV_KEYS) saved.set(key, process.env[key])
+    const answers = () => SECURITY_ACTION_PURPOSES.map((purpose) => isSecurityActionPurposeAvailable(purpose))
+    for (const key of ENV_KEYS) delete process.env[key]
+    const unset = answers()
     for (const key of ENV_KEYS) process.env[key] = 'true'
     process.env.RBAC_OPTIONAL = '1'
     process.env.NODE_ENV = 'development'
-    for (const purpose of SECURITY_ACTION_PURPOSES) expect(isSecurityActionPurposeAvailable(purpose)).toBe(false)
+    expect(answers()).toEqual(unset)
     expect(readFileSync(MODULE_PATH, 'utf8')).not.toContain('process.env')
   })
 
-  it('makes every purpose available only when every prerequisite is delivered', () => {
+  it('makes a purpose available only when every prerequisite it depends on is delivered', () => {
     for (const purpose of SECURITY_ACTION_PURPOSES) {
       expect(evaluateSecurityActionPurposeAvailability(purpose, prerequisites())).toBe(true)
-      expect(evaluateSecurityActionPurposeAvailability(purpose, prerequisites({ proofService: false }))).toBe(false)
-      expect(evaluateSecurityActionPurposeAvailability(purpose, prerequisites({ localCredentialProvenanceConstraint: false }))).toBe(false)
-      expect(evaluateSecurityActionPurposeAvailability(purpose, prerequisites({ authorizationInputSerialization: false }))).toBe(false)
-      expect(evaluateSecurityActionPurposeAvailability(purpose, prerequisites({ browserBinding: false }))).toBe(false)
-      expect(evaluateSecurityActionPurposeAvailability(purpose, prerequisites({ verificationAttemptLimits: false }))).toBe(false)
+      const dependsOn: readonly string[] = HANDED_OVER.includes(purpose) ? HANDED_OVER_FIELDS : ALL_FIELDS
+      for (const field of ALL_FIELDS) {
+        expect(evaluateSecurityActionPurposeAvailability(purpose, prerequisites({ [field]: false })), `${purpose} ${field}`)
+          .toBe(!dependsOn.includes(field))
+      }
     }
     for (const missing of SECURITY_ACTION_PURPOSES) {
       const targets = { ...prerequisites().purposeTargets, [missing]: false }
@@ -297,11 +312,11 @@ describe('security action purpose registry', () => {
         expect(evaluateSecurityActionPurposeAvailability(purpose, prerequisites({ purposeTargets: targets }))).toBe(purpose !== missing)
       }
     }
-    // Serialization is required for every purpose, whether or not its outcome depends on the privilege class.
+    // Serialization does not become optional or required with the external method.
     for (const externalReauthMethod of [false, true]) {
       const unserialized = prerequisites({ authorizationInputSerialization: false, externalReauthMethod })
       for (const purpose of SECURITY_ACTION_PURPOSES) {
-        expect(evaluateSecurityActionPurposeAvailability(purpose, unserialized)).toBe(false)
+        expect(evaluateSecurityActionPurposeAvailability(purpose, unserialized)).toBe(HANDED_OVER.includes(purpose))
       }
     }
   })
@@ -317,9 +332,8 @@ describe('security action purpose registry', () => {
   })
 
   it.each(['true', 1, {}, [], 'yes', () => true])('treats a non-boolean prerequisite value as unmet: case %#', (value) => {
-    const fields = ['proofService', 'localCredentialProvenanceConstraint', 'authorizationInputSerialization', 'browserBinding', 'verificationAttemptLimits'] as const
-    for (const field of fields) {
-      for (const purpose of SECURITY_ACTION_PURPOSES) {
+    for (const purpose of SECURITY_ACTION_PURPOSES) {
+      for (const field of SECURITY_ACTION_PURPOSE_PREREQUISITES[purpose]) {
         expect(evaluateSecurityActionPurposeAvailability(purpose, prerequisites({ [field]: value } as never))).toBe(false)
       }
     }
@@ -346,11 +360,11 @@ describe('security action purpose registry', () => {
     expect(users).toEqual([MODULE_PATH])
   })
 
-  it('registers exactly the closed purpose set with one empty-slot purpose', () => {
+  it('registers exactly the closed purpose set, and no stored identity for the two purposes about a directory account', () => {
     expect(Object.keys(SECURITY_ACTION_PURPOSE_REGISTRY).sort()).toEqual([...SECURITY_ACTION_PURPOSES].sort())
     const emptySlot = (Object.keys(SECURITY_ACTION_PURPOSE_REGISTRY) as SecurityActionPurpose[])
       .filter((purpose) => SECURITY_ACTION_PURPOSE_REGISTRY[purpose].targetKind === 'empty_slot')
-    expect(emptySlot).toEqual(['external_identity_bind'])
+    expect(emptySlot).toEqual(HANDED_OVER)
     for (const key of PROTOTYPE_KEYS) expect(Object.hasOwn(SECURITY_ACTION_PURPOSE_REGISTRY, key)).toBe(false)
     expect(Object.isFrozen(SECURITY_ACTION_PURPOSE_REGISTRY)).toBe(true)
     expect(Object.isFrozen(SECURITY_ACTION_PURPOSE_REGISTRY.external_identity_bind)).toBe(true)
@@ -363,7 +377,7 @@ describe('security action purpose registry', () => {
     expect(source).not.toMatch(/\brequire\s*\(/)
   })
 
-  it('is imported by exactly the allowlisted files: the classifier, the action proof service, and strict entry', () => {
+  it('is imported by exactly the allowlisted files: the classifier, the action proof service, the view of its target, and strict entry', () => {
     const edges = posixImportEdges(collectImportEdges(SRC, /external-login-assurance/, (file) => readFileSync(file, 'utf8')))
     expect(importEdgeViolations(edges, POLICY_IMPORTER_ALLOWLIST)).toEqual([])
     for (const file of listSourceFiles(SRC)) {

@@ -9,10 +9,11 @@
  */
 import { createRequire } from 'node:module'
 import { basename, resolve } from 'node:path'
-import { shouldAutoLinkEmail, shouldAutoProvision } from '../auth/dingtalk-account-admission-flags'
+import { shouldAutoLinkEmail, shouldAutoProvision, shouldRequireGrant } from '../auth/dingtalk-account-admission-flags'
 import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
 import { DirectoryWebLoginError, readDirectoryWebLogin } from '../auth/directory-web-login'
 import { DINGTALK_LOGIN_SOURCE_SQL, readDingTalkLoginAppEnv } from '../auth/dingtalk-login-source'
+import { isSecurityActionProofEnabled } from '../auth/security-action-proof-flag'
 import { isPlmEnabled } from '../config/product-mode'
 import { isDirectoryDeprovisionEnabled } from '../directory/deprovision-flag'
 import { isDingTalkIntegrationScopedCredentialsEnabled } from '../integrations/dingtalk/integration-scoped-credentials-flag'
@@ -114,6 +115,8 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', requirement: 'on', enabled: () => isRealtimeRevalidationEnabled() },
   { key: 'DINGTALK_AUTH_AUTO_LINK_EMAIL', requirement: 'off', enabled: () => shouldAutoLinkEmail() },
   { key: 'DINGTALK_AUTH_AUTO_PROVISION', requirement: 'off', enabled: () => shouldAutoProvision() },
+  // With several organizations an account signs in with DingTalk only once its permission is on record.
+  { key: 'DINGTALK_AUTH_REQUIRE_GRANT', requirement: 'on', enabled: () => shouldRequireGrant() },
   { key: 'ENABLE_PLM', requirement: 'off', enabled: () => isPlmEnabled() },
   // The core reads it nowhere; the attendance plugin and the test setup take the exact 'true'.
   { key: 'RBAC_BYPASS', requirement: 'unset', enabled: () => process.env.RBAC_BYPASS === 'true' },
@@ -121,6 +124,8 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: 'DIRECTORY_DEPROVISION_ENABLED', requirement: 'report-only', enabled: () => isDirectoryDeprovisionEnabled() },
   { key: 'APPROVAL_S1_ORG_PIN_ENABLED', requirement: 'report-only', enabled: () => isOrgPinEnabled() },
   { key: 'DINGTALK_CONTAINER_LOGIN_ENABLED', requirement: 'report-only', enabled: () => isDingTalkContainerLoginEnabled() },
+  // Off, nobody can confirm a new way to sign in to an account that exists, and every such change is refused.
+  { key: 'SECURITY_ACTION_PROOF_ENABLED', requirement: 'report-only', enabled: () => isSecurityActionProofEnabled() },
 ]
 
 function readSwitch(spec: SwitchSpec): SwitchReadiness {

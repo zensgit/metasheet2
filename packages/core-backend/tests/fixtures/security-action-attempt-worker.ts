@@ -68,8 +68,8 @@ async function issue(): Promise<void> {
     recordAudit: async () => undefined,
     policyRevision: SECURITY_ACTION_POLICY_REVISION,
   })
-  const body: SecurityActionVerifyRequest = purpose === 'external_identity_bind'
-    ? { purpose, connectionId, method: 'local_password', password }
+  const body: SecurityActionVerifyRequest = SECURITY_ACTION_PURPOSE_REGISTRY[purpose].targetKind === 'empty_slot'
+    ? { purpose, connectionId, directoryAccountId: targetIdentityId, method: 'local_password', password }
     : { purpose, connectionId, targetIdentityId, expectedBindingRevision: revision, method: 'local_password', password }
   try {
     const issued = await service.issue(contextOf(userId, sid, org), body)
@@ -568,8 +568,8 @@ async function auditIssue(fault = false): Promise<void> {
       },
       policyRevision: SECURITY_ACTION_POLICY_REVISION,
     })
-    const body: SecurityActionVerifyRequest = purpose === 'external_identity_bind'
-      ? { purpose, connectionId, method: 'local_password', password }
+    const body: SecurityActionVerifyRequest = SECURITY_ACTION_PURPOSE_REGISTRY[purpose].targetKind === 'empty_slot'
+      ? { purpose, connectionId, directoryAccountId: targetIdentityId, method: 'local_password', password }
       : { purpose, connectionId, targetIdentityId, expectedBindingRevision: revision, method: 'local_password', password }
     if (readCompareCount() !== 0) throw new Error('compare observer missing')
     let result: { event: 'result'; ok: boolean; ttlSeconds?: number; status: number; code?: string }

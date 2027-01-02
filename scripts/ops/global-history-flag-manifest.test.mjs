@@ -1083,6 +1083,7 @@ test('DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED: exact true, danger high, indepen
 const MULTI_ORG_STRICT_READS = [
   ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts'],
   ['DINGTALK_AUTH_AUTO_PROVISION', 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts'],
+  ['DINGTALK_AUTH_REQUIRE_GRANT', 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts'],
   ['DINGTALK_ALLOWED_CORP_IDS', 'packages/core-backend/src/integrations/dingtalk/runtime-policy.ts'],
   ['DINGTALK_CONTAINER_LOGIN_ENABLED', 'packages/core-backend/src/auth/dingtalk-container-login-flag.ts'],
   ['DIRECTORY_DEPROVISION_ENABLED', 'packages/core-backend/src/directory/deprovision-flag.ts'],
@@ -1105,7 +1106,7 @@ test('MO-S1 switches: every one is read where the manifest says, and discovered 
   for (const key of discovered) assert.ok(GLOBAL_HISTORY_FLAG_BY_KEY[key], `${key} is not registered`)
 })
 
-test('MULTI_ORG_ENABLED rules (MO-S1): needs its three prerequisites, excludes unscoped login, bypass and PLM', () => {
+test('MULTI_ORG_ENABLED rules (MO-S1): needs its four prerequisites, excludes unscoped login, bypass and PLM', () => {
   const spec = GLOBAL_HISTORY_FLAG_BY_KEY.MULTI_ORG_ENABLED
   assert.equal(spec.type, 'boolean')
   assert.equal(spec.activationValue, 'true')
@@ -1116,6 +1117,7 @@ test('MULTI_ORG_ENABLED rules (MO-S1): needs its three prerequisites, excludes u
     MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED: 'true',
     DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED: 'true',
     EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED: 'true',
+    DINGTALK_AUTH_REQUIRE_GRANT: 'true',
     ENABLE_PLM: 'false',
   }
   const ids = (flags) => evaluateFlagRules(flags).map((violation) => violation.id)
@@ -2804,6 +2806,7 @@ test('MULTI_ORG_ENABLED: exact true (no case folding), danger high, its prerequi
     'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED',
     'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
     'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
+    'DINGTALK_AUTH_REQUIRE_GRANT',
   ])
   assert.deepEqual(spec.conflictsWith, ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM', 'ENABLE_METRICS_STREAM'])
   assert.equal(spec.source, 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled')

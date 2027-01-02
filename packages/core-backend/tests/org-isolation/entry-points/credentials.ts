@@ -9,7 +9,7 @@
  */
 import crypto from 'node:crypto'
 import type { MultiOrgFixture, Reply } from '../../helpers/multi-org-fixture'
-import { DINGTALK_LOGIN } from './directory-names'
+import { DINGTALK_LOGIN, directoryAppBinding } from './directory-names'
 import { concretePath } from './gate'
 import { probeUrl } from './probes'
 
@@ -27,12 +27,28 @@ export interface CredentialCase {
   genuine: (fx: MultiOrgFixture) => Promise<Asked>
 }
 
-/** The application the DingTalk sign-ins are configured with: no directory connection of the fixture uses its key. */
-export const DINGTALK_ENV: Readonly<Record<string, string>> = Object.freeze({
-  DINGTALK_CLIENT_ID: 's2a-login-app',
-  DINGTALK_CLIENT_SECRET: 's2a-login-secret',
-  DINGTALK_REDIRECT_URI: 'https://s2a.example.test/login/dingtalk/callback',
-})
+/** The DingTalk sign-ins read their application per request: here that of `b`'s connection, and no other DingTalk setting. */
+async function throughApplicationOfB<T>(fx: MultiOrgFixture, run: () => Promise<T>): Promise<T> {
+  const settings: Record<string, string | undefined> = {
+    DINGTALK_CLIENT_ID: directoryAppBinding(fx.objects.b.marker).appKey,
+    DINGTALK_CLIENT_SECRET: 's2a-login-secret',
+    DINGTALK_REDIRECT_URI: 'https://s2a.example.test/login/dingtalk/callback',
+    DINGTALK_APP_KEY: undefined, DINGTALK_APP_SECRET: undefined, DINGTALK_CORP_ID: undefined, DINGTALK_ALLOWED_CORP_IDS: undefined,
+  }
+  const before = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]))
+  const apply = (values: Record<string, string | undefined>): void => {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  apply(settings)
+  try {
+    return await run()
+  } finally {
+    apply(before)
+  }
+}
 
 export const EMBED_ORIGIN = 'https://plm.s2a.example.test'
 const EMBED_KEY_ID = 'embed-1'
@@ -242,30 +258,53 @@ async function playbackTicket(fx: MultiOrgFixture): Promise<string> {
   }, process.env.ELEARNING_MEDIA_PLAYBACK_SIGNING_SECRET, process.env.JWT_SECRET)
 }
 
-/** An account of `b` that the stand-in DingTalk's one identity is already linked to. */
-const linked = new WeakMap<MultiOrgFixture, Promise<string>>()
-function linkedAccount(fx: MultiOrgFixture): Promise<string> {
-  let pending = linked.get(fx)
+/** An account of `b` for the DingTalk sign-ins. */
+const members = new WeakMap<MultiOrgFixture, Promise<string>>()
+function memberOfB(fx: MultiOrgFixture): Promise<string> {
+  let pending = members.get(fx)
   if (pending) return pending
   pending = (async () => {
     const id = `s2a_dingtalk_${crypto.randomUUID().slice(0, 8)}`
     await fx.db.query(`INSERT INTO users (id, username, email, name, password_hash, role, is_admin, is_active, activation_status)
       VALUES ($1, $1, $2, $1, 'x', 'user', false, true, 'activated')`, [id, `${id}@s2a.test`])
     await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [id, fx.orgs.b])
-    await fx.db.query(`INSERT INTO user_external_identities (provider, external_key, provider_union_id, provider_open_id, local_user_id)
-      VALUES ('dingtalk', $1, $1, $2, $3)`, [DINGTALK_LOGIN.unionId, DINGTALK_LOGIN.openId, id])
     return id
   })()
-  linked.set(fx, pending)
+  members.set(fx, pending)
   return pending
 }
 
-/** A DingTalk sign-in that was taken answers with a session of the linked account. */
-async function signedIn(fx: MultiOrgFixture, ask: () => Promise<Reply>): Promise<Asked> {
-  const account = await linkedAccount(fx)
-  const reply = await ask()
+type DingTalkWay = 'POST /api/auth/dingtalk/callback' | 'POST /api/auth/login/dingtalk/container'
+
+/** What each sign-in is asked with; the state of the callback is the server's own, from the launch. */
+const DINGTALK_WAYS: Readonly<Record<DingTalkWay, (fx: MultiOrgFixture, issued: boolean) => Promise<Reply>>> = {
+  'POST /api/auth/dingtalk/callback': async (fx, issued) => {
+    const launch = issued ? await fx.call(null, 'GET', '/api/auth/dingtalk/launch') : undefined
+    const state = launch ? launch.data?.data?.state : 'never-issued'
+    return fx.call(null, 'POST', '/api/auth/dingtalk/callback', { body: { code: DINGTALK_LOGIN.code, state } })
+  },
+  'POST /api/auth/login/dingtalk/container': (fx, issued) => fx.call(null, 'POST', '/api/auth/login/dingtalk/container',
+    { body: { authCode: issued ? DINGTALK_LOGIN.authCode : 'never-issued' } }),
+}
+
+/**
+ * The stand-in DingTalk's one member signs in through `b`'s application, with their identity in `b`'s enterprise stored for
+ * `account`. A sign-in that was taken answers with a session of that account.
+ */
+export async function dingtalkSignIn(fx: MultiOrgFixture, way: DingTalkWay, account: string): Promise<Asked> {
+  await fx.db.query(`DELETE FROM user_external_identities WHERE provider = 'dingtalk' AND provider_union_id = $1`, [DINGTALK_LOGIN.unionId])
+  await fx.db.query(`INSERT INTO user_external_identities (provider, external_key, provider_union_id, provider_open_id, corp_id, local_user_id)
+    VALUES ('dingtalk', $1, $1, $2, $3, $4)`,
+  [DINGTALK_LOGIN.unionId, DINGTALK_LOGIN.openId, directoryAppBinding(fx.objects.b.marker).corpId, account])
+  const reply = await throughApplicationOfB(fx, () => DINGTALK_WAYS[way](fx, true))
   return { reply, taken: ok(reply) && reply.data?.data?.user?.id === account && typeof reply.data?.data?.token === 'string' }
 }
+
+const dingtalk = (way: DingTalkWay, refused: CredentialCase['refused']): CredentialCase => ({
+  refused,
+  forged: fx => throughApplicationOfB(fx, () => DINGTALK_WAYS[way](fx, false)),
+  genuine: async fx => dingtalkSignIn(fx, way, await memberOfB(fx)),
+})
 
 /** A ticket that verifies gets as far as looking for the PLM data source, and this server has none. */
 function embed(method: string, path: string): CredentialCase {
@@ -323,20 +362,8 @@ const TICKET_CASES: Readonly<Record<string, CredentialCase>> = {
       return { reply, taken: ['not_found', 'assignment_unavailable'].includes(reply.data?.error) }
     },
   },
-  'POST /api/auth/dingtalk/callback': {
-    refused: [400, 'Invalid or unknown state parameter'],
-    forged: fx => fx.call(null, 'POST', '/api/auth/dingtalk/callback', { body: { code: DINGTALK_LOGIN.code, state: 'never-issued' } }),
-    // The state is the server's own, from the launch; the code is the one the stand-in DingTalk issued.
-    genuine: fx => signedIn(fx, async () => {
-      const launch = await fx.call(null, 'GET', '/api/auth/dingtalk/launch')
-      return fx.call(null, 'POST', '/api/auth/dingtalk/callback', { body: { code: DINGTALK_LOGIN.code, state: launch.data?.data?.state } })
-    }),
-  },
-  'POST /api/auth/login/dingtalk/container': {
-    refused: [401, 'invalid_auth_code'],
-    forged: fx => fx.call(null, 'POST', '/api/auth/login/dingtalk/container', { body: { authCode: 'never-issued' } }),
-    genuine: fx => signedIn(fx, () => fx.call(null, 'POST', '/api/auth/login/dingtalk/container', { body: { authCode: DINGTALK_LOGIN.authCode } })),
-  },
+  'POST /api/auth/dingtalk/callback': dingtalk('POST /api/auth/dingtalk/callback', [400, 'Invalid or unknown state parameter']),
+  'POST /api/auth/login/dingtalk/container': dingtalk('POST /api/auth/login/dingtalk/container', [401, 'invalid_auth_code']),
   ...Object.fromEntries(EMBED_ROWS.map(([method, path]) => [`${method} ${path}`, embed(method, path)])),
 }
 

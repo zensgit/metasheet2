@@ -4,8 +4,9 @@
  * the purpose registry. Unknown or missing values are never sufficient.
  *
  * A purpose is available only when every prerequisite it depends on is delivered. In this revision
- * none is, so no purpose is available. The prerequisites are constants of this module: availability
- * reads no environment variable and accepts no injected argument on the production entry point.
+ * that holds for the two purposes that give an account a way to sign in, and for no other. The
+ * prerequisites are constants of this module: availability reads no environment variable and accepts
+ * no injected argument on the production entry point.
  *
  * This module has no runtime import. It is a closed set of constants and pure functions.
  */
@@ -129,6 +130,7 @@ export function evaluateSecurityActionPolicy(input: SecurityActionPolicyInput): 
 // Purpose registry and availability
 // ---------------------------------------------------------------------------
 
+/** `identity_revision`: a stored identity at one revision. `empty_slot`: no stored identity is named, the action is about a directory account. */
 export type SecurityActionTargetKind = 'empty_slot' | 'identity_revision'
 
 export type SecurityActionPurposeEntry = Readonly<{ targetKind: SecurityActionTargetKind }>
@@ -146,25 +148,23 @@ function deepFreeze<T>(value: T): T {
 export const SECURITY_ACTION_PURPOSE_REGISTRY: Readonly<Record<SecurityActionPurpose, SecurityActionPurposeEntry>> = deepFreeze({
   external_identity_bind: { targetKind: 'empty_slot' },
   external_identity_unbind: { targetKind: 'identity_revision' },
-  login_grant_enable: { targetKind: 'identity_revision' },
+  login_grant_enable: { targetKind: 'empty_slot' },
   login_grant_disable: { targetKind: 'identity_revision' },
 })
 
 export type SecurityActionPrerequisites = Readonly<{
-  /** One-time action proofs are issued and consumed by a delivered, enabled service. Every purpose depends on it. */
+  /** One-time action proofs are issued and consumed by a delivered, enabled service. */
   proofService: boolean
   /** A local credential counts as the local_password method only when its provenance satisfies the
-   *  assurance policy for verification methods. Every purpose depends on it. */
+   *  assurance policy for verification methods: its owner set the current password themselves. */
   localCredentialProvenanceConstraint: boolean
   /** Every writer of an authorization input serializes with proof consumption under one documented
-   *  lock order, with concurrency regressions. Every purpose depends on it. */
+   *  lock order, with concurrency regressions. */
   authorizationInputSerialization: boolean
-  /** A proof and the intent it serves are bound to the browser that started them. Every purpose
-   *  depends on it. */
+  /** A proof and the intent it serves are bound to the browser that started them. */
   browserBinding: boolean
   /** Verification attempts have a per-user total limit and at most one in flight per session, and the
-   *  operating notes state that whoever holds a session can temporarily keep its user from verifying.
-   *  Every purpose depends on it. */
+   *  operating notes state that whoever holds a session can temporarily keep its user from verifying. */
   verificationAttemptLimits: boolean
   /** The external re-authentication method is delivered. It widens which purposes are privilege-sensitive. */
   externalReauthMethod: boolean
@@ -172,20 +172,48 @@ export type SecurityActionPrerequisites = Readonly<{
   purposeTargets: Readonly<Record<SecurityActionPurpose, boolean>>
 }>
 
-/** The production prerequisites. Every entry is false in this revision. */
+/** The production prerequisites. */
 export const SECURITY_ACTION_PREREQUISITES: SecurityActionPrerequisites = deepFreeze({
-  proofService: false,
-  localCredentialProvenanceConstraint: false,
+  proofService: true,
+  localCredentialProvenanceConstraint: true,
   authorizationInputSerialization: false,
   browserBinding: false,
-  verificationAttemptLimits: false,
+  verificationAttemptLimits: true,
   externalReauthMethod: false,
   purposeTargets: {
-    external_identity_bind: false,
+    external_identity_bind: true,
     external_identity_unbind: false,
-    login_grant_enable: false,
+    login_grant_enable: true,
     login_grant_disable: false,
   },
+})
+
+type SharedPrerequisite = Exclude<keyof SecurityActionPrerequisites, 'externalReauthMethod' | 'purposeTargets'>
+
+const EVERY_SHARED_PREREQUISITE: readonly SharedPrerequisite[] = [
+  'proofService', 'localCredentialProvenanceConstraint', 'authorizationInputSerialization', 'browserBinding', 'verificationAttemptLimits',
+]
+
+/**
+ * The two purposes that give an account a way to sign in are carried out by an administrator, with
+ * the proof that the owner of the account hands over. Two prerequisites have nothing to hold there:
+ * - the browser binding: the proof leaves the browser it was made in. It is fixed to the person, the
+ *   organization, the connection and the directory account, so whoever holds it can do only what the
+ *   person confirmed, once.
+ * - the serialization of every authorization input: the privilege class can only forbid these two. An
+ *   elevation that commits after the consumption is the order "first the link, then the elevation",
+ *   which is permitted.
+ */
+const HANDED_OVER_PREREQUISITES: readonly SharedPrerequisite[] = [
+  'proofService', 'localCredentialProvenanceConstraint', 'verificationAttemptLimits',
+]
+
+/** What each purpose depends on besides its own target. */
+export const SECURITY_ACTION_PURPOSE_PREREQUISITES: Readonly<Record<SecurityActionPurpose, readonly SharedPrerequisite[]>> = deepFreeze({
+  external_identity_bind: HANDED_OVER_PREREQUISITES,
+  external_identity_unbind: EVERY_SHARED_PREREQUISITE,
+  login_grant_enable: HANDED_OVER_PREREQUISITES,
+  login_grant_disable: EVERY_SHARED_PREREQUISITE,
 })
 
 const SENSITIVITY_ASSURANCE_PROBES: readonly unknown[] = [...SECURITY_ACTION_ASSURANCE_LEVELS, 'unknown', null, undefined]
@@ -197,9 +225,9 @@ function decisionKey(decision: SecurityActionPolicyDecision): string {
 /**
  * A purpose is privilege-sensitive when, for any delivered method and any assurance level, the
  * policy decides differently for 'standard' than for 'high'. Derived from the matrix, not listed by
- * hand, so the two cannot disagree. Availability no longer depends on it (every purpose requires
- * serialization); it remains the matrix's own description of which purposes the privilege class
- * changes, including once the external re-authentication method is delivered.
+ * hand, so the two cannot disagree. Availability does not depend on it; it is the matrix's own
+ * description of which purposes the privilege class changes, including once the external
+ * re-authentication method is delivered.
  */
 export function isPrivilegeSensitive(purpose: SecurityActionPurpose, prerequisites: SecurityActionPrerequisites): boolean {
   const deliveredMethods: SecurityActionMethod[] = ['local_password']
@@ -225,14 +253,9 @@ export function isPrivilegeSensitive(purpose: SecurityActionPurpose, prerequisit
 export function evaluateSecurityActionPurposeAvailability(purpose: unknown, prerequisites: SecurityActionPrerequisites): boolean {
   if (!isSecurityActionPurpose(purpose)) return false
   if (!prerequisites || typeof prerequisites !== 'object') return false
-  if (prerequisites.proofService !== true) return false
-  if (prerequisites.localCredentialProvenanceConstraint !== true) return false
   const targets = prerequisites.purposeTargets
   if (!targets || typeof targets !== 'object' || !Object.hasOwn(targets, purpose) || targets[purpose] !== true) return false
-  if (prerequisites.authorizationInputSerialization !== true) return false
-  if (prerequisites.browserBinding !== true) return false
-  if (prerequisites.verificationAttemptLimits !== true) return false
-  return true
+  return SECURITY_ACTION_PURPOSE_PREREQUISITES[purpose].every((name) => prerequisites[name] === true)
 }
 
 /** Production entry point: one argument, no injection point. */

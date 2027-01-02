@@ -9,6 +9,7 @@ import { activeMemberInOrgSql, isActiveMember, readSessionOrgState } from '../or
 import { directoryDepartmentInOrgSql, fenceOrgOf, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
 import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
+import { countProofsSent, MAX_CONFIRMATIONS_PER_REQUEST, proofsByUser } from '../auth/login-identity-confirmation'
 import { queryAdminAuditFeed } from '../admin/authorization-operation-audit-feed'
 import { isUserWithinDelegatedScope } from '../admin/authorization-operation-audience'
 import {
@@ -6108,7 +6109,7 @@ export function adminUsersRouter(): Router {
         const locked = await lockUsersForAccessGraphWrite(client, [userId])
         await assertOwnAccounts(client.query, orgId, [userId])
         if (!locked.has(userId)) return false
-        if (enabled) await assertUsersCanEnableDingTalkGrant(client, [userId])
+        if (enabled) await assertUsersCanEnableDingTalkGrant(client, [userId], { owners: locked, proofOf: () => req.body?.proof })
         await guardAdminLegacyGrantSwitch(client, { userId, actorId: adminUserId, enabled })
         await upsertDingTalkGrants(client, [userId], enabled, adminUserId)
         return true
@@ -6165,6 +6166,9 @@ export function adminUsersRouter(): Router {
       const userIds = normalizeUserIdList(req.body?.userIds)
       if (typeof enabled !== 'boolean') return jsonError(res, 400, 'ENABLED_REQUIRED', 'enabled boolean is required')
       if (userIds.length === 0) return jsonError(res, 400, 'USER_IDS_REQUIRED', 'userIds array is required')
+      if (enabled && orgId !== undefined && countProofsSent(req.body?.proofs) > MAX_CONFIRMATIONS_PER_REQUEST) {
+        return jsonError(res, 400, 'CONFIRMATION_BATCH_TOO_LARGE', `at most ${MAX_CONFIRMATIONS_PER_REQUEST} confirmations in one request`)
+      }
 
       const missingUserIds = await transaction(async (client) => {
         await assertOwnAccounts(client.query, orgId, userIds)
@@ -6173,7 +6177,11 @@ export function adminUsersRouter(): Router {
         await assertOwnAccounts(client.query, orgId, userIds)
         const missing = userIds.filter((userId) => !locked.has(userId))
         if (missing.length > 0) return missing
-        if (enabled) await assertUsersCanEnableDingTalkGrant(client, userIds)
+        if (enabled) {
+          await assertUsersCanEnableDingTalkGrant(client, userIds, orgId === undefined ? undefined : {
+            owners: locked, proofOf: proofsByUser(req.body?.proofs, userIds),
+          })
+        }
         await guardAdminLegacyGrantSwitchSet(client, { userIds, actorId: adminUserId, enabled })
         await upsertDingTalkGrants(client, userIds, enabled, adminUserId)
         return []

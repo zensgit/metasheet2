@@ -21,12 +21,13 @@ vi.mock('../../src/core/logger', () => ({
   Logger: class { info(m: string) { loggerSpy.lines.push(String(m)) } warn(m: string) { loggerSpy.lines.push(String(m)) } error(m: string) { loggerSpy.lines.push(String(m)) } debug(m: string) { loggerSpy.lines.push(String(m)) } },
 }))
 
-import { SECURITY_ACTION_PURPOSES } from '../../src/auth/external-login-assurance'
+import { SECURITY_ACTION_PURPOSE_REGISTRY, SECURITY_ACTION_PURPOSES } from '../../src/auth/external-login-assurance'
 import { assessSecurityActionPrivilege } from '../../src/auth/security-action-privilege'
 import {
   assertAuthenticatedSessionContext,
   clientBindingDigestOf,
   computeCredentialWitness,
+  consumeHandedOverSecurityActionProof,
   consumeSecurityActionProof,
   hashProofSecret,
   issueSecurityActionProof,
@@ -41,12 +42,16 @@ import {
   SecurityActionProofContractError,
   SecurityActionProofError,
 } from '../../src/auth/security-action-proof'
-import type { AuthenticatedSessionContext, SecurityActionConsumeInput, SecurityActionErrorCode } from '../../src/auth/security-action-proof'
+import type {
+  AuthenticatedSessionContext, SecurityActionConsumeInput, SecurityActionErrorCode, SecurityActionHandedOverInput,
+} from '../../src/auth/security-action-proof'
 import { privilegeFixture, privilegeHarness, privilegeRow } from '../helpers/security-action-privilege-harness'
 import type { PrivilegeRow } from '../helpers/security-action-privilege-harness'
 import {
   accountState,
   bindRequest,
+  DIRECTORY_ACCOUNT,
+  requestFor,
   CONNECTION,
   contextFor,
   defaultState,
@@ -260,8 +265,11 @@ describe('session context', () => {
 describe('verify request schema', () => {
   it.each([
     ['an unknown key', { extra: 1 }, ['_unknown']],
-    ['a bind request naming a target', { purpose: 'external_identity_bind', targetIdentityId: CONNECTION, expectedBindingRevision: 1 }, ['targetIdentityId']],
+    ['a bind request naming a target', { ...bindRequest(), targetIdentityId: CONNECTION, expectedBindingRevision: 1 }, ['targetIdentityId']],
+    ['a bind request without a directory account', { ...bindRequest(), targetIdentityId: undefined, expectedBindingRevision: undefined, directoryAccountId: undefined }, ['directoryAccountId']],
+    ['a bind request with a directory account that is no uuid', { ...bindRequest(), targetIdentityId: undefined, expectedBindingRevision: undefined, directoryAccountId: 'account' }, ['directoryAccountId']],
     ['a non-bind request without a target', { targetIdentityId: undefined, expectedBindingRevision: undefined }, ['targetIdentityId']],
+    ['a non-bind request naming a directory account', { directoryAccountId: DIRECTORY_ACCOUNT }, ['directoryAccountId']],
     ['a negative revision', { expectedBindingRevision: -1 }, ['expectedBindingRevision']],
     ['a fractional revision', { expectedBindingRevision: 1.5 }, ['expectedBindingRevision']],
     ['a string revision', { expectedBindingRevision: '4' }, ['expectedBindingRevision']],
@@ -299,7 +307,9 @@ describe('verify request schema', () => {
     }
     const bind = parseSecurityActionVerifyRequest(bindRequest())
     expect(bind.ok).toBe(true)
-    if (bind.ok) expect(Object.keys(bind.request).sort()).toEqual(['connectionId', 'method', 'password', 'purpose'])
+    if (bind.ok) expect(Object.keys(bind.request).sort()).toEqual(['connectionId', 'directoryAccountId', 'method', 'password', 'purpose'])
+    const upper = parseSecurityActionVerifyRequest({ ...bindRequest('login_grant_enable'), directoryAccountId: DIRECTORY_ACCOUNT.toUpperCase() })
+    expect(upper.ok && upper.request.directoryAccountId).toBe(DIRECTORY_ACCOUNT)
     const digest = parseSecurityActionVerifyRequest(verifyRequest({ clientBindingDigest: 'f'.repeat(64) }))
     expect(digest.ok && digest.request.clientBindingDigest).toBe('f'.repeat(64))
   })
@@ -326,11 +336,11 @@ describe('refusals before any statement', () => {
 
   it('refuses every purpose before any statement while no purpose is available (production binding)', async () => {
     for (const purpose of SECURITY_ACTION_PURPOSES) {
-      const request = purpose === 'external_identity_bind' ? bindRequest() : verifyRequest({ purpose })
-      const refusal = await expectRefusal(issueSecurityActionProof(contextFor(), request), 'SECURITY_ACTION_PURPOSE_UNAVAILABLE')
+      const refusal = await expectRefusal(issueSecurityActionProof(contextFor(), requestFor(purpose)), 'SECURITY_ACTION_PURPOSE_UNAVAILABLE')
       expect(refusal.status).toBe(403)
       const { client, statements } = fakeClient(defaultState())
-      await expectRefusal(consumeSecurityActionProof(client, contextFor(), consumeInput({ purpose, target: { kind: purpose === 'external_identity_bind' ? 'empty_slot' : 'identity_revision', witness: TARGET_WITNESS } })), 'SECURITY_ACTION_PURPOSE_UNAVAILABLE')
+      await expectRefusal(consumeSecurityActionProof(client, contextFor(), consumeInput({ purpose, target: { kind: SECURITY_ACTION_PURPOSE_REGISTRY[purpose].targetKind, witness: TARGET_WITNESS } })), 'SECURITY_ACTION_PURPOSE_UNAVAILABLE')
+      await expectRefusal(consumeHandedOverSecurityActionProof(client, handedOver({ purpose })), 'SECURITY_ACTION_PURPOSE_UNAVAILABLE')
       expect(statements).toEqual([])
     }
     expect(pgMocks.query).not.toHaveBeenCalled()
@@ -426,6 +436,7 @@ describe('first read', () => {
 
   it.each([
     ['no local password is set', accountState({ local_password_set: false })],
+    ['somebody else set the current password', accountState({ password_set_by_owner: false })],
     ['a password change is required', accountState({ must_change_password: true })],
   ])('refuses with 403 METHOD_UNAVAILABLE and a next step when %s, without comparing the password', async (_label, account) => {
     const { service, verifyCalls, runner } = serviceWith({ state: defaultState({ account }) })
@@ -471,8 +482,7 @@ describe('first read', () => {
     const admin = privilegeRow({ id: USER, is_admin: true })
     for (const purpose of ['external_identity_bind', 'login_grant_enable'] as const) {
       const { service, verifyCalls } = serviceWith({ state: defaultState({ privilege: admin }) })
-      const request = purpose === 'external_identity_bind' ? bindRequest() : verifyRequest({ purpose })
-      const refusal = await expectRefusal(service.issue(contextFor(), request), 'SECURITY_ACTION_HIGH_PRIVILEGE_SELF_SERVICE_DENIED')
+      const refusal = await expectRefusal(service.issue(contextFor(), requestFor(purpose)), 'SECURITY_ACTION_HIGH_PRIVILEGE_SELF_SERVICE_DENIED')
       expect(refusal.status).toBe(403)
       expect(verifyCalls).toEqual([])
     }
@@ -502,7 +512,10 @@ describe('first read', () => {
     const seen: unknown[] = []
     const { service } = serviceWith({ resolvers: { external_identity_unbind: async (_executor, request) => { seen.push(request); return { ok: true, kind: 'identity_revision', witness: TARGET_WITNESS } } } })
     await service.issue(contextFor(), verifyRequest())
-    expect(seen[0]).toEqual({ userId: USER, orgId: ORG, connectionId: CONNECTION, targetIdentityId: verifyRequest().targetIdentityId!.toLowerCase(), expectedBindingRevision: '4' })
+    expect(seen[0]).toEqual({ userId: USER, orgId: ORG, connectionId: CONNECTION, directoryAccountId: null, targetIdentityId: verifyRequest().targetIdentityId!.toLowerCase(), expectedBindingRevision: '4' })
+    const about = serviceWith({ resolvers: { external_identity_bind: async (_executor, request) => { seen.push(request); return { ok: true, kind: 'empty_slot', witness: TARGET_WITNESS } } } })
+    await about.service.issue(contextFor(), bindRequest())
+    expect(seen.at(-1)).toEqual({ userId: USER, orgId: ORG, connectionId: CONNECTION, directoryAccountId: DIRECTORY_ACCOUNT, targetIdentityId: null, expectedBindingRevision: null })
   })
 
   it('refuses with 503 when the privilege inputs cannot be read', async () => {
@@ -821,6 +834,7 @@ describe('consumption decisions', () => {
     ['an account the gate refuses', (s: HarnessState) => { s.account = accountState({ is_active: false }) }, 'SECURITY_ACTION_PROOF_STALE'],
     ['an account the gate refuses by role alone, with an unchanged credential witness', (s: HarnessState) => { s.account = accountState({ role: 'disabled' }) }, 'SECURITY_ACTION_PROOF_STALE'],
     ['an account whose local password was unset', (s: HarnessState) => { s.account = accountState({ local_password_set: false }) }, 'SECURITY_ACTION_PROOF_STALE'],
+    ['an account whose password somebody else set', (s: HarnessState) => { s.account = accountState({ password_set_by_owner: false }) }, 'SECURITY_ACTION_PROOF_STALE'],
     ['an advanced access generation', (s: HarnessState) => { s.account = accountState({ access_generation: '4' }) }, 'SECURITY_ACTION_PROOF_STALE'],
     ['a changed credential witness', (s: HarnessState) => { s.account = accountState({ password_hash: 'rotated' }) }, 'SECURITY_ACTION_PROOF_STALE'],
     ['a changed privilege witness that stays standard', (s: HarnessState) => { s.privilege = privilegeRow({ id: USER, direct_codes: ['tasks:read'] }) }, 'SECURITY_ACTION_PROOF_STALE'],
@@ -919,6 +933,93 @@ describe('consumption decisions', () => {
       const refusal = await expectRefusal(service.consume(client, contextFor(), consumeInput()), 'SECURITY_ACTION_UNAVAILABLE')
       expect(JSON.stringify(refusal)).not.toContain('synthetic_private_sql_detail')
     }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Consumption by somebody the owner handed the proof to
+// ---------------------------------------------------------------------------
+
+const HANDED_OVER_TARGET = { orgId: ORG, connectionId: CONNECTION, kind: 'empty_slot', witness: TARGET_WITNESS, ref: `directory-account:${DIRECTORY_ACCOUNT}` } as const
+
+function handedOver(overrides: Partial<SecurityActionHandedOverInput> = {}): SecurityActionHandedOverInput {
+  return { proof: PROOF, purpose: 'external_identity_bind', lockedUser: consumeInput().lockedUser, targets: [HANDED_OVER_TARGET], ...overrides }
+}
+
+const handedOverState = (row: Record<string, unknown> = {}, overrides: Partial<HarnessState> = {}) =>
+  consumableState(overrides, { purpose: 'external_identity_bind', target_kind: 'empty_slot', ...row })
+
+describe('a proof handed to whoever carries the action out', () => {
+  it('is consumed for the session it was made in and the target it was made for, and records which one that was', async () => {
+    const state = await handedOverState()
+    const { service } = serviceWith({ state })
+    const { client, statements } = fakeClient(state)
+    const other = { ...HANDED_OVER_TARGET, witness: 'b'.repeat(64), ref: 'directory-account:other' }
+    const verified = await service.consumeHandedOver(client, handedOver({ targets: [other, HANDED_OVER_TARGET] }))
+    expect(verified).toMatchObject({ proofId: PROOF_ID, purpose: 'external_identity_bind', connectionId: CONNECTION })
+    expect(statements.slice(0, 8).map((s) => s.key)).toEqual(['madeIn', 'isolation', 'xid', 'xid', 'subjectVersionBump', 'lockUser', 'sessionForShare', 'lockProof'])
+    expect(statements[0].params).toEqual([PROOF_ID, USER])
+    expect(statements.find((s) => s.key === 'sessionForShare')!.params).toEqual([SESSION])
+    expect(statements.find((s) => s.key === 'membership')!.params).toEqual([USER, ORG])
+    expect(statements.at(-1)).toMatchObject({ key: 'consume', params: [PROOF_ID, USER, SESSION, 'external_identity_bind', HANDED_OVER_TARGET.ref] })
+    expect(JSON.stringify(statements.map((s) => s.params))).not.toContain(SECRET)
+  })
+
+  it('is refused before any statement while the switch is off, the purpose is unavailable or the token is not one', async () => {
+    const state = await handedOverState()
+    const { client, statements } = fakeClient(state)
+    await expectRefusal(serviceWith({ state, isPurposeAvailable: () => false }).service.consumeHandedOver(client, handedOver()), 'SECURITY_ACTION_PURPOSE_UNAVAILABLE')
+    const { service } = serviceWith({ state })
+    for (const proof of [PROOF_ID, SECRET, '', `${PROOF} `, undefined, null, 1, true, {}, [PROOF]]) {
+      await expectRefusal(service.consumeHandedOver(client, handedOver({ proof })), 'SECURITY_ACTION_PROOF_INVALID')
+    }
+    process.env.SECURITY_ACTION_PROOF_ENABLED = 'false'
+    await expectRefusal(service.consumeHandedOver(client, handedOver()), 'SECURITY_ACTION_PROOF_UNAVAILABLE')
+    expect(statements).toEqual([])
+  })
+
+  it.each([
+    ['a proof that is not one of this person', { proof: null }, {}, 'SECURITY_ACTION_PROOF_INVALID'],
+    ['a proof for nothing the caller would change', {}, { targets: [] }, 'SECURITY_ACTION_PROOF_SCOPE_MISMATCH'],
+    ['a proof for another target', {}, { targets: [{ ...HANDED_OVER_TARGET, witness: 'b'.repeat(64) }] }, 'SECURITY_ACTION_PROOF_SCOPE_MISMATCH'],
+    ['a proof for the same target of another connection', {}, { targets: [{ ...HANDED_OVER_TARGET, connectionId: DIRECTORY_ACCOUNT }] }, 'SECURITY_ACTION_PROOF_SCOPE_MISMATCH'],
+  ] as const)('refuses %s without locking the session or the proof', async (_label, overrides, input, code) => {
+    const state = { ...await handedOverState(), ...overrides }
+    const { service } = serviceWith({ state })
+    const { client, statements } = fakeClient(state)
+    await expectRefusal(service.consumeHandedOver(client, handedOver(input)), code)
+    expect(statements.map((s) => s.key)).toEqual(['madeIn'])
+  })
+
+  it.each([
+    ['a proof made in another organization than the target is in', (s: HarnessState) => { s.proof!.org_id = 'other-org' }, 'SECURITY_ACTION_PROOF_SCOPE_MISMATCH'],
+    ['a proof for the other change', (s: HarnessState) => { s.proof!.purpose = 'login_grant_enable' }, 'SECURITY_ACTION_PROOF_SCOPE_MISMATCH'],
+    ['a secret that is not the one of the proof', (s: HarnessState) => { s.proof!.proof_hash = hashProofSecret('other') }, 'SECURITY_ACTION_PROOF_INVALID'],
+    ['a proof bound to a browser', (s: HarnessState) => { s.proof!.client_binding_digest = clientBindingDigestOf('bound') }, 'SECURITY_ACTION_PROOF_INVALID'],
+    ['a used proof', (s: HarnessState) => { s.proof!.status = 'consumed' }, 'SECURITY_ACTION_PROOF_ALREADY_USED'],
+    ['an expired proof', (s: HarnessState) => { s.proof!.live = false }, 'SECURITY_ACTION_PROOF_EXPIRED'],
+    ['a proof whose session ended', (s: HarnessState) => { s.session = { user_id: USER, live: false } }, 'SECURITY_ACTION_PROOF_STALE'],
+    ['a proof whose session is another person\'s', (s: HarnessState) => { s.session = { user_id: 'somebody-else', live: true } }, 'SECURITY_ACTION_PROOF_STALE'],
+    ['a proof of an owner whose sessions were ended since', (s: HarnessState) => { s.watermarkMs = String((s.proof!.created_at as Date).getTime()) }, 'SECURITY_ACTION_PROOF_STALE'],
+    ['a proof of an owner whose password somebody else has set since', (s: HarnessState) => { s.account = accountState({ password_set_by_owner: false }) }, 'SECURITY_ACTION_PROOF_STALE'],
+    ['a proof of an owner who left the organization', (s: HarnessState) => { s.member = false }, 'SECURITY_ACTION_PROOF_STALE'],
+    ['a proof of an owner who has administrative rights', (s: HarnessState) => { s.privilege = privilegeRow({ id: USER, is_admin: true }) }, 'SECURITY_ACTION_HIGH_PRIVILEGE_SELF_SERVICE_DENIED'],
+  ] as const)('refuses %s, and leaves the proof as it is', async (_label, mutate, code) => {
+    const state = await handedOverState()
+    mutate(state)
+    const { service } = serviceWith({ state })
+    const { client, statements } = fakeClient(state)
+    await expectRefusal(service.consumeHandedOver(client, handedOver()), code)
+    expect(statements.some((s) => s.key === 'consume')).toBe(false)
+  })
+
+  it('needs the transaction of the caller, and a database that fails is not a refusal of the proof', async () => {
+    const state = await handedOverState({}, { xids: ['100', '101'] })
+    await expectContract(serviceWith({ state }).service.consumeHandedOver(fakeClient(state).client, handedOver()))
+    const failing = await handedOverState()
+    const { client } = fakeClient(failing, { failAt: { key: 'madeIn', code: '40001' } })
+    const refusal = await expectRefusal(serviceWith({ state: failing }).service.consumeHandedOver(client, handedOver()), 'SECURITY_ACTION_UNAVAILABLE')
+    expect(JSON.stringify(refusal)).not.toContain('synthetic_private_sql_detail')
   })
 })
 

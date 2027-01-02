@@ -56,9 +56,12 @@ async function scanInMemoryResidue(file: string, text: string): Promise<string[]
 // Each marker belongs to a named source or sink. The multisets above check callers as well,
 // including duplicated sites; these pins cover internal checks that remove no caller edge.
 const fences: Array<[string, string[]]> = [
-  [src + 'routes/auth.ts', ["stateCheck.intent === 'bind'", "stateCheck.intent === 'activate'", "code: 'self_service_disabled'", 'if (loginSource.strict) refuseDingTalkSource()', 'options.requiresEmptyScope || !options.origin']],
-  [src + 'auth/dingtalk-login-source.ts', ["if (row && appKey && (row.status !== 'active' || !row.corp_id || !row.org_id)) refuseDingTalkSource()", "if (row && source.appKey && (row.status !== 'active' || !row.corp_id || !row.org_id)) refuseDingTalkSource()", 'if (!await lockEmptyConnectionLoginScope(client)) refuseDingTalkSource()', 'if (current.rows.length !== 1) refuseDingTalkSource()', 'if ((await readConnectionLoginScope(client, source.connectionId)).scope) refuseDingTalkSource()']],
-  [src + 'auth/dingtalk-oauth.ts', ['if (storedCorp !== source.corpId) refuseDingTalkSource()', 'if (linked?.corp_id && linked.corp_id !== source.corpId) refuseDingTalkSource()', 'links.rows.length > 1 || linked.integration_id !== source.connectionId', 'if (source.explicit || !describesSameDingTalkPerson(identity, profile, null))', 'if (foreignKey) refuseDingTalkSource()', 'if (canonicalHere) return identityCorpRequiresEmptyScope(client, source)', 'if (emptyScope) await checkEmptyDingTalkScope(client)']],
+  [src + 'routes/auth.ts', ["stateCheck.intent === 'bind'", "stateCheck.intent === 'activate'", "code: 'self_service_disabled'", 'if (loginSource.strict) refuseDingTalkSource()', 'options.requiresEmptyScope || !options.origin',
+    'if (isRequestStrict(req) && !source.boundOrgId) refuseDingTalkSource()', 'const tenantId = source?.boundOrgId ?? await resolveRequestSessionTenant(req, user.id)', 'if (source.boundOrgId) await requireHomeOfSource(client, user.id, source.boundOrgId)', 'if (loginSource.boundOrgId) await requireHomeOfSource(client, activateUserId, loginSource.boundOrgId)']],
+  [src + 'auth/dingtalk-login-source.ts', ["if (row && appKey && (row.status !== 'active' || !row.corp_id || !row.org_id)) refuseDingTalkSource()", "if (row && source.appKey && (row.status !== 'active' || !row.corp_id || !row.org_id)) refuseDingTalkSource()", 'if (!await lockEmptyConnectionLoginScope(client)) refuseDingTalkSource()', 'if (current.rows.length !== 1) refuseDingTalkSource()', 'if ((await readConnectionLoginScope(client, source.connectionId)).scope) refuseDingTalkSource()',
+    'if (explicit || multiOrgStrict) refuseDingTalkSource()', 'if (multiOrgStrict) await requireBoundSource(client, row.org_id, row.id)', 'if (source.boundOrgId) await requireBoundSource(client, source.boundOrgId, source.connectionId)']],
+  [src + 'auth/dingtalk-oauth.ts', ['if (storedCorp !== source.corpId) refuseDingTalkSource()', 'if (linked?.corp_id && linked.corp_id !== source.corpId) refuseDingTalkSource()', 'links.rows.length > 1 || linked.integration_id !== source.connectionId', 'if (source.explicit || !describesSameDingTalkPerson(identity, profile, null))', 'if (foreignKey) refuseDingTalkSource()', 'if (canonicalHere) return identityCorpRequiresEmptyScope(client, source)', 'if (emptyScope) await checkEmptyDingTalkScope(client)',
+    'if (isMultiOrgStrict() && !selected.boundOrgId) refuseDingTalkSource()', 'if (!current && context.source.boundOrgId) refuseUnlinkedDingTalkUser()', 'if (context.source.webLoginRevision || context.source.boundOrgId) refuseUnlinkedDingTalkUser()']],
   [src + 'auth/AuthService.ts', ['Number.isSafeInteger(payload.iat)', 'revoked_after >= to_timestamp($2::double precision)', 'revoked_at IS NULL FOR UPDATE', 'issuedAt: result.issuedAt']],
   [src + 'auth/dingtalk-legacy-resource-scope.ts', ['if (strictSession) return false', "return state.scope ? 'refused' : 'ordinary'", 'return !lock || await store.lockEmptyConnectionLoginScope(caller)', "return state.installation === 'installed' && !state.scope"]],
   [src + 'integrations/dingtalk/interactive-card-callback.ts', ["await checkCardConnectionBeforeDispatch(query, connectionId, true) !== 'ordinary'", 'outcome = await deps.transaction(']],
@@ -131,9 +134,9 @@ describe('DingTalk session issuers, identity writers and grant consumers', () =>
       return (type as ts.TypeLiteralNode).members.map(member => member.name!.getText(file)).sort()
     }
     expect(fields('Selector')).toEqual(['connectionId', 'corpId'])
-    expect(fields('DingTalkLoginSource')).toEqual(['appKey', 'configuredCorp', 'connectionId', 'corpId', 'explicit', 'orgId', 'strict', 'webLoginRevision'])
+    expect(fields('DingTalkLoginSource')).toEqual(['appKey', 'boundOrgId', 'configuredCorp', 'connectionId', 'corpId', 'explicit', 'orgId', 'strict', 'webLoginRevision'])
     for (const [name, parameters] of [
-      ['resolveDingTalkLoginSource', ['selector: Selector', 'env: Environment']],
+      ['resolveDingTalkLoginSource', ['selector: Selector', 'env: Environment', 'multiOrgStrict: boolean']],
       ['checkOrdinaryDingTalkSource', ['client: StrictLoginGrantCaller', 'source: DingTalkLoginSource']],
     ] as const) {
       const fn = file.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name)!

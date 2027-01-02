@@ -31128,6 +31128,133 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/auth/security-actions/target:
+    get:
+      summary: Show the signed-in user the directory account they are asked to confirm
+      description: >-
+        Uses the same sign-in and feature gates as
+        /api/auth/security-actions/verify, and answers only in strict
+        multi-organization mode. Shows three things about one directory account:
+        its name, its active departments on the requested connection and its
+        enterprise. What a caller is shown: an active member of the organization
+        of the session, only accounts of a connection of that organization that
+        is in force. For external_identity_bind that is an account linked to the
+        caller or to nobody, so a member who names an unlinked account of their
+        organization sees these three things about it; for login_grant_enable
+        only an account linked to the caller. An account that does not exist,
+        belongs to another organization or another person, has left, or whose
+        connection is not in force is answered 404, one and the same answer for
+        all of them. Ten reads per person in fifteen minutes. This read issues
+        no proof. Responses must not be cached.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: purpose
+          required: true
+          schema:
+            type: string
+            enum:
+              - external_identity_bind
+              - login_grant_enable
+        - in: query
+          name: connectionId
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: directoryAccountId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Directory account presented for confirmation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    required:
+                      - name
+                      - departments
+                      - enterprise
+                    properties:
+                      name:
+                        type: string
+                      departments:
+                        type: array
+                        items:
+                          type: string
+                      enterprise:
+                        type: string
+        '401':
+          description: No usable session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityActionError'
+        '403':
+          description: Refused (purpose unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityActionError'
+        '404':
+          description: >-
+            No such directory account for this person (also one that exists and
+            is not theirs to see)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityActionError'
+        '409':
+          description: No organization to answer for
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityActionError'
+        '422':
+          description: details.fields lists missing or malformed parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityActionError'
+        '429':
+          description: >-
+            Read limit reached. Retry-After reports the same number of seconds
+            as details.retryAfter
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityActionError'
+        '503':
+          description: Read unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityActionError'
   /api/auth/security-actions/verify:
     post:
       summary: Re-verify the signed-in user for one security action
@@ -31135,9 +31262,12 @@ paths:
         Mounted only when SECURITY_ACTION_PROOF_ENABLED is exactly 'true'.
         Returns a 300-second single-use proof bound to the session, the
         authenticated organization, the purpose and the target. A purpose whose
-        prerequisites are not delivered is refused before any data is read.
-        Before authentication the route gives no answer of its own. Responses
-        are not cacheable.
+        prerequisites are not delivered is refused before any data is read, and
+        so is every purpose outside strict multi-organization mode. The proof of
+        external_identity_bind or login_grant_enable is handed to the
+        administrator, who sends it with the change it confirms. Before
+        authentication the route gives no answer of its own. Responses are not
+        cacheable.
       security:
         - bearerAuth: []
       requestBody:
@@ -31163,12 +31293,19 @@ paths:
                 connectionId:
                   type: string
                   format: uuid
+                directoryAccountId:
+                  type: string
+                  format: uuid
+                  description: >-
+                    The directory account the change is about. Required for
+                    external_identity_bind and login_grant_enable, and refused
+                    for the other purposes.
                 targetIdentityId:
                   type: string
                   format: uuid
                   description: >-
-                    Required for every purpose except external_identity_bind,
-                    and refused for it.
+                    Required for external_identity_unbind and
+                    login_grant_disable, and refused for the other purposes.
                 expectedBindingRevision:
                   type: integer
                   minimum: 0

@@ -1611,6 +1611,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
         localUserRef,
         adminUserId,
         enableDingTalkGrant,
+        proof: req.body?.proof,
       })
       await auditLog({
         actorId: adminUserId,
@@ -1749,6 +1750,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
           accountId: typeof entry.accountId === 'string' ? entry.accountId : '',
           localUserRef: typeof entry.localUserRef === 'string' ? entry.localUserRef : '',
           enableDingTalkGrant: typeof entry.enableDingTalkGrant === 'boolean' ? entry.enableDingTalkGrant : true,
+          proof: entry.proof,
         }))
       if (!await owned(req, res, 'account', bindings.map(binding => binding.accountId), accountNotFound('DIRECTORY_BATCH_BIND_FAILED'))) return
 
@@ -2287,6 +2289,15 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
       return
     }
     if (!await owned(req, res, 'deprovisionEvent', req.params.eventId, { code: 'EVENT_NOT_FOUND', message: 'Deprovision event not found' })) return
+    const acting = requireDirectoryActingOrg(req, res, options)
+    if (!acting) return
+    // Strict mode: the stored identity signs in again once the row that refuses it is gone. That is for its owner to
+    // confirm; with their confirmation the permission is switched on instead.
+    if (acting.strict) {
+      const refusal = new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+      jsonError(res, 409, refusal.code, refusal.message)
+      return
+    }
     try {
       const result = await compensateSupersededDenyGrant({
         eventId: req.params.eventId,

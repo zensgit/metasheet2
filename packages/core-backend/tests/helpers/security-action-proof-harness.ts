@@ -29,7 +29,7 @@ import type {
   SecurityActionTargetResolver,
   SecurityActionVerifyRequest,
 } from '../../src/auth/security-action-proof'
-import type { SecurityActionPurpose } from '../../src/auth/external-login-assurance'
+import { SECURITY_ACTION_PURPOSE_REGISTRY, type SecurityActionPurpose } from '../../src/auth/external-login-assurance'
 import { privilegeFixture, privilegeHarness, privilegeRow } from './security-action-privilege-harness'
 import type { PrivilegeRow } from './security-action-privilege-harness'
 
@@ -38,6 +38,7 @@ export const SESSION = 'sid-' + 'b'.repeat(8)
 export const ORG = 'org-' + 'c'.repeat(8)
 export const CONNECTION = '11111111-2222-4333-8444-555555555555'
 export const TARGET_IDENTITY = '66666666-7777-4888-8999-000000000000'
+export const DIRECTORY_ACCOUNT = '77777777-8888-4999-8aaa-000000000000'
 export const PASSWORD_HASH = '$2a$04$synthetic.hash.that.is.not.a.secret.value'
 export const TARGET_WITNESS = 'a'.repeat(64)
 
@@ -70,6 +71,7 @@ export type AccountState = {
   deleted_at: unknown
   purged_at: unknown
   access_generation: unknown
+  password_set_by_owner: unknown
 }
 
 export type ProofRowState = Record<string, unknown>
@@ -106,6 +108,7 @@ export function accountState(overrides: Partial<AccountState> = {}): AccountStat
     deleted_at: null,
     purged_at: null,
     access_generation: '3',
+    password_set_by_owner: true,
     ...overrides,
   }
 }
@@ -209,6 +212,8 @@ async function answer(key: StatementKey, sql: string, params: unknown[], state: 
       return state.issuedReturning ? [{ ...state.issuedReturning }] : []
     case 'lockProof':
       return state.proof ? [{ ...state.proof }] : []
+    case 'madeIn':
+      return state.proof ? [{ ...state.proof, created_at_s: String(Math.floor((state.proof.created_at as Date).getTime() / 1000)) }] : []
     case 'consume':
       return state.consumeRows === 1 && state.proof
         ? [{ id: state.proof.id, created_at: state.proof.created_at, method: state.proof.method, assurance: state.proof.assurance, privilege_class: state.proof.privilege_class }]
@@ -320,8 +325,14 @@ export function verifyRequest(overrides: Partial<Record<string, unknown>> = {}):
   return base as SecurityActionVerifyRequest
 }
 
-export function bindRequest(): SecurityActionVerifyRequest {
-  return verifyRequest({ purpose: 'external_identity_bind', targetIdentityId: undefined, expectedBindingRevision: undefined })
+/** The request of a purpose about a directory account. */
+export function bindRequest(purpose: SecurityActionPurpose = 'external_identity_bind'): SecurityActionVerifyRequest {
+  return verifyRequest({ purpose, directoryAccountId: DIRECTORY_ACCOUNT, targetIdentityId: undefined, expectedBindingRevision: undefined })
+}
+
+/** A valid request for any purpose. */
+export function requestFor(purpose: SecurityActionPurpose): SecurityActionVerifyRequest {
+  return SECURITY_ACTION_PURPOSE_REGISTRY[purpose].targetKind === 'empty_slot' ? bindRequest(purpose) : verifyRequest({ purpose })
 }
 
 export function tokenFor(userId: string, sid: string | undefined, orgId: string | null = ORG): string {

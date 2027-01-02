@@ -53,6 +53,8 @@ const POLICY_MODULE_IMPORT_ALLOWLIST: ReadonlyArray<ImportEdge> = [
   ['auth/security-action-proof.ts', './external-login-assurance'],
   ['auth/security-action-proof.ts', './external-login-assurance'],
   ['auth/security-action-proof.ts', './security-action-privilege'],
+  // The view of the account to confirm asks which purposes exist and which can be confirmed; it decides nothing.
+  ['auth/security-action-target-view.ts', './external-login-assurance'],
   ['rbac/authorization-privilege-witness-plan.ts', '../auth/security-action-privilege'],
   ['auth/admin-grant-receiving-reader.ts', './security-action-privilege'],
   ['auth/admin-grant-target-ceremony.ts', './security-action-privilege'],

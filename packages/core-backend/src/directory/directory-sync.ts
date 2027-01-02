@@ -1,12 +1,12 @@
 import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirectoryEnterpriseRegistration } from './connection-disable'
-import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, isDirectoryAdmitting, resolveDirectorySourceRefusal } from './org-directory-sources'
+import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, isDirectoryAdmitting, isDirectoryConnectionInUse, resolveDirectorySourceRefusal } from './org-directory-sources'
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
 import { belongsElsewhereRowSql, isHomeOrgElsewhere, isSingleHomeEnforced, refusingOutsideHome } from '../org/home-org'
 import { keepGrantTargets } from '../org/grant-target'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition } from '../org/org-directory-search'
-import { activeMemberInOrgSql, filterActiveMembers } from '../org/org-membership'
+import { activeMemberInOrgSql, filterActiveMembers, isAtHomeInOrg } from '../org/org-membership'
 import { keepOrgRoles, orgRoleCondition } from '../org/role-home-org'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
@@ -16,6 +16,7 @@ import { buildOnboardingPacket } from '../auth/access-presets'
 import { AccountLinkRefusedError, accountsGivenNewSignIn, type StoredSignInIdentity } from '../auth/account-link-refusal'
 import { endInvitesAwayFromHome, recordInvite } from '../auth/invite-ledger'
 import { issueInviteToken } from '../auth/invite-tokens'
+import { consumeLinkConfirmation, isProofSent } from '../auth/login-identity-confirmation'
 import { LoginNameRuleError, assertLoginName } from '../auth/login-name-rule'
 import { validatePassword } from '../auth/password-policy'
 import { PasswordPolicyError } from '../auth/password-policy-error'
@@ -672,12 +673,15 @@ export type DirectoryAccountBindInput = {
   localUserRef: string
   adminUserId: string
   enableDingTalkGrant?: boolean
+  /** Strict mode: the proof in which the local user confirmed the link. */
+  proof?: unknown
 }
 
 export type DirectoryAccountBatchBindEntry = {
   accountId: string
   localUserRef: string
   enableDingTalkGrant?: boolean
+  proof?: unknown
 }
 
 export type DirectoryAccountBatchAdmissionInput = {
@@ -3063,7 +3067,7 @@ function inUseNoteOf(error: unknown): string | undefined {
 }
 
 const DIRECTORY_NOT_ADMITTING =
-  'This directory cannot bring people into its organization now: the organization is not active, or the enterprise is not in force there'
+  'This directory cannot bring people into its organization now: the organization is not active, the connection is switched off, or the enterprise is not in force there'
 
 export async function updateDirectoryIntegration(
   integrationId: string,
@@ -6373,6 +6377,7 @@ export async function batchBindDirectoryAccounts(
       accountId: normalizeText(entry.accountId),
       localUserRef: normalizeText(entry.localUserRef),
       enableDingTalkGrant: entry.enableDingTalkGrant !== false,
+      proof: entry.proof,
     }))
     .filter((entry) => entry.accountId.length > 0 && entry.localUserRef.length > 0)
 
@@ -6389,6 +6394,7 @@ export async function batchBindDirectoryAccounts(
         localUserRef: entry.localUserRef,
         adminUserId: input.adminUserId,
         enableDingTalkGrant: entry.enableDingTalkGrant,
+        proof: entry.proof,
       }, candidates))
     } catch (error) {
       outcome.failed.push(directoryBatchFailure(entry.accountId, error, 'Failed to bind directory account'))
@@ -6580,28 +6586,39 @@ function shownLocalUserCondition(): string {
 
 /**
  * Strict mode: an administrator may link an account that exists when it is at home in the organization, holds no
- * administrative rights, and the link gives it no new way to sign in: its stored identity is that of the directory
- * account already, and a permission to sign in that is asked for is on.
+ * administrative rights, and its owner confirmed the link. No confirmation is needed where the link gives no new way to
+ * sign in: the stored identity is that of the directory account already, and a permission to sign in that is asked for
+ * is on. Answers whether the link is a confirmed one.
  */
 async function assertExistingAccountLinkable(
   client: MembershipWriteClient,
-  link: { userId: string; orgId: string; account: DirectoryBindingTargetAccountRow; enablesGrant: boolean },
-): Promise<void> {
-  const { userId, orgId, account } = link
-  const atHome = await client.query(
-    `SELECT 1 FROM user_home_org h WHERE h.user_id = $1 AND h.org_id = $2 AND ${activeMemberInOrgSql('h.user_id', 'h.org_id')}`,
-    [userId, orgId],
-  )
-  if (atHome.rows.length === 0) throw new AccountLinkRefusedError('PRINCIPAL_NOT_IN_ORG')
+  link: {
+    userId: string
+    orgId: string
+    account: DirectoryBindingTargetAccountRow
+    enablesGrant: boolean
+    /** The locked row of an account that exists, with the proof its owner made for this link, if one was sent. */
+    confirmation?: { owner: LockedAccessGraphUser; proof: unknown }
+  },
+): Promise<boolean> {
+  const { userId, orgId, account, confirmation } = link
+  if (!await isAtHomeInOrg((sql, params) => client.query(sql, params), userId, orgId)) {
+    throw new AccountLinkRefusedError('PRINCIPAL_NOT_IN_ORG')
+  }
   const { privilegeClass } = await assessSecurityActionPrivilege({
     query: async (sql, params) => ({ rowCount: null, ...await client.query(sql, params) }),
   }, userId)
   if (privilegeClass !== 'standard') throw new AccountLinkRefusedError('LINK_TARGET_PRIVILEGED')
+  if (confirmation && isProofSent(confirmation.proof)) {
+    await consumeLinkConfirmation(client, { ...confirmation, directoryAccountId: account.id })
+    return true
+  }
   const toConfirm = await accountsGivenNewSignIn(client, {
     provider: account.provider, userIds: [userId], permission: link.enablesGrant,
     isSameIdentity: (stored) => doesExternalIdentityMatchAccount(stored, account),
   })
   if (toConfirm.length > 0) throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+  return false
 }
 
 /**
@@ -6769,7 +6786,6 @@ async function applyDirectoryAccountBindInTransaction(
     normalizedAccountId: string
     normalizedAdminUserId: string
     enableDingTalkGrant: boolean
-    localUser: Pick<DirectoryBindingUserRow, 'id' | 'email' | 'username' | 'name'>
     expectedPriorLocalUserId: string | null
     supersedeTargetUser?: boolean
     /**
@@ -6777,9 +6793,12 @@ async function applyDirectoryAccountBindInTransaction(
      * Default false preserves W4-PRE-1b membership maintenance for normal bind/admit.
      */
     skipUserOrgMembership?: boolean
+  } & (
     /** The account was created in this transaction. */
-    targetIsNew?: boolean
-  },
+    | { targetIsNew: true; localUser: Pick<DirectoryBindingUserRow, 'id' | 'email' | 'username' | 'name'> }
+    /** The account exists. `proof`: the one in which its owner confirmed the link, if one was sent. */
+    | { targetIsNew?: false; localUser: LockedAccessGraphUser; proof?: unknown }
+  ),
 ): Promise<void> {
   const {
     normalizedAccountId,
@@ -6789,7 +6808,6 @@ async function applyDirectoryAccountBindInTransaction(
     expectedPriorLocalUserId,
     supersedeTargetUser = true,
     skipUserOrgMembership = false,
-    targetIsNew = false,
   } = options
   const account = await lockAuthoritativeDirectoryBindingAccount(client, normalizedAccountId)
   if (!account) throw new DirectoryNotFoundError('Directory account not found')
@@ -6813,18 +6831,18 @@ async function applyDirectoryAccountBindInTransaction(
   // way #4521 already does for brand-new admissions.
   const orgId = await resolveDirectoryAccountOrgId(client, account.integration_id)
   const strict = isMultiOrgStrict()
-  if (strict && !await isDirectoryAdmitting(client, orgId, [account.integration_id])) {
+  // The connection row is locked above, so what is judged here stays so until the link is written.
+  if (strict && !await isDirectoryConnectionInUse(client, orgId, account.integration_id)) {
     throw new DirectoryConflictError(DIRECTORY_NOT_ADMITTING)
   }
   // The identity is stored without a confirmation only with an account that is made here and waits for activation: its
-  // owner takes it over by activating it. Every other account keeps the identity it has.
-  const keepsIdentity = strict && !(targetIsNew && skipUserOrgMembership)
-  if (keepsIdentity) {
-    await assertExistingAccountLinkable(client, {
-      userId: localUser.id, orgId, account,
-      enablesGrant: enableDingTalkGrant && await connectionAdmitsLegacyGrant(client, account.integration_id),
-    })
-  }
+  // owner takes it over by activating it. Every other account keeps the identity it has, unless its owner confirmed.
+  const madeHereAndWaits = options.targetIsNew === true && skipUserOrgMembership
+  const keepsIdentity = strict && !madeHereAndWaits && !await assertExistingAccountLinkable(client, {
+    userId: localUser.id, orgId, account,
+    confirmation: options.targetIsNew === true ? undefined : { owner: options.localUser, proof: options.proof },
+    enablesGrant: enableDingTalkGrant && await connectionAdmitsLegacyGrant(client, account.integration_id),
+  })
 
   // W4-PRE-1b item B (same-account rebind displacement): capture whoever THIS account is
   // CURRENTLY linked to, BEFORE the link upsert below overwrites it. `ON CONFLICT
@@ -7882,6 +7900,7 @@ export async function bindDirectoryAccount(
       normalizedAdminUserId,
       enableDingTalkGrant,
       localUser: lockedTargetUser,
+      proof: input.proof,
       expectedPriorLocalUserId,
     })
   }))
