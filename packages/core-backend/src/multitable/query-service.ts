@@ -381,11 +381,9 @@ export async function queryRecords(
   }
   const offsetParamIndex = offset !== undefined ? params.length : null
 
-  const sqlParts = [
-    'SELECT id, sheet_id, version, data, created_at, updated_at, created_by, modified_by, locked, locked_by, locked_at FROM meta_records',
-    `WHERE ${where.join(' AND ')}`,
-    orderSql,
-  ]
+  const selectRecords = 'SELECT id, sheet_id, version, data, created_at, updated_at, created_by, modified_by, locked, locked_by, locked_at FROM meta_records'
+  const whereSql = `WHERE ${where.join(' AND ')}`
+  const sqlParts = [whereSql, orderSql]
   if (limitParamIndex !== null) {
     sqlParts.push(`LIMIT $${limitParamIndex}`)
   }
@@ -393,7 +391,26 @@ export async function queryRecords(
     sqlParts.push(`OFFSET $${offsetParamIndex}`)
   }
 
-  const recordRes = await query(sqlParts.join(' '), params)
+  // Stock preparation scans 1,000 rows per page. Sorting skipped JSON payloads can spill
+  // even on the empty tail page. Keep field sorts, shallow and larger reads unchanged.
+  const page = sqlParts.join(' ')
+  const pageIdsFirst = !orderBy.fieldId && offset !== undefined && offset >= 1000
+    && limit !== undefined && limit > 0 && limit <= 1000
+  let sql = `${selectRecords} ${page}`
+  if (pageIdsFirst && where.length === 1) {
+    // Whole sheet: seek from the first ID of this page. An empty tail yields NULL and no rows.
+    // Scalar bounds let PostgreSQL plan for an ordered (sheet_id, id) scan even at deep offsets.
+    sql = `${selectRecords} ${whereSql} AND id >=
+           (SELECT id FROM meta_records ${whereSql} ORDER BY id ASC LIMIT 1 OFFSET (SELECT $${offsetParamIndex}::bigint))
+           ORDER BY id ASC LIMIT (SELECT $${limitParamIndex}::bigint)`
+  } else if (pageIdsFirst) {
+    // id is the global primary key. Keep the sheet recheck outside LIMIT 1, or stale
+    // statistics on a new sheet can cause a full sheet index scan for each page ID.
+    sql = `SELECT r.* FROM (SELECT id FROM meta_records ${page}) AS page_ids
+           CROSS JOIN LATERAL (${selectRecords} WHERE id = page_ids.id LIMIT 1) AS r
+           WHERE r.sheet_id = $1 ORDER BY page_ids.id ASC`
+  }
+  const recordRes = await query(sql, params)
   return (recordRes.rows as any[]).map((row) => mapRecordRow(row, fields))
 }
 
