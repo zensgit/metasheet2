@@ -38,13 +38,10 @@ export function normalizeNotificationRecipients(userIds: unknown): string[] {
   ))
 }
 
-interface NotificationRecipientGate {
-  ok: boolean
-  error?: string
-  rejected?: number
+type NotificationRecipientGate =
   /** The recipients to write to: in strict mode without those who are no active member of the sheet's organization. */
-  recipients?: string[]
-}
+  | { ok: true; recipients: string[] }
+  | { ok: false; error: string; rejected: number }
 
 /**
  * Every recipient must be on the platform's selectable-people roster (same as the button

@@ -5837,7 +5837,7 @@ export class AutomationExecutor {
     // its branches (outside-roster and roster-unreadable); r2 split it out of the write try/catch so the
     // reported stage is the stage that broke, and so the DRY RUN can run the identical check read-only.
     const gate = await checkNotificationRecipients(queryFn, recipients, context)
-    if (!gate.ok) {
+    if (gate.ok === false) {
       return { actionType: 'send_notification', status: 'failed', error: gate.error }
     }
     recipients = gate.recipients

@@ -78,7 +78,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
     const users = normalizeNotificationRecipients(config.userIds)
     if (!users.length) return { ok: false, reason: 'no_recipients' }
     const gate = await checkNotificationRecipients(query, users, input)
-    if (!gate.ok) {
+    if (gate.ok === false) {
       const reason = gate.error === AUTOMATION_NOTIFICATION_ROSTER_UNAVAILABLE_ERROR
         ? 'roster_unavailable' : 'recipient_not_authorized'
       return { ok: false, reason }
