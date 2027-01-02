@@ -310,7 +310,10 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'TOKEN POST /api/multitable/patch',
   'TOKEN POST /api/multitable/records',
   'listener src/multitable/oapi-write-audit.ts oapiWriteAuditBoundary res.on(finish)',
-  // MX-40
+  // MX-40. MO-H10 also owes V-11 here, a reference and no row of its own: `automation_rules.trigger_config` $.job.pipelineId
+  // (MO-H5 checks its form only). A rule that waits for a pipeline is saved, new or changed, when the tenant of the pipeline
+  // is the organization of the sheet; one of another organization is refused like one that does not exist, and nothing is
+  // written. What is stored already is the scan's (scan-json-paths.ts).
   'DELETE /api/integration/external-systems/:id',
   'DELETE /api/integration/external-systems/:id/share',
   'GET /api/integration/stock-preparation/default-warehouse',
