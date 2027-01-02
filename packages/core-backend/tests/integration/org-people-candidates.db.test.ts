@@ -338,6 +338,13 @@ suite('People and member groups offered to the session organization', () => {
         expect((await get(actor, path + fx.orgs.b)).data.groups).toContainEqual(expect.objectContaining({ id: groupB, memberCount: 2 }))
       })
     }
+    // An old entry lets the other organization use a group of this one. Its list is still not this session's to ask for.
+    await fx.db.query('INSERT INTO approval_usable_member_groups (org_id, group_id) VALUES ($1, $2)', [fx.orgs.a, groupB])
+    try {
+      for (const actor of ['bMember', 'bAdmin'] as const) expect((await get(actor, path + fx.orgs.a)).data.groups).toEqual([])
+    } finally {
+      await fx.db.query('DELETE FROM approval_usable_member_groups WHERE org_id = $1 AND group_id = $2', [fx.orgs.a, groupB])
+    }
   })
 
   it('constrains both selectors on approval group curation and the list it returns', async () => {

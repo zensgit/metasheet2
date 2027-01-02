@@ -7,6 +7,7 @@
  * Every case goes through the administration routes or the sync itself, as a platform administrator. DingTalk's client is
  * replaced, so no request leaves the machine. The last block asks the same questions in compatibility mode.
  */
+import { randomUUID } from 'node:crypto'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
@@ -66,6 +67,9 @@ suite('first admission of people from a directory (real tables, strict mode)', (
   const admit = (way: Way, org: string, account: DirectoryAccount, enableDingTalkGrant = false) => way === 'single'
     ? post(org, `/accounts/${account.id}/admit-user`, { name: account.name, email: account.email, mobile: account.mobile, enableDingTalkGrant })
     : post(org, '/accounts/batch-admit-users', { accountIds: [account.id], enableDingTalkGrant })
+  /** Through the routes for accounts, by the administrator of `org`. */
+  const activations = (org: string, path: string, body: object) =>
+    request(server.url()).post('/api/admin/users' + path).set('x-org', org).send(body)
   const activate = (userId: string) => activation.activatePendingUser({ userId, mode: 'admin_no_password', adminUserId: DIRECTORY_ADMIN })
 
   /** One run of the connection over exactly these people; its statistics. */
@@ -137,14 +141,12 @@ suite('first admission of people from a directory (real tables, strict mode)', (
       expect([await people.homeOf(userId), await people.orgsOf(userId)]).toEqual([org, [org]])
     })
 
-    /** Somebody admitted here, who waits. */
-    async function waiting(): Promise<string> {
-      const org = await people.org()
-      const account = await people.account(await people.connection(org))
-      expect((await admit('single', org, account, true)).status).toBe(200)
+    /** Somebody admitted through the connection, who waits. */
+    async function waiting(source: SeededDirectorySource): Promise<string> {
+      const account = await people.account(source)
+      expect((await admit('single', source.orgId, account, true)).status).toBe(200)
       return String((await people.linkOf(account.id))?.local_user_id)
     }
-    const activations = (path: string, body: object) => request(server.url()).post('/api/admin/users' + path).send(body)
     const stateOf = async (userId: string) => (await people.q(
       `SELECT activation_status AS status, is_active AS active,
               EXISTS (SELECT 1 FROM user_external_auth_grants g WHERE g.local_user_id = u.id) AS permitted FROM users u WHERE id = $1`, [userId],
@@ -153,19 +155,21 @@ suite('first admission of people from a directory (real tables, strict mode)', (
     const ACTIVATED = { status: 'activated', active: true, permitted: false }
 
     it.each(['temp_password', 'admin_no_password', 'sso'])('an administrator who activates them (%s) gives no permission to sign in: asked for, nothing is written', async (how) => {
-      const userId = await waiting()
+      const source = await people.connection(await people.org())
+      const userId = await waiting(source)
       const before = await people.written()
-      const answer = await activations(`/${userId}/activate`, { mode: how, enableDingTalkGrant: true })
+      const answer = await activations(source.orgId, `/${userId}/activate`, { mode: how, enableDingTalkGrant: true })
       expect([answer.status, answer.body.error?.code]).toEqual([409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED'])
       expect(await people.written()).toEqual(before)
       expect(await stateOf(userId)).toEqual(WAITS)
-      expect((await activations(`/${userId}/activate`, { mode: how })).status).toBe(200)
+      expect((await activations(source.orgId, `/${userId}/activate`, { mode: how })).status).toBe(200)
       expect(await stateOf(userId)).toEqual(ACTIVATED)
     })
 
     it('in a batch of activations whoever the permission is asked for is refused and stays as they were, the others are activated', async () => {
-      const [asked, plain] = [await waiting(), await waiting()]
-      const answer = await activations('/activate/bulk', { items: [
+      const source = await people.connection(await people.org())
+      const [asked, plain] = [await waiting(source), await waiting(source)]
+      const answer = await activations(source.orgId, '/activate/bulk', { items: [
         { userId: asked, mode: 'temp_password', enableDingTalkGrant: true }, { userId: plain, mode: 'temp_password' },
       ] })
       expect(answer.status).toBe(200)
@@ -497,9 +501,155 @@ suite('first admission of people from a directory (real tables, strict mode)', (
     })
   })
 
+  /** A pending account linked to an account of each connection. */
+  async function waitsIn(...sources: SeededDirectorySource[]): Promise<Person & { accounts: string[] }> {
+    const who = await people.person([], { pending: true })
+    const accounts: string[] = []
+    for (const source of sources) {
+      const { id } = await people.account(source)
+      await people.link(id, who.id)
+      accounts.push(id)
+    }
+    return { ...who, accounts }
+  }
+  const PLAIN = { mode: 'admin_no_password' }
+  const twoConnections = async () => [await people.connection(await people.org()), await people.connection(await people.org())] as const
+
+  describe('an administrator activates the people of the organization they act in', () => {
+    /** An answer without the id that the request named. */
+    const said = (answer: { status: number; text: string }, id: string) => ({ status: answer.status, text: answer.text.split(id).join('<id>') })
+    const NOBODY = [404, 'ACTIVATE_USER_NOT_FOUND']
+
+    /** Whoever of these is asked for from `here`. */
+    const OTHERS: Record<string, (here: SeededDirectorySource, there: SeededDirectorySource) => Promise<Person>> = {
+      'waits in another organization': (_here, there) => waitsIn(there),
+      'waits, linked here as well, and is at home in another organization': async (here, there) => {
+        const who = await waitsIn(here, there)
+        await people.q(`INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ($1, $2, 'test')`, [who.id, there.orgId])
+        return who
+      },
+      'waits in another organization and had an account here': async (here, there) => {
+        const who = await waitsIn(here, there)
+        await people.q('UPDATE directory_accounts SET is_active = false WHERE id = $1', [who.accounts[0]])
+        return who
+      },
+      'waits in another organization, while the connection here is switched off': async (here, there) => {
+        await people.q(`UPDATE directory_integrations SET status = 'inactive' WHERE id = $1`, [here.integrationId])
+        return waitsIn(here, there)
+      },
+      'waits in another organization and is suggested for an account here': async (here, there) => {
+        const who = await waitsIn(there)
+        await people.link((await people.account(here)).id, who.id, 'pending', 'email')
+        return who
+      },
+      'waits and is linked nowhere': () => waitsIn(),
+      'works in another organization': (_here, there) => people.person([there.orgId]),
+    }
+    it.each(Object.keys(OTHERS))('somebody who %s is answered like somebody who does not exist', async (kind) => {
+      const [here, there] = await twoConnections()
+      const [who, unknown] = [await OTHERS[kind](here, there), `nobody-${uid()}`]
+      const before = [await people.written(), await people.versionOf(who.id)]
+      for (const extra of [{}, { orgId: here.orgId }, { orgId: there.orgId }, { enableDingTalkGrant: true }]) {
+        const single = (id: string) => activations(here.orgId, `/${id}/activate`, { ...PLAIN, ...extra })
+        const answer = await single(who.id)
+        expect([answer.status, answer.body.error?.code], answer.text).toEqual(NOBODY)
+        expect(said(answer, who.id)).toEqual(said(await single(unknown), unknown))
+        const batch = (id: string) => activations(here.orgId, '/activate/bulk', { items: [{ userId: id, ...PLAIN, ...extra }] })
+        const many = await batch(who.id)
+        expect([many.status, many.body.data?.successCount, many.body.data?.failureCount], many.text).toEqual([200, 0, 1])
+        expect(said(many, who.id)).toEqual(said(await batch(unknown), unknown))
+      }
+      expect([await people.written(), await people.versionOf(who.id)]).toEqual(before)
+    })
+
+    it('a batch activates those of the organization, and the others fail in it like somebody who does not exist', async () => {
+      const [here, there] = await twoConnections()
+      const [own, foreign, unknown] = [await waitsIn(here), await waitsIn(there), `nobody-${uid()}`]
+      const answer = await activations(here.orgId, '/activate/bulk', { items: [foreign.id, own.id, unknown].map((userId) => ({ userId, ...PLAIN })) })
+      expect([answer.status, answer.body.data?.successCount, answer.body.data?.failureCount], answer.text).toEqual([200, 1, 2])
+      const [first, second, third] = answer.body.data.items
+      expect(second).toMatchObject({ userId: own.id, ok: true, result: { activationStatus: 'activated', membershipOrgId: here.orgId } })
+      expect(third).toMatchObject({ userId: unknown, ok: false, error: { status: 404, code: 'ACTIVATE_USER_NOT_FOUND' } })
+      expect(first).toEqual({ ...third, userId: foreign.id })
+      expect(answer.text).not.toContain(there.orgId)
+      expect([await people.orgsOf(own.id), await people.orgsOf(foreign.id)]).toEqual([[here.orgId], []])
+      // They wait for the administrator of their own organization.
+      expect((await activations(there.orgId, `/${foreign.id}/activate`, PLAIN)).status).toBe(200)
+      expect(await people.orgsOf(foreign.id)).toEqual([there.orgId])
+    })
+
+    it('somebody who waits in two organizations comes into this one, and the request does not reach the other', async () => {
+      const [here, there] = await twoConnections()
+      const [who, foreign] = [await waitsIn(here, there), await waitsIn(there)]
+      const ask = (extra: object) => activations(here.orgId, `/${who.id}/activate`, { ...PLAIN, ...extra })
+      const before = await people.written()
+      // Another organization, or an account in its directory: each like one that nobody has.
+      for (const [theirs, nobodys] of [
+        [{ orgId: there.orgId }, { orgId: `people-${uid()}` }],
+        [{ directoryAccountId: who.accounts[1] }, { directoryAccountId: randomUUID() }],
+        [{ directoryAccountId: foreign.accounts[0] }, { directoryAccountId: randomUUID() }],
+      ]) {
+        const answer = await ask(theirs)
+        expect(answer.status, answer.text).toBe(409)
+        expect(said(answer, who.id)).toEqual(said(await ask(nobodys), who.id))
+      }
+      expect(await people.written()).toBe(before)
+      const answer = await ask({})
+      expect([answer.status, answer.body.data?.membershipOrgId], answer.text).toEqual([200, here.orgId])
+      expect([await people.homeOf(who.id), await people.orgsOf(who.id)]).toEqual([here.orgId, [here.orgId]])
+    })
+
+    it('somebody who comes to another organization while the activation waits for the account is not activated', async () => {
+      const [here, there] = await twoConnections()
+      const who = await waitsIn(here)
+      const account = await people.account(there)
+      const answer = await people.whileHeld(who.id, async (holder) => {
+        await holder.query('DELETE FROM directory_account_links WHERE local_user_id = $1', [who.id])
+        await holder.query(
+          `INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy) VALUES ($1, $2, 'linked', 'manual')`,
+          [account.id, who.id])
+        const waiting = activations(here.orgId, `/${who.id}/activate`, PLAIN).then((found) => found)
+        await people.untilItWaits(waiting)
+        await holder.query('COMMIT')
+        return waiting
+      })
+      expect([answer.status, answer.body.error?.code], answer.text).toEqual(NOBODY)
+      expect([await people.homeOf(who.id), await people.orgsOf(who.id)]).toEqual([null, []])
+    })
+
+    it('an account of another organization that is in use there is not waited for', async () => {
+      const [here, there] = await twoConnections()
+      const who = await waitsIn(there)
+      const answer = await people.whileHeld(who.id, async () => activations(here.orgId, `/${who.id}/activate`, PLAIN))
+      expect([answer.status, answer.body.error?.code], answer.text).toEqual(NOBODY)
+    })
+
+    it('a session without an organization activates nobody', async () => {
+      const who = await waitsIn(await people.connection(await people.org()))
+      for (const [path, body] of [[`/${who.id}/activate`, PLAIN], ['/activate/bulk', { items: [{ userId: who.id, ...PLAIN }] }]] as const) {
+        const answer = await activations('', path, body).unset('x-org')
+        expect([answer.status, answer.body.error?.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
+      }
+      expect(await people.orgsOf(who.id)).toEqual([])
+    })
+  })
+
   describe('compatibility mode is as before', () => {
     beforeAll(() => { mode.strict = false })
     afterAll(() => { mode.strict = true })
+
+    it('an administrator activates whoever waits, and nobody is asked where they belong', async () => {
+      const [here, there] = await twoConnections()
+      const [one, two, both] = [await waitsIn(there), await waitsIn(there), await waitsIn(here, there)]
+      const statements = await statementsOf(async () => {
+        expect((await activations(here.orgId, `/${one.id}/activate`, PLAIN)).status).toBe(200)
+        const many = await activations('', '/activate/bulk', { items: [{ userId: two.id, ...PLAIN }] }).unset('x-org')
+        expect([many.status, many.body.data?.successCount]).toEqual([200, 1])
+        expect((await activations(here.orgId, `/${both.id}/activate`, { ...PLAIN, orgId: there.orgId })).status).toBe(200)
+      })
+      for (const who of [one, two, both]) expect(await people.orgsOf(who.id)).toEqual([there.orgId])
+      expect(statements.filter((sql) => sql.includes('user_home_org'))).toEqual([])
+    })
 
     it.each(Object.keys(INTO))('%s reaches somebody at home elsewhere', async (way) => {
       const other = await people.org()

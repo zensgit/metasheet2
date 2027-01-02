@@ -1,13 +1,38 @@
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
-import type { MultiOrgFixture } from './multi-org-fixture'
+import type { MultiOrgFixture, Reply } from './multi-org-fixture'
 
 const REFUSED = { ok: false, error: { code: 'CROSS_ORG_REFERENCE', message: 'The referenced object is not available in this organization' } }
 
 /**
  * A new sheet has an id nobody knows, so nobody names it on purpose. An old setting still can: one that names a sheet which is
- * gone and comes again. Here a field of another organization gets to name the new sheet right before the wall looks.
+ * gone and comes again. `plant` gets to name each new sheet of the request right before the wall looks, or, if nothing looks,
+ * right before the sheet is stored: without the wall the request is then answered as done. Answers the ids it was given too.
  */
+export async function namedMeanwhile(plant: (sheetId: string) => Promise<unknown>, ask: () => Promise<Reply>): Promise<{ reply: Reply; sheetIds: string[] }> {
+  const { poolManager } = await import('../../src/integration/db/connection-pool')
+  const pool = poolManager.get()
+  const transaction = pool.transaction.bind(pool) as (work: (client: { query: (...args: unknown[]) => unknown }) => unknown) => Promise<unknown>
+  const named = new Set<string>()
+  const spy = vi.spyOn(pool, 'transaction').mockImplementation(((work: (client: object) => unknown) => transaction(client => work({
+    ...client,
+    query: async (...args: unknown[]) => {
+      const [sql, params] = args as [unknown, string[] | undefined]
+      if (typeof sql === 'string' && /NOT EXISTS \(SELECT 1 FROM meta_sheets WHERE id = \$1\)|INSERT INTO meta_sheets\s/.test(sql) && !named.has(params![0]!)) {
+        named.add(params![0]!)
+        await plant(params![0]!)
+      }
+      return client.query(...args)
+    },
+  }))) as never)
+  try {
+    return { reply: await ask(), sheetIds: [...named] }
+  } finally {
+    spy.mockRestore()
+  }
+}
+
+/** The ways to a new sheet whose id is made on the way, with a field of another organization that names it. */
 export function newSheetWallCases(get: () => MultiOrgFixture, setStrict: (strict: boolean) => void): void {
   const requests = {
     'a copy': async () => {
@@ -49,33 +74,17 @@ export function newSheetWallCases(get: () => MultiOrgFixture, setStrict: (strict
     'refuses %s that a field of another organization names (strict: %s)', async (what, strict) => {
       setStrict(strict)
       const { db, objects } = get()
-      const { poolManager } = await import('../../src/integration/db/connection-pool')
       const { ask, refusal, expected } = await requests[what]()
-      const pool = poolManager.get()
-      const transaction = pool.transaction.bind(pool) as (work: (client: { query: (...args: unknown[]) => unknown }) => unknown) => Promise<unknown>
-      const named = new Set<unknown>()
-      const spy = vi.spyOn(pool, 'transaction').mockImplementation(((work: (client: object) => unknown) => transaction(client => work({
-        ...client,
-        query: async (...args: unknown[]) => {
-          const [sql, params] = args as [unknown, unknown[] | undefined]
-          if (typeof sql === 'string' && sql.includes('NOT EXISTS (SELECT 1 FROM meta_sheets WHERE id = $1)') && !named.has(params![0])) {
-            named.add(params![0])
-            await db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, 'Old link', 'link', $3, 1)`,
-              [`fld_named_${randomUUID()}`, objects.b.ids.sheet, { foreignSheetId: params![0] }])
-          }
-          return client.query(...args)
-        },
-      }))) as never)
       try {
-        const reply = await ask()
-        expect(named.size > 0).toBe(strict)
+        const { reply, sheetIds } = await namedMeanwhile(sheetId => db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
+          VALUES ($1, $2, 'Old link', 'link', $3, 1)`, [`fld_named_${randomUUID()}`, objects.b.ids.sheet, { foreignSheetId: sheetId }]), ask)
+        expect(sheetIds.length).toBeGreaterThan(0)
         if (!strict) expect(reply.status, reply.text).toBeLessThan(300)
         else {
           expect([reply.status, reply.data]).toEqual([422, REFUSED])
           expect(await refusal()).toEqual(expected)
         }
       } finally {
-        spy.mockRestore()
         await db.query("DELETE FROM meta_fields WHERE id LIKE 'fld\\_named\\_%'")
       }
     })

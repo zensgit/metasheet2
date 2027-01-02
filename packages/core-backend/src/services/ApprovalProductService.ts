@@ -7177,7 +7177,7 @@ export class ApprovalProductService {
       const client: ApprovalDbClient = await pool.connect()
       cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
-      await assertApprovalTemplateNames(client.query.bind(client), org, { visibility: visibilityScope })
+      await assertApprovalTemplateNames(client.query.bind(client), org, { graph: approvalGraph, form: formSchema, visibility: visibilityScope })
 
       const templateResult = await client.query<TemplateRow>(
         org === undefined ? `INSERT INTO approval_templates (key, name, description, category, visibility_scope, sla_hours, status)
@@ -7341,6 +7341,10 @@ export class ApprovalProductService {
         validateHandlerNodePlacement(nextApprovalGraph)
         validateApprovalTypePlacement(nextApprovalGraph)
         validateConditionBranchRules(nextApprovalGraph, nextFormSchema)
+        // Both parts, whichever was sent: the new version repeats the other one.
+        await assertApprovalTemplateNames(
+          client.query.bind(client), template.org_id, { graph: nextApprovalGraph, form: nextFormSchema }, { templateId: id, drafts: true },
+        )
 
         const versionResult = await client.query<TemplateVersionRow>(
           `INSERT INTO approval_template_versions (template_id, version, status, form_schema, approval_graph)
