@@ -176,6 +176,15 @@ describe.skipIf(!url)('MO-H10-P object cases: stock-preparation projects, under 
     expect(await records(overviewOf(a.org))).toEqual(theirs)
   }, 300_000)
 
+  // GET /project-delete/access: the caller's own right, read from their membership of the session's organization.
+  it('answers whether one may delete from the membership in the session\'s organization', async () => {
+    const may = async (actor: ActorKey): Promise<unknown> => (await done(actor, 'GET', '/project-delete/access')).mayDelete
+    for (const actor of ['aAdmin', 'bAdmin'] as const) expect(await may(actor), actor).toBe(true)
+    for (const actor of ['aMember', 'bMember'] as const) expect(await may(actor), actor).toBe(false)
+    const named = await call('bAdmin', 'GET', `/project-delete/access?tenantId=${made.a.org}`)
+    expect([named.status, named.code], named.text).toEqual([403, 'TENANT_MISMATCH'])
+  })
+
   const deletion = `/projects/${N.del}/delete`
   const preview = (actor: ActorKey, number: string): Promise<Reply> => call(actor, 'POST', `/projects/${number}/delete/preview`, {})
   const confirm = (actor: ActorKey, challengeId: string, code: string): Promise<Reply> =>

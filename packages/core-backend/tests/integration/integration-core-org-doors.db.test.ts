@@ -436,9 +436,9 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     const prefix = '/api/after-sales'
     const fields = (text: string) => ({
       templateId: 'after-sales-default', mode: 'reinstall', ticketNo: text, title: text, name: text, customerCode: text, customerName: text,
-      partNo: text, assetCode: text, dueAt: '2026-01-01', scheduledAt: '2026-01-01', refundAmount: 1, followUpOwner: 'nobody',
+      partNo: text, assetCode: text, dueAt: '2026-01-01', scheduledAt: '2026-01-01', refundAmount: 1, followUpOwner: fx.users.bMember,
       ticket: { id: 'ticket', ticketNo: text, title: text, priority: 'normal', source: 'web', refundAmount: 1 },
-      followUp: { id: 'follow-up', owner: 'nobody', ticketNo: text, customerName: text, dueAt: '2026-01-01' },
+      followUp: { id: 'follow-up', owner: fx.users.bMember, ticketNo: text, customerName: text, dueAt: '2026-01-01' },
     })
     // Whoever creates a field may choose its id, here the name of a field that the template uses in one of its views.
     const chosen = await fx.call('aAdmin', 'POST', '/api/multitable/fields', { body: { id: 'status', sheetId: fx.objects.a.ids.sheet, name: 'Status' } })
@@ -724,7 +724,7 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     })
     const fields = {
       templateId: 'after-sales-default', ticketNo: 'of B', title: 'of B', name: 'of B', customerCode: 'of B', customerName: 'of B',
-      partNo: 'of B', assetCode: 'of B', dueAt: '2026-01-01', scheduledAt: '2026-01-01', refundAmount: 1, followUpOwner: 'nobody',
+      partNo: 'of B', assetCode: 'of B', dueAt: '2026-01-01', scheduledAt: '2026-01-01', refundAmount: 1, followUpOwner: fx.users.bMember,
     }
     const body = (row: EntryRow, set: Record<string, string>): object =>
       row.family === 'MX-42' ? fields : row.path!.endsWith('/instantiate')
