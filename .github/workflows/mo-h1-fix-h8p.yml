@@ -1,0 +1,66 @@
+name: MO-H1 scratch repairs h8p
+on: [push]
+concurrency: { group: "mo-h1-scratch-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+env: { BEFORE: e39057423f256176d0334c23bd15d21ac42c5867 }
+jobs:
+  run:
+    name: h8p ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { name: [as-is, before] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - if: matrix.name == 'before'
+        run: git fetch -q --depth=1 origin $BEFORE && git checkout -q $BEFORE -- packages/core-backend/src packages/core-backend/scripts plugins && true && git diff --stat HEAD
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        working-directory: packages/core-backend
+        run: |
+          set +e; e=0; list=(); for f in automation-org-rules approval-action-org approval-card-delivery-wrapper dingtalk-approval-card-callback dingtalk-approval-card-deliveries multitable-cross-org-reference-wall multitable-cross-org-values-wall automation-test-run-sample-record multitable-automation-batch; do list+=("tests/integration/$f.db.test.ts"); done
+          [ ${#list[@]} = 0 ] || pnpm exec vitest --config vitest.integration.config.ts run "${list[@]}" --reporter=verbose || e=1
+          list=(); for f in approval-card-automation-action-migration approval-card-web-terminal-route automation-approval-bridge-continuation-liveness automation-approval-rule-loader-liveness automation-approval-writeback-zero-row-emit automation-batch-approval automation-batch-channels automation-batch-config automation-batch-message automation-call-connection-route automation-call-connection-run automation-call-connection-step-view-parity automation-call-connection-web-parity automation-call-connection automation-classa-claim automation-classb-dingtalk-approval-card automation-classb-dingtalk-group automation-classb-dingtalk-person automation-classb-email automation-classb-outbound automation-deleted-trigger-reenable-route automation-deleted-trigger-self-chain automation-deleted-trigger-self-mutation-save automation-dingtalk-integration-scoped automation-dingtalk-person-recipient-shared-decision automation-dingtalk-person-recipient-status-route automation-direct-execute-lanes-liveness automation-disabled-schedule-rule automation-durable-boot-disposition automation-durable-consumer-handlers automation-event-dedup automation-execution-names automation-executor-transaction-seam.guard automation-fwb-confirm-route automation-inbound-webhook-trust-boundary-prose automation-inbound-webhook automation-integration-preview-route automation-integration-retry-authority automation-integration-run-finished-editor-authority automation-integration-run-finished automation-interval-minutes-route automation-interval-minutes automation-job-lease automation-lifecycle automation-operation-catalog automation-outbound-intent automation-producer-emit-approval automation-producer-emit automation-resume-cursor automation-retry-resume-refusal-codes-web-parity automation-retry-target-record-missing automation-routes-wiring automation-routing-manifest automation-row-fill-route automation-row-fill automation-row-writeback automation-rule-failure-notify automation-rule-fingerprint automation-rule-log-read-authz automation-rule-notification-persist automation-rule-save-recipient-check automation-run-finished-install-lease-e2e automation-run-integration-job-conditions automation-run-integration-job-editor-authority automation-run-integration-job-editor-save-path automation-run-integration-job-host automation-run-integration-job-service-wiring automation-run-integration-job-tenant-claim automation-run-integration-job-web-parity automation-run-integration-job automation-run-values automation-runs-api automation-scheduler-date-reminder automation-scheduler-leader automation-scheduler-metrics automation-scheduler-retry automation-scheduler-timer-overflow automation-send-webhook-pinned-dispatch automation-send-webhook-ssrf automation-start-approval-outcome-values automation-step-condition-fields automation-step-outputs automation-steps-preview-route automation-steps-preview automation-synthetic-preview-registration automation-synthetic-preview-runtime automation-synthetic-preview-yida-parity automation-test-run-error-codes-web-parity automation-testrun-gate automation-testrun-route-liveness automation-transform-records-web-parity automation-transform-records automation-v1 automation-webhook-target-save-route dingtalk-approval-card-config dingtalk-card-person-delivery-retention dingtalk-interactive-card-callback dingtalk-interactive-card-stream-default-factory dingtalk-interactive-card-stream-lifecycle dingtalk-interactive-card-stream-sdk dingtalk-interactive-card-stream dingtalk-interactive-card-update ; do list+=("tests/unit/$f.test.ts"); done
+          [ ${#list[@]} = 0 ] || env -u DATABASE_URL -u EXPECT_DB NODE_OPTIONS=--max-old-space-size=6144 pnpm exec vitest run "${list[@]}" --reporter=verbose || e=1
+          exit $e
+  check:
+    name: h8p types and digests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - working-directory: packages/core-backend
+        env: { NODE_OPTIONS: '--max-old-space-size=6144' }
+        run: |
+          e=0
+          npx tsc --noEmit -p tsconfig.json || e=1
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check || e=1
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --check || e=1
+          exit $e
