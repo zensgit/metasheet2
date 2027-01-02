@@ -287,8 +287,17 @@ test('可独立滚动核对长批号和高精度数量，主表不移动', async
     await row.getByRole('rowheader').scrollIntoViewIfNeeded()
     await expect(row.getByRole('rowheader')).toBeInViewport({ ratio: 0.99 })
     const before = await main.evaluate(el => el.scrollLeft)
+    // Chromium animates keyboard scrolling. Resizing on the first moving frame can
+    // cancel the following key press even when the same region still has focus.
+    const position = await scroll.evaluateHandle(el => {
+      const ended = { left: 0 }
+      el.addEventListener('scrollend', () => { ended.left = el.scrollLeft }, { once: true })
+      return ended
+    })
     await scroll.press('ArrowRight')
-    await expect.poll(() => scroll.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+    await expect(scroll).toBeFocused()
+    await expect.poll(() => position.evaluate(end => end.left)).toBeGreaterThan(0)
+    await position.dispose()
     await scroll.evaluate(el => { el.scrollLeft = el.scrollWidth })
     await expect(available).toBeInViewport({ ratio: 0.99 })
     expect(await main.evaluate(el => el.scrollLeft)).toBe(before)
