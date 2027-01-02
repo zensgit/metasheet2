@@ -97,6 +97,7 @@ const {
 
 const CUSTOMER_PACKS_PATH_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_CUSTOMER_PACKS_PATH'
 const EXT_FIELD_MAPPING_PATH_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_EXT_FIELD_MAPPING_PATH'
+const CUSTOMER_PACK_ORGS_PATH_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_CUSTOMER_PACK_ORGS_PATH'
 const B2A_REGISTRY_PATH_ENV = 'INTEGRATION_CORE_B2A_REGISTRY_PATH'
 const SANDBOX_MODE_ENV = 'STOCK_PREP_SANDBOX_MODE'
 const SANDBOX_TARGET_OBJECT_IDS_ENV = 'STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS'
@@ -470,6 +471,10 @@ async function computeStockPreparationPreflight({
   projectId,
   packCatalog,
   extFieldMapping,
+  // Where the host requires an organization: a mapping is configured and its customer pack is another organization's,
+  // and the sandbox table ids only other organizations' packs declare. Neither is named in the answer.
+  extFieldMappingWithheld = false,
+  withheldTargetObjectIds = new Set(),
   config,
   b2aTrialRegistry,
   // The SAME registry the routes resolve their bound target through, so what this reports and what
@@ -617,8 +622,20 @@ async function computeStockPreparationPreflight({
   // ---- 4. the source -> `ext_` FIELD MAPPING ------------------------------------------------
   // A pack says WHICH tenant columns exist; the mapping says WHERE their values come from. Without
   // it the refresh runs and writes no `ext_` value at all — a silent, not a loud, failure.
-  checks.extFieldMapping = Object.freeze({ configured: Boolean(extFieldMapping) })
-  if (!extFieldMapping) {
+  checks.extFieldMapping = Object.freeze(extFieldMappingWithheld
+    ? { configured: true, availableToOrganization: false }
+    : { configured: Boolean(extFieldMapping) })
+  if (extFieldMappingWithheld) {
+    blockers.push(blocker({
+      code: PREFLIGHT_BLOCKER_CODES.EXT_FIELD_MAPPING_NOT_CONFIGURED,
+      what: `the configured source->\`ext_\` field mapping is not available to this organization, because the customer pack it uses is not this organization's, so every refresh of this organization is refused. Which pack belongs to which organization comes from the deploy-time JSON file named by ${CUSTOMER_PACK_ORGS_PATH_ENV}; there is one mapping per deployment`,
+      fix: envFix({
+        name: CUSTOMER_PACK_ORGS_PATH_ENV,
+        value: '/absolute/path/to/customer-pack-orgs.json',
+        placeholder: true,
+      }),
+    }))
+  } else if (!extFieldMapping) {
     blockers.push(blocker({
       code: PREFLIGHT_BLOCKER_CODES.EXT_FIELD_MAPPING_NOT_CONFIGURED,
       what: `no source->\`ext_\` field mapping is configured, so a refresh installs the columns and then writes no \`ext_\` value into them. The mapping is server-held and comes from the deploy-time JSON file named by ${EXT_FIELD_MAPPING_PATH_ENV}`,
@@ -659,8 +676,11 @@ async function computeStockPreparationPreflight({
   // is untouched and the write gate still reads the raw env. Dropping a non-conforming entry from the
   // suggested `fix` line is deliberate and is the correct advice either way — the write gate would
   // refuse such a target anyway, so re-pasting it would only carry the pollution forward.
-  const allowlist = configuredAllowlist.filter((entry) => isSandboxNamespaceObjectId(entry))
-  const droppedNonNamespaceEntries = configuredAllowlist.length - allowlist.length
+  const conforming = configuredAllowlist.filter((entry) => isSandboxNamespaceObjectId(entry))
+  const droppedNonNamespaceEntries = configuredAllowlist.length - conforming.length
+  // Another organization's pack tables are not reported. The suggested line below then cannot be the whole value.
+  const allowlist = conforming.filter((entry) => !withheldTargetObjectIds.has(entry))
+  const entriesWithheld = allowlist.length !== conforming.length
   // The canonical production target is NEVER appliable on the sandbox path regardless of allowlist
   // membership (the apply gate refuses it structurally, and production Apply is a separate owner
   // gate reported under `posture`). Listing it would be advice that cannot work, so a
@@ -695,7 +715,10 @@ async function computeStockPreparationPreflight({
     blockers.push(blocker({
       code: PREFLIGHT_BLOCKER_CODES.SANDBOX_ALLOWLIST_MISSING_TARGET,
       what: `the sandbox write allowlist does not contain ${unlistedTargets.map((target) => `"${target.objectId}"`).join(', ')}, which ${unlistedTargets.length === 1 ? 'is' : 'are'} declared by a configured customer pack. Column install will succeed and row apply will be refused — a late, confusing failure. Every declared sandbox target must be in the \`${SANDBOX_OBJECT_ID_NAMESPACE_PREFIX}\` namespace and listed here${droppedNonNamespaceEntries > 0 ? `. ${droppedNonNamespaceEntries} configured entr${droppedNonNamespaceEntries === 1 ? 'y is' : 'ies are'} outside that namespace and ${droppedNonNamespaceEntries === 1 ? 'was' : 'were'} withheld from this line and from the allowlist reported above — the environment holds something that is not a sandbox objectId, and it is not shown here` : ''}`,
-      fix: envFix({ name: SANDBOX_TARGET_OBJECT_IDS_ENV, value: merged.join(',') }),
+      // With entries withheld the operator adds to the existing value; pasting this line alone would drop them.
+      fix: envFix(entriesWithheld
+        ? { name: SANDBOX_TARGET_OBJECT_IDS_ENV, value: ['<keep the present entries>', ...unlistedTargets.map((target) => target.objectId)].join(','), placeholder: true }
+        : { name: SANDBOX_TARGET_OBJECT_IDS_ENV, value: merged.join(',') }),
       detail: {
         missingFromAllowlist: unlistedTargets.map((target) => target.objectId),
         // The NAMESPACE-CONFORMING members only (see the filter above). A non-conforming entry is

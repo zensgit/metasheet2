@@ -57,6 +57,7 @@ r5 部署时故意没跑(42P01 by design)。r6 必须跑:补 076 等全部。单
 |---|---|
 | `INTEGRATION_CORE_STOCK_PREPARATION_CUSTOMER_PACKS_PATH` | 指向部署机上的 pack 目录 JSON。**试用期用合成 pack**(仓里 factory-a 样例导 JSON;pack 可带可选 `targetObjectId`,写 sandbox 命名空间 id;**显式写 canonical 会被拒**,这是守卫不是 bug) |
 | `INTEGRATION_CORE_STOCK_PREPARATION_EXT_FIELD_MAPPING_PATH` | 源列→`ext_` 映射 JSON(`packId` 必须在上面目录里) |
+| `INTEGRATION_CORE_STOCK_PREPARATION_CUSTOMER_PACK_ORGS_PATH` | 只有多公司部署需要:哪个包归哪家公司,没写到的归 `default`。见 `docs/operations/stock-prep-customer-pack-organizations.md` |
 | `STOCK_PREP_SANDBOX_MODE=true` + `STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS=<sandbox objectId>` | apply 的允许清单——**装列(pack)和写行(apply)是两道独立授权,都要开** |
 | production Apply | **保持关闭**(R-09 未签发) |
 

@@ -6,6 +6,11 @@ import { isOrgActive } from '../org/org-membership'
 import { CrossOrgReferenceError } from '../org/reference-wall'
 import type { QueryFn } from './permission-service'
 
+/** The ids among these that no organization has: a deployment file that names organizations is checked with it. */
+export interface PluginOrganizationLookup {
+  missingOrganizations(orgIds: readonly string[]): Promise<string[]>
+}
+
 /**
  * Whose sheets does a job of a plugin use?
  *
@@ -15,13 +20,20 @@ import type { QueryFn } from './permission-service'
  *
  * It is also asked inside transactions of the plugin, so it has a query of its own, which uses their connection.
  */
-export function createPluginSheetOrgAuthority(query: QueryFn, orgQuery: QueryFn = query): PluginSheetOrgAuthority {
+export function createPluginSheetOrgAuthority(
+  query: QueryFn, orgQuery: QueryFn = query,
+): PluginSheetOrgAuthority & PluginOrganizationLookup {
   const canActFor = async (tenantId: string): Promise<boolean> => {
     const requestOrgId = tenantContext.getTenantId()
     return Boolean(tenantId) && (!requestOrgId || requestOrgId === tenantId) && isOrgActive(orgQuery, tenantId)
   }
   return {
     get requiresOrganization() { return isMultiOrgStrict() },
+    async missingOrganizations(orgIds) {
+      const { rows } = await orgQuery('SELECT org_id FROM orgs WHERE org_id = ANY($1::text[])', [[...orgIds]])
+      const found = new Set((rows as Array<{ org_id: string }>).map((row) => row.org_id))
+      return orgIds.filter((orgId) => !found.has(orgId))
+    },
     async sheetsInOrganization({ tenantId, sheetIds }) {
       if (!isMultiOrgStrict()) return [...sheetIds]
       return (await canActFor(tenantId)) ? [...(await sheetsInsideFence(orgQuery, sheetIds, { actingOrgId: tenantId }))] : []

@@ -7,6 +7,7 @@ const INTEGRATION_CORE_C6_TEST_FAILURE_INJECTION_ENV = 'INTEGRATION_CORE_C6_TEST
 const C6_TEST_FAILURE_INJECTION_ENABLED_ENV = 'METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED'
 const INTEGRATION_CORE_CUSTOMER_PACKS_PATH_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_CUSTOMER_PACKS_PATH'
 const INTEGRATION_CORE_EXT_FIELD_MAPPING_PATH_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_EXT_FIELD_MAPPING_PATH'
+const INTEGRATION_CORE_CUSTOMER_PACK_ORGS_PATH_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_CUSTOMER_PACK_ORGS_PATH'
 const INTEGRATION_CORE_B2A_REGISTRY_PATH_ENV = 'INTEGRATION_CORE_B2A_REGISTRY_PATH'
 const INTEGRATION_CORE_STOCK_PREPARATION_HANDOFF_PATH_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_HANDOFF_PATH'
 // Pre-pilot fix batch 8(f) (batch-refresh pre-flip, register R-91): the 备料分批拉取 pilot's server-held declarations.
@@ -147,6 +148,14 @@ export function resolvePluginRuntimeConfig(
     INTEGRATION_CORE_CUSTOMER_PACKS_PATH_ENV,
     'a JSON object keyed by packId'
   )
+  // Which organization each configured pack belongs to, in a deployment with several. A file of its own because the
+  // pack format's keys are closed. Unset -> no bindings -> every pack belongs to the `default` organization. The plugin
+  // validates it and refuses to register on a wrong one.
+  const stockPreparationCustomerPackOrgs = readDeployJsonObjectFile(
+    env,
+    INTEGRATION_CORE_CUSTOMER_PACK_ORGS_PATH_ENV,
+    'a JSON object with a list of bindings'
+  )
   // The source->`ext_` mapping half of the same line. A pack says WHICH tenant columns exist; this
   // says WHERE their values come from. Without this key the mapper has no config, produces no
   // mapping, and the refresh path is byte-identical to a deployment that never heard of it.
@@ -233,6 +242,7 @@ export function resolvePluginRuntimeConfig(
     ...(tableActions !== undefined ? { tableActions } : {}),
     ...(stockPreparationTableActions !== undefined ? { stockPreparationTableActions } : {}),
     ...(stockPreparationCustomerPacks !== undefined ? { stockPreparationCustomerPacks } : {}),
+    ...(stockPreparationCustomerPackOrgs !== undefined ? { stockPreparationCustomerPackOrgs } : {}),
     ...(stockPreparationExtFieldMapping !== undefined ? { stockPreparationExtFieldMapping } : {}),
     ...(b2aTrialRegistry !== undefined ? { b2aTrialRegistry } : {}),
     ...(stockPreparationHandoff !== undefined ? { stockPreparationHandoff } : {}),

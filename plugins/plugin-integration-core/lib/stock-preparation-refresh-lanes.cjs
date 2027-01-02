@@ -169,6 +169,12 @@ function isRefreshHandle(handle) {
 const PACK_UNAVAILABLE_REASONS = Object.freeze(['pack_install_ledger', 'pack_field_read'])
 const PACK_READ_OPERATIONS = Object.freeze(['ledger_read', 'field_read'])
 
+// The mapping is read only where it is used: a handle may refuse that read (a mapping of another organization's
+// customer pack), and a lane that takes the band alone (the export) must not be refused for it.
+function planningInputsOf(installedFieldProperties, answer) {
+  return Object.freeze({ installedFieldProperties, get extFieldMapping() { return answer.extFieldMapping } })
+}
+
 // TD-22: a governed computation plans with the STRICT band only. read_failed => 503, unavailable => 501; the
 // eager fail-open band a route passes for not-governed projects is never used here.
 function planningInputsOrRefuse(answer) {
@@ -182,9 +188,9 @@ function planningInputsOrRefuse(answer) {
   }
   if (pack.state === 'installed') {
     if (!Array.isArray(pack.installedFieldProperties)) throw storeFailed('pack_installed_fields', 'field_read')
-    return Object.freeze({ installedFieldProperties: pack.installedFieldProperties, extFieldMapping: answer.extFieldMapping })
+    return planningInputsOf(pack.installedFieldProperties, answer)
   }
-  if (pack.state === 'no_pack') return Object.freeze({ installedFieldProperties: undefined, extFieldMapping: answer.extFieldMapping })
+  if (pack.state === 'no_pack') return planningInputsOf(undefined, answer)
   throw storeFailed('pack_installed_fields', 'ledger_read')
 }
 

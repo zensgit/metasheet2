@@ -931,6 +931,7 @@ const {
   createCustomerPackCatalog,
   resolveCustomerPackCatalogConfig,
 } = require('./stock-preparation-customer-pack-catalog.cjs')
+const { createCustomerPackOrgs } = require('./stock-preparation-customer-pack-orgs.cjs')
 const { loadPackInstalledFieldProperties } = require('./stock-preparation-pack-installed-fields.cjs')
 // Batch-refresh step 4 PR-3a: the lane helpers — the scope digest (moved here verbatim), the governance handle
 // builder every planning lane is handed, the source-binding check, the large-lane verdict and the carry's
@@ -5967,6 +5968,10 @@ function requireStockPreparationAudit() {
     const { store, lock, audit } = requireStockPreparationRecoveryServices()
     const { scope, action } = ctx
     const audits = stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT
+    // A runbook step reads the sheet only. The others expand the source again, so the mapping is asked for first.
+    const recoveryExtFieldMapping = (operation === 'inspect' || operation === 'close_unverified') && customerPackOrgs.required()
+      ? undefined
+      : await extFieldMappingFor(scope.tenantId)
     const head = executionId ? await store.readExecutionForRecovery({ ...scope, executionId, includeIntent: false }) : null
     if (!head) throw new HttpRouteError(404, STOCK_PREP_REFRESH_STORE_ERROR_CODES.EXECUTION_NOT_FOUND, 'this project has no such execution', { partial: false })
     if (!STOCK_PREP_UNFINISHED_EXECUTION_STATUSES.includes(head.execution.status)) {
@@ -6006,7 +6011,7 @@ function requireStockPreparationAudit() {
         recordsApi: getMultitableRecordsApi(),
         installedFieldProperties: runbook ? undefined : await resolveInstalledFieldProperties(req, action),
         targetFieldExistence: targetFieldExistenceForTenant(scope.tenantId),
-        extFieldMapping: stockPreparationExtFieldMapping,
+        extFieldMapping: recoveryExtFieldMapping,
         confirmationDecisionResolver: confirmationDecisionResolverForRequest(req),
         policyStore: context.storage,
         b2aTrialRegistry,
@@ -6055,7 +6060,7 @@ function requireStockPreparationAudit() {
   // server-held, never request-supplied. Its strict pack read and its source-binding check run under the same
   // tenant, only when the consult answers governed (TD-21 / TD-22).
   function refreshGovernanceFor(tenantId) {
-    return createRefreshGovernanceHandle({
+    return customerPackOrgs.guardRefreshHandle(tenantId, createRefreshGovernanceHandle({
       tenantId,
       resolveServices: requireStockPreparationRefreshServices,
       sourceBindingStore: stockPreparationSourceBinding,
@@ -6074,7 +6079,7 @@ function requireStockPreparationAudit() {
         actor: null,
         ...stockPreparationRefreshDecisions.refreshSystemAuditEntryOf(event),
       }),
-    })
+    }))
   }
   // The large lane refuses every governed project (design §7.1 rows 7-11): governed => 409
   // STOCK_PREP_REFRESH_LARGE_LANE_REFUSED; otherwise the not-governed verdict the chunk hands its writer. Called by the
@@ -7370,6 +7375,25 @@ function requireStockPreparationAudit() {
     config: context && context.config,
     packCatalog: customerPackCatalog,
   })
+  // WHOSE PACK IS WHOSE. The catalog and the mapping above are one per deployment; where the host requires an
+  // organization, each request sees only its own organization's packs, and may use the mapping only with its pack.
+  const customerPackOrgs = createCustomerPackOrgs({
+    config: context && context.config,
+    packCatalog: customerPackCatalog,
+    sheetAuthority: context && context.services && context.services.multitableSheetOrgAuthority,
+    extFieldMapping: stockPreparationExtFieldMapping,
+    extFieldMappingPackId: stockPreparationExtFieldMapping
+      ? context.config.stockPreparationExtFieldMapping.packId.trim()
+      : null,
+    logger: routeLogger,
+  })
+  const { mayUseExtFieldMapping, extFieldMappingFor } = customerPackOrgs
+  /** The catalog of a request. The tenant is asked for only where it narrows anything: elsewhere nothing changes. */
+  async function customerPackCatalogForRequest(req) {
+    return customerPackOrgs.required()
+      ? customerPackOrgs.catalogFor(resolveVerifiedClaimTenantId(req))
+      : customerPackCatalog
+  }
   // B2a TRIAL REGISTRATION, built once here for the same reason as the two above: a malformed
   // registration file must fail visibly at plugin activation, not on a deployer's first dry-run.
   //
@@ -8528,6 +8552,7 @@ function requireStockPreparationAudit() {
       physicalFieldIds: Object.fromEntries(stockPreparationSheetRepair.SHEET_REPAIR_WRITE_FIELD_IDS.map((fieldId) => [fieldId, stockPreparationPhysicalFieldIdOf(fieldId, target.fieldIdMap)])),
       installStateOf: () => sheetRepairInstallFactsOf(scope),
       readForRetire: async ({ guard } = {}) => {
+        const repairExtFieldMapping = await extFieldMappingFor(tenantId)
         const readRunId = b2aRunId('sheet-repair-read')
         const authorized = await assertB2aStockPreparationReadAuthorized(action, parameters, {
           req,
@@ -8544,7 +8569,7 @@ function requireStockPreparationAudit() {
           recordsApi: getMultitableRecordsApi(),
           installedFieldProperties: await resolveInstalledFieldProperties(req, action),
           targetFieldExistence: targetFieldExistenceForTenant(tenantId),
-          extFieldMapping: stockPreparationExtFieldMapping,
+          extFieldMapping: repairExtFieldMapping,
           policyStore: context.storage,
           b2aTrialRegistry,
           b2aClaimStore: context.storage,
@@ -8629,8 +8654,10 @@ function requireStockPreparationAudit() {
   // Deliberately NOT a 409. Refusing large BOMs whenever a mapping is configured would turn a
   // freshness divergence into "large projects cannot be refreshed at all" for a capability that is
   // dormant by default — a strictly worse trade than the one it would fix.
-  function largeBomJobResponse(payload) {
+  function largeBomJobResponse(req, payload) {
     if (!stockPreparationExtFieldMapping) return payload
+    // Another organization's mapping is not named: this path applies none, so there is nothing to warn about.
+    if (customerPackOrgs.required() && !mayUseExtFieldMapping(resolveVerifiedClaimTenantId(req))) return payload
     return {
       ...payload,
       extFieldMappingConfiguredButNotAppliedOnThisPath: {
@@ -9449,6 +9476,7 @@ function requireStockPreparationAudit() {
     const parameters = { projectNo }
     // The check's time budget counts from here: authorization and the adapter load come out of it too.
     const startedAtMs = Date.now()
+    const extFieldMapping = await extFieldMappingFor(tenantId)
     let verdict
     try {
       const action = await tableActions.getTableAction({
@@ -9461,7 +9489,7 @@ function requireStockPreparationAudit() {
       })
       const sourceAdapter = await loadTableActionSourceAdapter(req, action, { tenantId, b2aAuthorization: authorization })
       verdict = await checkStockPreparationProjectSource({
-        action, parameters, tenantId, sourceAdapter, extFieldMapping: stockPreparationExtFieldMapping,
+        action, parameters, tenantId, sourceAdapter, extFieldMapping,
         b2aTrialRegistry, b2aClaimStore: context.storage, b2aOperationClaim,
         b2aRunId: runId, b2aSourceObjects: sourceObjects, startedAtMs,
       })
@@ -9539,6 +9567,7 @@ function requireStockPreparationAudit() {
         previewMayBind = await callerMayBindPlanGeneration(req, actionId)
       }
     }
+    const dryRunExtFieldMapping = await extFieldMappingFor(dryRunTenantId)
     const dryRunB2aRunId = b2aRunId('table-action-dry-run')
     // B2a entry point (1), ahead of the credential reload inside the adapter load below. The
     // resolved object list rides along (R-02, contract half): the wrapper pins the SAME list.
@@ -9594,7 +9623,7 @@ function requireStockPreparationAudit() {
           // `computeDryRun` treats as absent — no `ext_` key is produced and the plan is what it was.
           // Configured: the SAME object the apply route passes, so both routes expand the same rows
           // and agree on the dry-run revision. It is never request-influenced.
-          extFieldMapping: stockPreparationExtFieldMapping,
+          extFieldMapping: dryRunExtFieldMapping,
           // Confirmation-ledger readback (first cut). Server-resolved, see the factory above.
           confirmationDecisionResolver: confirmationDecisionResolverForRequest(req),
           // B2a. `tenantId` is resolved the SAME way `loadTableActionSourceAdapter` scoped the
@@ -11372,6 +11401,7 @@ function requireStockPreparationAudit() {
       // prepare handoff below plans through `computeDryRun` with no B2a inputs at all (no
       // registration, no contract), so there is no schema contract on this path to hand it to.
       // That is the pre-existing shape of the reconcile read, recorded rather than widened.
+      const reconcileExtFieldMapping = await extFieldMappingFor(tenantId)
       const { authorization: reconcileB2aAuthorization } = await assertB2aStockPreparationReadAuthorized(action, body.parameters, {
         req,
         tenantScope: tenantId,
@@ -11396,7 +11426,7 @@ function requireStockPreparationAudit() {
         recordsApi: getMultitableRecordsApi(),
         policyStore: context.storage,
         installedFieldProperties: await resolveInstalledFieldProperties(req, action),
-        extFieldMapping: stockPreparationExtFieldMapping,
+        extFieldMapping: reconcileExtFieldMapping,
         targetFieldExistence: targetFieldExistenceForTenant(tenantId),
         // PR-3a: the governance handle (this lane's own tenant); a governed, complete computation reconciles its
         // holds inside the lib, before the audit intent and the ledger write below.
@@ -11648,6 +11678,7 @@ function requireStockPreparationAudit() {
       const applyTenantId = resolveTenantId(req, {})
       // S1 (ADR §3 「租户墙」): a resolved project sheet must be the caller's own — no-op otherwise.
       await assertResolvedProjectTargetTenancy(action, applyTenantId)
+      const applyExtFieldMapping = await extFieldMappingFor(applyTenantId)
       // A pre-cleanup token is removed by the deletion transaction. A duplicate delivery must
       // stop before it acquires a new generation's write lease or publishes a refusal on its board.
       // A live token still has to be atomically claimed and validated under the ordinary lease.
@@ -11723,7 +11754,7 @@ function requireStockPreparationAudit() {
               // Same mapping the dry-run route used, for the same reason: apply RE-EXPANDS the source and
               // compares its revision against the token. A mapping on one route and not the other would
               // make every apply fail TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH.
-              extFieldMapping: stockPreparationExtFieldMapping,
+              extFieldMapping: applyExtFieldMapping,
               // Same ledger readback the dry-run route consulted, for the same token-parity reason. A
               // decision confirmed/superseded between dry-run and apply changes the recomputed revision
               // and fails the token check — fail-closed. Production Apply remains off this line entirely
@@ -11871,7 +11902,7 @@ function requireStockPreparationAudit() {
         principal: requestPrincipal(req),
         actor: requestPrincipal(req),
       })
-      return sendOk(res, largeBomJobResponse(publicBackgroundExpansionJob(job)), 202)
+      return sendOk(res, largeBomJobResponse(req, publicBackgroundExpansionJob(job)), 202)
     },
 
     async tableActionLargeBomExpansionJobGet(req, res) {
@@ -11887,7 +11918,7 @@ function requireStockPreparationAudit() {
         actionId,
         jobId: firstString(requestParams(req).jobId),
       })
-      return sendOk(res, largeBomJobResponse(publicBackgroundExpansionJob(job)))
+      return sendOk(res, largeBomJobResponse(req, publicBackgroundExpansionJob(job)))
     },
 
     async tableActionLargeBomExpansionJobRun(req, res) {
@@ -11981,7 +12012,7 @@ function requireStockPreparationAudit() {
           requireCompleteBatch: Boolean(largeBomB2aAuthorization),
         },
       })
-      return sendOk(res, largeBomJobResponse(publicBackgroundExpansionJob(job)))
+      return sendOk(res, largeBomJobResponse(req, publicBackgroundExpansionJob(job)))
     },
 
     async tableActionLargeBomExpansionJobPlan(req, res) {
@@ -12106,7 +12137,7 @@ function requireStockPreparationAudit() {
       await stampProjectPullOutcome(planProjectAction, routeScope.tenantId, { outcome: 'previewed', startedAt: new Date(job.createdAt), complete: !heldPlan, nothingToWrite, ...(heldPlan ? previewStampCode('manual_confirm_required') : {}) })
       if (nothingToWrite) await endSharedWriteByPreview(planProjectAction, routeScope.tenantId, job.parameters.projectNo, new Date(job.createdAt))
       if (isPlainObject(planProjectAction.projectTarget)) await updateProjectOverviewRowBestEffort(routeScope.tenantId, planProjectAction.projectTarget.projectNo)
-      return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(publicBackgroundExpansionJob(planned)), planPullBatch && planPullBatch.preview))
+      return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(req, publicBackgroundExpansionJob(planned)), planPullBatch && planPullBatch.preview))
     },
 
     async tableActionLargeBomApplyJobStart(req, res) {
@@ -12218,7 +12249,7 @@ function requireStockPreparationAudit() {
           }
           : undefined,
       })
-      return sendOk(res, largeBomJobResponse(publicCheckpointApplyJob(job)), 202)
+      return sendOk(res, largeBomJobResponse(req, publicCheckpointApplyJob(job)), 202)
     },
 
     async tableActionLargeBomApplyJobGet(req, res) {
@@ -12236,7 +12267,7 @@ function requireStockPreparationAudit() {
         applyJobId: firstString(requestParams(req).applyJobId),
       })
       assertApplyJobMatchesExpansion(job, jobId)
-      return sendOk(res, largeBomJobResponse(publicCheckpointApplyJob(job)))
+      return sendOk(res, largeBomJobResponse(req, publicCheckpointApplyJob(job)))
     },
 
     async tableActionLargeBomApplyJobRun(req, res) {
@@ -12359,7 +12390,7 @@ function requireStockPreparationAudit() {
           onRunAdmitted: (changesRows) => pullMark.begin(changesRows, projectWriteGuard.fencingEpoch),
         }))
       }).finally(pullMark.updateOverview)
-      return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(publicCheckpointApplyJob(job)), pullBatchLanes.largeChunkAnswerOf(chunkPullBatchLane, job)))
+      return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(req, publicCheckpointApplyJob(job)), pullBatchLanes.largeChunkAnswerOf(chunkPullBatchLane, job)))
     },
 
     async tableActionLargeBomExpansionJobCancel(req, res) {
@@ -12377,7 +12408,7 @@ function requireStockPreparationAudit() {
         jobId: firstString(requestParams(req).jobId),
         principal: requestPrincipal(req),
       })
-      return sendOk(res, largeBomJobResponse(publicBackgroundExpansionJob(job)))
+      return sendOk(res, largeBomJobResponse(req, publicBackgroundExpansionJob(job)))
     },
 
     // S1 (ADR §3, Q3): the three conflict-policy routes take `?projectNo=`. Policies are keyed by the
@@ -12456,13 +12487,17 @@ function requireStockPreparationAudit() {
         'STOCK_PREPARATION_PREFLIGHT_REQUEST_INVALID',
       )
       const tenantId = resolveTenantId(req, input)
+      const packCatalog = await customerPackOrgs.catalogFor(tenantId)
+      const extFieldMappingWithheld = Boolean(stockPreparationExtFieldMapping) && !mayUseExtFieldMapping(tenantId)
       return sendOk(res, await computeStockPreparationPreflight({
         context,
         projectId: resolveIntegrationStagingProjectId(tenantId, undefined),
         // The SAME server-held objects the pack/refresh routes were handed at registration, so what
         // the preflight reports and what those routes actually do cannot drift.
-        packCatalog: customerPackCatalog,
-        extFieldMapping: stockPreparationExtFieldMapping,
+        packCatalog,
+        extFieldMapping: extFieldMappingWithheld ? null : stockPreparationExtFieldMapping,
+        extFieldMappingWithheld,
+        withheldTargetObjectIds: customerPackOrgs.foreignTargetObjectIds(tenantId),
         config: context && context.config,
         b2aTrialRegistry,
         // The SAME registry the carry/apply/dry-run routes resolve their bound target through, so
@@ -12797,11 +12832,15 @@ function requireStockPreparationAudit() {
       // The sandbox write allowlist (server config, else env) names sandbox tables too — server-held,
       // never request-supplied, and namespace-filtered again inside the module.
       const sandboxPolicy = resolveStockPrepApplySandboxPolicy(context && context.config)
+      const packCatalog = await customerPackOrgs.catalogFor(tenantId)
+      const foreignTargets = customerPackOrgs.foreignTargetObjectIds(tenantId)
       const result = await runStockPreparationManagedTableRelabel({
         provisioning,
         projectId,
-        packCatalog: customerPackCatalog,
-        sandboxObjectIds: sandboxPolicy && Array.isArray(sandboxPolicy.allowedTargetObjectIds) ? sandboxPolicy.allowedTargetObjectIds : [],
+        packCatalog,
+        sandboxObjectIds: sandboxPolicy && Array.isArray(sandboxPolicy.allowedTargetObjectIds)
+          ? sandboxPolicy.allowedTargetObjectIds.filter((objectId) => !foreignTargets.has(String(objectId).trim()))
+          : [],
         apply: input.apply,
         planDigest: input.planDigest,
         env: process.env,
@@ -12863,9 +12902,10 @@ function requireStockPreparationAudit() {
     // tokens, counts) — never an option value or a label.
     async stockPreparationCustomerPackList(req, res) {
       requireAccess(req, 'admin')
+      const catalog = await customerPackCatalogForRequest(req)
       return sendOk(res, {
-        packCount: customerPackCatalog.size,
-        packs: customerPackCatalog.list(),
+        packCount: catalog.size,
+        packs: catalog.list(),
       })
     },
 
@@ -12909,7 +12949,7 @@ function requireStockPreparationAudit() {
     async stockPreparationCustomerPackDryRun(req, res) {
       requireAccess(req, 'admin')
       normalizeCustomerPackBody(requestBody(req))
-      const pack = customerPackCatalog.get(firstString(requestParams(req).packId))
+      const pack = (await customerPackCatalogForRequest(req)).get(firstString(requestParams(req).packId))
       // The VERIFIED CLAIM, never `user.tenantId` — the dry-run must rehearse the same sheet the
       // install will act on, and the install's tenant may not be header-steerable.
       const tenantId = resolveVerifiedClaimTenantId(req, {})
@@ -12940,7 +12980,7 @@ function requireStockPreparationAudit() {
     async stockPreparationCustomerPackInstall(req, res) {
       requireAccess(req, 'admin')
       const body = normalizeCustomerPackBody(requestBody(req), VALID_CUSTOMER_PACK_INSTALL_BODY_KEYS)
-      const pack = customerPackCatalog.get(firstString(requestParams(req).packId))
+      const pack = (await customerPackCatalogForRequest(req)).get(firstString(requestParams(req).packId))
       const store = requireStockPreparationPackInstalls()
       // THE VERIFIED TOKEN CLAIM, never `user.tenantId`. This route issues a bounded DELETE against
       // `field_permissions`, and the sheet it is aimed at is a pure function of the tenant — so a
@@ -14240,7 +14280,7 @@ function requireStockPreparationAudit() {
           projectId: targetProjectId,
           deploymentObjectId: deploymentAction && deploymentAction.target ? deploymentAction.target.objectId : null,
           extensionFieldIds: deploymentAction ? deploymentAction.extensionFieldIds : undefined,
-          packCatalog: customerPackCatalog,
+          packCatalog: await customerPackOrgs.catalogFor(tenantId),
           packInstallStore: stockPreparationPackInstalls,
         })
       }

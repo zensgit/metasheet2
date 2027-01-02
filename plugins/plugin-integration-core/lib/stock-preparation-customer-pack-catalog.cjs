@@ -109,7 +109,11 @@ function createCustomerPackCatalog({ packs } = {}) {
     }
     entries.set(normalized.packId, normalized)
   }
+  return catalogOf(entries)
+}
 
+/** The catalog over normalized packs. `subset` is the same catalog with fewer of them, refusing in the same words. */
+function catalogOf(entries) {
   function has(packId) {
     return typeof packId === 'string' && entries.has(packId)
   }
@@ -136,7 +140,9 @@ function createCustomerPackCatalog({ packs } = {}) {
     return [...entries.keys()].sort().map((packId) => summarizeCustomerPackForEvidence(entries.get(packId)))
   }
 
-  return { has, get, list, size: entries.size, packIds: [...entries.keys()].sort() }
+  const subset = (keep) => catalogOf(new Map([...entries].filter(([packId]) => keep(packId))))
+
+  return { has, get, list, subset, size: entries.size, packIds: [...entries.keys()].sort() }
 }
 
 module.exports = {
