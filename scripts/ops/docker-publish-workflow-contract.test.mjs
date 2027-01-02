@@ -109,7 +109,7 @@ test('PR and ordinary build paths execute publication safety tests', () => {
   for (const file of ['docker-publish-preflight.test.mjs', 'docker-publish-workflow-contract.test.mjs', 'deploy-immutable-traceability-contract.test.mjs', 'integration-erp-plm-deploy-readiness.test.mjs', 'docker-build-prod-window.test.mjs', 'remote-summary-pipefail-contract.test.mjs']) {
     assert.ok(command.includes('scripts/ops/' + file))
   }
-  for (const watched of ['scripts/ops/docker-build-prod-window.test.mjs', 'scripts/ops/fixtures/docker-build-prod-window/**', 'scripts/ops/remote-summary-pipefail-contract.test.mjs']) {
+  for (const watched of ['scripts/ops/docker-publish-compose-files.sh', 'scripts/ops/docker-build-prod-window.test.mjs', 'scripts/ops/fixtures/docker-build-prod-window/**', 'scripts/ops/remote-summary-pipefail-contract.test.mjs']) {
     assert.ok(guard.on.push.paths.includes(watched), `guard push paths include ${watched}`)
   }
   assert.ok(build.steps.some((entry) => entry.run === 'node --test scripts/ops/docker-publish-preflight.test.mjs'))

@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/docker-build.yml'
       - '.github/workflows/docker-publish-guard.yml'
+      - 'scripts/ops/docker-publish-compose-files.sh'
       - 'scripts/ops/docker-publish-*.mjs'
       - '.github/workflows/prod-health-probe-monitor.yml'
       - 'scripts/ops/prod-health-probe-state*.mjs'

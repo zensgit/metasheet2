@@ -25,6 +25,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { refusedStores, storeFixture } from './fixtures/docker-build-prod-window/stores.mjs'
 
 const yaml = createRequire(import.meta.url)('js-yaml')
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -271,6 +272,9 @@ function makeWorld(t, options = {}) {
     path.join(ds, 'ctr'), path.join(ds, 'img'), path.join(ds, 'oneoff'), path.join(ds, 'dockerroot'), orig, path.join(root, 'tmp')]) {
     mkdirSync(dir, { recursive: true })
   }
+  const checker = 'scripts/ops/docker-publish-compose-files.sh'
+  mkdirSync(path.join(work, 'scripts/ops'), { recursive: true })
+  copyFileSync(path.join(repoRoot, checker), path.join(work, checker))
   const appEnv = options.appEnv ?? [
     'DATABASE_URL=postgres://metasheet:harness-db-pass@postgres:5432/metasheet',
     'JWT_SECRET=',
@@ -838,6 +842,94 @@ it('a bash with BASH_VERSINFO[0] >= 4 is available (required on Linux)', { skip:
 
 describe('production deploy window: remote_deploy step run against test doubles', { concurrency: CONCURRENCY, skip: SKIP }, () => {
   const scenario = (name, fn) => it(name, { timeout: 300_000 }, fn)
+
+  scenario('store overlay: preserve both data services and use only the base for application operations', async (t) => {
+    const world = makeWorld(t)
+    const { file, source, base, redis } = storeFixture(world)
+    chmodSync(redis, 0o640)
+    const r = await runWindow(t, world)
+    checkHappy(r, { appdata: false })
+    assert.equal(readFileSync(file, 'utf8'), source)
+    const meta = readFileSync(path.join(r.runDir, 'meta.txt'), 'utf8')
+    assert.ok(meta.split('\n').includes('application_compose_path_sha256=' + sha256(base)))
+    assert.ok(!meta.includes(file))
+    for (const call of r.docker.filter((c) => ['pull', 'run', 'up'].includes(composeSub(c)))) {
+      assert.equal(call.args.split(' -f ').length, 2)
+      assert.ok(call.args.includes(` -f ${base} `) || call.args.includes(' -f docker-compose.app.yml '))
+      assert.ok(!call.args.includes('stores.override.yml'))
+      if (isPull(call)) assert.match(call.args, / pull backend web$/)
+      else assert.ok(call.args.includes('--no-deps'))
+    }
+    await checkPublicText(world, r, { extra: [file, 'production-20260101T1200Z', sha256(base)] })
+  })
+
+  scenario('store overlay: accept Compose dollar escaping only with the matching runtime command', async (t) => {
+    const world = makeWorld(t)
+    const f = storeFixture(world)
+    writeFileSync(f.file, f.source.replace('$(', () => '$$('))
+    const r = await runWindow(t, world, { env: { DRILL_FAIL_STAGE: 'deploy' } })
+    checkRefused(r, 91)
+    assert.deepEqual(r.hostChecks, ['pre-stop'])
+    await checkPublicText(world, r, { extra: [f.file, 'REDISCLI_AUTH'] })
+  })
+
+  for (const [name, change] of refusedStores) {
+    scenario(`store overlay: refuse ${name}`, async (t) => {
+      const world = makeWorld(t)
+      const f = storeFixture(world)
+      change(f, world)
+      const r = await runWindow(t, world)
+      checkRefused(r)
+      assert.match(r.windowLog, /compose config_files or store configuration mismatch/)
+      assert.ok(!any(r, isPull))
+      await checkPublicText(world, r, { extra: [f.file, 'stores.override.yml', 'REDISCLI_AUTH'] })
+    })
+  }
+
+  for (const stage of ['none', 'deploy']) {
+    scenario(`store overlay: refuse drift before stop in ${stage} mode`, async (t) => {
+      const world = makeWorld(t)
+      storeFixture(world)
+      writeFileSync(path.join(world.windowHome, 'host-checks/20-drift'), [
+        '#!/bin/sh',
+        'printf "  web: {}\\n" >> "$HOME/.metasheet2/credential-maintenance/production-20260101T1200Z/stores.override.yml"',
+        '',
+      ].join('\n'), { mode: 0o700 })
+      const r = await runWindow(t, world, { env: { DRILL_FAIL_STAGE: stage } })
+      checkRefused(r)
+      assert.ok(any(r, isPull))
+      assert.match(r.windowLog, /store configuration recheck failed/)
+      const summary = await runSummary(world, { deployLog: r.deployLog, deployRc: r.out.deploy_rc, drill: stage })
+      assert.match(summary, /Remote Preflight \(attendance checks\)[\s\S]*?Status: \*\*PASS\*\*/)
+      assert.doesNotMatch(summary, /failure happened after preflight/)
+      assert.match(summary, /window preflight refused/i)
+    })
+  }
+
+  scenario('store overlay: refuse a different but valid definition before stop', async (t) => {
+    const world = makeWorld(t)
+    storeFixture(world)
+    writeFileSync(path.join(world.windowHome, 'host-checks/20-drift'), [
+      '#!/bin/sh',
+      'file="$HOME/.metasheet2/credential-maintenance/production-20260101T1200Z/stores.override.yml"',
+      'sed \'s/"CMD-SHELL",/"CMD-SHELL", /\' "$file" > "$file.new" && cat "$file.new" > "$file"',
+      '',
+    ].join('\n'), { mode: 0o700 })
+    const r = await runWindow(t, world)
+    checkRefused(r)
+    assert.match(r.windowLog, /store configuration changed before stop/)
+  })
+
+  scenario('store overlay: refuse a changed label even from a single-file start', async (t) => {
+    const world = makeWorld(t)
+    const label = path.join(world.ds, 'ctr/metasheet-postgres/label.com.docker.compose.project.config_files')
+    writeFileSync(path.join(world.windowHome, 'host-checks/20-drift'),
+      `#!/bin/sh\nprintf ",other.yml" >> "${label}"\n`, { mode: 0o700 })
+    const r = await runWindow(t, world)
+    checkRefused(r)
+    assert.ok(any(r, isPull))
+    assert.match(r.windowLog, /store configuration recheck failed/)
+  })
 
   scenario('1 happy path with app data: full order, IMAGE_TAG on every compose call, .env written at the commit', async (t) => {
     const world = makeWorld(t, { appdata: true })
