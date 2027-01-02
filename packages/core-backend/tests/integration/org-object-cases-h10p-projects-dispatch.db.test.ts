@@ -302,8 +302,13 @@ describe.skipIf(!url)('MO-H10-P object cases: selected dispatch and reduction, e
         },
       }
     }
-    // The chain names `b` while `b` is refused: what refuses it is not that it could not reduce.
+    // The chain names `b` while `b` is refused: what refuses it is not that it could not reduce. It is refused while the
+    // chain names `a` as well, where `a`'s confirmations count: what refuses it is whose they are.
     for (const org of ['b', 'a'] as const) {
+      if (org === 'b') {
+        await point('a')
+        await refusedToB(N.down, '/change-plans/preflight-reduction', reductions.a!)
+      }
       await point(org)
       if (org === 'b') await refusedToB(N.down, '/change-plans/preflight-reduction', reductions.a!)
       const verified = await done(ADMIN[org], 'POST', refresh(N.down, '/change-plans/preflight-reduction'), reductions[org])
@@ -314,6 +319,10 @@ describe.skipIf(!url)('MO-H10-P object cases: selected dispatch and reduction, e
   it('POST …/refresh/change-plans/apply-reduction', async () => {
     for (const org of ['a', 'b'] as const) commands[org] = { ...reductions[org]!, confirmReduction: true, operationId: randomUUID() }
     for (const org of ['b', 'a'] as const) {
+      if (org === 'b') {
+        await point('a')
+        await refusedToB(N.down, '/change-plans/apply-reduction', commands.a!)
+      }
       await point(org)
       if (org === 'b') await refusedToB(N.down, '/change-plans/apply-reduction', commands.a!)
       const versions = (await sheetRows(org, N.down)).map(row => row.version)
@@ -327,6 +336,10 @@ describe.skipIf(!url)('MO-H10-P object cases: selected dispatch and reduction, e
 
   it('POST …/refresh/change-plans/recover-reduction', async () => {
     for (const org of ['b', 'a'] as const) {
+      if (org === 'b') {
+        await point('a')
+        await refusedToB(N.down, '/change-plans/recover-reduction', commands.a!)
+      }
       await point(org)
       if (org === 'b') await refusedToB(N.down, '/change-plans/recover-reduction', commands.a!)
       const recovered = await done(ADMIN[org], 'POST', refresh(N.down, '/change-plans/recover-reduction'), commands[org])
