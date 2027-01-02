@@ -10,6 +10,8 @@ import { parseSqlServerEndpoint } from '@metasheet/mssql-readonly-utils'
 import { SCHEMA_DETAIL_BUDGET_DISABLED } from './schema-detail-budget'
 import { readDeadline, remainingReadMs, SqlReadTimeout, waitForRead } from './sql-read-deadline'
 
+const pgTextLookup = Symbol.for('metasheet.data-sources.pgTextLookup')
+
 /**
  * Narrow, READ-ONLY data-source surface handed to the integration plugin so the Data
  * Factory can consume a `data_sources`-registered SQL connection as an import **source**
@@ -134,7 +136,7 @@ export interface DataSourceReadOnlyFacade {
   select(
     dataSourceId: string,
     table: string,
-    options: Pick<QueryOptions, 'limit' | 'offset' | 'where' | 'orderBy' | 'cellsAsShown' | 'exactNames' | 'select' | 'deadlineMs'>,
+    options: Pick<QueryOptions, 'limit' | 'offset' | 'where' | 'orderBy' | 'cellsAsShown' | 'exactNames' | 'select' | 'deadlineMs'> & { [pgTextLookup]?: object },
     principal: string | undefined,
     // W-5: OMITTED (or false) is byte-identical to this parameter never having existed — every
     // caller that predates it, and every caller that never passes it, behaves exactly as before.
@@ -708,7 +710,16 @@ export function createDataSourcePluginFacade(
     return { manager, adapter }
   }
 
-  return {
+  const proofs = new WeakMap<object, {
+    adapter: ReturnType<DataSourceManager['getDataSource']>
+    dataSourceId: string
+    table: string
+    column: string
+    qualified: string
+    principal: string | undefined
+    tenantId: string | undefined
+  }>()
+  const facade: DataSourceReadOnlyFacade = {
     async resolveConnectionRegistration(dataSourceId, options) {
       const { adapter, scope } = await resolveRegistration(dataSourceId, options)
       return {
@@ -823,9 +834,39 @@ export function createDataSourcePluginFacade(
           throw error
         }
       }
+      const grant = options[pgTextLookup]
+      if (grant !== undefined) {
+        const proof = proofs.get(grant)
+        if (!proof || proof.adapter !== adapter || proof.dataSourceId !== dataSourceId
+          || proof.table !== table || proof.principal !== principal || proof.tenantId !== tenantId || options.exactNames
+          || !queryOptions.where || !Object.hasOwn(queryOptions.where, proof.column)
+          || !['postgres', 'postgresql'].includes(adapter.getType())
+          || manager.getDataSource(dataSourceId, ...workOrg(tenantId)) !== adapter || !adapter.isConnected()) {
+          throw new Error('SQL connection changed during text lookup')
+        }
+        // Bind the actual relation even when another pooled session has a different search_path.
+        table = proof.qualified
+      }
       return manager.select<Record<string, DbValue>>(dataSourceId, table, queryOptions, ...workOrg(tenantId))
     },
   }
+  // Internal to an authorized select. Neither a descriptor nor a JSON request can
+  // grant a lookup, and a different adapter under the same ID invalidates it.
+  Object.defineProperty(facade.select, pgTextLookup, {
+    async value(dataSourceId: string, table: string, column: string, principal: string | undefined, strict: boolean, tenantId?: string) {
+      const { manager, adapter } = await authorize(dataSourceId, principal, tenantId, strict === true, true)
+      if (!['postgres', 'postgresql'].includes(adapter.getType())
+        || manager.getDataSource(dataSourceId, ...workOrg(tenantId)) !== adapter || !adapter.isConnected()) {
+        throw new Error('SQL connection changed during text lookup')
+      }
+      const qualified = await adapter.resolveExactTextTable?.(table, column)
+      if (!qualified) return null
+      const grant = {}
+      proofs.set(grant, { adapter, dataSourceId, table, column, qualified, principal, tenantId })
+      return grant
+    },
+  })
+  return facade
 }
 
 const SEALED_SQL_CONNECTION_FIELDS = new Set([

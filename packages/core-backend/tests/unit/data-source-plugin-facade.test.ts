@@ -46,6 +46,7 @@ interface AdapterStubOptions {
 function adapterStub(opts: AdapterStubOptions = {}) {
   return {
     isConnected: () => opts.connected ?? true,
+    resolveExactTextTable: vi.fn(async () => 'factory.items'),
     isSqlDialect: () => opts.type !== 'other',
     testConnection: vi.fn(async () => opts.healthy ?? true),
     isReadOnly: () => opts.readOnly ?? true,
@@ -368,6 +369,60 @@ describe('createDataSourcePluginFacade', () => {
     expect(m.stub.select).toHaveBeenCalledWith('pg', 'public.items', { limit: 50, offset: 10 })
     expect(res.data).toEqual([{ id: 1 }])
     expect(m.stub.select.mock.calls[0][2]).toStrictEqual({ limit: 50, offset: 10 })
+  })
+
+  it('binds exact-text lookups to the authorized PostgreSQL connection, owner, table and column', async () => {
+    const key = Symbol.for('metasheet.data-sources.pgTextLookup')
+    for (const type of ['postgres', 'postgresql']) {
+      const m = managerStub({ adapter: adapterStub({ type }) })
+      const facade = createDataSourcePluginFacade(() => m.manager)
+      const probe = Reflect.get(facade.select, key)
+      const proof = await probe('pg', 'items', 'id', 'owner', false)
+      const request = { limit: 10, where: { id: { $in: ['a', 'b'] } }, [key]: proof }
+      await facade.select('pg', 'items', request, 'owner')
+      expect(m.stub.select).toHaveBeenCalledWith('pg', 'factory.items', { limit: 10, where: request.where, offset: undefined })
+      await expect(facade.select('pg', 'items', request, 'other')).rejects.toThrow()
+      await expect(facade.select('pg', 'other', request, 'owner')).rejects.toThrow()
+      await expect(facade.select('pg', 'items', { ...request, where: { other: request.where.id } }, 'owner')).rejects.toThrow()
+      m.stub.getDataSource.mockReturnValueOnce(m.adapter).mockReturnValueOnce(adapterStub())
+      await expect(facade.select('pg', 'items', request, 'owner')).rejects.toThrow(/connection changed/)
+      expect(m.stub.select).toHaveBeenCalledTimes(1)
+    }
+    for (const adapter of [adapterStub({ type: 'mysql' }), adapterStub({ readOnly: false })]) {
+      const m = managerStub({ adapter })
+      await expect(Reflect.get(createDataSourcePluginFacade(() => m.manager).select, key)('pg', 'items', 'id', 'owner', false)).rejects.toThrow()
+      expect(adapter.resolveExactTextTable).not.toHaveBeenCalled()
+    }
+  })
+
+  it('carries the strict work organization through text probes and reads and rejects grant reuse across tenants', async () => {
+    const strict = vi.spyOn(await import('../../src/org/multi-org-mode'), 'isMultiOrgStrict').mockReturnValue(true)
+    try {
+      const key = Symbol.for('metasheet.data-sources.pgTextLookup')
+      const m = managerStub()
+      const facade = createDataSourcePluginFacade(() => m.manager)
+      const probe = Reflect.get(facade.select, key)
+      const grant = await probe('pg', 'items', 'id', 'owner', true, 'first')
+      const request = { limit: 10, where: { id: { $in: ['a', 'b'] } }, [key]: grant }
+      await facade.select('pg', 'items', request, 'owner', true, 'first')
+      const actor = { userId: 'owner', tenantId: 'first' }
+      expect(m.stub.assertAccess.mock.calls).toEqual([['pg', actor], ['pg', actor]])
+      expect(m.stub.getDataSource.mock.calls).toEqual(Array(4).fill(['pg', 'first']))
+      expect(m.stub.select).toHaveBeenCalledWith('pg', 'factory.items', {
+        limit: 10, where: request.where, offset: undefined, strictOffsetOrdering: true,
+      }, 'first')
+      // Even if the same manager answers with the very same adapter, a grant is tenant-specific.
+      for (const other of ['second', undefined]) {
+        await expect(facade.select('pg', 'items', request, 'owner', true, other)).rejects.toThrow(/connection changed/)
+      }
+      expect(m.stub.select).toHaveBeenCalledTimes(1)
+      const denied = managerStub({ deny: true })
+      const refused = Reflect.get(createDataSourcePluginFacade(() => denied.manager).select, key)
+      await expect(refused('pg', 'items', 'id', 'owner', true, 'second')).rejects.toBeInstanceOf(DataSourceUnavailableError)
+      expect(denied.adapter.resolveExactTextTable).not.toHaveBeenCalled()
+    } finally {
+      strict.mockRestore()
+    }
   })
 
   it('deducts connection time from the SQL read and forwards only the named columns', async () => {

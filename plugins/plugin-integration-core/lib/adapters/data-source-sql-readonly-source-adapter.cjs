@@ -29,6 +29,7 @@ const {
   unsupportedAdapterOperation,
 } = require('../contracts.cjs')
 const { getPath, isBlank } = require('../transform-engine.cjs')
+const { registerBomSqlReader } = require('../stock-preparation-bom-sql-batch.cjs')
 const {
   isDataSourceRequestTimeoutDisabledError,
   refuseB2aArmedSqlServerRequestTimeoutDisabled,
@@ -556,6 +557,10 @@ function mapObjects(schemaInfo) {
   return [...tables.map((t) => toEntry(t, 'table')), ...views.map((v) => toEntry(v, 'view'))]
 }
 
+// Only the registered in-process BOM reader can supply this, never pipeline input.
+const bomKeys = Symbol('bomKeys')
+const pgTextLookup = Symbol.for('metasheet.data-sources.pgTextLookup')
+
 function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, b2aAuthorization, cellsAsShown, deadlineMs, columns } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const { tenantId } = system
@@ -567,7 +572,7 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
   // lookup object, keys, projected fields, or row bound.
   const lookupProjection = normalizeLookupProjection(config.lookupProjection)
 
-  return {
+  const adapter = {
     async testConnection() {
       const api = getDataSourcesApi(context)
       // The read-only-source guard lives in the host facade: a writable data source fails closed in
@@ -611,6 +616,11 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
       const selectOptions = { limit: request.limit }
       if (offset !== null) selectOptions.offset = offset
       const where = normalizeEqualityFilters(request.filters)
+      const group = input[bomKeys]
+      if (group) {
+        where[group.key] = { $in: group.values }
+        selectOptions[pgTextLookup] = group.proof
+      }
       const effectiveWhere = combineWhereClauses(where, watermarkPlan && watermarkPlan.where)
       if (effectiveWhere) selectOptions.where = effectiveWhere
       if (watermarkPlan) selectOptions.orderBy = watermarkPlan.orderBy
@@ -651,6 +661,10 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
         if (lookupProjection) throw coarseLookupProjectionError('lookup projection base read failed')
         throw result.error instanceof Error ? result.error : new Error(String(result.error))
       }
+      if (group && (!Array.isArray(result?.data)
+        || (result.metadata?.totalCount !== undefined && result.metadata.totalCount !== result.data.length))) {
+        throw new AdapterValidationError('SQL BOM read did not return rows', { field: 'records' })
+      }
       const rows = Array.isArray(result && result.data) ? result.data : []
       if (lookupProjection && rows.length > request.limit) {
         throw coarseLookupProjectionError('lookup projection base read exceeded the server-bound row limit')
@@ -690,6 +704,30 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
     // is rejected at construction by the contract's required-method check.
     upsert: unsupportedAdapterOperation(normalizedSystem.kind, 'upsert'),
   }
+  if (!lookupProjection && !cellsAsShown && deadlineMs === undefined && columns === undefined
+    && typeof context?.api?.dataSources?.describe === 'function'
+    && typeof context.api.dataSources.select?.[pgTextLookup] === 'function') {
+    registerBomSqlReader(adapter, {
+      async supported() {
+        const description = await getDataSourcesApi(context).describe(dataSourceId, principal, tenantId)
+        if (description?.id !== dataSourceId) {
+          throw new AdapterValidationError('SQL source identity changed', { field: 'config.dataSourceId' })
+        }
+        return description.type === 'postgres' || description.type === 'postgresql'
+      },
+      probe(object, key) {
+        const api = getDataSourcesApi(context)
+        return api.select[pgTextLookup](dataSourceId, object, key, principal, Boolean(b2aAuthorization), tenantId)
+      },
+      readBatch(input, key, values, proof) {
+        if (!Object.hasOwn(input.filters, key) || !values.every(value => typeof value === 'string')) {
+          throw new AdapterValidationError('SQL BOM keys must be strings', { field: 'filters' })
+        }
+        return adapter.read({ ...input, [bomKeys]: { key, values, proof } })
+      },
+    })
+  }
+  return adapter
 }
 
 function createDataSourceSqlReadonlySourceAdapterFactory({ context } = {}) {

@@ -287,6 +287,7 @@ export abstract class BaseDataAdapter extends EventEmitter {
   abstract getSchema(schema?: string, options?: SchemaFetchOptions): Promise<SchemaInfo>
   abstract getTableInfo(table: string, schema?: string): Promise<TableInfo>
   abstract getColumns(table: string, schema?: string): Promise<ColumnInfo[]>
+  resolveExactTextTable?(table: string, column: string): Promise<string | null>
   abstract tableExists(table: string, schema?: string): Promise<boolean>
 
   // Transaction support
