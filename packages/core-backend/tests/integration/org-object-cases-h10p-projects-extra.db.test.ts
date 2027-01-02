@@ -175,12 +175,17 @@ describe.skipIf(!url)('MO-H10-P object cases: stock-preparation projects, under 
     for (const actor of ['aMember', 'bMember'] as const) await done(actor, 'POST', '/project-overview/ensure', {})
     expect((await done('aMember', 'POST', '/project-overview/refresh', {})).fresh).toBe(true)
     expect(await listed(a.org)).toEqual([N.shared, N.aOnly])
-    // Emptied, so that a refresh that reached a's overview would show: a refresh of unchanged rows writes nothing.
-    await fx.db.query('DELETE FROM meta_records WHERE sheet_id = $1', [overviewOf(a.org)])
+    // Changed since a looked, so that a refresh that reached a's overview would write it: unchanged rows are not written.
+    const note = (text: string | null): Promise<any[]> => rows(`UPDATE integration_stock_prep_project_target t SET note = $3
+      FROM (SELECT id, note AS before FROM integration_stock_prep_project_target WHERE tenant_id = $1 AND project_no = $2) o
+      WHERE t.id = o.id RETURNING o.before`, a.org, N.aOnly, text)
+    const [{ before }] = await note('h10p-changed-since-a-looked')
+    const theirs = await records(overviewOf(a.org))
     const refreshed = await done('bMember', 'POST', '/project-overview/refresh', {})
-    expect(await records(overviewOf(a.org)), 'b\'s refresh wrote a\'s overview').toEqual([])
+    expect(await records(overviewOf(a.org)), 'b\'s refresh wrote a\'s overview').toEqual(theirs)
     expect(refreshed.fresh).toBe(true)
     expect(await listed(b.org)).toEqual([N.shared, N.bOnly])
+    await note(before)
   }, 300_000)
 
   // GET /project-delete/access: the caller's own right, read from their membership of the session's organization.
@@ -225,7 +230,7 @@ describe.skipIf(!url)('MO-H10-P object cases: stock-preparation projects, under 
       expires_at: new Date(Date.now() + 240_000),
     })
 
-    for (const [id, code] of [[theirs.challengeId, theirs.verificationCode], [former.id, former.code]] as const) {
+    for (const [id, code] of [[former.id, former.code], [theirs.challengeId, theirs.verificationCode]] as const) {
       refusedAsNobodys(await confirm('bAdmin', id, code), await confirm('bAdmin', randomUUID(), code))
     }
     expect(await projectOfA()).toEqual(before)
