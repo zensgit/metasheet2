@@ -1149,7 +1149,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/automation-org-rules.db.test.ts',
-    test: 'calls no integration job and no connection in an organization that is not that of the sheet',
+    test: 'asks %s once for the organization of the sheet, and not at all for the other one that rule and register name',
     rows: [
       'port src/index.ts MetaSheetServer.createPluginContext.register registerConnectionCallPort(pluginName)',
       'port src/index.ts MetaSheetServer.createPluginContext.register registerIntegrationRunPort(pluginName)',

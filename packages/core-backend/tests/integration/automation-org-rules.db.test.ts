@@ -604,6 +604,67 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       }
     })
 
+    describe('reads from outside', () => {
+      const asked: unknown[] = []
+      let owner: string
+      const registered = (tenant: string) => q(`INSERT INTO integration_stock_prep_project_target
+          (id, tenant_id, project_no, sheet_id, object_id, status, created_by) VALUES ('read', $1, 'P-3', $2, 'read', 'active', 'test')
+        ON CONFLICT (id) DO UPDATE SET tenant_id = excluded.tenant_id`, [tenant, named.a.sheet])
+
+      beforeAll(async () => {
+        // Somebody who may do this in either organization: nothing but the organization of the sheet tells them apart.
+        owner = await person()
+        await q('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [owner, fx.orgs.b])
+        await q("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')", [owner])
+        const { registerIntegrationRunPort } = await import('../../src/core/integration-run-port')
+        const { registerConnectionCallPort } = await import('../../src/core/connection-call-port')
+        registerIntegrationRunPort('reads-test', { async run({ context, job }) {
+          asked.push([context.authenticatedTenantId, job])
+          return { status: 'succeeded' }
+        } })
+        registerConnectionCallPort('reads-test', {
+          describeRead: async () => ({ ok: true, systemId: 'system', requiredKind: 'data-source:sql-readonly', workspaceId: 'space', contentKey: 'content',
+            mode: 'list_page', rowSource: 'adapter_records', requiredNamedInputs: [], columns: ['code'] }),
+          async callRead({ context, operation }: any) {
+            asked.push([context.authenticatedTenantId, operation.configId])
+            return { outcome: 'completed', reason: 'ok', capReached: false, complete: true, durationMs: 1, data: { columns: ['code'], rows: [{ code: 'found' }] } }
+          },
+        } as never)
+      })
+      afterAll(async () => {
+        const { unregisterIntegrationRunPortOwnedBy } = await import('../../src/core/integration-run-port')
+        const { unregisterConnectionCallPortOwnedBy } = await import('../../src/core/connection-call-port')
+        unregisterIntegrationRunPortOwnedBy('reads-test')
+        unregisterConnectionCallPortOwnedBy('reads-test')
+        await q("DELETE FROM integration_stock_prep_project_target WHERE id = 'read'")
+      })
+
+      it.each([
+        ['an integration job', 'run_integration_job', { job: { kind: 'stock_prep_pull', projectNos: ['P-3'], applyMode: 'dry_run_only' } },
+          { kind: 'stock_prep_pull', projectNo: 'P-3' }],
+        ['a connection', 'call_connection', {
+          operation: { kind: 'read_source_config', configId: 'listed', workspaceId: 'space', contentKey: 'content' },
+          rowSource: 'adapter_records', connection: { systemId: 'system' }, output: { columns: ['code'] },
+        }, 'listed'],
+      ] as Array<[string, string, object, unknown]>)('asks %s once for the organization of the sheet, and not at all for the other one that rule and register name', async (_, type, config, what) => {
+        for (const name of ['INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED',
+          'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED']) vi.stubEnv(name, 'true')
+        const timed = async (tenantId: string) => {
+          await registered(tenantId)
+          const id = await store({ owner, trigger: 'schedule.cron', when: { expression: '0 6 1 1 *', timezone: 'UTC' },
+            steps: [{ type, config: { ...config, binding: { principalId: owner, tenantId } } }] })
+          asked.length = 0
+          await tick(id)
+          const [{ status, steps }] = await runs(id)
+          return { status, step: steps[0].status, asked: [...asked], said: JSON.stringify(steps[0].output) }
+        }
+        expect(await timed(fx.orgs.a)).toMatchObject({ status: 'success', step: 'success', asked: [[fx.orgs.a, what]] })
+        const other = await timed(fx.orgs.b)
+        expect([other.asked, other.step === 'success']).toEqual([[], false])
+        expect(other.said).toMatch(/rule_sheet_(tenant_mismatch|unregistered)/)
+      })
+    })
+
     it.each(['approval.completed', 'approval.task_created'])('is started by %s of its own organization only, though the template is the same', async trigger => {
       const [mine, theirs] = await Promise.all(['a', 'b'].map(async org => {
         const id = await store({ org: org as Org, trigger, when: { templateId: named.a.template }, steps: [notify([named[org as Org].person])] })
