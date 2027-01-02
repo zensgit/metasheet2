@@ -277,6 +277,13 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       expect((await edit(id, flow(group({ destinationIds: [gone.destination, named.b.destination] })))).code).toBe('CROSS_ORG_REFERENCE')
       const foreign = await store({ steps: [group({ destinationIds: [named.b.destination] })] })
       expect((await edit(foreign, { name: 'renamed' })).code).toBe('CROSS_ORG_REFERENCE')
+      for (const step of [dingTalk({ userIds: [named.a.person, named.b.person] }), dingTalk({ memberGroupIds: [named.b.group] })]) {
+        for (const steps of [[step], [notify([named.a.person]), step]]) {
+          const old = await store({ steps })
+          expect.soft((await edit(old, { name: 'renamed' })).code).toBe('PRINCIPAL_NOT_IN_ORG')
+          expect.soft((await edit(old, { enabled: false })).status).toBe(200)
+        }
+      }
     })
 
     it('lets a rule keep a linked record that is gone and a person who left, and adds nobody and nothing foreign to them', async () => {
@@ -427,6 +434,37 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       await q('DELETE FROM meta_records WHERE id = $1', [record])
       expect((await edit(id, { name: 'renamed' })).status).toBe(200)
       expect((await edit(id, change({ ...target(other), targetRecordId: randomUUID() }, field))).code).toBe('CROSS_ORG_REFERENCE')
+    })
+
+    it('does not let an old rule keep a target that is there and is not of the sheet it is named with', async () => {
+      const [sheet, field, record] = [randomUUID(), randomUUID(), randomUUID()]
+      await q('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [sheet, named.a.base])
+      await q("INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, 'Other', 'string', '{}')", [field, sheet])
+      await q("INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, '{}')", [record, sheet])
+      const change = (to: object, column: string = named.a.field): Step => ({ type: 'update_record', config: { ...to, fields: { [column]: 'x' } } })
+      const result = (to: object, column: string = named.a.field): Step => approval(named.a.template, { resultWriteback: { statusField: column, ...to } })
+      const wrong: Record<string, Parameters<typeof change>> = {
+        'a record of another organization': [mixed({ record: named.b.record })], 'a base of another organization': [mixed({ base: named.b.base })],
+        'a sheet of another organization': [mixed({ sheet: named.b.sheet })], 'a record of another sheet': [mixed({ record })],
+        'another sheet': [mixed({ sheet })], 'a column of another sheet': [target(named.a), field],
+      }
+      for (const [what, [to, column]] of Object.entries(wrong)) {
+        for (const make of [change, result]) {
+          const id = await store({ steps: [make(to, column)] })
+          expect.soft((await edit(id, { name: 'renamed' })).code, `${what}: a name`).toBe('CROSS_ORG_REFERENCE')
+          expect.soft((await edit(id, flow(make(to, column)))).code, `${what}: saved again`).toBe('CROSS_ORG_REFERENCE')
+          expect.soft((await edit(id, { enabled: false })).status, `${what}: off`).toBe(200)
+        }
+      }
+      const gone: Record<string, Parameters<typeof change>> = {
+        'its record': [mixed({ record: randomUUID() })], 'its base': [mixed({ base: randomUUID() })], 'its column': [target(named.a), randomUUID()],
+        'its sheet and all of it': [mixed({ sheet: randomUUID(), record: randomUUID() }), randomUUID()],
+      }
+      for (const [what, [to, column]] of Object.entries(gone)) {
+        for (const make of [change, result]) {
+          expect.soft((await edit(await store({ steps: [make(to, column)] }), { name: 'renamed' })).status, `without ${what}`).toBe(200)
+        }
+      }
     })
 
     it.each([

@@ -1133,6 +1133,12 @@ function newReceivers(now: ReturnType<typeof ruleReceivers>, before: ReturnType<
   return [...added, ...now.pair[kind].filter(id => !known.has(id))]
 }
 
+/** The receivers the rule had before and has still: they may have left or be gone, but were never another organization's. */
+function receiversHad(now: ReturnType<typeof ruleReceivers>, before: ReturnType<typeof ruleReceivers> | undefined, kind: 'userIds' | 'groupIds'): string[] {
+  const had = new Set([...before?.run[kind] ?? [], ...before?.pair[kind] ?? []])
+  return [...now.run[kind], ...now.pair[kind]].filter(id => had.has(id))
+}
+
 // Check the stored pair and every flattened action before any target-specific refusal. What `before`, the stored rule,
 // named may be gone. Its people and groups may stay where they are, for a run skips those who left; named once more, or in
 // a rule that is switched on again, they have to be there.
@@ -1150,6 +1156,8 @@ async function assertRuleReferences(
   await assertNamedValues(query, sheetId, values, stored?.values)
   const kept = switchedOn ? undefined : stored?.receivers
   await assertPrincipals(query, { sheetId }, { userIds: newReceivers(receivers, kept, 'userIds'), groupIds: newReceivers(receivers, kept, 'groupIds') })
+  const had = { userIds: receiversHad(receivers, kept, 'userIds'), groupIds: receiversHad(receivers, kept, 'groupIds') }
+  await assertPrincipals(query, { sheetId }, had, had)
   await assertGroupDestinationReferences(query, { sheetId }, destinationIds, stored?.destinationIds)
   for (const id of templateIds) {
     if (!await approvalTemplateInSheetOrg(query, id, sheetId, stored?.templateIds.includes(id))) throw new CrossOrgReferenceError()

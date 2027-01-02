@@ -700,7 +700,7 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     const approve = ENTRIES[0]!.ask
 
     /** One entry for each function that locks. */
-    const LOCKING = ['approve', 'approve without a template', 'the older approve without a template', 'the older reject without a template', 'jump', 'remind']
+    const LOCKING = ['approve', 'approve without a template', 'the older approve without a template', 'the older reject without a template', 'jump', 'remind', 'approve on a card', 'reject on a card']
     it.each(ENTRIES.filter(({ name }) => LOCKING.includes(name)))('$name: is refused when it waited while the organization was suspended', async ({ ask, kind }) => {
       const id = await make({ ...kind, org: 'c', holder: 'suspended' })
       const before = await stateOf(id)
