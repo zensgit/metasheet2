@@ -12,6 +12,9 @@ const gone = { mode: 'strict, gone', strict: true, target: null, refused: false 
 const refusal = { code: 'CROSS_ORG_REFERENCE', statusCode: 422 }
 const httpRefusal = { status: 422, data: { ok: false, error: { code: refusal.code } } }
 
+/** What makes the ids of an installation: the base gets this one. In strict mode nobody else can name it. */
+const named = (baseId: string) => (prefix: string): string => prefix === 'base' ? baseId : `${prefix}_${randomUUID()}`
+
 async function transaction<T>(fixture: MultiOrgFixture, write: (query: MultitableProvisioningQueryFn) => Promise<T>) {
   const client = await fixture.db.connect()
   try {
@@ -227,7 +230,7 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     }
     property.foreignSheetId = buildTemplateWouldCreate(template, { baseId, baseName: 'Project' }).sheets[1]!.id
     const installed = await transaction(fixture, query => installMultitableTemplate({
-      query, access: { authenticatedTenantId: fixture.orgs.a }, baseId, ownerId: fixture.users.aAdmin, templateId: template.id, template,
+      query, access: { authenticatedTenantId: fixture.orgs.a }, idGenerator: named(baseId), ownerId: fixture.users.aAdmin, templateId: template.id, template,
     }))
     expect(installed.fields[0]?.property).toEqual({ foreignSheetId: installed.sheets[1]?.id })
     const base = await fixture.db.query('SELECT org_id FROM meta_bases WHERE id = $1', [baseId])
@@ -241,7 +244,7 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     const property = { datasheetId: fixture.objects[target].ids.sheet }
     setStrict(strict)
     const result = transaction(fixture, query => installMultitableTemplate({
-      query, access: { authenticatedTenantId: fixture.orgs.a }, baseId, ownerId: fixture.users.aAdmin, templateId: 'project',
+      query, access: { authenticatedTenantId: fixture.orgs.a }, idGenerator: named(baseId), ownerId: fixture.users.aAdmin, templateId: 'project',
       template: {
         id: 'project', name: 'Project', icon: 'table', color: '', category: '', description: '',
         sheets: [{ id: 'tasks', name: 'Tasks', views: [], fields: [{ id: 'link', name: 'Link', type: 'link', property }] }],

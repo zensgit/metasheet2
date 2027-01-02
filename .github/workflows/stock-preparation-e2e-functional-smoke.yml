@@ -130,6 +130,7 @@ on:
     paths:
       - '.github/workflows/stock-preparation-e2e-functional-smoke.yml'
       - 'scripts/ops/stock-preparation-e2e-functional-smoke.mjs'
+      - 'scripts/ops/stock-preparation-e2e-functional-smoke.test.mjs'
       - 'scripts/ops/stock-preparation-e2e-negative-control.mjs'
       - 'scripts/ops/stock-preparation-e2e-provision-postgres-roles-and-migrate.mjs'
       - 'scripts/ops/stock-preparation-e2e-compute-scale-slope.mjs'
@@ -178,6 +179,8 @@ jobs:
           node --check scripts/ops/stock-preparation-e2e-negative-control.mjs
           node --check scripts/ops/stock-preparation-e2e-provision-postgres-roles-and-migrate.mjs
           node --check scripts/ops/stock-preparation-e2e-compute-scale-slope.mjs
+      - name: Offline cases of the harness
+        run: node --test scripts/ops/stock-preparation-e2e-functional-smoke.test.mjs
 
   functional-smoke:
     name: containerized functional smoke (existing chain + S6-A flag arms, primary S6-A arm)
