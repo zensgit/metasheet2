@@ -12,7 +12,7 @@
  * its two most concrete, mechanically-checkable rules into fail-closed CI:
  *
  *   §5  Legacy BPMN fence — `BPMNWorkflowEngine` may only be imported by a
- *       FROZEN allowlist (the legacy route + the preview surface). A NEW
+ *       FROZEN allowlist (legacy runtime + mixed Designer surface). A NEW
  *       importer — especially from approval or automation runtime code — fails
  *       RED. This is how "do not expand the legacy live BPMN runtime" stays
  *       true rather than aspirational.
@@ -28,9 +28,10 @@
  * the doctrine draws — re-route through a bridge contract, or (for the BPMN
  * allowlist) classify the new importer with an explicit disposition + reason.
  */
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join, posix } from 'node:path'
 
+import ts from 'typescript'
 import { describe, expect, test } from 'vitest'
 
 const SRC = join(__dirname, '../../src')
@@ -85,24 +86,24 @@ function tableWriteSites(src: string, tablePattern: string): string[] {
  * Disposition:
  *   LEGACY-RUNTIME — the fenced live `/api/workflow` surface. Must not grow new
  *                    product dependencies (doctrine §5).
- *   PREVIEW        — Workflow Designer compile-preview / gap-report. Read-only,
- *                    no live execution (doctrine §3.3).
+ *   DESIGNER       — Mixed surface; check live calls per route below (§3.3).
  *   TEST           — structural/security regression tests only. Not a runtime
  *                    consumer and not a reason to expand product dependencies.
  *
  * Adding a file here is a deliberate, reviewable act. Approval and automation
  * runtime code must NEVER appear in this list (see the dedicated test below).
  */
-const BPMN_IMPORT_ALLOWLIST: Array<{ file: string; disposition: 'LEGACY-RUNTIME' | 'PREVIEW' | 'TEST'; reason: string }> = [
+const DESIGNER = 'routes/workflow-designer.ts'
+const BPMN_IMPORT_ALLOWLIST: Array<{ file: string; disposition: 'LEGACY-RUNTIME' | 'DESIGNER' | 'TEST'; reason: string }> = [
   {
     file: 'routes/workflow.ts',
     disposition: 'LEGACY-RUNTIME',
     reason: 'Fenced legacy /api/workflow live runtime (doctrine §5). Do not add new product features that depend on it.',
   },
   {
-    file: 'routes/workflow-designer.ts',
-    disposition: 'PREVIEW',
-    reason: 'Workflow Designer compile-preview / gap-report only — no live execution (doctrine §3.3).',
+    file: DESIGNER,
+    disposition: 'DESIGNER',
+    reason: 'Compile-preview is preview only; deploy reaches the live engine behind requireBpmnRuntimeEnabled.',
   },
   {
     file: 'workflow/__tests__/BPMNWorkflowEngine.egress.test.ts',
@@ -167,7 +168,113 @@ const APPROVAL_RUNTIME_FILES = [
 const APPROVAL_TABLE_PREFIX = 'approval_'
 const AUTOMATION_TABLE_PREFIX = '(?:automation_|multitable_automation_jobs)'
 
+const ENGINE_MODULE = 'workflow/BPMNWorkflowEngine.ts'
+const UNRESOLVED_ENGINE_CALLS = new Set([
+  'deployProcess', 'startProcess', 'executeActivity', 'completeUserTask', 'sendMessage', 'broadcastSignal',
+])
+
+function liveDesignerRoutes(source: string, load: (file: string) => string | undefined) {
+  const options: ts.CompilerOptions = { noLib: true, types: [], target: ts.ScriptTarget.Latest }
+  const host = ts.createCompilerHost(options)
+  const files = new Map([[DESIGNER, source]])
+  // Keeps importer paths relative to src, matching the keys above.
+  host.getCurrentDirectory = () => ''
+  host.getSourceFile = (file, target) => {
+    const text = files.get(file)
+    return text === undefined ? undefined : ts.createSourceFile(file, text, target, true)
+  }
+  // Bind aliases and methods without loading the backend beyond direct imports.
+  host.resolveModuleNames = (names, importer) => names.map((name) => {
+    if (!name.startsWith('.')) return undefined
+    const base = posix.join(posix.dirname(importer), name).replace(/\.js$/, '')
+    if (base.startsWith('../') || (importer !== DESIGNER && `${base}.ts` !== ENGINE_MODULE)) return undefined
+    for (const file of [`${base}.ts`, `${base}/index.ts`]) {
+      const text = load(file)
+      if (text === undefined) continue
+      files.set(file, text)
+      return { resolvedFileName: file, extension: ts.Extension.Ts }
+    }
+    return undefined
+  })
+  const program = ts.createProgram([DESIGNER], options, host)
+  const checker = program.getTypeChecker()
+  function declaration(expr: ts.Expression) {
+    const symbol = checker.getSymbolAtLocation(expr)
+    if (!symbol) return undefined
+    return (symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol).valueDeclaration
+  }
+
+  const live = []
+  for (const statement of program.getSourceFile(DESIGNER)!.statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) continue
+    const { expression, arguments: args } = statement.expression
+    if (!ts.isPropertyAccessExpression(expression) || expression.expression.getText() !== 'router') continue
+    const [path, ...handlers] = args
+    if (!path || !ts.isStringLiteralLike(path)) throw new Error('Expected a literal Designer route')
+
+    const calls = new Set<string>()
+    const visited = new Set<ts.Node>()
+    function follow(target: ts.Declaration | undefined) {
+      if (!target || visited.has(target)) return
+      visited.add(target)
+      if (ts.isFunctionDeclaration(target) || ts.isMethodDeclaration(target) || ts.isVariableDeclaration(target)) {
+        visit(target)
+      }
+    }
+    function visit(node: ts.Node) {
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression
+        const target = declaration(callee)
+        const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : callee.getText()
+        if (target?.getSourceFile().fileName === ENGINE_MODULE || (!target && UNRESOLVED_ENGINE_CALLS.has(name))) {
+          calls.add(name)
+        } else {
+          follow(target)
+        }
+        for (const arg of node.arguments) if (ts.isIdentifier(arg)) follow(declaration(arg))
+      }
+      ts.forEachChild(node, visit)
+    }
+    let gated = false
+    for (const handler of handlers) {
+      const target = declaration(handler)
+      if (handler.getText() === 'requireBpmnRuntimeEnabled' && calls.size === 0
+        && target?.getSourceFile().fileName === 'workflow/bpmnRuntimeConfig.ts') gated = true
+      follow(target)
+      visit(handler)
+    }
+    if (calls.size) live.push({ route: `${expression.name.text.toUpperCase()} ${path.text}`, gated, calls: [...calls].sort() })
+  }
+  return live
+}
+
 describe('engine convergence doctrine — durable structural guard', () => {
+  test('§3.3: only Designer deploy reaches the live engine, behind requireBpmnRuntimeEnabled', () => {
+    const source = read(DESIGNER)
+    expect(liveDesignerRoutes(source, (file) => existsSync(join(SRC, file)) ? read(file) : undefined)).toEqual([
+      { route: 'POST /workflows/:id/deploy', gated: true, calls: ['deployProcess', 'initialize'] },
+    ])
+  })
+
+  test('§3.3: reports live preview handlers, including local and directly imported helpers', () => {
+    const source = `
+      import { run as launch } from './helper'
+      const local = () => engine.startProcess()
+      router.post('/preview', () => engine.deployProcess())
+      router.post('/local', () => local())
+      router.post('/imported', launch)
+      function sendMessage() { return 'engine.startProcess()' }
+      router.post('/safe', () => sendMessage())
+    `
+    expect(liveDesignerRoutes(source, (file) => file === 'routes/helper.ts'
+      ? 'export function run() { engine.completeUserTask() }'
+      : undefined)).toEqual([
+      { route: 'POST /preview', gated: false, calls: ['deployProcess'] },
+      { route: 'POST /local', gated: false, calls: ['startProcess'] },
+      { route: 'POST /imported', gated: false, calls: ['completeUserTask'] },
+    ])
+  })
+
   test('§5: only the frozen allowlist imports BPMNWorkflowEngine (legacy fence)', () => {
     const importers = walkTsFiles(SRC)
       .filter((full) => importsBpmnEngine(readFileSync(full, 'utf8')))
@@ -179,7 +286,7 @@ describe('engine convergence doctrine — durable structural guard', () => {
       unaudited,
       'CONVERGENCE GUARD §5: a new file imports BPMNWorkflowEngine. The legacy live BPMN runtime must not ' +
         'be expanded. Route the behavior through a bridge contract / the automation runtime, or — if this is ' +
-        'a deliberate legacy/preview surface — add it to BPMN_IMPORT_ALLOWLIST with a disposition + reason. ' +
+        'a deliberate legacy/Designer surface — add it to BPMN_IMPORT_ALLOWLIST with a disposition + reason. ' +
         'Approval and automation runtime code may NEVER import it.',
     ).toEqual([])
 
