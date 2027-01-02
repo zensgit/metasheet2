@@ -350,7 +350,8 @@ function createDb({ database, logger } = {}) {
               kind, role, status, jsonb_build_object(
                 'server', config->'server', 'port', config->'port', 'database', config->'database',
                 'objects', jsonb_build_object('inventory', jsonb_build_object(
-                  'table', config #> '{objects,inventory,table}', 'ledger', config #> '{objects,inventory,ledger}'
+                  'table', config #> '{objects,inventory,table}', 'ledger', config #> '{objects,inventory,ledger}',
+                  'detailMode', config #> '{objects,inventory,detailMode}'
                 ))) AS config
        FROM integration_external_systems
        WHERE tenant_id = $1 AND status = 'active' AND role = 'source' AND kind = 'erp:k3-wise-sqlserver'

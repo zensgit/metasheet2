@@ -88,7 +88,7 @@
       </div>
 
       <div v-if="!data.warehouseInStock" class="sp-shortage__warning" data-testid="stock-prep-shortage-warehouse-missing" role="alert">
-        <strong>{{ bi('库存里没有这个默认仓库的数据，可用库存都按 0 计算。请核对仓库代码。', 'The default warehouse has no inventory data. Available stock is treated as 0. Check the warehouse code.') }}</strong>
+        <strong>{{ bi('库存快照里找不到默认仓，暂不计算可用量和缺口。请核对仓库代码。', 'The default warehouse was not found. Availability and shortages are unknown. Check the warehouse code.') }}</strong>
       </div>
 
       <div v-if="data.codeMatch" class="sp-shortage__coverage" data-testid="stock-prep-shortage-code-match">
@@ -162,19 +162,76 @@
             </tr>
             <tr v-if="expandedRow === rowId(rowIndex)" :id="`stock-prep-shortage-projects-${rowId(rowIndex)}`" data-testid="stock-prep-shortage-project-details">
               <td colspan="7">
-                <table class="sp-shortage__project-table">
-                  <thead><tr><th scope="col">{{ bi('项目号', 'Project') }}</th><th scope="col">{{ bi('需求', 'Demand') }}</th><th scope="col">{{ bi('单位', 'Unit') }}</th></tr></thead>
-                  <tbody>
-                    <tr v-for="project in item.projects" :key="project.projectNo">
-                      <td>{{ project.projectNo }}</td>
-                      <td class="sp-shortage__quantity">{{ project.quantity ?? bi('待核', 'Review') }}</td>
-                      <td><code v-if="(project.designUnit ?? item.designUnit) !== null" class="sp-shortage__unit">{{ project.designUnit ?? item.designUnit }}</code><template v-else>—</template></td>
-                    </tr>
-                  </tbody>
-                </table>
-                <p v-if="item.projectCount > item.projects.length" class="sp-shortage__muted">
-                  {{ bi(`项目较多，只显示前 ${item.projects.length} 个。`, `Only the first ${item.projects.length} projects are shown.`) }}
-                </p>
+                <div class="sp-shortage__breakdown">
+                  <section>
+                    <p v-if="item.stockBasis" class="sp-shortage__mobile-total" data-testid="stock-prep-shortage-mobile-total">
+                      <span>{{ bi('总需求', 'Demand') }} {{ item.demand }} {{ item.designUnit }}</span>
+                      <strong>{{ bi('缺口', 'Shortage') }} {{ item.shortage }} {{ item.designUnit }}</strong>
+                      <span>{{ bi('在途', 'In transit') }} {{ item.inTransit ?? '—' }} {{ item.inTransit === null ? '' : item.designUnit }}</span>
+                    </p>
+                    <h3>{{ bi('各项目需求', 'Demand by project') }}</h3>
+                    <table class="sp-shortage__project-table">
+                      <thead><tr><th scope="col">{{ bi('项目号', 'Project') }}</th><th scope="col">{{ bi('需求', 'Demand') }}</th><th scope="col">{{ bi('单位', 'Unit') }}</th></tr></thead>
+                      <tbody>
+                        <tr v-for="project in item.projects" :key="project.projectNo">
+                          <td>{{ project.projectNo }}</td>
+                          <td class="sp-shortage__quantity">{{ project.quantity ?? bi('待核', 'Review') }}</td>
+                          <td><code v-if="(project.designUnit ?? item.designUnit) !== null" class="sp-shortage__unit">{{ project.designUnit ?? item.designUnit }}</code><template v-else>—</template></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    <p v-if="item.projectCount > item.projects.length" class="sp-shortage__muted">
+                      {{ bi(`项目较多，只显示前 ${item.projects.length} 个。`, `Only the first ${item.projects.length} projects are shown.`) }}
+                    </p>
+                  </section>
+                  <section v-if="item.stockBasis" class="sp-shortage__basis" data-testid="stock-prep-shortage-stock-basis">
+                    <h3>{{ bi('默认仓可用量', 'Available in default warehouse') }} · <code>{{ data.warehouseCode }}</code></h3>
+                    <p v-if="item.stockBasis.detailCount === 0">{{ bi(
+                      '仅在其他仓库找到该物料，默认仓可用量为 0。',
+                      'This material appears only in other warehouses. Available here is 0.',
+                    ) }}</p>
+                    <template v-else>
+                      <p class="sp-shortage__formula">
+                        <span>{{ bi('现存', 'On hand') }} {{ item.stockBasis.onHand }}</span>
+                        <span>− {{ bi('已预留', 'Reserved') }} {{ item.stockBasis.reserved }}</span>
+                        <strong>= {{ bi('可用', 'Available') }} {{ item.netAvailable }} {{ item.designUnit }}</strong>
+                      </p>
+                      <p v-if="item.stockBasis.batchCount === null" class="sp-shortage__muted">{{ bi(
+                        '库存来源未提供批次口径，无法核对批数。', 'The source does not identify batches.',
+                      ) }}</p>
+                      <p v-else-if="item.stockBasis.batchCount === 0" class="sp-shortage__muted">{{ bi(
+                        '该物料不按批次管理。', 'This material is not batch tracked.',
+                      ) }}</p>
+                      <template v-else>
+                        <p class="sp-shortage__muted">{{ bi(
+                          `${item.stockBasis.detailCount} 条库存明细，合计 ${item.stockBasis.batchCount} 批。同批不同库位合并显示。`,
+                          `${item.stockBasis.detailCount} stock records in ${item.stockBasis.batchCount} batches. Locations are grouped by batch.`,
+                        ) }}</p>
+                        <table v-if="item.stockBasis.batches" class="sp-shortage__batch-table" data-testid="stock-prep-shortage-batches">
+                          <thead><tr>
+                            <th scope="col">{{ bi('批号', 'Batch') }}</th>
+                            <th scope="col">{{ bi('明细数', 'Records') }}</th>
+                            <th scope="col">{{ bi('现存', 'On hand') }}</th>
+                            <th scope="col">{{ bi('已预留', 'Reserved') }}</th>
+                            <th scope="col">{{ bi('可用', 'Available') }}</th>
+                          </tr></thead>
+                          <tbody>
+                            <tr v-for="batch in item.stockBasis.batches" :key="batch.batchNo">
+                              <th scope="row"><code>{{ batch.batchNo }}</code></th>
+                              <td>{{ batch.detailCount }}</td>
+                              <td>{{ batch.onHand }}</td>
+                              <td>{{ batch.reserved }}</td>
+                              <td>{{ batch.netAvailable }}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                        <p v-else class="sp-shortage__muted">{{ bi(
+                          '超过 20 批，仅显示完整汇总。', 'More than 20 batches. Only the full totals are shown.',
+                        ) }}</p>
+                      </template>
+                    </template>
+                  </section>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -251,6 +308,7 @@ const CONFLICT_COPY: Record<StockPrepShortageConflictReason, { zh: string; en: s
 const REVIEW_COPY: Record<StockPrepShortageReviewReason, { zh: string; en: string }> = {
   missing_component_code: { zh: '有行未填物料编码', en: 'A row has no material code' },
   unverified_row: { zh: '有行的来源或内容待确认', en: 'A row’s source or content needs confirmation' },
+  warehouse_not_in_stock: { zh: '默认仓未核实', en: 'Default warehouse not verified' },
   code_not_in_stock: { zh: '库存里找不到这个物料', en: 'Material not found in inventory' },
   missing_unit: { zh: '缺少单位', en: 'Missing unit' },
   stale_stock: { zh: '库存数据已过期', en: 'Inventory data is stale' },
@@ -734,9 +792,54 @@ onBeforeUnmount(() => {
   color: #9a5a00;
 }
 
-.sp-shortage__project-table {
+.sp-shortage__breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px 32px;
+  padding: 6px 8px 10px;
+  max-width: 1050px;
+}
+
+.sp-shortage__breakdown section:first-child { flex: 1 1 290px; }
+.sp-shortage__basis { flex: 1.4 1 410px; }
+
+.sp-shortage__mobile-total { display: none; }
+
+.sp-shortage__breakdown h3 {
+  margin: 0 0 9px;
+  font-size: 14px;
+}
+
+.sp-shortage__formula {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 4px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-shortage__project-table,
+.sp-shortage__batch-table {
   border-collapse: collapse;
-  min-width: 360px;
+  width: 100%;
+  min-width: 290px;
+}
+
+.sp-shortage__batch-table {
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-shortage__batch-table th[scope="row"] {
+  max-width: 18ch;
+  overflow-wrap: anywhere;
+}
+
+.sp-shortage__batch-table td,
+.sp-shortage__batch-table thead th:not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
 }
 
 .sp-shortage__project-table th,
@@ -751,6 +854,27 @@ onBeforeUnmount(() => {
   gap: 10px;
   color: var(--ms-text-2, #526077);
   font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .sp-shortage__breakdown {
+    flex-direction: column;
+    padding-inline: 0;
+    width: clamp(272px, calc(100vw - 86px), 530px);
+    position: sticky;
+    left: 10px;
+  }
+  .sp-shortage__breakdown section, .sp-shortage__breakdown section:first-child { width: 100%; flex: none; }
+  .sp-shortage__mobile-total {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin: 0 0 12px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  .sp-shortage__project-table, .sp-shortage__batch-table { min-width: 0; }
+  .sp-shortage__batch-table th, .sp-shortage__batch-table td { padding: 5px 4px; font-size: 12px; }
 }
 
 @media (max-width: 640px) {
