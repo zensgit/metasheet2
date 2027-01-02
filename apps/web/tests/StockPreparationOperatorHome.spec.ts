@@ -974,6 +974,7 @@ describe('首页项目的表格入口和设置', () => {
 
   it.each([
     ['什么都没变', 1], ['已离开列表', 1], ['换了账号', 0], ['换了工作区', 0], ['在别的标签页换了工作区', 0],
+    ['对账', 1], ['对账时换了账号', 0],
   ] as const)('「导出预览」里点「导出 Excel」后，文件返回时%s：下载 %i 个文件', async (change, files) => {
     let answer!: () => void
     h.apiFetch.mockReset()
@@ -1006,12 +1007,18 @@ describe('首页项目的表格入口和设置', () => {
       await click(root, secondary)
       expect(dialog.open).toBe(true)
       expect(h.apiFetch).not.toHaveBeenCalled()
+      const reconcile = change.startsWith('对账')
+      if (reconcile) {
+        root.querySelector<HTMLInputElement>('[data-testid="stock-prep-export-reconciliation"]')!.click()
+        await nextTick()
+      }
       await click(root, 'stock-prep-export-confirm')
       expect(dialog.open).toBe(false)
       expect(h.apiFetch).toHaveBeenCalledTimes(1)
       expect(String(h.apiFetch.mock.calls[0][0])).toContain(PROJECT_NO)
       if (change === '已离开列表') unmount()
-      if (change === '换了账号') localStorage.setItem('auth_token', 'synthetic-second-session')
+      expect(String(h.apiFetch.mock.calls[0][0]).includes('layout=reconciliation')).toBe(reconcile)
+      if (change.endsWith('换了账号')) localStorage.setItem('auth_token', 'synthetic-second-session')
       if (change === '换了工作区') options.scope = { ...SCOPE, workspaceId: 'another-workspace' }
       if (change === '在别的标签页换了工作区') localStorage.setItem('workspaceId', 'another-workspace')
       await nextTick()
@@ -1021,7 +1028,7 @@ describe('首页项目的表格入口和设置', () => {
       expect(refused).toBe(files === 0)
       expect(root.textContent).not.toContain('文件没有下载成功')
     } finally {
-      if (change === '换了账号') localStorage.removeItem('auth_token')
+      if (change.endsWith('换了账号')) localStorage.removeItem('auth_token')
       if (change === '在别的标签页换了工作区') localStorage.removeItem('workspaceId')
       if (change !== '已离开列表') unmount()
       download.mockRestore()
