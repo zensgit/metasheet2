@@ -15,6 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
+  reconfirm: [value: string]
   invalid: [value: boolean]
 }>()
 
@@ -118,8 +119,9 @@ function onEnter(event: KeyboardEvent): void {
 function onEscapeKeydown(event: KeyboardEvent): void {
   escapeHandled = draft.value !== displayValue(accepted.value)
   if (!escapeHandled) return
-  event.preventDefault()
   event.stopPropagation()
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
   resetDraft()
 }
 
@@ -147,6 +149,8 @@ function commit(event: Event): void {
     return
   }
 
+  const heldDraft = draft.value
+  const heldError = errorKind.value
   draft.value = raw
   const kind = validationError(raw, raw.trim() === accepted.value)
   if (kind) {
@@ -156,10 +160,14 @@ function commit(event: Event): void {
 
   const value = parseTime(raw)!.value
   const previous = accepted.value
+  const confirmingHeld = heldError !== null
+    && heldDraft !== ''
+    && heldDraft !== displayValue(previous)
   accepted.value = value
   draft.value = value
   setError(null)
   if (previous !== value) emit('update:modelValue', value)
+  else if (confirmingHeld && value !== '') emit('reconfirm', value)
 }
 
 watch(

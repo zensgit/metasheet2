@@ -17,16 +17,19 @@ const props = defineProps<{
   modelValue?: string | null
   contextKey?: string | number
   commitOnChange?: boolean
+  reconfirmOnReselect?: boolean
   min?: string
   max?: string
   disabled?: boolean
   readonly?: boolean
-  today?: string
+  today?: string | (() => string | undefined)
   quick?: boolean
+  dateWords?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
+  reconfirm: [value: string]
   invalid: [value: boolean]
   open: [value: boolean]
   select: [value: string]
@@ -50,9 +53,15 @@ const showError = ref(false)
 const open = ref(false)
 const placement = ref<'bottom' | 'top'>('bottom')
 const align = ref<'start' | 'end'>('start')
+let composing: { text: string; pending: boolean; error: ErrorKind | null; show: boolean } | null = null
 
-const localToday = ref(localTodayIso())
-const anchor = computed(() => civilIso(props.today ?? '') ?? localToday.value)
+function currentDay(): string {
+  const today = typeof props.today === 'function' ? props.today() : props.today
+  return civilIso(today ?? '') ?? localTodayIso()
+}
+
+const anchor = ref(currentDay())
+watch(currentDay, value => { anchor.value = value })
 const tomorrowIso = computed(() => addCivilDays(anchor.value, 1))
 const nextMondayIso = computed(() => nextMonday(anchor.value))
 const selectedIso = computed(() => {
@@ -82,10 +91,14 @@ function validationError(raw: string): ErrorKind | null {
   return isWithinCivilRange(raw, props.min, props.max) ? null : 'range'
 }
 
-function setError(kind: ErrorKind | null, reportContext = false): void {
-  const wasInvalid = errorKind.value !== null
+// Unconfirmed words and IME text block a stale submit without marking a complete word as malformed.
+let pendingWord = false
+function setError(kind: ErrorKind | null, pending = false, reportContext = false): void {
+  const wasBlocked = pendingWord || errorKind.value !== null
+  pendingWord = pending
   errorKind.value = kind
-  if (reportContext || wasInvalid !== (kind !== null)) emit('invalid', kind !== null)
+  const blocked = pending || kind !== null
+  if (reportContext || wasBlocked !== blocked) emit('invalid', blocked)
 }
 
 function describedBy(): string | undefined {
@@ -105,20 +118,120 @@ function ariaInvalid(): boolean | 'true' | 'false' | 'grammar' | 'spelling' | un
 }
 
 function placeholder(): string {
-  return typeof attrs.placeholder === 'string' && attrs.placeholder
-    ? attrs.placeholder
-    : (isZh.value ? '年-月-日' : 'yyyy-mm-dd')
+  if (typeof attrs.placeholder === 'string' && attrs.placeholder) return attrs.placeholder
+  if (props.dateWords) {
+    return isZh.value ? '今天/明天/下周一' : 'today, tomorrow, next Monday'
+  }
+  return isZh.value ? '年-月-日' : 'yyyy-mm-dd'
 }
 
 function blocked(): boolean {
   return Boolean(props.disabled || props.readonly)
 }
 
-function accept(value: string): void {
+// Exact opt-in words only. A longer phrase must not commit while it passes through one of them.
+function dateWordIso(raw: string): string | null {
+  if (!props.dateWords) return null
+  const text = raw.trim().toLowerCase()
+  const todayWord = text === '今天' || text === 'today'
+  const tomorrowWord = text === '明天' || text === 'tomorrow'
+  const mondayWord = text === '下周一' || text === 'next monday'
+  if (!todayWord && !tomorrowWord && !mondayWord) return null
+  anchor.value = currentDay()
+  if (todayWord) return anchor.value
+  if (tomorrowWord) return tomorrowIso.value
+  return nextMondayIso.value
+}
+
+function isRejectedDraft(text: string): boolean {
+  return text === draft.value && (errorKind.value === 'range' || errorKind.value === 'confirm')
+}
+
+function confirmDateWord(event: Event): boolean {
+  const target = event.target
+  if (!(target instanceof HTMLInputElement)) return false
+  const word = dateWordIso(target.value)
+  if (!word) return false
+  if (blocked()) {
+    target.value = draft.value
+    return true
+  }
+  const kind = validationError(word)
+  if (kind) {
+    draft.value = target.value
+    setError(kind)
+    return true
+  }
+  // Cancelling composition can restore a range error after the bounds have changed.
+  if (event.type !== 'keydown' && isRejectedDraft(target.value)) {
+    setError('confirm')
+    showError.value = true
+    return true
+  }
+  accept(word)
+  target.value = draft.value
+  return true
+}
+
+function onCompositionStart(): void {
+  if (!props.dateWords || blocked() || composing) return
+  composing = { text: draft.value, pending: pendingWord, error: errorKind.value, show: showError.value }
+  setError(null, true)
+}
+
+function onCompositionEnd(event: CompositionEvent): void {
+  if (!composing) return
+  const before = composing
+  composing = null
+  // Cancelling the IME can restore the same text without confirming a date.
+  if (event.data === '' && event.target instanceof HTMLInputElement && event.target.value === before.text) {
+    draft.value = before.text
+    showError.value = before.show
+    setError(before.error, before.pending)
+    return
+  }
+  onInput(event)
+}
+
+function onInput(event: Event): void {
+  if (!props.dateWords) return commit(event)
+  const target = event.target
+  if (!(target instanceof HTMLInputElement)) return
+  if (blocked()) {
+    target.value = draft.value
+    return
+  }
+  if (composing || (event instanceof InputEvent && event.isComposing) || dateWordIso(target.value)) {
+    // Some IMEs emit a final unchanged input after cancelling composition.
+    if (isRejectedDraft(target.value)) return
+    draft.value = target.value
+    showError.value = false
+    setError(null, true)
+    return
+  }
+  commit(event)
+}
+
+function onChange(event: Event): void {
+  if (composing) return
+  if (confirmDateWord(event)) return
+  commit(event)
+}
+
+function onBlur(event: FocusEvent): void {
+  if (composing) return
+  confirmDateWord(event)
+}
+
+function accept(value: string, reconfirm = false): void {
+  const confirmingHeld = pendingWord || errorKind.value !== null
   draft.value = value
   showError.value = false
   setError(null)
-  if (accepted.value === value) return
+  if (accepted.value === value) {
+    if (confirmingHeld || reconfirm) emit('reconfirm', value)
+    return
+  }
   accepted.value = value
   emit('update:modelValue', value)
 }
@@ -150,9 +263,15 @@ function commit(event: Event): void {
   target.value = draft.value
 }
 
-function pick(value: string | null): void {
+function pickQuick(which: 'today' | 'tomorrow' | 'monday'): void {
+  anchor.value = currentDay()
+  const iso = which === 'today' ? anchor.value : which === 'tomorrow' ? tomorrowIso.value : nextMondayIso.value
+  pick(iso)
+}
+
+function pick(value: string | null, reconfirm = false): void {
   if (blocked() || value === null || validationError(value)) return
-  accept(value)
+  accept(value, reconfirm)
   emit('select', value)
   input.value?.focus()
   open.value = false
@@ -202,7 +321,7 @@ function place(): void {
 
 function openPanel(moveFocus: boolean): void {
   if (blocked()) return
-  localToday.value = localTodayIso()
+  anchor.value = currentDay()
   open.value = true
   void nextTick(() => {
     place()
@@ -228,22 +347,25 @@ function onButtonClick(event: MouseEvent): void {
 let handlingEscape = false
 
 function onEnter(event: KeyboardEvent): void {
-  if (event.isComposing) return
+  if (event.isComposing || composing || event.keyCode === 229) return
   event.preventDefault()
-  if (props.commitOnChange || errorKind.value === 'confirm') commit(event)
+  if (!confirmDateWord(event) && (props.commitOnChange || errorKind.value === 'confirm')) commit(event)
   revealIfLeft()
 }
 
 function onEscape(event: KeyboardEvent): void {
-  handlingEscape = !event.isComposing && (open.value || draft.value !== displayValue(accepted.value))
+  const ime = event.isComposing || event.keyCode === 229 || composing !== null
+  handlingEscape = (!ime || !props.dateWords) && (open.value || draft.value !== displayValue(accepted.value))
   if (!handlingEscape) return
-  event.preventDefault()
+  // Let the IME cancel its candidate without cancelling the enclosing editor.
   event.stopPropagation()
+  if (ime) return
+  event.preventDefault()
   resetDraft()
 }
 
 function onEscapeUp(event: KeyboardEvent): void {
-  if (handlingEscape) event.stopPropagation()
+  if (handlingEscape && (!props.dateWords || event.keyCode !== 229)) event.stopPropagation()
   handlingEscape = false
 }
 
@@ -286,13 +408,17 @@ watch(
     draft.value = displayValue(next)
     open.value = false
     showError.value = false
-    setError(validationError(next), contextChanged)
+    composing = null
+    handlingEscape = false
+    setError(validationError(next), false, contextChanged)
   },
 )
 
 watch(() => [props.min, props.max], () => {
+  if (pendingWord) return
   const changed = draft.value !== displayValue(accepted.value)
-  setError(validationError(draft.value) ?? (changed ? 'confirm' : null))
+  const word = changed ? dateWordIso(draft.value) : null
+  setError(validationError(word ?? draft.value) ?? (changed ? 'confirm' : null))
   if (errorKind.value === 'confirm') showError.value = true
 })
 
@@ -333,6 +459,7 @@ defineExpose({ focus, openCalendar })
     class="ms-date"
     data-ms-date
     :data-locale="isZh ? 'zh' : 'en'"
+    :data-date-words="dateWords ? 'true' : undefined"
     @focusout="onFocusOut"
     @keydown.esc.capture="onEscape"
     @keyup.esc="onEscapeUp"
@@ -343,7 +470,7 @@ defineExpose({ focus, openCalendar })
         v-bind="attrs"
         class="ms-date__input"
         type="text"
-        inputmode="numeric"
+        :inputmode="dateWords ? 'text' : 'numeric'"
         autocomplete="off"
         :value="draft"
         :disabled="disabled"
@@ -357,8 +484,11 @@ defineExpose({ focus, openCalendar })
         :aria-haspopup="'dialog'"
         :aria-controls="open ? popupId : undefined"
         @click="onInputClick"
-        @input="commit"
-        @change="commit"
+        @input="onInput"
+        @change="onChange"
+        @blur="onBlur"
+        @compositionstart="onCompositionStart"
+        @compositionend="onCompositionEnd"
         @keydown.enter="onEnter"
       />
       <button
@@ -396,13 +526,13 @@ defineExpose({ focus, openCalendar })
           :today="anchor"
           :min="min"
           :max="max"
-          @select="pick"
+          @select="pick($event, reconfirmOnReselect)"
           @cancel="resetDraft"
         />
         <div v-if="quick" class="ms-date__quick" role="group" :aria-label="isZh ? '快捷日期' : 'Quick dates'">
-          <button type="button" data-ms-date-quick="today" :disabled="quickDisabled(anchor)" @click="pick(anchor)">{{ isZh ? '今天' : 'Today' }}</button>
-          <button type="button" data-ms-date-quick="tomorrow" :disabled="quickDisabled(tomorrowIso)" @click="pick(tomorrowIso)">{{ isZh ? '明天' : 'Tomorrow' }}</button>
-          <button type="button" data-ms-date-quick="next-monday" :disabled="quickDisabled(nextMondayIso)" @click="pick(nextMondayIso)">{{ isZh ? '下周一' : 'Next Monday' }}</button>
+          <button type="button" data-ms-date-quick="today" :disabled="quickDisabled(anchor)" @click="pickQuick('today')">{{ isZh ? '今天' : 'Today' }}</button>
+          <button type="button" data-ms-date-quick="tomorrow" :disabled="quickDisabled(tomorrowIso)" @click="pickQuick('tomorrow')">{{ isZh ? '明天' : 'Tomorrow' }}</button>
+          <button type="button" data-ms-date-quick="next-monday" :disabled="quickDisabled(nextMondayIso)" @click="pickQuick('monday')">{{ isZh ? '下周一' : 'Next Monday' }}</button>
         </div>
         <button type="button" class="ms-date__clear" data-ms-date-clear @click="pick('')">{{ isZh ? '清除' : 'Clear' }}</button>
       </div>
@@ -446,6 +576,10 @@ defineExpose({ focus, openCalendar })
   color: var(--ms-text-1, #1f2329);
   font: inherit;
   box-sizing: border-box;
+}
+
+.ms-date[data-date-words='true'] .ms-date__input {
+  width: 18rem;
 }
 
 .ms-date__input[aria-invalid='true'] {
