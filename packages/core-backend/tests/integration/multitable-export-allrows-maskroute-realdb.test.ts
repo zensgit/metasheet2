@@ -55,9 +55,9 @@ const q = (sql: string, params: unknown[]) => poolManager.get().query(sql, param
 let app: Express
 
 // Parse a binary xlsx export response into a header+cells matrix.
-async function exportXlsxRows(query: Record<string, string> = {}): Promise<string[][]> {
+async function exportXlsxRows(query: Record<string, string> = {}, sheetId = SHEET): Promise<string[][]> {
   const res = await request(app)
-    .get(`/api/multitable/sheets/${SHEET}/export-xlsx`)
+    .get(`/api/multitable/sheets/${sheetId}/export-xlsx`)
     .query(query)
     .buffer(true)
     .parse((r, cb) => {
@@ -66,6 +66,7 @@ async function exportXlsxRows(query: Record<string, string> = {}): Promise<strin
       r.on('end', () => cb(null, Buffer.concat(chunks)))
     })
   expect(res.status).toBe(200)
+  expect(res.header['x-metasheet-xlsx-truncated']).toBe('false')
   const parsed = xlsx.read(res.body, { type: 'buffer' })
   return xlsx.utils.sheet_to_json(parsed.Sheets[parsed.SheetNames[0]], { header: 1, raw: false, defval: '' })
 }
@@ -221,15 +222,22 @@ describeIfDatabase('multitable export "all rows" via mask route (real DB)', () =
     expect(names.size).toBe(SEED_ROWS)
   })
 
-  test('exports every CSV row when an unsorted sheet needs a second page', async () => {
-    const { status, rows, contentType } = await exportCsvRows({}, PAGING_SHEET)
-    expect(status).toBe(200)
-    expect(contentType).toContain('text/csv')
-    const [header, ...body] = rows
+  function expectPagedExport([header, ...body]: string[][]) {
     expect(header).toEqual(['Name'])
     expect(body).toEqual(
       Array.from({ length: PAGING_ROWS }, (_, index) => [`row_${String(index + 1).padStart(4, '0')}`]),
     )
+  }
+
+  test('exports every XLSX row when an unsorted sheet needs a second page', async () => {
+    expectPagedExport(await exportXlsxRows({}, PAGING_SHEET))
+  })
+
+  test('exports every CSV row when an unsorted sheet needs a second page', async () => {
+    const { status, rows, contentType } = await exportCsvRows({}, PAGING_SHEET)
+    expect(status).toBe(200)
+    expect(contentType).toContain('text/csv')
+    expectPagedExport(rows)
   })
 
   test('(d-2) CSV SECURITY: a denied column requested via fieldIds is excluded (mask holds for CSV)', async () => {
