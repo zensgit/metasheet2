@@ -1,7 +1,7 @@
 import { actingForSheet } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { randomUUID } from 'crypto'
-import { recordRecordRevision } from './record-history-service'
+import { recordRecordRevision, recordRecordRevisionsBatch } from './record-history-service'
 import { mintOperation, sealOperation } from './operation-ledger'
 import {
   assertNoActiveWriterBlock,
@@ -11,6 +11,7 @@ import {
 
 import {
   acquireAutoNumberSheetWriteLock,
+  allocateAutoNumberRange,
   allocateAutoNumberValues,
 } from './auto-number-service'
 import { cellHasNull } from './cell-input'
@@ -739,15 +740,21 @@ export async function patchRecord(
   }
 }
 
+type CreateRecordBatchInput = {
+  keyField: string
+  query: MultitableRecordsQueryFn
+  sheetId: string
+  rows: Record<string, unknown>[]
+}
+
+export function createRecord(input: CreateRecordBatchInput): Promise<string[]>
+export function createRecord(input: CreateMultitableRecordInput): Promise<CreatedMultitableRecord>
 export async function createRecord(
-  input: CreateMultitableRecordInput,
-): Promise<CreatedMultitableRecord> {
+  input: CreateMultitableRecordInput | CreateRecordBatchInput,
+): Promise<CreatedMultitableRecord | string[]> {
   const query = input.query
-  const linkWriterFencePlan = await prepareLinkWriterFencePlan(
-    query,
-    input.sheetId,
-    Object.keys(input.data),
-  )
+  const touched = 'rows' in input ? [...new Set(input.rows.flatMap(Object.keys))] : Object.keys(input.data)
+  const linkWriterFencePlan = await prepareLinkWriterFencePlan(query, input.sheetId, touched)
   // Plugin create has always taken the source fence unconditionally for auto-number serialization. Flag OFF
   // preserves that exact path. Flag ON replaces the single-source entry with the planned source+target batch,
   // which includes the same source key and performs every durable-block check after the ordered fences.
@@ -774,8 +781,54 @@ export async function createRecord(
     query,
     input.sheetId,
     fieldSchemaSnapshotFromFields(fields),
-    Object.keys(input.data),
+    'rows' in input ? touched : Object.keys(input.data),
   )
+
+  if ('rows' in input) {
+    // Even an already-issued batch handle cannot collapse independent recovery points.
+    if (op.active) throw new MultitableRecordValidationError('Sealed history requires individual writes')
+    // Stock preparation batches use the same metadata, permissions and normalizers as
+    // a single create. Link changes require the ordinary per-row link maintenance path.
+    const patches: Record<string, unknown>[] = []
+    for (const data of input.rows) {
+      const { patch, linkUpdates } = await buildNormalizedPatch(query, input.sheetId, fields, data, linkWriterFencePlan !== null)
+      if (linkUpdates.size) throw new MultitableRecordValidationError('Linked rows require individual writes')
+      patches.push(patch)
+    }
+    // The plugin's W9 lookup precedes this sheet lock. Recheck in the same transaction
+    // as the insert so an intervening write cannot turn an absent key into a duplicate.
+    const keys = patches.map((patch) => patch[input.keyField])
+    if (keys.some((key) => typeof key !== 'string' || !key.trim() || key.startsWith('manual:'))
+      || new Set(keys).size !== keys.length) throw new MultitableRecordValidationError('Invalid batch keys')
+    const existing = await query(
+      'SELECT 1 FROM meta_records WHERE sheet_id = $1 AND data ->> $2::text = ANY($3::text[]) LIMIT 1',
+      [input.sheetId, input.keyField, keys],
+    )
+    if (existing.rows.length) throw new MultitableRecordValidationError('Batch keys no longer absent')
+    for (const field of fields) {
+      if (field.type !== 'autoNumber') continue
+      const numbers = await allocateAutoNumberRange(query, input.sheetId, field, patches.length)
+      patches.forEach((patch, i) => { patch[field.id] = numbers[i] })
+    }
+    // now() ties inside one transaction. Assign the generated ids in grid tie-break
+    // order so created_at, id lists the BOM in plan order without inventing timestamps.
+    const ids = patches.map(() => `rec_${randomUUID()}`).sort()
+    // revision-emitted: same-transaction create revisions via recordRecordRevisionsBatch below.
+    const inserted = await query(
+      `INSERT INTO meta_records (id, sheet_id, data, version)
+       SELECT id, $1, data, 1 FROM unnest($2::text[], $3::jsonb[]) AS batch(id, data)
+       RETURNING id, version`,
+      [input.sheetId, ids, patches.map((patch) => JSON.stringify(patch))],
+    )
+    const versions = new Map((inserted.rows as { id: string; version: number }[]).map((row) => [row.id, Number(row.version)]))
+    if (ids.some((id) => versions.get(id) !== 1)) throw new Error('Incomplete record batch insert')
+    await recordRecordRevisionsBatch(query, patches.map((patch, i) => ({
+      sheetId: input.sheetId, recordId: ids[i], version: 1, action: 'create', source: 'plugin',
+      actorId: null, changedFieldIds: Object.keys(patch), patch, snapshot: patch, ledger: op,
+    })))
+    await sealOperation(query, op)
+    return ids
+  }
 
   const { patch, linkUpdates } = await buildNormalizedPatch(
     query,

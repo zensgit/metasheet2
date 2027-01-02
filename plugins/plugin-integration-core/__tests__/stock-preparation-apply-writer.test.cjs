@@ -1572,7 +1572,123 @@ async function testXS04ThePreIoMarkerSitsOnExactlyTheFourPreIoRefusals() {
   assert.equal((source.match(/markWriterPreIo\(/g) || []).length, 3, 'the helper definition, preIo\'s use and the one direct site only')
 }
 
+async function testFencedBatchCreates() {
+  const decisions = Array.from({ length: 1003 }, (_, index) => addDecisionFor(`PART-P0-${index}`))
+  const generationToken = SYN_HOST_FENCE.generationToken
+  async function run(entries, { onBatch, existing, withStamp = false } = {}) {
+    const { rows, calls, recordsApi } = createRecordsApi({ existing, batchCapable: true })
+    const batches = []
+    const writeFence = { ...recordingFence(calls), generationToken }
+    const result = await applyStockPreparationPlan({
+      permission: 'write', target: target(), plan: { decisions: entries },
+      writeFenceRequired: true, writeFence, expectedRecords: new Map(),
+      governance: { consulted: true, verdict: 'not_governed', generationToken },
+      ...(withStamp ? {
+        pullBatchStamp: {
+          fieldIds: { pullBatch: 'fld_batch', firstPullBatch: 'fld_first' },
+          firstPullBatchByKey: new Map(entries.map((entry) => [entry.idempotencyKey, null])),
+          allocate: async () => {
+            calls.push(['allocate'])
+            return { batchId: 'p0', batchNo: 1, label: 'Batch 1 (2026-10-27)', joined: false }
+          },
+        },
+      } : {}),
+      recordsApi: {
+        ...recordsApi, supportsWriteFence: true,
+        async createStockPreparationRecords(input) {
+          assert.equal(input.sheetId, target().sheetId)
+          assert.deepEqual(input.writeFence, SYN_HOST_FENCE)
+          assert.deepEqual(calls.at(-1), ['hostWrite', 'enter'])
+          assert.equal(calls.at(-2)[0], 'fence')
+          batches.push(input.rows.length)
+          const insert = () => {
+            const recordIds = input.rows.map((data) => {
+              const id = `rec_${rows.length + 1}`
+              rows.push({ id, sheetId: input.sheetId, version: 1, data })
+              return id
+            })
+            return { status: 'created', recordIds }
+          }
+          return onBatch ? onBatch(batches.length, insert) : insert()
+        },
+      },
+    })
+    return { rows, calls, result, batches }
+  }
+
+  for (const length of [99, 100, 101, 1000, 1001]) {
+    const test = await run(decisions.slice(0, length))
+    assert.deepEqual(test.batches, Array(Math.floor(length / 100)).fill(100))
+    assert.equal(test.calls.filter(([op]) => op === 'createRecord').length, length % 100)
+    assert.equal(test.result.written, length)
+  }
+  const first = await run(decisions, { withStamp: true })
+  assert.deepEqual(first.batches, [...Array(10).fill(100), 3])
+  assert.equal(first.calls.filter(([op]) => op === 'queryRecords').length, 11)
+  assert.equal(first.calls.filter(([op]) => op === 'fence').length, 11)
+  assert.equal(first.calls.filter(([op]) => op === 'allocate').length, 1)
+  assert.deepEqual(first.calls.at(-1), ['reassert'])
+  assert.equal(first.result.pullBatch.stampedRowCount, 1003)
+  assert.deepEqual(first.rows.map((row) => row.data), decisions.map(({ record }) => ({ ...record, fld_batch: 'Batch 1 (2026-10-27)', fld_first: 'Batch 1 (2026-10-27)' })))
+  assert.deepEqual(first.result.results, decisions.map(({ idempotencyKey }, index) => ({
+    index, decision: DECISIONS.ADD, idempotencyKey, status: 'created', recordId: first.rows[index].id,
+  })))
+
+  const refused = await run(decisions, { onBatch(n, insert) {
+    if (n === 2) throw Object.assign(new Error('lost'), { code: 'PLUGIN_WRITE_FENCE_REJECTED' })
+    return insert()
+  } })
+  assert.equal(refused.result.status, 'aborted')
+  assert.equal(refused.result.abort.index, 100)
+  assert.equal(refused.result.written, 100)
+  assert.equal(refused.rows.length, 100)
+  assert.deepEqual(refused.batches, [100, 100])
+  const resumed = await run(decisions, { existing: refused.rows })
+  assert.equal(resumed.rows.length, 1003)
+  assert.equal(new Set(resumed.rows.map((row) => row.data.idempotencyKey)).size, 1003)
+  assert.equal(resumed.result.counts.updated, 100)
+  assert.equal(resumed.result.counts.created, 903)
+
+  // Only the explicit pre-commit refusal permits per-row replay. Ambiguous COMMIT or a
+  // malformed success leaves every attempted row failed, with no second INSERT.
+  for (const badReply of [null, { status: 'created', recordIds: ['only-one'] }]) {
+    const failed = await run(decisions.slice(0, 102), { onBatch(n, insert) {
+      const answer = insert()
+      if (n > 1) return answer
+      if (badReply) return badReply
+      throw new Error('secret-after-commit')
+    } })
+    assert.equal(failed.rows.length, 102)
+    assert.equal(failed.result.counts.failed, 100)
+    assert.equal(failed.result.written, 2)
+    assert.equal(failed.result.results[100].index, 100)
+    assert.ok(!JSON.stringify(failed.result.errors).includes('secret-after-commit'))
+  }
+  const rollback = await run(decisions.slice(0, 100), { onBatch: () => ({ status: 'rolled_back' }) })
+  assert.deepEqual(rollback.batches, [100])
+  assert.equal(rollback.calls.filter(([op]) => op === 'createRecord').length, 100)
+  assert.equal(rollback.result.written, 100)
+
+  const mixed = decisions.slice(0, 100)
+  mixed[3] = mixed[1]
+  mixed[4] = { ...mixed[4], record: { ...mixed[4].record, notes: 'human-only' } }
+  const protectedRows = await run(mixed, { existing: [{ idempotencyKey: mixed[0].idempotencyKey, notes: 'kept' }] })
+  assert.deepEqual(protectedRows.batches, [])
+  assert.equal(protectedRows.rows[0].data.notes, 'kept')
+  assert.deepEqual(protectedRows.result.counts, { created: 97, updated: 2, inactive: 0, failed: 1, held: 0, skipped: 0 })
+  const invalid = decisions.slice(0, 100)
+  invalid[1] = { ...invalid[1], record: { ...invalid[1].record, notes: 'forbidden' } }
+  const refusedHuman = await run(invalid)
+  assert.deepEqual(refusedHuman.batches, [])
+  assert.equal(refusedHuman.result.counts.failed, 1)
+  assert.equal(refusedHuman.result.counts.created, 99)
+  const disabled = await withBatchKeyLookupEnv('off', () => run(decisions.slice(0, 100)))
+  assert.deepEqual(disabled.batches, [])
+  assert.equal(disabled.result.counts.created, 100)
+}
+
 async function main() {
+  await withBatchKeyLookupEnv(undefined, testFencedBatchCreates)
   await testXS04ThePreIoMarkerSitsOnExactlyTheFourPreIoRefusals()
   await testW5EveryHostWriteCarriesTheGuardsHostFence()
   await testW6AHostRefusalStopsTheRunAtThatDecision()

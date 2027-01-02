@@ -106,7 +106,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { PoolClient } from 'pg'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import express from 'express'
 import request from 'supertest'
@@ -821,8 +821,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         DN_PDM_BomDetailsInfo: [{ bom_pid: 'SWL-BOM-A', part_id: 'SWL-PART-B', Bom_ExAttr1: '3' }],
       }
     }
-    function sourceOf(projectNo: string, quantity = '2') {
-      const data = synthData(quantity)
+    function sourceOf(projectNo: string, quantity = '2', data = synthData(quantity)) {
       data.DN_PDM_PathExAttrInfo[0].FileCode = projectNo
       return {
         async read(input: any = {}) {
@@ -832,12 +831,14 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         },
       }
     }
-    async function sandboxSheet(label: string) {
+    async function sandboxSheet(label: string, projectNo?: string) {
       const pluginContext = createProductionPluginContext()
       const multitable = pluginContext.api.multitable
       if (!multitable) throw new Error('production plugin context is missing multitable APIs')
-      const projectId = `tenant_swl_${label}_${TOKEN}:integration-core`
-      const objectId = `plm_stock_preparation_sandbox_swl_${label}_${TOKEN}`
+      const tenantId = `tenant_swl_${label}_${TOKEN}`
+      const projectId = `${tenantId}:integration-core`
+      const objectId = projectNo ? ownBase.deriveStockPreparationProjectSheetObjectId(tenantId, projectNo)
+        : `plm_stock_preparation_sandbox_swl_${label}_${TOKEN}`
       const ensured = await ensureStockPreparationSandboxTarget({ context: { api: { multitable } }, projectId, permission: 'admin', objectId })
       expect(ensured.ready).toBe(true)
       await syncStockPreparationContractOptionsForObject({ provisioning: multitable.provisioning, projectId, objectId })
@@ -849,7 +850,13 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         source: { externalSystemId: `swl_source_rdb_${label}`, kind: 'data-source:sql-readonly' },
         target: ensured.target,
       }
-      return { pluginContext, multitable, objectId, sheetId, key, action, target: ensured.target }
+      if (projectNo) {
+        await projectTargetsModule.markProjectSheetPlmSystemColumns({ provisioning: multitable.provisioning, projectId, objectId })
+        const registry = projectTargetStoreLib.createStockPreparationProjectTargetStore({ db: hostLikeDb() })
+        await registry.create({ tenantId, projectNo, sheetId, objectId, createdBy: 'syn' })
+        onTestFinished(async () => { await q('DELETE FROM integration_stock_prep_project_target WHERE sheet_id = $1', [sheetId]) })
+      }
+      return { pluginContext, multitable, objectId, sheetId, key, action, target: ensured.target, tenantId }
     }
     async function dropSheet(sheetId: string) {
       await q('DELETE FROM meta_record_revisions WHERE sheet_id = $1', [sheetId]).catch(() => {})
@@ -859,6 +866,231 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
       await q('DELETE FROM meta_sheets WHERE id = $1', [sheetId]).catch(() => {})
     }
     const countRows = async (sheetId: string) => Number((await q('SELECT COUNT(*)::int AS n FROM meta_records WHERE sheet_id = $1', [sheetId])).rows[0].n)
+
+    test('P0 bounded creates share one fenced transaction with one revision per row and refuse sealed history', async () => {
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'false')
+      vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
+      onTestFinished(() => { vi.unstubAllEnvs() })
+      const projectNo = 'SYN-SWL-P0'
+      const sb = await sandboxSheet('p0create', projectNo)
+      const { sheetId, target } = sb
+      const api = sb.multitable.records
+      try {
+        const batch = api.createStockPreparationRecords!
+        expect(typeof batch).toBe('function')
+        expect(createProductionPluginContext('plugin-other').api.multitable?.records.createStockPreparationRecords).toBeUndefined()
+        const lock = createStockPreparationProjectWriteLock({ db: dbOn(clientA) })
+        const active = target.fieldIdMap.active
+        const rows = [true, false].map((value, i) => ({
+          [active]: value, [target.fieldIdMap.projectNo]: projectNo, [target.fieldIdMap.idempotencyKey]: `p0-${i}`,
+        }))
+        const run = { purpose: 'small_apply', runId: 'p0-create', tenantId: sb.tenantId }
+        await expect(batch({ sheetId, rows } as never)).rejects.toMatchObject({ code: 'PLUGIN_WRITE_FENCE_NOT_ALLOWED' })
+        const unregistered = `sheet_p0_unregistered_${TOKEN}`
+        const unknownScope = sheetWriteScopeKey(unregistered)
+        scopes.push(unknownScope)
+        await lock.withProjectWriteLease(unknownScope, run, async (guard: any) => {
+          await expect(batch({ sheetId: unregistered, rows, writeFence: guard.hostWriteFence() })).rejects.toThrow()
+        })
+        await lock.withProjectWriteLease(scope('p0-other'), run, async (guard: any) => {
+          await expect(batch({ sheetId, rows, writeFence: guard.hostWriteFence() })).rejects.toMatchObject({ code: 'PLUGIN_WRITE_FENCE_NOT_ALLOWED' })
+        })
+        for (const wrongScope of [{ tenantId: 'another-tenant' }, { purpose: 'large_apply_chunk' }]) {
+          await lock.withProjectWriteLease(sb.key, { ...run, ...wrongScope }, async (guard: any) => {
+            await expect(batch({ sheetId, rows, writeFence: guard.hostWriteFence() })).rejects.toMatchObject({ code: 'PLUGIN_WRITE_FENCE_NOT_ALLOWED' })
+          })
+        }
+        let stale: Parameters<typeof batch>[0] | undefined
+        await lock.withProjectWriteLease(sb.key, run, async (guard: any) => {
+          const writeFence = guard.hostWriteFence()
+          stale = { sheetId, rows, writeFence }
+          await expect(batch({ ...stale, writeCondition: {} } as never)).rejects.toMatchObject({ code: 'PLUGIN_WRITE_FENCE_UNSUPPORTED' })
+          await expect(batch({ sheetId, rows: Array(101).fill(rows[0]), writeFence })).rejects.toThrow()
+          vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'TRUE')
+          await expect(batch(stale)).rejects.toMatchObject({ code: 'PLUGIN_WRITE_FENCE_NOT_ALLOWED' })
+          vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
+          await q("UPDATE integration_stock_prep_project_target SET status = 'archived', archived_at = now() WHERE sheet_id = $1", [sheetId])
+          await expect(batch(stale)).rejects.toMatchObject({ code: 'PLUGIN_WRITE_FENCE_NOT_ALLOWED' })
+          await q("UPDATE integration_stock_prep_project_target SET status = 'active', archived_at = NULL WHERE sheet_id = $1", [sheetId])
+          await expect(batch({ ...stale, rows: [rows[0], { ...rows[1], [target.fieldIdMap.projectNo]: 'other' }] }))
+            .rejects.toMatchObject({ code: 'PLUGIN_WRITE_FENCE_NOT_ALLOWED' })
+          await expect(batch({ sheetId, rows: [rows[0], { ...rows[1], fld_invalid: true }], writeFence })).resolves.toEqual({ status: 'rolled_back' })
+          for (const key of ['manual:reserved', 'p0-0', '']) {
+            await expect(batch({ ...stale, rows: [rows[0], { ...rows[1], [target.fieldIdMap.idempotencyKey]: key }] }))
+              .resolves.toEqual({ status: 'rolled_back' })
+          }
+          expect(await countRows(sheetId)).toBe(0)
+          // Fail the second revision after the multi-row INSERT has executed.
+          const fn = `p0_revision_fault_${TOKEN}`
+          try {
+            await q(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN
+              IF NEW.sheet_id = '${sheetId}' AND NEW.patch->>'${active}' = 'false' THEN
+                RAISE EXCEPTION 'synthetic revision refusal';
+              END IF; RETURN NEW; END $fn$`)
+            await q(`CREATE TRIGGER ${fn} BEFORE INSERT ON meta_record_revisions FOR EACH ROW EXECUTE FUNCTION ${fn}()`)
+            await expect(batch({ sheetId, rows, writeFence })).resolves.toEqual({ status: 'rolled_back' })
+            expect(await countRows(sheetId)).toBe(0)
+            expect((await q('SELECT 1 FROM meta_record_revisions WHERE sheet_id = $1', [sheetId])).rows).toEqual([])
+          } finally {
+            await q(`DROP TRIGGER IF EXISTS ${fn} ON meta_record_revisions`)
+            await q(`DROP FUNCTION IF EXISTS ${fn}()`)
+          }
+          const result = await batch({ sheetId, rows, writeFence })
+          if (result.status !== 'created') throw new Error('batch refused')
+          const stored = (await q(
+            `SELECT r.id, r.data, r.version, r.xmin::text AS tx, h.xmin::text AS rev_tx,
+                    h.source, h.action, h.patch, h.snapshot, h.changed_field_ids, h.actor_id,
+                    h.operation_id, h.batch_id, h.id AS revision_id
+               FROM meta_records r
+               JOIN meta_record_revisions h ON h.sheet_id = r.sheet_id AND h.record_id = r.id AND h.version = r.version
+              WHERE r.sheet_id = $1 ORDER BY array_position($2::text[], r.id)`,
+            [sheetId, result.recordIds],
+          )).rows
+          expect(stored).toHaveLength(2)
+          expect(stored.map((row) => row.id)).toEqual(result.recordIds)
+          for (const [index, row] of stored.entries()) {
+            expect(row).toMatchObject({
+              data: rows[index], version: 1, tx: stored[0].tx, rev_tx: stored[0].tx,
+              source: 'plugin', action: 'create', patch: rows[index], snapshot: rows[index], actor_id: null,
+              changed_field_ids: Object.keys(rows[index]), operation_id: null, batch_id: row.revision_id,
+            })
+          }
+          // The keys were absent at prefetch, but already exist when this transaction begins.
+          await expect(batch(stale)).resolves.toEqual({ status: 'rolled_back' })
+          // A live host can outlast a flag transition. The old handle must also refuse fresh keys.
+          vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+          expect(createProductionPluginContext().api.multitable?.records.createStockPreparationRecords).toBeUndefined()
+          const fresh = rows.map((row, i) => ({ ...row, [target.fieldIdMap.idempotencyKey]: `other-${i}` }))
+          await expect(batch({ ...stale, rows: fresh })).resolves.toEqual({ status: 'rolled_back' })
+          vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'false')
+        })
+        await expect(batch(stale!)).rejects.toMatchObject({ code: 'PLUGIN_WRITE_FENCE_REJECTED' })
+        expect(await countRows(sheetId)).toBe(2)
+      } finally {
+        await dropSheet(sheetId)
+      }
+    }, 60000)
+
+    test.each(['project', 'history', 'environment', 'race', 'partial'])('P0 ordinary apply and re-pull (%s)', async (mode) => {
+      const sealed = mode === 'history'
+      const project = mode !== 'environment'
+      const count = mode === 'partial' ? 250 : 102
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', String(sealed))
+      vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
+      vi.stubEnv('MULTITABLE_STOCK_PREP_BATCH_KEY_LOOKUP', 'true')
+      onTestFinished(() => { vi.unstubAllEnvs() })
+      const projectNo = 'SYN-SWL-P0'
+      const sb = await sandboxSheet(`p0${mode}`, project ? projectNo : undefined)
+      const data = synthData()
+      for (let i = 0; i < count - 2; i += 1) {
+        const part = `SWL-PART-P0-${String(i).padStart(3, '0')}`
+        data.DN_PDM_PartLibraryInfo.push({ ...data.DN_PDM_PartLibraryInfo[1], OBJ_ID: part, IdentityNo: part })
+        data.DN_PDM_BomDetailsInfo.push({ ...data.DN_PDM_BomDetailsInfo[0], part_id: part })
+      }
+      const lock = createStockPreparationProjectWriteLock({ db: dbOn(clientA) })
+      const records = sb.multitable.records
+      const windows: number[] = []
+      const fn = `p0_partial_${TOKEN}`
+      const deploymentTargetObjectId = project ? 'plm_stock_preparation_sandbox_env' : sb.objectId
+      const common = {
+        action: { ...sb.action, ...(project ? { projectTarget: { status: 'active', projectNo, deploymentTargetObjectId } } : {}) },
+        parameters: { projectNo }, sourceAdapter: sourceOf(projectNo, '2', data), tenantId: sb.tenantId,
+        recordsApi: {
+          ...records,
+          ...(records.createStockPreparationRecords ? {
+            async createStockPreparationRecords(input: Parameters<NonNullable<typeof records.createStockPreparationRecords>>[0]) {
+              windows.push(input.rows.length)
+              if (mode === 'race' && windows.length === 1) {
+                // Simulate a pool default of REPEATABLE READ. Commit another real fenced
+                // create between this transaction's lease snapshot and its sheet lock.
+                const pool = poolManager.get()
+                const transaction = pool.transaction.bind(pool)
+                const spy = vi.spyOn(pool, 'transaction').mockImplementationOnce((apply) => transaction(async (session) => {
+                  await session.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+                  const query = async (...args: Parameters<typeof session.query>) => {
+                    const result = await session.query(...args)
+                    if (args[0] === PLUGIN_WRITE_FENCE_ALLOW_LIST['plugin-integration-core'].sql) {
+                      await records.createRecord({ sheetId: sb.sheetId, data: input.rows[0], writeFence: input.writeFence })
+                    }
+                    return result
+                  }
+                  return apply({ ...session, query: query as typeof session.query })
+                }))
+                try {
+                  return await records.createStockPreparationRecords!(input)
+                } finally {
+                  spy.mockRestore()
+                }
+              }
+              if (mode === 'partial' && windows.length === 2) {
+                // Fail item 150 both in its window and when retried individually.
+                const field = sb.target.fieldIdMap.componentSourceId
+                expect(input.rows[49][field]).toBe('SWL-PART-P0-147')
+                await q(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN
+                  IF NEW.sheet_id = '${sb.sheetId}' AND NEW.patch->>'${field}' = 'SWL-PART-P0-147' THEN
+                    RAISE EXCEPTION 'synthetic persistent refusal';
+                  END IF; RETURN NEW; END $fn$`)
+                await q(`CREATE TRIGGER ${fn} BEFORE INSERT ON meta_record_revisions FOR EACH ROW EXECUTE FUNCTION ${fn}()`)
+              }
+              return records.createStockPreparationRecords!(input)
+            },
+          } : {}),
+        },
+        tokenStore: sb.pluginContext.storage, plannedAt: '2026-10-22T08:00:00.000Z', runId: `swl_p0_${mode}_${TOKEN}`,
+        refreshGovernance: realRefreshHandle(sb.tenantId),
+      }
+      const preview = () => tableActions.dryRunStockPreparationAction({
+        ...common, projectWriteGenerationBinder: async () => writeBindingFromGeneration(await lock.bumpGeneration(sb.key, { reason: 'small_preview', tenantId: sb.tenantId })),
+      })
+      const apply = (dryRunToken: string) => lock.withProjectWriteLease(sb.key, { purpose: 'small_apply', runId: common.runId, tenantId: sb.tenantId }, (guard: any) =>
+        tableActions.applyStockPreparationAction({
+          ...common, dryRunToken, permission: 'write', sandboxPolicy: { enabled: true, allowedTargetObjectIds: [deploymentTargetObjectId] }, projectWriteGuard: guard,
+          ...(project ? { projectSheetGate: { enabled: true, registeredProjectObjectId: sb.objectId, deploymentTargetObjectId } } : {}),
+        }))
+      try {
+        const first = await preview()
+        expect(first.counts.add).toBe(count)
+        const applied = await apply(first.dryRunToken)
+        expect(windows).toEqual(!project || sealed ? [] : mode === 'partial' ? [100, 100, 50] : [100, 2])
+        if (mode === 'partial') {
+          expect(applied.status).toBe('partial')
+          expect(applied.apply.counts).toMatchObject({ created: 249, failed: 1 })
+          expect(await countRows(sb.sheetId)).toBe(249)
+          await q(`DROP TRIGGER ${fn} ON meta_record_revisions`)
+          const retry = await preview()
+          expect(retry.counts.add).toBe(1)
+          expect((await apply(retry.dryRunToken)).apply.written).toBe(1)
+        } else {
+          expect(applied.status).toBe('succeeded')
+          if (mode === 'race') {
+            expect(await countRows(sb.sheetId)).toBe(count)
+            expect(applied.apply.counts).toMatchObject({ created: 101, updated: 1 })
+          }
+        }
+        const ids = await q(`SELECT COUNT(DISTINCT data ->> $2::text)::int AS n FROM meta_records WHERE sheet_id = $1`, [sb.sheetId, sb.target.fieldIdMap.idempotencyKey])
+        expect(ids.rows).toEqual([{ n: count }])
+        if (mode !== 'partial' && mode !== 'race') {
+          expect((await q('SELECT COUNT(*)::int AS n FROM meta_records WHERE sheet_id = $1 GROUP BY xmin ORDER BY n', [sb.sheetId])).rows)
+            .toEqual(!project || sealed ? Array(count).fill({ n: 1 }) : [{ n: 2 }, { n: 100 }])
+          // The default grid reads created_at, id. Revisions are emitted in plan order.
+          const grid = await q('SELECT id FROM meta_records WHERE sheet_id = $1 ORDER BY created_at, id', [sb.sheetId])
+          const planOrder = await q('SELECT record_id AS id FROM meta_record_revisions WHERE sheet_id = $1 ORDER BY seq', [sb.sheetId])
+          expect(grid.rows).toEqual(planOrder.rows)
+          const ops = await q('SELECT event_count FROM meta_record_history_operations WHERE sheet_id = $1', [sb.sheetId])
+          expect(ops.rows).toEqual(sealed ? Array(count).fill({ event_count: 1 }) : [])
+        }
+        const unchanged = await preview()
+        expect(unchanged.counts.add).toBe(0)
+        expect((await apply(unchanged.dryRunToken)).apply.written).toBe(0)
+        expect(await countRows(sb.sheetId)).toBe(count)
+      } finally {
+        if (mode === 'partial') {
+          await q(`DROP TRIGGER IF EXISTS ${fn} ON meta_record_revisions`)
+          await q(`DROP FUNCTION IF EXISTS ${fn}()`)
+        }
+        await dropSheet(sb.sheetId)
+      }
+    }, 60000)
 
     test('R88 replacement commits both rows together and rolls back failed retirement or creation', async () => {
       const sb = await sandboxSheet('r88replace')

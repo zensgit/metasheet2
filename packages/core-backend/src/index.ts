@@ -153,6 +153,7 @@ import {
 import { resolvePluginSheetScopeMode } from './multitable/pluginSheetScopeMode'
 import {
   assertPluginWriteFence,
+  assertStockPreparationCreateTarget,
   assertStockPreparationReplacementFence,
   refusePluginWriteFenceOnUnfencedSurface,
 } from './multitable/plugin-write-fence'
@@ -1578,6 +1579,37 @@ export class MetaSheetServer {
                 data,
               })
             })
+          },
+          createStockPreparationRecords: async ({ sheetId, rows, writeFence }) => {
+            assertStockPreparationReplacementFence(sheetId, writeFence)
+            if (!Array.isArray(rows) || rows.length < 2 || rows.length > 100) {
+              throw new Error('Stock-preparation create batch must contain 2 to 100 rows')
+            }
+            const batch = rows.map((row) => Object.fromEntries(Object.entries(row)))
+            // A callback failure exits via ROLLBACK, without ever issuing COMMIT. A lost
+            // COMMIT reply is ambiguous and must never authorize a second INSERT.
+            let failedBeforeCommit = false
+            try {
+              const recordIds = await poolManager.get().transaction(async ({ query }) => {
+                // The key recheck after acquiring the sheet lock needs a fresh snapshot,
+                // even when the session default would retain the earlier lease snapshot.
+                await query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+                await assertPluginWriteFence(query, writeFence)
+                const keyField = await assertStockPreparationCreateTarget(
+                  query, sheetId, writeFence, batch, stockPrepProjectSheetsEnabledForManualRows(),
+                )
+                try {
+                  return await createMultitableRecord({ query, sheetId, rows: batch, keyField })
+                } catch (error) {
+                  failedBeforeCommit = true
+                  throw error
+                }
+              })
+              return { status: 'created', recordIds }
+            } catch (error) {
+              if (failedBeforeCommit) return { status: 'rolled_back' }
+              throw error
+            }
           },
           replaceStockPreparationRecord: async ({ sheetId, predecessorId, expectedVersion, predecessorChanges, data, writeFence }) => {
             assertStockPreparationReplacementFence(sheetId, writeFence)

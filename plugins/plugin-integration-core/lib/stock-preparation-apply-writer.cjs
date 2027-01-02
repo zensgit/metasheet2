@@ -665,7 +665,7 @@ function pullBatchAllocationStop(error) {
   return typed
 }
 
-async function applyAddDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, pullBatch, expectedRecords, predecessorDecisions }) {
+function prepareAddDecision({ target, decision, humanFields, templateFields }) {
   const key = decisionKey(decision, target)
   // 人工补充行 B1 (ADR §5.2): an ADD never mints a key in the reserved `manual:` namespace (a PLM key starts with `{`,
   // so only a defect or a forged plan gets here). Refused HERE, right after the key is taken and before any lookup or
@@ -678,12 +678,36 @@ async function applyAddDecision({ recordsApi, target, decision, humanFields, tem
       decision: DECISIONS.ADD,
     })
   }
-  let record = copyPayload(decision.record, 'decision.record')
+  const record = copyPayload(decision.record, 'decision.record')
   if (!Object.prototype.hasOwnProperty.call(record, target.keyField)) record[target.keyField] = key
   assertNoHumanFields(record, 'add record', humanFields)
   assertNoMachineWritebackFields(record, 'add record')
-  record = normalizePayloadForTemplate(record, templateFields)
+  return { key, record: normalizePayloadForTemplate(record, templateFields) }
+}
 
+// The normal apply supplies expectedRecords. Only a run of plain ADDs can use the bounded
+// host transaction. A key must be positively known absent, and unique within this window.
+// If any row needs the regular path, use it for this entire window in original order.
+const CREATE_BATCH_SIZE = 100
+
+function prepareCreateBatch({ decisions, target, humanFields, templateFields, keyIndex }) {
+  if (decisions.length < 2 || !keyIndex || keyIndex.size !== decisions.length) return null
+  const batch = []
+  try {
+    for (const decision of decisions) {
+      const { key, record } = prepareAddDecision({ target, decision, humanFields, templateFields })
+      if (keyIndex.get(key)?.length !== 0 || record[target.keyField] !== key) return null
+      batch.push({ key, data: mapRecordFields(record, target.fieldIdMap) })
+    }
+  } catch {
+    // No allocation or writes yet. The ordinary path will report the individual row errors.
+    return null
+  }
+  return batch
+}
+
+async function applyAddDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, pullBatch, expectedRecords, predecessorDecisions }) {
+  let { key, record } = prepareAddDecision({ target, decision, humanFields, templateFields })
   const sourceKey = decision.prepFieldsFromKey
   const existing = await findExistingRecord(recordsApi, target, key, sourceKey ? null : keyIndex)
   if (existing && existing.id) {
@@ -1215,10 +1239,50 @@ async function applyStockPreparationPlan(input = {}) {
     // purpose, so the batch query is served by the same memoized sheet row / field list the loop
     // uses. `null` = "index unavailable" and every lookup below goes back to the per-row query,
     // byte-identically to the code before this change.
-    const keyIndex = await prefetchIdempotencyKeyIndex({ recordsApi, target, plan })
+    const batchCreates = input.writeFenceRequired === true && expectedRecords && plan.decisions.length >= CREATE_BATCH_SIZE
+      && typeof recordsApi.createStockPreparationRecords === 'function'
+      && recordsApi.supportsFilterValueLists === true && !batchKeyLookupDisabled()
+      && plan.decisions.every((entry) => entry?.decision === DECISIONS.ADD && !entry.prepFieldsFromKey)
+    let keyIndex = batchCreates ? null : await prefetchIdempotencyKeyIndex({ recordsApi, target, plan })
     for (let index = 0; index < plan.decisions.length; index += 1) {
       const decision = plan.decisions[index] || {}
+      let attempted = 1
       try {
+        if (batchCreates && index % CREATE_BATCH_SIZE === 0) {
+          const decisions = plan.decisions.slice(index, index + CREATE_BATCH_SIZE)
+          keyIndex = await prefetchIdempotencyKeyIndex({ recordsApi, target, plan: { decisions } })
+          const batch = prepareCreateBatch({ decisions, target, humanFields, templateFields, keyIndex })
+          if (batch) {
+            if (pullBatch) {
+              for (const row of batch) Object.assign(row.data, await pullBatch.cellsFor(row.key))
+            }
+            await fenceBeforeWrite(writeFence, { index, decision: DECISIONS.ADD, operation: 'createRecord' })
+            attempted = batch.length
+            const outcome = await callFencedRecordsApi('createRecord', writeFence, () =>
+              recordsApi.createStockPreparationRecords({
+                sheetId: target.sheetId, rows: batch.map((row) => row.data), ...hostFenceInput(writeFence),
+              }))
+            // Only a confirmed rollback permits replay. On a lost COMMIT reply even one blind
+            // single-row retry could duplicate a key. The next window always gets a fresh index.
+            if (outcome?.status !== 'rolled_back') {
+              const ids = outcome?.recordIds
+              if (outcome?.status !== 'created' || !Array.isArray(ids) || ids.length !== batch.length
+                || new Set(ids).size !== batch.length || ids.some((id) => typeof id !== 'string' || !id.trim())) {
+                throw wrapTargetWriteError(new Error('incomplete batch response'), 'createRecord')
+              }
+              for (const [i, row] of batch.entries()) {
+                results.push({ index: index + i, decision: DECISIONS.ADD, idempotencyKey: row.key, status: 'created', recordId: ids[i] })
+              }
+              counts.created += batch.length
+              if (pullBatch) pullBatch.stamped += batch.length
+              index += batch.length - 1
+              continue
+            }
+            // The transaction may have found a key added after prefetch. Re-read on fallback.
+            keyIndex = null
+            attempted = 1
+          }
+        }
         if (decision.decision === DECISIONS.SKIP) {
           counts.skipped += 1
           results.push({ index, decision: decision.decision, status: 'skipped' })
@@ -1292,7 +1356,7 @@ async function applyStockPreparationPlan(input = {}) {
             // No usable key means this decision never reached a lookup: nothing to drop.
           }
         }
-        counts.failed += 1
+        counts.failed += attempted
         const code = errorCode(error)
         const operation = errorOperation(error)
         const field = errorField(error)
@@ -1308,13 +1372,11 @@ async function applyStockPreparationPlan(input = {}) {
         if (field) errorEntry.field = field
         if (reason) errorEntry.reason = reason
         if (expectedType) errorEntry.expectedType = expectedType
-        errors.push(errorEntry)
-        results.push({
-          index,
-          decision: decision.decision || null,
-          status: 'failed',
-          code,
-        })
+        for (let offset = 0; offset < attempted; offset += 1) {
+          errors.push({ ...errorEntry, index: index + offset })
+          results.push({ index: index + offset, decision: decision.decision || null, status: 'failed', code })
+        }
+        index += attempted - 1
       }
     }
   }

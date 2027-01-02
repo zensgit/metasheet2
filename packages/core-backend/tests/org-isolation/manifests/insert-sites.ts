@@ -559,6 +559,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'meta_records | packages/core-backend/src/multitable/record-service.ts | RecordService.createRecord | d383caa5': 'parent:sheet_id',
   'meta_records | packages/core-backend/src/multitable/record-service.ts | RecordService.createRecord | e4dc02a3': 'parent:sheet_id',
   'meta_records | packages/core-backend/src/multitable/record-service.ts | RecordService.restoreRecord | 6247f01f': 'parent:sheet_id',
+  'meta_records | packages/core-backend/src/multitable/records.ts | createRecord | 4e1f2e7a': 'parent:sheet_id',
   'meta_records | packages/core-backend/src/multitable/records.ts | createRecord | ed6ae1cf': 'parent:sheet_id',
   'meta_records | packages/core-backend/src/routes/univer-meta.ts | createSeededSheet.run | e71102eb': 'parent:sheet_id',
   'meta_records | packages/core-backend/src/routes/univer-meta.ts | ensurePeopleSheetPreset | 7c3bc1b6': 'parent:sheet_id',

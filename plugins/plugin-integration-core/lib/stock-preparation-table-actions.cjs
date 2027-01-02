@@ -33,7 +33,7 @@ const crypto = require('node:crypto')
 // S1: the project-sheet objectId rule (own-base.cjs holds it beside the base pair; see its note on
 // why it lives there). Read by the apply write gate's project-sheet branch and the field-id
 // translation fallback below; never written here.
-const { isStockPreparationProjectSheetObjectId } = require('./stock-preparation-own-base.cjs')
+const { deriveStockPreparationProjectSheetObjectId, isStockPreparationProjectSheetObjectId } = require('./stock-preparation-own-base.cjs')
 
 const {
   DEFAULT_MAX_PAGES,
@@ -1735,6 +1735,9 @@ async function createTargetScopedRecordsApi(recordsApi, target, options = {}) {
   }
   if (readOnly) return scopedApi
 
+  if (options.batchCreates === true && mode === 'pre_mapped' && typeof api.createStockPreparationRecords === 'function') {
+    scopedApi.createStockPreparationRecords = (input) => api.createStockPreparationRecords(withTargetSheet(input))
+  }
   if (typeof api.replaceStockPreparationRecord === 'function') {
     scopedApi.replaceStockPreparationRecord = async (input = {}) => {
       const scoped = withTargetSheet(input)
@@ -4137,7 +4140,11 @@ async function applyStockPreparationAction(input = {}) {
   // C4 apply: the writer already maps every payload key through the operator-configured
   // target.fieldIdMap, so the scoped API must NOT translate a second time (#4160). PR-3a (TD-30, R-11):
   // built BEFORE the execution is begun, so a throw here leaves no `running` row behind.
-  const scopedRecordsApi = await createTargetScopedRecordsApi(input.recordsApi, action.target, { fieldIdTranslation: 'pre_mapped' })
+  const batchCreates = applyGate.mode === 'sandbox' && input.projectSheetGate?.enabled === true
+    && input.projectSheetGate.registeredProjectObjectId === action.target.objectId
+    && action.projectTarget?.status === 'active' && action.projectTarget.projectNo === parameters.projectNo
+    && action.target.objectId === deriveStockPreparationProjectSheetObjectId(input.tenantId, parameters.projectNo)
+  const scopedRecordsApi = await createTargetScopedRecordsApi(input.recordsApi, action.target, { fieldIdTranslation: 'pre_mapped', batchCreates })
   const refreshScope = governedApply ? dryRun.refresh.consult.scope : null
   const storeScope = refreshScope ? { tenantId: refreshScope.tenantId, sheetId: refreshScope.sheetId, projectNo: refreshScope.projectNo } : null
   // Batch-refresh step 6a-1 (S6-1, design §3.2; R-91): the values-free INTENT JOURNAL of this execution, from THIS
