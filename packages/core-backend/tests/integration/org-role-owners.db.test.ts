@@ -369,7 +369,9 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     const send = (user: string, role: string, action: string, by: ActorKey = 'aAdmin') =>
       fx.call(by, 'POST', `/api/admin/users/${user}/roles/${action}`, { body: { roleId: role } })
     for (const role of Object.values(roles)) await reset(role)
-    expect(said(await send(fx.users.bMember, roles.theirs, 'assign'))).toEqual(NOT_FOUND)
+    // The role is asked about first, so that whoever it is for, one of theirs is as unknown as one nobody has.
+    expect(said(await send(fx.users.bMember, roles.theirs, 'assign'))).toEqual(NOT_HERE)
+    expect(said(await send(fx.users.bMember, roles.ours, 'assign'))).toEqual(NOT_FOUND)
     expect(said(await send(fx.users.bMember, roles.ours, 'assign', 'bAdmin'))).toEqual(NOT_HERE)
     expect((await send(fx.users.bMember, roles.theirs, 'assign', 'bAdmin')).status).toBe(200)
     await q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [member, roles.theirs])
@@ -383,6 +385,35 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     expect((await stored(roles.theirs)).holders).toBe(0)
     expect((await several(roles.ours)).data.data.results[0]).toMatchObject({ ok: true })
     expect((await stored(roles.ours)).holders).toBe(1)
+  })
+
+  it('is told from one nobody has by no way a platform administrator can name it', async () => {
+    for (const role of Object.values(roles)) await reset(role)
+    const assign = (user: string, more: object = {}) => (role: string) => admin('POST', `/api/admin/users/${user}/roles/assign`, { roleId: role, ...more })
+    const several = (item: object, dryRun: boolean) => (role: string) => admin('POST', '/api/admin/users/batch/update', { items: [{ ...item, roleId: role }], dryRun })
+    const born = (more: object) => (role: string) => admin('POST', '/api/admin/users', { name: 'Born', email: `${suffix}-never@s2a.test`, password: PASSWORD, roleId: role, ...more })
+    const ways: Record<string, (role: string) => Promise<Reply>> = {
+      'given to one of ours': assign(member), 'given to one of theirs': assign(fx.users.bMember), 'given to nobody': assign(randomUUID()),
+      // The time of the last change of a role is compared only for a role one may name.
+      'given to one of ours, as it was last seen': assign(member, { expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }),
+      'given in a batch': several({ userId: member }, false), 'given in a batch that only looks': several({ userId: member }, true),
+      'given in a batch with a name, which only looks': several({ userId: member, name: 'Renamed' }, true),
+      'for a new account': born({}), 'for a new account with the namespace of the role': born({ admissionNamespaces: ['stock-prep'] }),
+      // What does not follow from the codes of a role is refused in words that would say which codes those are.
+      'for a new account with another namespace': born({ admissionNamespaces: ['attendance'] }),
+    }
+    const told: string[] = []
+    for (const [way, ask] of Object.entries(ways)) {
+      const [theirs, unknown] = [await ask(roles.theirs), await ask(roles.unknown)]
+      const words = (reply: Reply, role: string) => [reply.status, reply.text.replaceAll(role, '<role>')]
+      if (JSON.stringify(words(theirs, roles.theirs)) !== JSON.stringify(words(unknown, roles.unknown))) told.push(`${way}: ${theirs.status} ${theirs.code ?? theirs.text.slice(0, 200)}`)
+    }
+    expect(told).toEqual([])
+    expect((await stored(roles.theirs)).holders).toBe(0)
+    // Ours is known in each of them.
+    expect((await several({ userId: member }, true)(roles.ours)).data.data.results[0]).toMatchObject({ ok: true, code: 'DRY_RUN' })
+    expect(said(await assign(member, { expectedUpdatedAt: '2020-01-01T00:00:00.000Z' })(roles.ours))).toEqual({ status: 409, code: 'ROLE_MODIFIED' })
+    expect(said(await born({ admissionNamespaces: ['attendance'] })(roles.ours)).status).toBe(400)
   })
 
   it('is no role for a new account of another organization', async () => {

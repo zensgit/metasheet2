@@ -5172,16 +5172,22 @@ export function adminUsersRouter(): Router {
         }
       }
 
+      const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
+      const namedOrg = cleanExplicitAttendanceOrgId
       let rolePermissionCodes: string[] = []
       if (roleId) {
+        // Strict mode: a role made by another organization than the one the account is made in is unknown, its codes included.
+        const roleParams: unknown[] = [roleId]
+        const ofOrg = orgRoleCondition({ actingOrgId: namedOrg ?? orgId, isAdminRole: true }, 'r.id', roleParams)
         const roleRow = await query<{ id: string; permissions?: unknown }>(
           `SELECT r.id,
                   COALESCE(array_remove(array_agg(DISTINCT rp.permission_code), NULL), ARRAY[]::text[]) AS permissions
              FROM roles r
              LEFT JOIN role_permissions rp ON rp.role_id = r.id
-            WHERE r.id = $1
+            WHERE r.id = $1${ofOrg}
             GROUP BY r.id`,
-          [roleId],
+          roleParams,
         )
         if (!roleRow.rows.length) {
           return sendNamedRoleNotFound(res)
@@ -5265,7 +5271,7 @@ export function adminUsersRouter(): Router {
             'attendanceOrgId conflicts with the org resolved from attendanceGroupId/defaultShiftId',
           )
         }
-        attendanceOrgId = cleanExplicitAttendanceOrgId
+        attendanceOrgId = namedOrg
       }
 
       const defaultShiftStartDate = cleanDefaultShiftId
@@ -6054,8 +6060,11 @@ export function adminUsersRouter(): Router {
         throw error
       }
 
+      // Strict mode: a role made by another organization is as unknown as one nobody has, whomever it is for.
+      const roleParams: unknown[] = [roleId]
+      const ofOrg = orgRoleCondition({ actingOrgId: orgId, isAdminRole: true }, 'id', roleParams)
       const [roleRow, profile] = await Promise.all([
-        query<{ id: string }>('SELECT id FROM roles WHERE id = $1', [roleId]),
+        query<{ id: string }>(`SELECT id FROM roles WHERE id = $1${ofOrg}`, roleParams),
         fetchUserProfile(userId),
       ])
       if (!roleRow.rows.length) return sendNamedRoleNotFound(res)

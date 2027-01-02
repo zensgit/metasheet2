@@ -6,6 +6,9 @@ import { evaluateRequestGuard } from './rbac'
 import { findBusinessGuardPolicy, findBusinessResourcePolicy } from './business-policies'
 import { hasLiveRbacAdmin, readStrictPrincipal, validateStrictSession } from './strict-principal'
 import { strictGuardLookups } from './strict-guard-lookups'
+import { actingOrgOf } from '../org/acting-org'
+import { keepOwnAccounts } from '../org/grant-target'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { checkSheetContext, ResourceCheckUnavailable } from '../multitable/context-check'
 
 const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/)
@@ -82,6 +85,9 @@ export async function businessCheck(req: Request, res: Response): Promise<void> 
           output = { error: 'Policy does not match request' }
         } else if (req.user?.permissionCheckProfileUnknown === true && (body.subject.kind === 'self' || resourcePolicy)) {
           // Normal authentication may bootstrap attendance grants; this read-only request cannot predict the write.
+        } else if (isMultiOrgStrict() && body.subject.kind === 'target' && body.subject.userId !== actorId
+          && (await keepOwnAccounts(query, actingOrgOf(req), [body.subject.userId])).length === 0) {
+          // Nothing is known of somebody the acting organization does not look after, as of an id nobody has.
         } else if (resourcePolicy && body.resource) {
           const subject = body.subject.kind === 'target'
             ? { kind: 'target' as const, userId: body.subject.userId } : { kind: 'self' as const }
