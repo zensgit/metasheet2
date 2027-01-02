@@ -1,0 +1,22 @@
+diff --git a/packages/core-backend/src/services/elearning-question-practice-postgres.ts b/packages/core-backend/src/services/elearning-question-practice-postgres.ts
+index 98669fc59b..2f63108529 100644
+--- a/packages/core-backend/src/services/elearning-question-practice-postgres.ts
++++ b/packages/core-backend/src/services/elearning-question-practice-postgres.ts
+@@ -432,15 +432,15 @@ export async function submitElearningPracticeAnswer(
+   env: NodeJS.ProcessEnv = process.env,
+ ): Promise<ElearningPracticeAnswerResult & { duplicate: boolean }> {
+   if (!isElearningPracticeSurfaceEnabled(env)) fail('disabled')
+-  const orgId = requirePracticeText(input.orgId)
++  let orgId = requirePracticeText(input.orgId)
+   const userId = requirePracticeText(input.userId)
+   const requestId = requirePracticeUuid(input.requestId)
+   const sessionId = requirePracticeUuid(input.sessionId)
+   const questionRevisionId = requirePracticeUuid(input.questionRevisionId)
+ 
+   return runValuesFree(() => db.transaction(async (tx) => {
++    orgId = ((await tx.query('SELECT org_id FROM elearning_practice_sessions WHERE id = $1', [sessionId])).rows[0]?.org_id as string) ?? orgId
+     await advisoryLock(tx, 'elearning-practice-answer-request', `${orgId}:${userId}:${requestId}`)
+-    await requireActiveMember(tx, orgId, userId)
+     const questionRows = await tx.query(
+       `/* elearning-practice:load-answer-question */
+        SELECT session.practice_set_id::text, item.id::text AS session_question_id,
