@@ -295,13 +295,14 @@ export async function executeApprovalActionFromCardDelivery(
     )
   } catch (error) {
     const err = error as { statusCode?: number; status?: number; code?: string; message?: string }
-    // Strict mode: the organization was suspended, or the approval left it, while the decision waited. Then the card is
-    // answered like one nobody has, without what was read of it before.
-    if (organization !== undefined && err.code === 'APPROVAL_NOT_FOUND') return { status: 'not_found' }
-    const summary = (await (async () => {
+    const readAgain = await (async () => {
       const fresh = await findDingTalkApprovalCardDeliveryById(deps.query, input.deliveryId)
       return fresh ? buildSummary(deps.query, fresh, input.actor.userId, organization) : null
-    })()) ?? preSummary
+    })()
+    // Strict mode: the organization was suspended, or the approval left it, while the decision waited. Then the card is
+    // answered like one nobody has, without what was read of it before.
+    if (organization !== undefined && (!readAgain || err.code === 'APPROVAL_NOT_FOUND')) return { status: 'not_found' }
+    const summary = readAgain ?? preSummary
     // P1-1 TOCTOU close: the engine's authoritative in-txn card→round binding threw because a
     // concurrent advance (or same-node re-entry) raced the wrapper's pre-read — the card is stale,
     // not "rejected". Report it as `stale` (matching the pre-read early-stale outcome) so a raced
