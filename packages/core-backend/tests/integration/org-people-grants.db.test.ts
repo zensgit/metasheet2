@@ -262,13 +262,14 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
   })
 
   it('limits an explicit base owner to active members and keeps the rename route name-only', async () => {
-    const id = randomUUID()
-    const create = (ownerId: string) => admin('POST', '/api/multitable/bases', { id, name: 'Owned base', ownerId })
-    const owner = async () => (await fx.db.query('SELECT owner_id FROM meta_bases WHERE id = $1', [id])).rows
+    const name = randomUUID()
+    const create = (ownerId: string) => admin('POST', '/api/multitable/bases', { name, ownerId })
+    const owner = async () => (await fx.db.query('SELECT owner_id FROM meta_bases WHERE name = $1', [name])).rows
     expect(await create(fx.users.bMember)).toMatchObject({ status: 404, code: 'NOT_FOUND' })
     expect(await owner()).toEqual([])
-    expectOk(await create(fx.users.aMember))
-    expect(await admin('PATCH', `/api/multitable/bases/${id}`, { name: 'Rename', ownerId: fx.users.bMember }))
+    const made = await create(fx.users.aMember)
+    expectOk(made)
+    expect(await admin('PATCH', `/api/multitable/bases/${made.data.data.base.id}`, { name: 'Rename', ownerId: fx.users.bMember }))
       .toMatchObject({ status: 400, code: 'INVALID_NAME' })
     expect(await owner()).toEqual([{ owner_id: fx.users.aMember }])
     mode.strict = false
