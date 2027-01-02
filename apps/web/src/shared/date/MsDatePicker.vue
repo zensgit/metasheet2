@@ -143,6 +143,10 @@ function dateWordIso(raw: string): string | null {
   return nextMondayIso.value
 }
 
+function isRejectedDraft(text: string): boolean {
+  return text === draft.value && (errorKind.value === 'range' || errorKind.value === 'confirm')
+}
+
 function confirmDateWord(event: Event): boolean {
   const target = event.target
   if (!(target instanceof HTMLInputElement)) return false
@@ -156,6 +160,12 @@ function confirmDateWord(event: Event): boolean {
   if (kind) {
     draft.value = target.value
     setError(kind)
+    return true
+  }
+  // Cancelling composition can restore a range error after the bounds have changed.
+  if (event.type !== 'keydown' && isRejectedDraft(target.value)) {
+    setError('confirm')
+    showError.value = true
     return true
   }
   accept(word)
@@ -192,6 +202,8 @@ function onInput(event: Event): void {
     return
   }
   if (composing || (event instanceof InputEvent && event.isComposing) || dateWordIso(target.value)) {
+    // Some IMEs emit a final unchanged input after cancelling composition.
+    if (isRejectedDraft(target.value)) return
     draft.value = target.value
     showError.value = false
     setError(null, true)
@@ -403,8 +415,10 @@ watch(
 )
 
 watch(() => [props.min, props.max], () => {
+  if (pendingWord) return
   const changed = draft.value !== displayValue(accepted.value)
-  setError(validationError(draft.value) ?? (changed ? 'confirm' : null))
+  const word = changed ? dateWordIso(draft.value) : null
+  setError(validationError(word ?? draft.value) ?? (changed ? 'confirm' : null))
   if (errorKind.value === 'confirm') showError.value = true
 })
 

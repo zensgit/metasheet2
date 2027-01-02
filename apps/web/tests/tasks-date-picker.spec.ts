@@ -1040,6 +1040,82 @@ describe('date words', () => {
     })
   })
 
+  it.each([
+    ['max', '2026-05-01', '明天', '2026-05-02', 'change'],
+    ['min', '2026-05-02', 'today', '2026-05-01', 'blur'],
+  ])('requires Enter for a rejected date word after relaxing %s', async (bound, initial, word, relaxed, event) => {
+    const onReconfirm = vi.fn()
+    await using({
+      modelValue: initial, dateWords: true, today: '2026-05-01', [bound]: initial, onReconfirm,
+    }, async (mounted) => {
+      const input = mounted.input()
+      await inputOnly(input, word)
+      pressEnter(input)
+      await flush()
+      expect(input.validationMessage).toContain('日期超出可选范围')
+      expect(mounted.updates).toEqual([])
+
+      Object.assign(mounted.state, { [bound]: relaxed })
+      await flush()
+      expect(input.validationMessage).toContain('按回车确认')
+      input.dispatchEvent(event === 'change' ? new Event('change', { bubbles: true }) : new FocusEvent('blur'))
+      await flush()
+      expect(mounted.updates).toEqual([])
+      expect(onReconfirm).not.toHaveBeenCalled()
+      expect(mounted.invalids).toEqual([true])
+      expect(input.value).toBe(word)
+      expect(input.validationMessage).toContain('按回车确认')
+
+      pressEnter(input)
+      await flush()
+      expect(mounted.updates).toEqual([relaxed])
+      expect(mounted.invalids).toEqual([true, false])
+      expect(input.value).toBe(relaxed)
+      expect(input.checkValidity()).toBe(true)
+    })
+  })
+
+  it.each([false, true])('keeps a rejected date word blocked after IME cancellation (final input: %s)', async (finalInput) => {
+    const onReconfirm = vi.fn()
+    await using({
+      modelValue: '2026-05-02', dateWords: true, today: '2026-05-01', max: '2026-05-01', onReconfirm,
+    }, async (mounted) => {
+      const input = mounted.input()
+      await type(input, '明天')
+      expect(input.checkValidity()).toBe(false)
+      input.dispatchEvent(new CompositionEvent('compositionstart'))
+      Object.assign(mounted.state, { max: '2026-05-02' })
+      await flush()
+      input.dispatchEvent(new FocusEvent('blur'))
+      input.dispatchEvent(new CompositionEvent('compositionend', { data: '' }))
+      if (finalInput) await inputOnly(input, '明天')
+      input.dispatchEvent(new FocusEvent('blur'))
+      await flush()
+      expect(mounted.updates).toEqual([])
+      expect(onReconfirm).not.toHaveBeenCalled()
+      expect(input.validationMessage).toContain('按回车确认')
+      pressEscape(input)
+      await flush()
+      expect(input.value).toBe('2026-05-02')
+      expect(input.checkValidity()).toBe(true)
+      expect(mounted.updates).toEqual([])
+      expect(onReconfirm).not.toHaveBeenCalled()
+    })
+  })
+
+  it('accepts a pending date word on blur if it was never rejected', async () => {
+    await using({ dateWords: true, today: '2026-05-01', max: '2026-05-02' }, async (mounted) => {
+      const input = mounted.input()
+      await inputOnly(input, '明天')
+      Object.assign(mounted.state, { max: '2026-05-03' })
+      await flush()
+      input.dispatchEvent(new FocusEvent('blur'))
+      await flush()
+      expect(mounted.updates).toEqual(['2026-05-02'])
+      expect(mounted.invalids).toEqual([true, false])
+    })
+  })
+
   it('keeps range, disabled, readonly, Escape, and numeric entry intact', async () => {
     await using({
       modelValue: '2026-04-01',
