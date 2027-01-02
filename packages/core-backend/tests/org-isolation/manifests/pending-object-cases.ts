@@ -841,6 +841,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'timer-call src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt this.timers.set((function))',
   'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',
   // MX-66
+  'delay plugins/plugin-integration-core/lib/stock-preparation-bom-sql-batch.cjs createBomSqlBatch.read setImmediate((function))',
   'start src/index.ts MetaSheetServer.startOnce startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies())',
   'start src/index.ts MetaSheetServer.startOnce startHandoffNoticeRecovery(noticePool.query.bind(noticePool))',
   'timer src/multitable/stock-preparation-handoff-flow.ts startHandoffFlowRecovery setInterval(tick)',

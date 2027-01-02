@@ -2324,6 +2324,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   ],
   // MX-66 备料后台恢复与拉取
   'MX-66': [
+    'delay plugins/plugin-integration-core/lib/stock-preparation-bom-sql-batch.cjs createBomSqlBatch.read setImmediate((function))',
     'start src/index.ts MetaSheetServer.startOnce startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies())',
     'start src/index.ts MetaSheetServer.startOnce startHandoffNoticeRecovery(noticePool.query.bind(noticePool))',
     'timer src/multitable/stock-preparation-handoff-flow.ts startHandoffFlowRecovery setInterval(tick)',
