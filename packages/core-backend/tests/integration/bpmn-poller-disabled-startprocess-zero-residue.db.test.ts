@@ -40,12 +40,13 @@
  * `<definitions>`/`<process>` root elements, `bpmn:`-prefixed descendants.
  */
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Pool } from 'pg'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   attachOwnedPoolTerminationHandler,
   dropScratchDatabase,
@@ -98,11 +99,11 @@ function requestJson(
   })
 }
 
-/** A process with a start event flowing directly into a 'duration' intermediateCatchEvent
+/** A process with a start event flowing directly into an intermediateCatchEvent
  *  timer — the exact shape of the owner's own repro (start completes, then the timer path
  *  is what trips the gate). See file header for why this specific mixed prefix convention
  *  is required for THIS engine's own deploy+execute code paths, both. */
-function timerBearingProcessXml(processKey: string): string {
+function timerBearingProcessXml(processKey: string, cycle?: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="defs_${processKey}">
   <process id="${processKey}">
@@ -113,7 +114,7 @@ function timerBearingProcessXml(processKey: string): string {
     <bpmn:intermediateCatchEvent id="timer1">
       <bpmn:incoming>flow1</bpmn:incoming>
       <bpmn:timerEventDefinition>
-        <bpmn:timeDuration>PT5M</bpmn:timeDuration>
+        ${cycle === undefined ? '<bpmn:timeDuration>PT5M</bpmn:timeDuration>' : `<bpmn:timeCycle>${cycle}</bpmn:timeCycle>`}
       </bpmn:timerEventDefinition>
     </bpmn:intermediateCatchEvent>
   </process>
@@ -328,6 +329,30 @@ describeIfDatabase('BPMNWorkflowEngine startProcess poller-disabled zero-residue
       incidents: 0,
       timers: 0,
     })
+  })
+
+  it('refuses an invalid cycle before writes or scheduling, but schedules a valid cycle with the poller off', async () => {
+    const cron = createRequire(import.meta.url)('node-cron') as { schedule: (...args: unknown[]) => unknown }
+    const schedule = vi.spyOn(cron, 'schedule').mockReturnValue({ start: vi.fn(), stop: vi.fn() })
+    try {
+      const invalidKey = `bpmn-invalid-cycle-${randomUUID()}`
+      expect((await deploy(timerBearingProcessXml(invalidKey, 'not-a-cycle'), invalidKey)).status).toBe(201)
+      const refused = await start(invalidKey)
+      expect(refused.status).toBe(500)
+      expect(refused.body?.error).toBe('BPMN_INVALID_TIME_CYCLE')
+      expect(await counts(invalidKey)).toEqual({ processes: 0, activities: 0, incidents: 0, timers: 0 })
+      expect(schedule).not.toHaveBeenCalled()
+
+      const validKey = `bpmn-valid-cycle-${randomUUID()}`
+      const expression = '*/5 * * * *'
+      expect((await deploy(timerBearingProcessXml(validKey, expression), validKey)).status).toBe(201)
+      expect((await start(validKey)).status).toBe(201)
+      expect(await counts(validKey)).toEqual({ processes: 1, activities: 2, incidents: 0, timers: 0 })
+      expect(schedule).toHaveBeenCalledTimes(1)
+      expect(schedule).toHaveBeenCalledWith(expression, expect.any(Function))
+    } finally {
+      schedule.mockRestore()
+    }
   })
 
   it('poller disabled + a timer-FREE process: /start still succeeds (positive control — the gate does not over-block ordinary starts)', async () => {
