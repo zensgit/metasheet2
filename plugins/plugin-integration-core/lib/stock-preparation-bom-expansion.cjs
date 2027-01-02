@@ -8,6 +8,7 @@
 
 const { scrubSecretStringValue } = require('./payload-redaction.cjs')
 const { MAX_READ_LIMIT } = require('./contracts.cjs')
+const { createBomSqlBatch } = require('./stock-preparation-bom-sql-batch.cjs')
 const { storableQuantity, toDecimal, multiplyDecimals, decimalText } = require('./stock-preparation-quantity.cjs')
 const {
   applyExtFieldMapping,
@@ -17,6 +18,7 @@ const {
 // module's own export — see `openDemandEvidenceCapture`.
 const demandEvidenceCapture = require('./stock-preparation-demand-evidence.cjs')
 
+const readWithStat = Symbol('readWithStat')
 const DEFAULT_PAGE_LIMIT = 1000
 const DEFAULT_MAX_PAGES = 100
 const DEFAULT_MAX_DEPTH = 20
@@ -777,7 +779,7 @@ async function readPages(adapter, object, normalizedFilters, options, stats, bef
     stats.push(stat)
     let result
     try {
-      result = await adapter.read(input)
+      result = adapter[readWithStat] ? await adapter[readWithStat](input, stat) : await adapter.read(input)
       stat.status = 'ok'
     } catch (error) {
       stat.status = 'failed'
@@ -897,11 +899,12 @@ async function readPages(adapter, object, normalizedFilters, options, stats, bef
 //     page. A run with no global error has nothing in flight by then; a run stopped early does not
 //     wait for its in-flight read-aheads — they finish in the background and are discarded (see
 //     `close`). And they are COUNTED:
-//     `readPhase.queriesIssued` is every adapter call, `summary.readCount` stays the walk's own count,
-//     and on a run with no global error the two are equal by design (pinned per fixture).
-//   * WHAT IT DOES NOT TOUCH: the query shape (one equality-filtered read per call; the host adapter
-//     parameterises it), the read-only gates, the K3 boundary, and the host's connection pool (the
-//     mssql pool is per data source, `poolConfig.max` default 20 — above this knob's ceiling of 8).
+//     `readPhase.queriesIssued` counts physical source requests, including catalog checks and
+//     saturated re-reads. `summary.readCount` and the budget count logical pages consumed.
+//     A shared query is unused only if none of its pages was claimed.
+//   * Direct PostgreSQL lookups may share a parameterized IN on the first page of one object and
+//     revision. All other sources and guarded wrappers retain one equality-filtered read per call.
+//     The read-only gates, K3 boundary and connection pool are unchanged.
 // ---------------------------------------------------------------------------
 const DEFAULT_READ_CONCURRENCY = 4
 const READ_CONCURRENCY_MIN = 1
@@ -954,7 +957,7 @@ const READ_AHEAD_LEAD_PER_SLOT = 16
 //   URGENT       FIFO. The walk's own reads, and read-aheads the walk is already waiting on. Always
 //                served first, so the walk never queues behind work it may not need.
 //   SPECULATIVE  a min-heap on (position, arrival). Served only while `mayStartSpeculative()`.
-function createReadLimiter(concurrency, { mayStartSpeculative = () => true } = {}) {
+function createReadLimiter(concurrency, { mayStartSpeculative = () => true, sqlBatch } = {}) {
   const urgent = []
   const heap = []
   let active = 0
@@ -1005,7 +1008,9 @@ function createReadLimiter(concurrency, { mayStartSpeculative = () => true } = {
     return task
   }
   const pump = () => {
-    while (active < concurrency) {
+    // Admit a small window of candidates per SQL slot. The inner limiter still uses
+    // the configured connection width and the walk's lead cap still counts every page.
+    while (active < (sqlBatch?.enabled ? 4 * concurrency : concurrency)) {
       let task
       if (urgent.length > 0) task = urgent.shift()
       else if (heap.length > 0 && mayStartSpeculative()) task = removeAt(0)
@@ -1072,28 +1077,34 @@ function createReadLimiter(concurrency, { mayStartSpeculative = () => true } = {
  * error is re-thrown at the claim, where the walk would have met it — so a read-ahead the walk never
  * claims cannot surface as an unhandled rejection.
  */
-function createPlmReadAheadEngine({ adapter, concurrency, options, readStats }) {
+function createPlmReadAheadEngine({ adapter, concurrency, options, readStats, plan }) {
+  const sqlBatch = concurrency > 1 && plan?.sourceKind === 'data-source:sql-readonly'
+    ? createBomSqlBatch({
+      adapter, plan, concurrency, createReadLimiter, readField,
+      refuseAfterClose, StockPreparationBomExpansionError,
+    })
+    : null
   const counters = { issued: 0, inFlight: 0, maxInFlight: 0 }
-  // EVERY adapter call of the run goes through here — the walk's own reads and the read-aheads — so
-  // `queriesIssued` is the number of queries the source actually received, and `maxInFlight` is the
-  // most that were ever open at once (each one holds one pooled connection for its duration).
+  // The lead cap counts logical pages, like the revision's readStats.
+  // For grouped SQL reads the connection high-water mark comes from the physical limiter.
   const countingAdapter = {
-    async read(input) {
+    async read(input, stat) {
       counters.issued += 1
       counters.inFlight += 1
       if (counters.inFlight > counters.maxInFlight) counters.maxInFlight = counters.inFlight
       try {
-        return await adapter.read(input)
+        return sqlBatch ? await sqlBatch.read(input, stat) : await adapter.read(input)
       } finally {
         counters.inFlight -= 1
       }
     },
   }
+  if (sqlBatch) countingAdapter[readWithStat] = countingAdapter.read
   // The lead: queries issued that the walk has not consumed. A walk read records its page stat BEFORE
   // it calls the source, so only read-aheads can ever make this positive.
   const leadCap = READ_AHEAD_LEAD_PER_SLOT * concurrency
   const limiter = concurrency > 1
-    ? createReadLimiter(concurrency, { mayStartSpeculative: () => counters.issued - readStats.length < leadCap })
+    ? createReadLimiter(concurrency, { sqlBatch, mayStartSpeculative: () => counters.issued - readStats.length < leadCap })
     : null
   const entries = []
   let closed = false
@@ -1218,6 +1229,7 @@ function createPlmReadAheadEngine({ adapter, concurrency, options, readStats }) 
   // The counters are final here either way: no new adapter call can start after `closed`.
   async function close() {
     closed = true
+    sqlBatch?.close()
     if (limiter) {
       for (const task of limiter.dropQueued()) task.entry.drop()
     }
@@ -1227,9 +1239,11 @@ function createPlmReadAheadEngine({ adapter, concurrency, options, readStats }) 
   function report(wallMs) {
     return {
       readConcurrency: concurrency,
-      maxReadsInFlight: counters.maxInFlight,
-      queriesIssued: counters.issued,
-      queriesNotConsumed: counters.issued - readStats.length,
+      ...(sqlBatch && sqlBatch.enabled !== false ? sqlBatch.report(readStats) : {
+        maxReadsInFlight: counters.maxInFlight,
+        queriesIssued: counters.issued,
+        queriesNotConsumed: counters.issued - readStats.length,
+      }),
       wallMs: Number.isFinite(wallMs) && wallMs > 0 ? Math.round(wallMs) : 0,
     }
   }
@@ -2308,6 +2322,7 @@ async function walkPlmProjectBom(input, run) {
     ? null
     : createPlmReadAheadEngine({
       adapter: sourceAdapter,
+      plan,
       concurrency: normalizeReadConcurrency(input.readConcurrency),
       options,
       readStats,

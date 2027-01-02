@@ -550,6 +550,35 @@ export class PostgresAdapter extends BaseDataAdapter {
     }
   }
 
+  // Match select()'s unquoted identifiers and the connection's search_path. A domain,
+  // numeric conversion, nondeterministic collation or missing catalog fact cannot
+  // prove that a returned key belongs to exactly one input string.
+  async resolveExactTextTable(table: string, column: string): Promise<string | null> {
+    const result = await this.query<{ schema_name: string; table_name: string; supported: boolean }>(`
+      SELECT n.nspname AS schema_name, r.relname AS table_name,
+        a.atttypid IN ('pg_catalog.text'::pg_catalog.regtype, 'pg_catalog.varchar'::pg_catalog.regtype)
+        AND pg_catalog.to_jsonb(c)->>'collisdeterministic' = 'true' AS supported
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_collation c ON c.oid = a.attcollation
+      JOIN pg_catalog.pg_class r ON r.oid = a.attrelid AND r.relpersistence <> 't'
+      JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+      WHERE a.attrelid = pg_catalog.to_regclass($1)
+        AND r.relkind IN ('r', 'p')
+        AND a.attname = $2 AND a.attnum > 0 AND NOT a.attisdropped
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_attribute other
+          WHERE other.attrelid = a.attrelid AND other.attnum <> a.attnum
+            AND NOT other.attisdropped
+            AND pg_catalog.translate(other.attname, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $2
+        )
+      LIMIT 1
+    `, [this.sanitizeIdentifier(table), this.sanitizeIdentifier(column).toLowerCase()])
+    const row = this.listed(result)[0]
+    if (row?.supported !== true || typeof row.schema_name !== 'string' || !/^[a-z_][a-z0-9_]*$/.test(row.schema_name)
+      || row.table_name !== table.split('.').pop()?.toLowerCase()) return null
+    return `${row.schema_name}.${row.table_name}`
+  }
+
   async getColumns(table: string, schema: string = 'public'): Promise<ColumnInfo[]> {
     const query = `
       SELECT

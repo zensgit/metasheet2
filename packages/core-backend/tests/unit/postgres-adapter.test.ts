@@ -135,6 +135,28 @@ describe('PostgresAdapter - query result mapping', () => {
 })
 
 describe('PostgresAdapter - structured read SQL', () => {
+  it('checks the actual relation, native type and collation through one bounded parameterized catalog read', async () => {
+    const fp = fakePgPool([
+      { rows: [{ schema_name: 'factory', table_name: 'part', supported: true }] },
+      { rows: [{ schema_name: 'factory', table_name: 'part', supported: null }] },
+      { rows: [] },
+    ])
+    const adapter = adapterWithFakePool(fp)
+    await expect(adapter.resolveExactTextTable('Factory.Part', 'OBJ_ID')).resolves.toBe('factory.part')
+    await expect(adapter.resolveExactTextTable('Part', 'id')).resolves.toBeNull()
+    await expect(adapter.resolveExactTextTable('Part', 'id')).resolves.toBeNull()
+    expect(fp.calls[0].params).toEqual(['Factory.Part', 'obj_id'])
+    const sql = normalizeSql(fp.calls[0].sql)
+    expect(sql).toContain('a.attrelid = pg_catalog.to_regclass($1)')
+    expect(sql).toContain('a.attname = $2')
+    expect(sql).toContain("'pg_catalog.text'::pg_catalog.regtype")
+    expect(sql).toContain("'pg_catalog.varchar'::pg_catalog.regtype")
+    expect(sql).toContain("->>'collisdeterministic' = 'true'")
+    expect(sql).toMatch(/LIMIT 1$/)
+    fp.failOnce(new Error('probe failed'))
+    await expect(adapter.resolveExactTextTable('Part', 'id')).rejects.toThrow('The data source could not list its tables or columns')
+  })
+
   it('selects with sanitized identifiers, parameterized filters, order, limit, and offset', async () => {
     const fp = fakePgPool()
 

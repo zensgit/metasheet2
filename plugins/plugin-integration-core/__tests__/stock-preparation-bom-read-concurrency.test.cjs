@@ -1391,7 +1391,228 @@ async function testADeclaredUnfilteredAnswerIsFilteredLocally() {
   console.log('  fix 2c: declared whole-table answers are filtered locally; a cross-wired one yields what filtering yields')
 }
 
+// The real read-only adapter, with a synthetic host facade. Reverse the order of grouped
+// SELECTs to catch accidental dependence on the order a different SQL plan returns.
+const pgTextLookup = Symbol.for('metasheet.data-sources.pgTextLookup')
+function sqlSource(tables, {
+  exactText = true, equal = (a, b) => String(a) === String(b), legacy, fault, probeError,
+  principal = 'owner', tenantId = 'org-a', kind = 'postgres', armed = false, drift = false,
+} = {}) {
+  const { createDataSourceSqlReadonlySourceAdapter } = require('../lib/adapters/data-source-sql-readonly-source-adapter.cjs')
+  const calls = []
+  const sourceId = 'source-' + principal
+  let active = 0
+  let peak = 0
+  const api = {
+    async test() {}, async getSchema() {}, async getTableInfo() {},
+    async describe(id, owner, org) {
+      assert.deepEqual([id, owner, org], [sourceId, principal, tenantId])
+      return { id: drift ? id + '-other' : id, type: kind }
+    },
+    async select(id, object, { where, offset, limit, [pgTextLookup]: grant }, owner, strict, org) {
+      assert.deepEqual([id, owner, strict, org], [sourceId, principal, armed, tenantId])
+      const key = Object.keys(where).find(field => where[field].$in)
+      const keys = where[key]?.$in
+      calls.push({ object, where, offset, limit, grouped: Boolean(keys) })
+      peak = Math.max(peak, ++active)
+      await new Promise(resolve => setImmediate(resolve))
+      active--
+      const rows = tables[object].filter(row => Object.entries(where).every(([field, value]) =>
+        value.$in ? value.$in.some(id => equal(row[field], id)) : equal(row[field], value)))
+      if (keys) {
+        assert.equal(offset, 0)
+        assert.ok(keys.length > 1 && keys.length <= 16)
+        rows.reverse()
+        if (fault) return fault({ rows, object, limit })
+      }
+      if (keys) assert.equal(grant, proof)
+      return { data: rows.slice(offset, offset + limit) }
+    },
+  }
+  const proof = {}
+  if (!legacy) Object.defineProperty(api.select, pgTextLookup, {
+    async value(id, object, field, owner, strict, org) {
+      assert.deepEqual([id, owner, strict, org], [sourceId, principal, armed, tenantId])
+      calls.push({ object, field, probe: true, where: {} })
+      if (probeError) throw probeError
+      return exactText ? proof : null
+    },
+  })
+  const adapter = createDataSourceSqlReadonlySourceAdapter({
+    system: { kind: 'data-source:sql-readonly', tenantId, config: { dataSourceId: sourceId } },
+    context: { api: { dataSources: api } }, principal,
+    b2aAuthorization: armed ? {} : undefined,
+  })
+  return { adapter, calls, get peak() { return peak } }
+}
+
+async function testSqlBatchReads() {
+  const expand = (source, readConcurrency, options) => expandPlmProjectBom({
+    sourceAdapter: source.adapter, projectNo: PROJECT, readConcurrency, ...options,
+  })
+  for (const [ids, parts, equal] of [
+    [['1e0', '1'], ['1'], (a, b) => a === b || (Number.isFinite(+a) && +a === +b)],
+    [['cafe', 'café'], ['cafe', 'café'], (a, b) => String(a).localeCompare(String(b), 'en', { sensitivity: 'base' }) === 0],
+  ]) {
+    const alias = emptyTables()
+    for (const id of ids) addRoot(alias, id)
+    for (const id of parts) addPart(alias, id)
+    const serial = await expand(sqlSource(alias, { equal, exactText: false }), 1)
+    const grouped = await expand(sqlSource(alias, { equal, exactText: false }), 4)
+    assert.equal(serial.errors[0]?.type, 'read_row_mismatch')
+    assert.deepEqual(grouped.errors, serial.errors, 'SQL type conversion and collation must preserve every match')
+  }
+  const invalid = emptyTables()
+  addRoot(invalid, '1')
+  addRoot(invalid, 'bad')
+  addPart(invalid, '1')
+  const numeric = sqlSource(invalid, { exactText: false, equal(value, key) {
+    if (key === 'bad') throw new Error('conversion failed')
+    return value === key
+  } })
+  const bounded = await expand(numeric, 4, { maxReadCount: 5 })
+  assert.deepEqual(bounded.errors.map(error => error.type), ['read_count_exceeded'])
+  assert.equal(numeric.calls.some(call => call.grouped), false)
+  assert.equal(bounded.readPhase.queriesIssued, numeric.calls.length)
+  assert.equal(bounded.readPhase.queriesNotConsumed, 1)
+  // The key is exact text, but a numeric SysVer can match a noncanonical string.
+  // A mismatch on the second key belongs to its own page, after the budget check.
+  const versions = emptyTables()
+  for (const id of ['A', 'B']) {
+    addRoot(versions, id)
+    addPart(versions, id, { SysVer: '1e0' })
+  }
+  const versionSource = () => sqlSource(versions, { equal: (a, b) => a === b || (a === '1' && b === '1e0') })
+  for (let i = 1; i <= 3; i++) {
+    addHead(versions, 'B', 'head-' + i, { SysVer: '1' })
+    for (const [maxReadCount, error] of [[7, 'read_count_exceeded'], [8, 'read_row_mismatch']]) {
+      const options = { maxReadCount, pageLimit: 3 }
+      const serial = await expand(versionSource(), 1, options)
+      const source = versionSource()
+      const grouped = await expand(source, 4, options)
+      assert.ok(source.calls.some(call => call.grouped && call.where.SysVer === '1e0'))
+      assert.equal(serial.errors[0]?.type, error)
+      assert.deepEqual(grouped.errors, serial.errors)
+      assert.deepEqual(fingerprints(grouped, PROJECT), fingerprints(serial, PROJECT))
+    }
+  }
+  const tree = wideTree()
+  addHead(tree, 'R.1', 'stale', { SysVer: 'V0' })
+  addHead(tree, 'R.0', 'second')
+  addDetail(tree, 'second', 'R.3.0', '5', 1)
+  const compare = async (tables, options = {}) => {
+    const source = sqlSource(tables, { armed: true })
+    const serial = sqlSource(tables)
+    const expected = await expand(serial, 1, options)
+    const actual = await expand(source, 4, options)
+    assert.deepEqual(fingerprints(actual, PROJECT), fingerprints(expected, PROJECT))
+    assert.equal(serial.calls.length, expected.summary.readCount)
+    assert.equal(actual.readPhase.queriesIssued, source.calls.length)
+    if (!actual.errors.length) assert.equal(actual.readPhase.queriesNotConsumed, 0)
+    assert.ok(actual.readPhase.queriesNotConsumed <= source.calls.length)
+    assert.ok(source.peak <= 4)
+    assert.equal(actual.readPhase.maxReadsInFlight, source.peak)
+    return { actual, calls: source.calls }
+  }
+  const absent = emptyTables()
+  absent.DN_PDM_PathExAttrInfo = []
+  await compare(absent)
+  const { calls, actual } = await compare(tree)
+  assert.deepEqual(actual.errors, [])
+  assert.ok(calls.length < actual.summary.readCount * 0.65, 'materially fewer physical SQL calls')
+  assert.equal(calls.filter(call => call.probe).length, 2)
+  const grouped = calls.filter(call => call.grouped)
+  assert.deepEqual([...new Set(grouped.map(call => call.object))].sort(),
+    ['DN_PDM_BomHeadInfo', 'DN_PDM_PartLibraryInfo'])
+  for (const call of grouped.filter(call => call.object === 'DN_PDM_BomHeadInfo')) {
+    assert.equal(call.where.SysVer, 'V1')
+  }
+  for (const tables of [rowErrors(), sharedComponent(), twoHeadsDedupe(), cyclicFirst(), multiRootOrders()]) {
+    await compare(tables)
+  }
+  for (const opts of [{ maxReadCount: 11 }, { maxRows: 6 }, { pageLimit: 2 }, { pageLimit: 3, maxPages: 1 }]) {
+    await compare(tree, opts)
+  }
+
+  // Three rows from one key can fill a combined first page. No sibling is
+  // allowed to disappear. The original per-key pager still enforces maxPages.
+  const saturated = emptyTables()
+  addRoot(saturated, 'root')
+  addTree(saturated, 'root', { branching: 2, depth: 1 })
+  for (let i = 0; i < 4; i++) addHead(saturated, 'root.0', 'many-' + i)
+  addHead(saturated, 'root.1', 'one')
+  const paged = await compare(saturated, { pageLimit: 3 })
+  assert.ok(paged.calls.some(call => call.where.part_id === 'root.0' && call.offset === 3))
+  assert.ok(paged.calls.some(call => call.where.part_id === 'root.1' && call.offset === 0))
+  const limited = await compare(saturated, { pageLimit: 3, maxPages: 1 })
+  assert.deepEqual(limited.actual.errors.map(error => error.type), ['read_page_limit_exceeded'])
+
+  const aliases = emptyTables()
+  for (const [id, version] of [['01', 'V1'], ['1', 'V2'], ['X', 'V2'], ['x', 'V2'], ['Z', null]]) {
+    addRoot(aliases, id)
+    addPart(aliases, id, { SysVer: version })
+    addHead(aliases, id, 'B-' + id, { SysVer: version })
+  }
+  await compare(aliases)
+
+  for (const [fault, type] of [
+    [() => ({ error: new Error('synthetic failure') }), 'read_failed'],
+    [() => ({}), 'read_failed'],
+    [() => ({ data: [], metadata: { totalCount: 1 } }), 'read_failed'],
+    [() => ({ data: [{ OBJ_ID: 'foreign' }], metadata: { totalCount: 1 } }), 'read_row_mismatch'],
+    [({ limit }) => ({ data: Array(limit + 1).fill({ OBJ_ID: 'R.0' }) }), 'read_page_incomplete'],
+  ]) {
+    const bad = sqlSource(tree, { fault })
+    const failed = await expand(bad, 4)
+    assert.equal(failed.status, 'failed')
+    assert.equal(failed.readPhase.queriesIssued, bad.calls.length)
+    assert.deepEqual(failed.errors.map(error => error.type), [type])
+    const count = bad.calls.length
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(bad.calls.length, count, 'no queued read starts after failure')
+    assert.equal(bad.calls.some(call => call.where.OBJ_ID === 'R.0'), false, 'no retry on failed or invalid batch')
+  }
+  // Same lookup keys in parallel on two owners. Both must match their own serial walk.
+  const changed = clone(tree)
+  changed.DN_PDM_PartLibraryInfo[1].IdentityName = 'updated'
+  const left = sqlSource(tree, { principal: 'a' })
+  const right = sqlSource(changed, { principal: 'b', tenantId: 'org-b' })
+  const [first, second] = await Promise.all([expand(left, 4), expand(right, 4)])
+  assert.deepEqual(withoutReadPhase(first), withoutReadPhase(actual))
+  assert.notDeepEqual(first.rows, second.rows)
+  assert.deepEqual(withoutReadPhase(second), withoutReadPhase(await expand(right, 1)))
+  changed.DN_PDM_PartLibraryInfo[1].IdentityName = tree.DN_PDM_PartLibraryInfo[1].IdentityName
+  assert.deepEqual(withoutReadPhase(await expand(right, 4)), withoutReadPhase(actual))
+
+  const wrong = sqlSource(tree, { drift: true })
+  assert.deepEqual((await expand(wrong, 4)).errors.map(error => error.type), ['read_failed'])
+  assert.equal(wrong.calls.length, 0)
+  const denied = sqlSource(tree, { probeError: new Error('refused') })
+  const deniedRun = await expand(denied, 4)
+  assert.equal(deniedRun.status, 'failed')
+  assert.equal(deniedRun.readPhase.queriesIssued, denied.calls.length)
+  assert.equal(denied.calls.some(call => call.where.OBJ_ID === 'R.0'), false)
+  const legacy = sqlSource(tree, { legacy: true })
+  assert.deepEqual(withoutReadPhase(await expand(legacy, 4)), withoutReadPhase(actual))
+  assert.equal(legacy.calls.length, actual.summary.readCount)
+  const other = sqlSource(tree, { kind: 'sqlserver' })
+  assert.deepEqual(withoutReadPhase(await expand(other, 4)), withoutReadPhase(actual))
+  assert.equal(other.calls.length, actual.summary.readCount)
+  const { governSourceAdapterReads } = require('../lib/governed-entry-checkpoint.cjs')
+  const guarded = sqlSource(tree)
+  let checks = 0
+  const signal = new AbortController()
+  const proxy = governSourceAdapterReads(guarded.adapter, {
+    signal: signal.signal, checkpoint() { if (++checks === 8) signal.abort() },
+  })
+  assert.equal((await expand({ adapter: proxy }, 4)).status, 'failed')
+  assert.ok(guarded.calls.length < 8)
+  assert.equal(guarded.calls.some(call => call.grouped), false)
+  console.log('  SQL batching: same logical pages, revision and order, reduced bounded SELECTs, invalid answers refuse')
+}
+
 async function main() {
+  await testSqlBatchReads()
   await testTheKnobIsClamped()
   await testByteIdenticalAtEveryConcurrencyAndSchedule()
   await testReadAheadKeepsSiblingsWithDistinctSpecifications()
