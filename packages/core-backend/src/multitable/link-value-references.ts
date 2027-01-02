@@ -179,9 +179,9 @@ const PERSON_TYPES = new Set(['person', 'user', 'createdBy', 'modifiedBy'])
 
 /**
  * The values a setting keeps for fields. That of a link names records, that of a person names people, and both have to be
- * there as in a cell somebody fills in, the record in the sheet the link points to; any other value is a literal. A record
- * that `stored` names may be gone, or stay although the link points elsewhere by now, and somebody it names may have left: a
- * run that writes them asks again. Values for fields nobody has are left to the check of the fields.
+ * there as in a cell somebody fills in, the record in the sheet the link points to; any other value is a literal. What
+ * `stored` names for the same field may stay: a record that is gone, or is not where the link points by now, and somebody who
+ * has left. A run that writes them asks again. Values for fields nobody has are left to the check of the fields.
  */
 export async function assertNamedValues(
   query: ObjectOrgQuery, sheetId: string, named: readonly NamedValue[], stored: readonly NamedValue[] = [],
@@ -190,23 +190,28 @@ export async function assertNamedValues(
   const { rows } = await query('SELECT id, type, property FROM meta_fields WHERE id = ANY($1::text[])', [[...new Set(named.map(({ fieldId }) => fieldId))]])
   const fields = new Map((rows as Array<{ id: string; type: string; property: unknown }>).map(field => [field.id, field]))
   const linksOf = (values: readonly NamedValue[]) => values.flatMap(({ fieldId, value }) =>
-    (mapFieldType(fields.get(fieldId)?.type ?? '') === 'link' ? normalizeLinkIds(value).map(recordId => ({ fieldId, recordId })) : []))
-  const peopleOf = (values: readonly NamedValue[]) => values.flatMap(({ fieldId, value }) => (PERSON_TYPES.has(fields.get(fieldId)?.type ?? '') ? normalizeJsonArray([value].flat()) : []))
+    (mapFieldType(fields.get(fieldId)?.type ?? '') === 'link' ? normalizeLinkIds(value).map(id => ({ fieldId, id })) : []))
+  const peopleOf = (values: readonly NamedValue[]) => values.flatMap(({ fieldId, value }) =>
+    (PERSON_TYPES.has(fields.get(fieldId)?.type ?? '') ? normalizeJsonArray([value].flat()).map(id => ({ fieldId, id })) : []))
+  const use = ({ fieldId, id }: { fieldId: string; id: string }): string => JSON.stringify([fieldId, id])
+  const kept = new Set([...linksOf(stored), ...peopleOf(stored)].map(use))
   const links = linksOf(named)
   if (links.length) {
     const found = await query(
       `SELECT r.id, r.sheet_id, coalesce(${orgOfSheetSql('r.sheet_id')} = ${ORG_OF_SHEET}, false) AS own FROM meta_records r WHERE r.id = ANY($1::text[])`,
-      [[...new Set(links.map(({ recordId }) => recordId))], sheetId])
+      [[...new Set(links.map(({ id }) => id))], sheetId])
     const records = new Map((found.rows as Array<{ id: string; sheet_id: string; own: boolean }>).map(record => [record.id, record]))
-    const kept = new Set(linksOf(stored).map(({ recordId }) => recordId))
-    for (const { fieldId, recordId } of links) {
-      const record = records.get(recordId)
-      const target = resolveForeignSheetId(fields.get(fieldId)!.property)
+    for (const link of links) {
+      const record = records.get(link.id)
+      const target = resolveForeignSheetId(fields.get(link.fieldId)!.property)
       if (record?.own && target.kind === 'resolved' && target.sheetId === record.sheet_id) continue
-      if ((record && !record.own) || !kept.has(recordId)) throw new CrossOrgReferenceError()
+      if ((record && !record.own) || !kept.has(use(link))) throw new CrossOrgReferenceError()
     }
   }
-  await assertPrincipals(query, { sheetId }, { userIds: peopleOf(named) }, { userIds: peopleOf(stored) })
+  const people = peopleOf(named)
+  const [old, added] = [true, false].map(known => people.filter(person => kept.has(use(person)) === known).map(({ id }) => id))
+  await assertPrincipals(query, { sheetId }, { userIds: added })
+  await assertPrincipals(query, { sheetId }, { userIds: old }, { userIds: old })
 }
 
 /** Partial batches commit per row. Check the whole selection before starting, then each write in its transaction. */
