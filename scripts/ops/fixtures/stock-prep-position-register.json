@@ -1,0 +1,96 @@
+{
+  "tenant": "demo-13f7045c-7297-40a7-8bc3-939cc511b1c0",
+  "dataAsOf": "2027-01-02T00:00:00.000Z",
+  "rows": [
+    {
+      "projectNo": "SYN-PROJ-0001",
+      "positionId": "bom-v1-265c697c3f9d68ab16fb91d512548a4af3daa1cbcfedc4456de0d7011bbee104",
+      "parentPositionId": null,
+      "nativeLineId": null,
+      "path": [
+        "assy"
+      ],
+      "positions": [],
+      "componentCode": "SYN-ASSY",
+      "designUnit": "件",
+      "rawQuantity": "2",
+      "totalQuantity": "2"
+    },
+    {
+      "projectNo": "SYN-PROJ-0001",
+      "positionId": "bom-v1-c0b8052ec315d0ff558e76ea0d3c036424a2fc165cea94324b741be7b9fedc4f",
+      "parentPositionId": "bom-v1-265c697c3f9d68ab16fb91d512548a4af3daa1cbcfedc4456de0d7011bbee104",
+      "nativeLineId": "001",
+      "path": [
+        "assy",
+        "steel"
+      ],
+      "positions": [
+        "left"
+      ],
+      "componentCode": "SYN-STEEL",
+      "designUnit": "kg",
+      "rawQuantity": "3.125",
+      "totalQuantity": "6.25"
+    },
+    {
+      "projectNo": "SYN-PROJ-0001",
+      "positionId": "bom-v1-d55e7a79c845e6670697fe794155a17a3a05012b69845e0ef772526ef3964ba5",
+      "parentPositionId": "bom-v1-265c697c3f9d68ab16fb91d512548a4af3daa1cbcfedc4456de0d7011bbee104",
+      "nativeLineId": "002",
+      "path": [
+        "assy",
+        "washer"
+      ],
+      "positions": [
+        "right"
+      ],
+      "componentCode": "SYN-WASHER",
+      "designUnit": "件",
+      "rawQuantity": "2",
+      "totalQuantity": "4"
+    },
+    {
+      "projectNo": "SYN-PROJ-0002",
+      "positionId": "bom-v1-c49cb1220bcbdcc1baa4235f0632de8edc814a14d71de84edf60ddba727fb93c",
+      "parentPositionId": null,
+      "nativeLineId": null,
+      "path": [
+        "new"
+      ],
+      "positions": [],
+      "componentCode": "SYN-NEW",
+      "designUnit": "件",
+      "rawQuantity": "5",
+      "totalQuantity": "5"
+    },
+    {
+      "projectNo": "SYN-PROJ-0002",
+      "positionId": "bom-v1-547836079b0d09585ebc3636a30569557850f68a2a82d28015b9f9263c2ba519",
+      "parentPositionId": null,
+      "nativeLineId": null,
+      "path": [
+        "steel"
+      ],
+      "positions": [],
+      "componentCode": "SYN-STEEL",
+      "designUnit": "kg",
+      "rawQuantity": "4",
+      "totalQuantity": "4"
+    },
+    {
+      "projectNo": "SYN-PROJ-0002",
+      "positionId": "bom-v1-d26a9cb64e72fe52517bef866453251a57df7d6cc26f3422dd39a94004046eed",
+      "parentPositionId": null,
+      "nativeLineId": null,
+      "path": [
+        "wire"
+      ],
+      "positions": [],
+      "componentCode": "SYN-WIRE",
+      "designUnit": "米",
+      "rawQuantity": "1",
+      "totalQuantity": "1"
+    }
+  ]
+}

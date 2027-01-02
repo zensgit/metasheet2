@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>备料联合对账 · MetaSheet 合成演练</title>
+  <style>
+    :root { --ink:#162e40; --muted:#526b7a; --line:#dae4e7; --teal:#05695f; --soft:#e6f5ef; --amber:#914700; --pale:#fff2dc }
+    * { box-sizing:border-box }
+    body { margin:0; background:#f3f6f7; color:var(--ink); font:14px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums }
+    header { background:#fff; border-bottom:1px solid var(--line) }
+    main,.bar,footer { margin:auto; width:min(1140px,92%) }
+    .bar,.heading,.row,nav,.brand { display:flex; align-items:center; gap:16px }
+    .bar,.heading,.row { justify-content:space-between }
+    .bar { min-height:62px }
+    .brand { gap:10px; font-size:17px; letter-spacing:-.5px }
+    .brand small { font-size:13px; color:var(--muted); border-left:1px solid var(--line); padding-left:14px; margin-left:6px; letter-spacing:.4px }
+    .tag { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; border-radius:6px; padding:3px 9px; color:var(--teal); background:var(--soft) }
+    .warn { color:var(--amber); background:var(--pale) }
+    .stop { color:#a53628; background:#ffede9 }
+    #context span { margin-left:18px }
+    @media(max-width:580px) { #context span { display:block; margin:0 } }
+    .heading { margin:26px 0 20px; flex-wrap:wrap }
+    h1,h2,p { margin:0 }
+    h1 { font-size:28px; letter-spacing:-.7px }
+    h2 { font-size:18px }
+    p,footer,label { color:var(--muted); font-size:13px }
+    label { display:flex; gap:10px; align-items:center }
+    button,select,summary { cursor:pointer; font:inherit; color:inherit }
+    select { border:1px solid #c9d7db; border-radius:8px; padding:10px 12px; background:white; color:var(--ink); min-width:200px; font-size:14px }
+    button { padding:0; background:none; border:0; color:var(--teal); font-weight:600 }
+    :focus-visible { outline:3px solid #138a84; outline-offset:3px }
+    section,.stats { background:white; border:1px solid var(--line); border-radius:14px; margin:16px 0; box-shadow:0 2px 3px #17334204 }
+    .stats { display:grid; grid-template-columns:repeat(4,1fr); padding:18px 0 }
+    .stat { padding:0 24px; border-right:1px solid var(--line) }
+    .stat:last-child { border:0 }
+    .stat strong { font-size:28px; display:block; margin:2px 0; letter-spacing:-.6px; line-height:1.4 }
+    .stat span { color:var(--muted); font-size:12px }
+    .good { color:var(--teal) }
+    .attention { color:var(--amber) }
+    nav { gap:28px; padding:0 24px; border-bottom:1px solid var(--line) }
+    nav button { color:var(--muted); padding:16px 2px 13px; border-bottom:3px solid transparent }
+    nav [aria-pressed=true] { color:var(--teal); border-bottom-color:var(--teal) }
+    .row { padding:18px 24px; flex-wrap:wrap }
+    table { width:100%; border-collapse:collapse; white-space:nowrap }
+    th,td { text-align:left; padding:13px 14px; border-bottom:1px solid #e8eef0 }
+    th { background:#f6f9f9; font-weight:500; font-size:12px; color:var(--muted) }
+    td:first-child,th:first-child { padding-left:24px }
+    td:last-child,th:last-child { padding-right:24px }
+    tbody tr:hover { background:#f8fbfc }
+    tbody tr:last-child td { border:0 }
+    .number { text-align:right }
+    .note { border-top:1px solid var(--line); padding:14px 24px; line-height:1.8 }
+    .proof { display:flex; justify-content:space-between; align-items:center; gap:18px; padding:20px 24px }
+    .proof button { flex-shrink:0 }
+    .proof p { margin-top:4px }
+    .box { padding:24px }
+    .box h2 { margin:12px 0 5px }
+    .box code { display:block; margin-top:18px; background:#f6f9f9; padding:16px; white-space:pre-wrap }
+    .totals { display:flex; gap:16px; padding:0 24px 18px; flex-wrap:wrap }
+    .totals div { flex:1; background:#f1f8f6; padding:14px 16px; color:var(--teal); border-radius:9px }
+    .totals strong { display:block; font-size:21px }
+    summary { color:var(--teal); font-size:13px; font-weight:500 }
+    code,details { white-space:normal; overflow-wrap:anywhere; font-size:12px }
+    details { max-width:204px }
+    details code { display:block; margin:7px 0 }
+    footer { padding:2px 0 30px; font-size:12px }
+    [hidden] { display:none!important }
+    @media(max-width:900px) {
+      .stats { grid-template-columns:1fr 1fr; padding:0 }
+      .stat { margin:14px 0; padding:0 16px }
+      .stat:nth-child(2) { border:0 }
+      .stat strong { font-size:23px }
+      .stat span { line-height:1.45; display:block }
+      .brand small { display:none }
+      h1 { font-size:24px }
+      h2 { font-size:16px }
+      .bar { min-height:54px }
+      .heading { margin:16px 0 }
+      .row,.note,.proof,.box { padding:14px 16px }
+      .proof { align-items:start; flex-direction:column; gap:8px }
+      label { width:100%; justify-content:space-between }
+      select { min-width:0; flex:1; max-width:320px }
+      nav { justify-content:space-between; padding:0 16px; gap:6px }
+      nav button { font-size:13px; white-space:nowrap }
+      table,tbody { display:block }
+      thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+      tbody tr { padding:14px 16px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; border-top:1px solid var(--line) }
+      tbody tr td,tbody tr td.number,tbody tr td:first-child,tbody tr td:last-child { border:0; display:block; text-align:left; padding:0; overflow-wrap:anywhere; white-space:normal }
+      td::before { display:block; content:attr(data-label); font-size:11px; color:var(--muted) }
+      td:first-child { grid-column:1/-1; font-weight:600 }
+      .totals { display:grid; gap:7px; padding:0 16px 14px }
+      .totals div { display:flex; justify-content:space-between; align-items:center; padding:9px 12px }
+      .totals strong { font-size:16px }
+    }
+    @media print { header,select,label,button { display:none } section { break-inside:avoid; box-shadow:none } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <div class="brand">
+        <svg aria-hidden="true" width="28" height="28" viewBox="0 0 28 28" fill="none">
+          <rect width="28" height="28" rx="7" fill="#06695f"/>
+          <path d="M5 9.5 14 5l9 4.5-9 4.4z" fill="white"/><path d="m5 14 9 4.4 9-4.4M5 18.5l9 4.4 9-4.4" stroke="#a2edd9" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+        <b>MetaSheet</b><small>生产备料　/　PLM × K3</small>
+      </div>
+      <span class="tag">合成数据 · 离线只读</span>
+    </div>
+  </header>
+  <main>
+    <div class="heading">
+      <div><h1>备料联合对账</h1><p id="context"></p></div>
+      <label>演练场景<select id="scenario"></select></label>
+    </div>
+    <div id="report" aria-live="polite"></div>
+    <noscript>请启用 JavaScript 查看内置合成报告。本文件不发起网络请求。</noscript>
+  </main>
+  <footer>仅核对所选项目的合成数据。无真实系统连接，无库存写回。所有时间均指业务截止时间。</footer>
+  <script type="application/json" id="cases">__SYNTHETIC_CASES__</script>
+  <script>
+    'use strict'
+    const { selected, reports } = JSON.parse(document.getElementById('cases').textContent)
+    const choice = document.getElementById('scenario')
+    const report = document.getElementById('report')
+    const context = document.getElementById('context')
+    const names = {
+      baseline: '基准 · 两项待核', aligned: '修正 · 编码与单位对齐', remapped: '异常 · 原生明细 ID 替换',
+      quantity: '异常 · 安装用量变化', control: '异常 · 控制总额不符', allocation: '异常 · 等额错分库位',
+      cutoff: '异常 · 截止时间偏移', drift: '异常 · 两遍库存不一致', warehouse: '异常 · 默认仓未核实',
+    }
+    const problems = {
+      mapping_changed: ['原生明细 ID 已变化', '按项目和父安装位置核实新旧关系，确认前不要重建登记册。'],
+      position_evidence_mismatch: ['安装位置与导出行不一致', '对照同一安装位置的单层用量和展开总量，定位过期的导出行。'],
+      reservation_total_mismatch: ['默认仓预留控制额不符', '从独立控制表核实该物料的预留总额，保留原始分摊。'],
+      allocation_mismatch: ['分摊明细与库存位置不符', '两条分摊互换后合计仍相同。请逐批、逐库位核实分摊归属。'],
+      cutoff_mismatch: ['业务截止时间不一致', '第二遍库存晚了 1 毫秒。请核实同一时点的冻结记录。'],
+      inventory_changed: ['库存两次读取不一致', '同一记录的现存量发生变化。请检查冻结范围和明细完整性。'],
+      warehouse_unverified: ['默认仓未核实', '请核对默认仓设置和库存范围，不能将未知仓的可用量视为零。'],
+    }
+    const labels = {
+      projectNo: '项目', positionId: '稳定位置', parentPositionId: '父位置', expectedId: '登记明细 ID',
+      observedId: '当前明细 ID', previousPositionId: '原对应位置', componentCode: '物料编码', issueUnit: '单位',
+      batchNo: '批次', locationCode: '库位', reserved: '库存预留', allocated: '分摊数', field: '差异字段',
+      reservedTotal: '控制总额', allocatedTotal: '分摊合计', inventoryReserved: '库存预留', source: '来源',
+      cutoff: '约定时间', observed: '记录时间',
+    }
+
+    function el(tag, content, style) {
+      const node = document.createElement(tag)
+      if (style) node.className = style
+      if (content != null) node.append(content)
+      return node
+    }
+    function group(style, ...nodes) {
+      const wrap = el('div', null, style)
+      wrap.append(...nodes)
+      return wrap
+    }
+    function action(text, run) {
+      const button = el('button', text)
+      button.onclick = run
+      return button
+    }
+    function table(headers, rows, numbers = []) {
+      const grid = el('table')
+      const header = grid.createTHead().insertRow()
+      const body = grid.createTBody()
+      const style = i => numbers.includes(i) ? 'number' : ''
+      headers.forEach((label, i) => header.append(el('th', label, style(i))))
+      for (const values of rows) {
+        const tr = body.insertRow()
+        values.forEach((value, i) => {
+          const td = el('td', value ?? '—', style(i))
+          td.dataset.label = headers[i]
+          tr.append(td)
+        })
+      }
+      return grid
+    }
+    const tag = (text, style = '') => el('span', text, 'tag ' + style)
+    const metric = (label, value, note, style) => group('stat', el('p', label), el('strong', value, style), el('span', note))
+    const note = text => el('p', text, 'note')
+    const units = list => list.map(v => v || '未填').join('、') || '—'
+
+    function blocked(r) {
+      context.textContent = '联合核验未通过 · 本次不出可用量与缺口'
+      const [headline, instruction] = problems[r.reason] || ['依据不足', '请先核实来源。']
+      const box = el('section', null, 'box')
+      box.append(tag('整批阻断', 'stop'), el('h2', headline), el('p', instruction))
+      const fields = Object.entries(r.difference || {}).filter(([, v]) => v != null)
+      const lines = fields.map(([k, v]) => (labels[k] || k) + '　' + v)
+      box.append(el('code', [...lines, r.reason].join('\n')))
+      report.append(box)
+    }
+
+    function materials(r, panel, open) {
+      const rows = r.items.map(item => {
+        const { componentCode, demand, designUnits, inventoryUnits, stockBasis, netAvailable, shortage } = item
+        const state = item.status === 'ready' ? tag('可比') : tag(item.reason === 'unit_mismatch' ? '单位不一致' : '未找到编码', 'warn')
+        const gap = shortage && shortage !== '0' ? el('strong', shortage, 'attention') : shortage
+        return [el('b', componentCode), units(designUnits), units(inventoryUnits), demand, stockBasis?.onHand,
+          stockBasis?.reserved, netAvailable, gap, state]
+      })
+      panel.append(group('row', el('h2', '物料编码与单位'), tag(r.reviewCount ? '需人工核对' : '全部可比', r.reviewCount ? 'warn' : '')))
+      panel.append(table(['物料编码', 'PLM 单位', 'K3 单位', '需求', '本仓现存', '已扣预留', '可用', '缺口', '核对结果'],
+        rows, [3, 4, 5, 6, 7]))
+      panel.append(note(r.reviewCount ? '待核行保留原单位和需求。破折号表示暂不能计算，不按零处理。'
+        : '修正样本按米记录线缆，为新件提供明确的零库存。全部可比后仍需按缺口备料。'))
+      const steel = r.items.find(item => item.componentCode === 'SYN-STEEL')
+      const breakdown = steel.projects.map(p => p.quantity).join(' + ')
+      const title = 'SYN-STEEL　' + breakdown + ' − ' + steel.netAvailable + ' = ' + steel.shortage + ' kg 缺口'
+      const explanation = '两个项目共用一次本仓库存。他仓库存及在途 ' + steel.inTransit + ' kg 均不抵扣。'
+      report.append(el('section', group('proof', group('', el('b', title), el('p', explanation)),
+        action('查看预留分摊 →', () => {
+          open(1)
+          const tab = report.querySelector('nav [aria-pressed=true]')
+          tab.focus()
+          tab.scrollIntoView({ block: 'nearest' })
+        }))))
+    }
+
+    function reservations(r, panel) {
+      const select = el('select')
+      for (const c of r.controls) select.add(new Option(c.componentCode, c.componentCode))
+      select.value = 'SYN-STEEL'
+      const label = el('label', '核对物料')
+      label.append(select)
+      const rows = el('div')
+      panel.append(group('row', el('h2', '默认仓预留分摊'), label), rows)
+      function render() {
+        const c = r.controls.find(item => item.componentCode === select.value)
+        const total = (name, value) => group('', name, el('strong', value + ' ' + c.issueUnit))
+        rows.replaceChildren(group('totals', total('独立控制总额', c.reservedTotal), total('分摊明细合计', c.allocatedTotal),
+          total('库存已扣预留', c.inventoryReserved)))
+        if (c.details.length) {
+          rows.append(table(['批次', '库位', '辅助属性', '现存', '分摊数', '库存预留', '可用', '核对结果'],
+            c.details.map(d => [d.batchNo, d.locationCode, d.auxiliaryKey, d.onHand, d.allocated, d.reserved,
+              d.netAvailable, tag('一致')]), [3, 4, 5, 6]))
+          rows.append(note('三处核对同一笔预留，现存只扣一次。分摊由合成来源提供，不按比例推算，不指定发料批次。'))
+        } else rows.append(note('仅他仓有库存。已核实默认仓，且控制表明确记录零明细、零预留。'))
+      }
+      select.onchange = render
+      render()
+    }
+
+    function positions(r, panel) {
+      const records = r.positions.map(p => {
+        const ids = el('details')
+        ids.append(el('summary', '查看标识'), el('code', '位置 ' + p.positionId))
+        if (p.parentPositionId) ids.append(el('code', '父位置 ' + p.parentPositionId))
+        return [p.projectNo, p.componentCode, p.nativeLineId ?? '根件', p.path.join(' › '), p.positions.join(' › ') || '根件',
+          p.rawQuantity, p.totalQuantity, p.designUnit, ids]
+      })
+      panel.append(group('row', el('h2', 'PLM 原生明细与稳定位置'), tag('逐行一致')))
+      panel.append(table(['项目', '物料编码', '原生明细 ID', 'BOM 路径', '安装位置', '单层用量', '总需求', '单位', '位置与父位置'],
+        records, [5, 6]))
+      panel.append(note('根件没有原生 BOM 明细 ID。子件按项目、父位置及原生明细 ID 反查，保留前导零。'))
+    }
+
+    function show() {
+      const r = reports[choice.value]
+      report.replaceChildren()
+      if (r.status === 'blocked') return blocked(r)
+      const local = new Date(Date.parse(r.cutoff) + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ')
+      const time = el('time', '截止 ' + local + ' 北京时间')
+      time.dateTime = time.title = r.cutoff
+      context.replaceChildren(time, el('span', r.ledger + '　·　默认仓 ' + r.warehouse))
+      const nativeCount = r.positions.filter(row => row.nativeLineId !== null).length
+      const { matchedCodes, distinctCodes } = r.codeMatch
+      const gaps = r.items.filter(item => item.status === 'ready' && item.shortage !== '0').length
+      report.append(group('stats',
+        metric('安装位置一致', r.positions.length, nativeCount + ' 条原生明细 · ' + (r.positions.length - nativeCount) + ' 条根件'),
+        metric('编码命中', matchedCodes + ' / ' + distinctCodes, '含仅在他仓出现的物料'),
+        metric('编码与单位可比', (r.items.length - r.reviewCount) + ' / ' + r.items.length, gaps + ' 种物料存在缺口', 'good'),
+        metric('待人工核对', r.reviewCount, r.reviewCount ? '单位不一致或编码未命中' : '仍须关注备料缺口', r.reviewCount ? 'attention' : 'good')))
+      const section = el('section')
+      const nav = el('nav')
+      const panel = el('div')
+      section.append(nav, panel)
+      report.append(section)
+      function open(index) {
+        section.nextElementSibling?.remove()
+        panel.replaceChildren()
+        Array.from(nav.children).forEach((tab, i) => tab.setAttribute('aria-pressed', String(index === i)))
+        const draw = [materials, reservations, positions][index]
+        draw(r, panel, open)
+      }
+      const views = ['物料与缺口', '预留与库位', '安装位置']
+      views.forEach((name, i) => nav.append(action(name, () => open(i))))
+      open(0)
+    }
+
+    for (const key of Object.keys(reports)) choice.add(new Option(names[key], key))
+    choice.value = selected
+    choice.onchange = show
+    show()
+  </script>
+</body>
+</html>

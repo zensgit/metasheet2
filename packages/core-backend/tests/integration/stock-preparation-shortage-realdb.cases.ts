@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { PluginContext } from '../../src/types/plugin'
 import { createShortageDemo, projects } from '../fixtures/stock-preparation-shortage'
@@ -114,6 +115,60 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     expect(printed[0]).not.toHaveProperty('BOM 行标识')
     await demo.checkDeliveryHistory(projects[0])
     expect(demo.state.reads).toBe(0)
+  })
+
+  test('synthetic-shortage: reconcile exported positions and both captured stock reads without re-querying', async () => {
+    const load = createRequire(import.meta.url)
+    const { reservations } = load('../../../../scripts/ops/fixtures/stock-prep-joint.cjs')
+    const { reconcileStockPreparationAtCutoff } = load(
+      '../../../../plugins/plugin-integration-core/lib/stock-preparation-joint-reconciliation.cjs',
+    )
+    await configure()
+    expect((await refresh()).statusCode).toBe(200)
+    const current = (await read()).body.data
+    const { DataAsOf: cutoff, LedgerKey: ledger } = demo.state.input[0]
+    const tenant = demo.tenantId
+    const warehouse = current.warehouseCode
+    const plm = []
+    const rows = []
+    // Bind the workbook's actual position IDs to the independently known native detail IDs.
+    // Both projects use the same steel, so matching by material code alone would be ambiguous.
+    const ids = new Map([['["left"]', '001'], ['["right"]', '002']])
+    for (const projectNo of projects) {
+      plm.push({ projectNo, tenant, dataAsOf: cutoff, expansion: await demo.expand(projectNo) })
+      for (const line of await exportRows(projectNo, true)) {
+        expect(line['来源']).toBe('PLM')
+        const path = String(line['安装位置路径'])
+        rows.push({
+          projectNo, positionId: line['BOM 行标识'], parentPositionId: line['父行标识'] || null,
+          nativeLineId: path === '[]' ? null : ids.get(path),
+          path: JSON.parse(String(line['BOM 路径'])), positions: JSON.parse(path),
+          componentCode: line['图号'], designUnit: line['单位'],
+          rawQuantity: line['单层用量'], totalQuantity: line['总数量'],
+        })
+      }
+    }
+    const { controls, allocations } = reservations(false)
+    for (const entry of [...controls, ...allocations]) {
+      entry.TenantKey = tenant
+      entry.DataAsOf = cutoff
+    }
+    const input = {
+      scope: { tenant, ledger, warehouse, projects, cutoff }, plm, register: { tenant, dataAsOf: cutoff, rows },
+      warehouseSetting: { TenantKey: tenant, LedgerKey: ledger, Warehouse: demo.warehouse, DataAsOf: cutoff },
+      inventoryReads: demo.state.captures, controls, allocations,
+    }
+    const report = await reconcileStockPreparationAtCutoff(input)
+    expect(report).toMatchObject({ status: 'review', cutoff, codeMatch: current.codeMatch, reviewCount: 2 })
+    expect(report.positions).toHaveLength(6)
+    expect(report.items).toMatchObject(current.items)
+    expect(report.controls).toContainEqual(expect.objectContaining({
+      componentCode: 'SYN-STEEL', reservedTotal: '1.25', allocatedTotal: '1.25', inventoryReserved: '1.25', detailCount: 3,
+    }))
+    allocations[0].LocationCode = 'L2'
+    expect(await reconcileStockPreparationAtCutoff(input)).toMatchObject({ status: 'blocked', reason: 'allocation_mismatch' })
+    expect(demo.state.reads).toBe(2)
+    expect((await read()).body.data).toEqual(current)
   })
 
   test('synthetic-shortage: re-pull without duplicating demand or overwriting a human note', async () => {
