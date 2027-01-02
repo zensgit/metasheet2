@@ -437,7 +437,8 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     })
 
     it('does not let an old rule keep a target that is there and is not of the sheet it is named with', async () => {
-      const [sheet, field, record] = [randomUUID(), randomUUID(), randomUUID()]
+      const [base, sheet, field, record] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()]
+      await q('INSERT INTO meta_bases (id, name, org_id) VALUES ($1, $1, $2)', [base, fx.orgs.a])
       await q('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [sheet, named.a.base])
       await q("INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, 'Other', 'string', '{}')", [field, sheet])
       await q("INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, '{}')", [record, sheet])
@@ -446,7 +447,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       const wrong: Record<string, Parameters<typeof change>> = {
         'a record of another organization': [mixed({ record: named.b.record })], 'a base of another organization': [mixed({ base: named.b.base })],
         'a sheet of another organization': [mixed({ sheet: named.b.sheet })], 'a record of another sheet': [mixed({ record })],
-        'another sheet': [mixed({ sheet })], 'a column of another sheet': [target(named.a), field],
+        'another sheet': [mixed({ sheet })], 'another base': [mixed({ base })], 'a column of another sheet': [target(named.a), field],
       }
       for (const [what, [to, column]] of Object.entries(wrong)) {
         for (const make of [change, result]) {
