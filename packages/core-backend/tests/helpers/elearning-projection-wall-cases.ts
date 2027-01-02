@@ -15,7 +15,7 @@ export function elearningProjectionWallCases(get: () => MultiOrgFixture, setStri
     const [orgId, departmentId, fieldId] = [orgs.a, randomUUID(), randomUUID()]
     const [baseId, sheetId] = [deriveElearningProjectionBaseId(orgId), deriveElearningProjectionSheetId(orgId)]
     await db.query(`INSERT INTO directory_departments (id, integration_id, provider, external_department_id, name, is_active)
-      VALUES ($1, $2, 'dingtalk', $1, $1, true)`, [departmentId, objects.a.ids.integration])
+      VALUES ($1, $2, 'dingtalk', $3, $3, true)`, [departmentId, objects.a.ids.integration, `dept-${departmentId}`])
     await db.query(`INSERT INTO elearning_stats_daily (org_id, directory_integration_id, directory_provider, department_id, dataset, stats_date,
         period_start, period_end, source_version, payload_digest, suppressed, min_group_size)
       VALUES ($1, $2, 'dingtalk', $3, 'department_overview', '2026-08-30', '2026-08-30T00:00:00Z', '2026-08-31T00:00:00Z', 'wall', $4, true, 5)`,

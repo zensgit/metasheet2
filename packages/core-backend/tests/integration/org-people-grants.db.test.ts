@@ -67,12 +67,14 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
     }
   }
 
-  async function restoreConfig(sheet: string, revisionId: string, confirm?: 'revert-permission' | 'undelete') {
+  /** The restore itself, to be asked for after its preview. */
+  async function previewConfig(sheet: string, revisionId: string, confirm?: 'revert-permission' | 'undelete'): Promise<() => Promise<Reply>> {
     const path = `/api/multitable/sheets/${sheet}/config-restore`
     const preview = await admin('POST', `${path}-preview`, { revisionId })
     expectOk(preview)
-    return admin('POST', `${path}-execute`, { revisionId, previewToken: preview.data.data.previewToken, confirm })
+    return () => admin('POST', `${path}-execute`, { revisionId, previewToken: preview.data.data.previewToken, confirm })
   }
+  const restoreConfig = async (...revision: Parameters<typeof previewConfig>) => (await previewConfig(...revision))()
 
   function permission(scope: string, subjectType: string, subjectId: string, ids = fx.objects.a.ids) {
     const prefix = '/api/multitable'
@@ -501,21 +503,20 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
     expect(await stored()).toEqual({ ...before, sheet_id: fx.objects.b.ids.sheet })
   })
 
-  it('refuses restored view settings when the view id is now on another sheet', async () => {
+  it('refuses restored view settings when the view goes to another sheet meanwhile', async () => {
     const { sheet, field } = fx.objects.a.ids
     const view = randomUUID()
     expectOk(await admin('POST', '/api/multitable/views', { id: view, sheetId: sheet, name: 'Grid', type: 'grid', config: { columnWidths: { [field!]: 80 } } }))
     expectOk(await admin('PATCH', `/api/multitable/views/${view}`, { config: { columnWidths: { [field!]: 120 } } }))
     const { rows } = await fx.db.query(
       `SELECT id FROM meta_config_revisions WHERE sheet_id = $1 AND entity_type = 'view' AND entity_id = $2 AND action = 'update'`, [sheet, view])
-    const restore = () => restoreConfig(sheet!, String(rows[0].id))
     const width = async () => (await fx.db.query('SELECT config FROM meta_views WHERE id = $1', [view])).rows[0].config.columnWidths[field!]
-    const move = (to: string | undefined) => fx.db.query('UPDATE meta_views SET sheet_id = $2 WHERE id = $1', [view, to])
-    await move(fx.objects.b.ids.sheet)
-    expect(await restore()).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
+    const move = 'UPDATE meta_views SET sheet_id = $2 WHERE id = $1'
+    expect(await overtaken(move, [view, fx.objects.b.ids.sheet], await previewConfig(sheet!, String(rows[0].id))))
+      .toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
     expect(await width()).toBe(120)
-    await move(sheet)
-    expectOk(await restore())
+    await fx.db.query(move, [view, sheet])
+    expectOk(await restoreConfig(sheet!, String(rows[0].id)))
     expect(await width()).toBe(80)
   })
 
