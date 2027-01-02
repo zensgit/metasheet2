@@ -332,6 +332,8 @@ async function install(pool: Pool, db: Kysely<unknown>, schema: string): Promise
   await pool.query(`
     -- fixture caller audit. Not the shared audit migration and not a proof insert.
     CREATE TABLE audit_logs (
+      org_id text,
+      org_attribution text NOT NULL DEFAULT 'legacy',
       id bigserial,
       event_type varchar(100) NOT NULL,
       event_category varchar(50) NOT NULL,
@@ -909,11 +911,15 @@ describeDb('admin login grant command native chain', () => {
       expect(names.slice(1, -1)).toEqual(['user_external_identity_login_grants', 'user_external_identity_login_grants'])
       expect(names[names.length - 1]?.startsWith('audit_logs')).toBe(true)
       const audit = await env.rows(
-        `SELECT action, action_details->>'commandKey' AS command_key, (action_details->>'targetCount')::int AS target_count
+        `SELECT action, action_details->>'commandKey' AS command_key, (action_details->>'targetCount')::int AS target_count,
+                org_id, org_attribution
            FROM audit_logs
           WHERE action = 'admin_login_grant_enable'`,
       )
-      expect(audit).toEqual([{ action: 'admin_login_grant_enable', command_key: seeded.commandKey, target_count: 2 }])
+      expect(audit).toEqual([{
+        action: 'admin_login_grant_enable', command_key: seeded.commandKey, target_count: 2,
+        org_id: seeded.intent.orgId, org_attribution: 'org',
+      }])
       const again = await readAdminLoginGrantCommandReceipt(readInput(seeded))
       expect(again).toMatchObject({ status: 'committed', receipt: { commandKey: seeded.commandKey, targetCount: 2 } })
       expect(await env.count('admin_login_grant_command_receipts')).toBe(1)

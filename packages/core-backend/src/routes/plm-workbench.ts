@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import { Router } from 'express'
+import { insertAuditRow, sessionAuditOrg } from '../audit/audit-org'
 import { Logger } from '../core/logger'
 import { db } from '../db/db'
 import { query as pgQuery } from '../db/pg'
@@ -293,7 +294,8 @@ async function persistPlmCollaborativeAuditEvent(params: {
   meta: Record<string, unknown>
 }) {
   try {
-    await pgQuery(
+    await insertAuditRow(
+      pgQuery,
       `INSERT INTO operation_audit_logs (
         actor_id,
         actor_type,
@@ -308,8 +310,10 @@ async function persistPlmCollaborativeAuditEvent(params: {
         latency_ms,
         meta,
         occurred_at,
-        created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb, now(), now())`,
+        created_at,
+        org_id,
+        org_attribution
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb, now(), now(), $13, CASE WHEN $13::text IS NULL THEN 'legacy' ELSE 'org' END)`,
       [
         params.ownerUserId,
         'user',
@@ -323,6 +327,7 @@ async function persistPlmCollaborativeAuditEvent(params: {
         200,
         0,
         JSON.stringify(params.meta),
+        sessionAuditOrg(),
       ],
     )
   } catch (error: unknown) {

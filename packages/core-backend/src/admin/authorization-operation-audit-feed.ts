@@ -1,3 +1,4 @@
+import { auditScopeCondition, type AuditReadScope } from '../audit/read-scope'
 import { query } from '../db/pg'
 import type { QueryResultRow } from 'pg'
 
@@ -36,10 +37,14 @@ function missingEvidenceRelation(error: unknown): boolean {
 }
 
 /** `$AUDIT_FEED` is an internal SQL marker, never derived from a request. */
-export async function queryAdminAuditFeed<T extends QueryResultRow>(sql: string, params: unknown[]) {
+export async function queryAdminAuditFeed<T extends QueryResultRow>(sql: string, params: unknown[], scope?: AuditReadScope) {
+  const values = scope ? [...params] : params
+  const rows = scope ? `${oldRows} WHERE ${auditScopeCondition(scope, values)}` : oldRows
   const run = (includeOperations: boolean) => query<T>(
-    sql.replace('$AUDIT_FEED', `(${oldRows}${includeOperations ? ` UNION ALL ${operationRows}` : ''}) AS audit_feed`), params,
+    sql.replace('$AUDIT_FEED', `(${rows}${includeOperations ? ` UNION ALL ${operationRows}` : ''}) AS audit_feed`), values,
   )
+  // Authorization receipts are platform-wide. Their targets do not identify an acting organization.
+  if (scope && scope.attribution !== 'platform') return run(false)
   try { return await run(true) }
   catch (error) {
     if (!missingEvidenceRelation(error)) throw error

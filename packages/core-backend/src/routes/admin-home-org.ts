@@ -88,7 +88,7 @@ export function adminHomeOrgRouter(): Router {
     try {
       const result = await setHomeOrg({ userId, orgId, actorId, expectedRevision })
       if (result.changed) {
-        await auditLog({ actorId, actorType: 'user', action: 'update', resourceType: 'user-home-org', resourceId: userId,
+        await auditLog({ orgId: null, actorId, actorType: 'user', action: 'update', resourceType: 'user-home-org', resourceId: userId,
           meta: { orgId: result.home.orgId, previousOrgId: result.previousOrgId, revision: result.home.revision } })
       }
       jsonOk(res, { home: result.home, changed: result.changed })
@@ -114,7 +114,7 @@ export function adminHomeOrgRouter(): Router {
     try {
       const result = await setSingleHomeEnforcement({ mode, actorId, expectedRevision })
       if (result.changed) {
-        await auditLog({ actorId, actorType: 'user', action: 'switch', resourceType: 'single-home-enforcement',
+        await auditLog({ orgId: null, actorId, actorType: 'user', action: 'switch', resourceType: 'single-home-enforcement',
           resourceId: 'single_home', meta: { mode: result.mode, revision: result.revision } })
       }
       jsonOk(res, result)

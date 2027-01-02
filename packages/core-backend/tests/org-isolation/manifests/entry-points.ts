@@ -56,7 +56,7 @@ export const FAMILIES: Readonly<Record<string, EntryFamily>> = {
   'MX-08': { title: '用户、角色、权限管理', target: 'platform', status: 'platform', owner: 'MO-A3b', auth: 'session', org: 'platform' },
   'MX-09': { title: '考勤管理面（core 路由）', target: 'isolate', status: 'gap', owner: 'AOI', auth: 'session', org: 'session' },
   'MX-10': { title: '企业档案', target: 'isolate', status: 'sealed', owner: '—', auth: 'session', org: 'session' },
-  'MX-11': { title: '审计读取', target: 'isolate', status: 'gap', owner: 'MO-H12', auth: 'session', org: 'session' },
+  'MX-11': { title: '审计读取', target: 'isolate', status: 'sealed', owner: 'MO-H12', auth: 'session', org: 'session' },
   'MX-12': { title: '审批读取面', target: 'isolate', status: 'gap', owner: 'MO-H6a', auth: 'session', org: 'session' },
   'MX-13': { title: '审批模板、发起、草稿、委托', target: 'isolate', status: 'gap', owner: 'MO-H7a', auth: 'session', org: 'session' },
   'MX-14': { title: '审批附件', target: 'isolate', status: 'gap', owner: 'MO-H6a', auth: 'session', org: 'session' },
@@ -69,7 +69,7 @@ export const FAMILIES: Readonly<Record<string, EntryFamily>> = {
   'MX-21': { title: '多维表其余入口（AI、按钮、复制表、记录审批、业务助手、批量推送）', target: 'isolate', status: 'sealed', owner: 'MO-H1', auth: 'session', org: 'session' },
   'MX-22': { title: '评论', target: 'isolate', status: 'sealed', owner: 'MO-H1', auth: 'session', org: 'session' },
   'MX-23': { title: 'API token、Webhook、钉钉群目的地', target: 'isolate', status: 'gap', owner: 'MO-H3', auth: 'session', org: 'session' },
-  'MX-24': { title: '文件', target: 'isolate', status: 'gap', owner: 'MO-H12', auth: 'session', org: 'session' },
+  'MX-24': { title: '文件', target: 'isolate', status: 'sealed', owner: 'MO-H12', auth: 'session', org: 'session' },
   'MX-25': { title: '数据源', target: 'isolate', status: 'sealed', owner: 'MO-H14', auth: 'session', org: 'session' },
   'MX-26': { title: '宜搭 owner 发送栈', target: 'isolate', status: 'sealed', owner: '—', auth: 'session', org: 'session' },
   'MX-27': { title: '平台应用', target: 'isolate', status: 'sealed', owner: 'MO-H13', auth: 'session', org: 'session' },
@@ -358,7 +358,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/attendance/records/:recordId/calculation-detail',
     'GET /api/attendance-admin/roster',
     'PUT /api/attendance-admin/roster/:id/department',
-    ['listener src/middleware/attendance-production.ts attendanceAuditMiddleware res.on(finish)', { auth: 'server', org: 'none' }],
+    ['listener src/middleware/attendance-production.ts attendanceAuditMiddleware res.on(finish)', { auth: 'server' }],
   ],
   // MX-10 企业档案
   'MX-10': [
@@ -379,9 +379,9 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/admin/audit-activity',
     'GET /api/admin/audit-activity/export.csv',
     'GET /api/audit-logs',
-    ['listener src/audit/AuditService.ts AuditService.middleware res.on(finish)', { auth: 'server', org: 'none' }],
-    ['delay src/guards/audit-integration.ts auditSafetyOperation setImmediate((function))', { auth: 'server', org: 'none' }],
-    ['delay src/routes/admin-routes.ts (module) setImmediate((function))', { auth: 'server', org: 'none' }],
+    ['listener src/audit/AuditService.ts AuditService.middleware res.on(finish)', { auth: 'server' }],
+    ['delay src/guards/audit-integration.ts auditSafetyOperation setImmediate((function))', { auth: 'server' }],
+    ['delay src/routes/admin-routes.ts (module) setImmediate((function))', { auth: 'server' }],
   ],
   // MX-12 审批读取面
   'MX-12': [
@@ -2480,6 +2480,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'host-service elearningOnboarding',
     'host-service elearningReminderProducer',
     'host-service elearningStatsDailyProjection',
+    ['host-service fileOrganization', { target: 'isolate', status: 'sealed', owner: 'MO-H12' }],
     ['host-service getAttendanceApprovalInboxAccess', { owner: 'AOI' }],
     'host-service governedAi',
     'host-service integrationRun',

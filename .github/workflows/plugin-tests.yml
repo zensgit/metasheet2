@@ -3001,6 +3001,7 @@ jobs:
             tests/integration/multitable-org-fence-bases.db.test.ts \
             tests/integration/multitable-org-fence.db.test.ts \
             tests/integration/dingtalk-outbound-org.db.test.ts \
+            tests/integration/audit-files-org.db.test.ts \
             tests/integration/strict-mode-closed-surfaces.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
@@ -3049,7 +3050,7 @@ jobs:
             tests/integration/approval-template-groups-backfill-down-guard.db.test.ts \
             tests/integration/dingtalk-openid-review.db.test.ts \
             --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json
-          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 201
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 202
           node scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json
 
       - name: Upload approval-db test results

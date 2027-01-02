@@ -809,7 +809,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
   }
 
   async function auditSourceCommand(adminUserId: string, action: 'unbind' | 'rebind' | 'discard', sourceId: string, meta: Record<string, unknown>): Promise<void> {
-    await auditLog({ actorId: adminUserId, actorType: 'user', action, resourceType: 'directory-source', resourceId: sourceId, meta })
+    await auditLog({ orgId: null, actorId: adminUserId, actorType: 'user', action, resourceType: 'directory-source', resourceId: sourceId, meta })
   }
 
   function logSourceRefusal(action: string, error: unknown): void {
@@ -829,7 +829,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
     try {
       const result = await setDirectorySourcesEnforcement({ mode, actorId: adminUserId, expectedRevision })
       if (result.changed) {
-        await auditLog({ actorId: adminUserId, actorType: 'user', action: 'switch', resourceType: 'directory-sources-enforcement',
+        await auditLog({ orgId: null, actorId: adminUserId, actorType: 'user', action: 'switch', resourceType: 'directory-sources-enforcement',
           resourceId: 'directory_sources', meta: { mode: result.mode, revision: result.revision } })
       }
       jsonOk(res, result)

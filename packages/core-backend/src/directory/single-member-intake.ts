@@ -269,9 +269,9 @@ export async function claimDingTalkDirectoryMember({
       departmentIdMap,
     })
     await client.query(
-      `INSERT INTO audit_logs(event_type,event_category,resource_type,resource_id,action,action_details,user_name)
-      VALUES('DIRECTORY_SINGLE_MEMBER_INTAKE','SECURITY','directory_account',$1,'claim',jsonb_build_object('sourceIntegrationId',$2::text,'targetIntegrationId',$3::text),$4)`,
-      [accountId, sourceId, integrationId, actorId],
+      `INSERT INTO audit_logs(event_type,event_category,resource_type,resource_id,action,action_details,user_name,org_id,org_attribution)
+      VALUES('DIRECTORY_SINGLE_MEMBER_INTAKE','SECURITY','directory_account',$1,'claim',jsonb_build_object('sourceIntegrationId',$2::text,'targetIntegrationId',$3::text),$4,$5,'org')`,
+      [accountId, sourceId, integrationId, actorId, orgId],
     )
     return { accountId, status: 'claimed' } as const
   }).catch((error) => {

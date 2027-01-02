@@ -24,6 +24,7 @@ export const ADMIN_ACCESS_CAPABILITIES_PATH = '/api/admin/access-capabilities'
 
 export type AdminAccessCapabilities = {
   isPlatformAdmin: boolean
+  multiOrgStrict?: boolean
   canManageScope: boolean
   /**
    * Valid live RBAC admin. Missing or any non-true value is false. A legacy
@@ -36,6 +37,7 @@ export type AdminAccessCapabilities = {
 export const adminAccessCapabilitiesState = reactive({
   loaded: false,
   isPlatformAdmin: false,
+  multiOrgStrict: false,
   canManageScope: false,
   canManagePermissions: false,
   delegableNamespaces: [] as string[],
@@ -64,6 +66,7 @@ export function emptyAdminAccessCapabilities(): AdminAccessCapabilities {
 function writeState(value: AdminAccessCapabilities, loaded: boolean): void {
   adminAccessCapabilitiesState.loaded = loaded
   adminAccessCapabilitiesState.isPlatformAdmin = value.isPlatformAdmin === true
+  adminAccessCapabilitiesState.multiOrgStrict = value.multiOrgStrict === true
   adminAccessCapabilitiesState.canManageScope = value.canManageScope === true
   adminAccessCapabilitiesState.canManagePermissions = value.canManagePermissions === true
   adminAccessCapabilitiesState.delegableNamespaces = value.delegableNamespaces.filter((item) => item.trim().length > 0)
@@ -102,6 +105,7 @@ export function reconcileAdminAccessCapabilities(): void {
 function normalize(value: AdminAccessCapabilities): AdminAccessCapabilities {
   return {
     isPlatformAdmin: value.isPlatformAdmin === true,
+    multiOrgStrict: value.multiOrgStrict === true,
     canManageScope: value.canManageScope === true,
     canManagePermissions: value.canManagePermissions === true,
     delegableNamespaces: Array.isArray(value.delegableNamespaces)
@@ -131,6 +135,7 @@ function parseCapabilities(payload: unknown): AdminAccessCapabilities | null {
   }
   return {
     isPlatformAdmin: data.isPlatformAdmin,
+    ...(data.multiOrgStrict === true ? { multiOrgStrict: true } : {}),
     canManageScope: data.canManageScope,
     canManagePermissions: data.canManagePermissions === true,
     delegableNamespaces: data.delegableNamespaces.filter((item) => item.trim().length > 0),

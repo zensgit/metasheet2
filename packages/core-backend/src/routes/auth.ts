@@ -2122,6 +2122,8 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
       const token = authService.createToken(tokenUser, { sid: session.sid, issuedAt: session.issuedAt, externalAuth: false })
       await noteSuccessfulLogin(user.id)
       await auditLog({
+        // The callback carries no session of the administrator who started this.
+        orgId: session.tenantId || undefined,
         actorId: activateAdminUserId,
         actorType: 'user',
         action: 'directory.user.activate_sso',

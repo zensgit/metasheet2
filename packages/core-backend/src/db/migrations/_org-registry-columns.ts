@@ -140,5 +140,9 @@ export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, stri
   'dingtalk_group_destinations.owner_org_id': 'zzzz20261229232000_org_root_tables.ts',
   'multitable_api_tokens.org_id': 'zzzz20261229233000_org_api_tokens.ts',
   'dingtalk_person_deliveries.org_id': 'zzzz20261229234000_dingtalk_person_delivery_org.ts',
+  'operation_audit_logs.org_id': 'zzzz20261229235000_audit_files_org.ts',
+  'audit_logs.org_id': 'zzzz20261229235000_audit_files_org.ts',
+  'audit_logs_archive.org_id': 'zzzz20261229235000_audit_files_org.ts',
+  'files.org_id': 'zzzz20261229235000_audit_files_org.ts',
   'meta_multitable_template_installs.owner_org_id': 'zzzz20261229232000_org_root_tables.ts',
 })
