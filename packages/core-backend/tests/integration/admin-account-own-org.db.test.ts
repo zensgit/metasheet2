@@ -354,6 +354,10 @@ suite('the account of a person is administered from their own organization (real
       const clean = await send('post', '/recycle/rescrub', { userIds: [theirs.id, ours.id, nobody], confirmText: '重新清理' })
       expect(clean.body.data.results.map((row: { ok: boolean }) => row.ok)).toEqual([false, true, false])
       expect([(await fateOf(ours.id)).told, (await fateOf(theirs.id)).told]).toEqual([[{ email: null }], [{ email: theirs.email }]])
+      // A cleaning that is refused has its receipt as well, and the receipt does not name whom it was about.
+      const receipts = (await traced(ASKS['cleaned again after the recycle bin'], theirs.id)).audit.filter((row) => row.includes('"action":"rescrub"'))
+      expect(receipts).toEqual([expect.stringContaining('"outcome":"USER_NOT_FOUND"')])
+      expect(receipts[0]).not.toContain('<id>')
     })
 
     it('ended sessions are listed of the own people, and by whom only when that is one of them', async () => {

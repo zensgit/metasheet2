@@ -445,13 +445,15 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
   })
 
   it.each([...checked.filter(({ name }) => name.startsWith('authorization')), ...decided])('$actor – $name: an account in use elsewhere is answered like one nobody has', async (writer) => {
+    // The key of the account and not its row: with any row of the table held an operation is busy whomever it names.
+    const { deriveUserAccessLockKey, USER_ACCESS_LOCK_NAMESPACE } = await import('../../src/auth/user-access-lock')
     const other = await fx.db.connect()
     try {
       for (const user of [people.foreign, people.homeless]) {
         await reset(user)
         await writer.before?.(user)
         await other.query('BEGIN')
-        await other.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [user])
+        await other.query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [USER_ACCESS_LOCK_NAMESPACE, deriveUserAccessLockKey(user)])
         const reply = await writer.send(writer.actor, user)
         expect.soft({ status: reply.status, text: reply.text }, user).toEqual({ status: 422, text: (await writer.send(writer.actor, people.unknown)).text })
         await other.query('ROLLBACK')
