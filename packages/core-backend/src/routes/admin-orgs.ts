@@ -56,7 +56,7 @@ export const REGISTRY_CLOSE_DISABLED_MESSAGE = 'Multi-organization mode is not e
 type Handler = (req: Request, res: Response) => Promise<void>
 
 /** Error class and SQLSTATE only: a driver message can repeat stored values. */
-function failureToken(error: unknown): string {
+export function failureToken(error: unknown): string {
   const name = error instanceof Error && /^[A-Za-z0-9_]{1,64}$/.test(error.name) ? error.name : 'Error'
   const code = (error as { code?: unknown } | null)?.code
   return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? `${name} ${code}` : name

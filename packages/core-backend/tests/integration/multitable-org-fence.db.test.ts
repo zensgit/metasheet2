@@ -508,20 +508,21 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     expect((await query('SELECT name FROM meta_fields WHERE id = $1', [fieldId])).rows[0].name).not.toBe('replacement')
   })
 
-  it('starts one approval for merged rows in the organization of their sheet, and none for a rule whose creator left it or moved to another', async () => {
+  it('starts one approval for merged rows in the organization of their sheet, and none for a suspended one or a rule whose creator left it or moved to another', async () => {
     const { eventBus } = await import('../../src/integration/events/event-bus')
     const { poolManager } = await import('../../src/integration/db/connection-pool')
     const { AutomationBatchWorker } = await import('../../src/multitable/automation-batch-worker')
     const { readBatchApprovalChoice } = await import('../../src/multitable/automation-batch-approval')
     const query = fx.db.query.bind(fx.db)
-    const { sheet, record } = await ownSheet(fx, 'a')
-    const creator = fx.users.aMember
-    const made = await request('aMember', 'POST', '/api/approval-templates', {
+    // The first organization of an installation is never suspended, so this happens in the other one.
+    const { sheet, record } = await ownSheet(fx, 'b')
+    const creator = fx.users.bMember
+    const made = await request('bMember', 'POST', '/api/approval-templates', {
       key: 'merged-' + randomUUID(), name: 'merged', formSchema: { fields: [] },
       approvalGraph: {
         nodes: [
           { key: 'start', type: 'start', config: {} },
-          { key: 'approve', type: 'approval', config: { assigneeType: 'user', assigneeIds: [fx.users.aAdmin] } },
+          { key: 'approve', type: 'approval', config: { assigneeType: 'user', assigneeIds: [fx.users.bAdmin] } },
           { key: 'end', type: 'end', config: {} },
         ],
         edges: [{ key: 'e1', source: 'start', target: 'approve' }, { key: 'e2', source: 'approve', target: 'end' }],
@@ -529,7 +530,7 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     })
     expect(made.status, made.text).toBeLessThan(300)
     const templateId = made.data.id as string
-    const published = await request('aMember', 'POST', `/api/approval-templates/${templateId}/publish`, { policy: { allowRevoke: true } })
+    const published = await request('bMember', 'POST', `/api/approval-templates/${templateId}/publish`, { policy: { allowRevoke: true } })
     expect(published.status, published.text).toBe(200)
     await query(`INSERT INTO multitable_batch_result_configs (sheet_id, updated_by, workflow) VALUES ($1, $2, $3)`,
       [sheet, creator, JSON.stringify({ templateId })])
@@ -560,7 +561,7 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
 
     const sent = await deliver(record!)
     expect(sent).toEqual({ status: 'sent', reason: null, approval: expect.any(String) })
-    const started = [{ id: sent.approval, org_id: fx.orgs.a, requester: creator }]
+    const started = [{ id: sent.approval, org_id: fx.orgs.b, requester: creator }]
     expect(await approvals()).toEqual(started)
 
     const another = async () => {
@@ -568,17 +569,25 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
       await query("INSERT INTO meta_records (id, sheet_id, version, data) VALUES ($1, $2, 1, '{}')", [id, sheet])
       return id
     }
-    await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+    const waiting = await another()
+    await query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [fx.orgs.b])
+    try {
+      expect.soft(await deliver(waiting)).toEqual({ status: 'failed', reason: 'creator_unauthorized', approval: null })
+      expect.soft(await approvals()).toEqual(started)
+    } finally {
+      await query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [fx.orgs.b])
+    }
+    await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.b])
     try {
       expect.soft(await deliver(await another())).toEqual({ status: 'failed', reason: 'creator_unauthorized', approval: null })
       expect.soft(await approvals()).toEqual(started)
       // The permissions of the creator are still there, and an approval goes to the one organization its requester is in.
-      await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [creator, fx.orgs.b])
+      await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [creator, fx.orgs.a])
       expect.soft(await deliver(await another())).toEqual({ status: 'failed', reason: 'creator_unauthorized', approval: null })
       expect(await approvals()).toEqual(started)
     } finally {
-      await query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.b])
-      await query('UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+      await query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+      await query('UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.b])
     }
   }, 60_000)
 

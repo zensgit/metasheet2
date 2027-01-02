@@ -60,6 +60,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
   const stored = async (userId: string): Promise<Record<string, unknown>> => (await q(`SELECT
     (SELECT jsonb_agg(role_id ORDER BY role_id) FROM user_roles WHERE user_id = $1) AS roles,
     (SELECT jsonb_agg(permission_code ORDER BY permission_code) FROM user_permissions WHERE user_id = $1) AS direct,
+    (SELECT permissions FROM users WHERE id = $1) AS old,
     (SELECT jsonb_agg(jsonb_build_array(namespace, enabled) ORDER BY namespace) FROM user_namespace_admissions WHERE user_id = $1) AS admissions,
     (SELECT jsonb_agg(jsonb_build_array(namespace, directory_department_id)) FROM delegated_role_admin_scopes WHERE admin_user_id = $1) AS departments,
     (SELECT jsonb_agg(jsonb_build_array(namespace, group_id)) FROM delegated_role_admin_member_groups WHERE admin_user_id = $1) AS groups,
@@ -74,7 +75,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       'DELETE FROM user_roles WHERE user_id = $1', 'DELETE FROM user_permissions WHERE user_id = $1',
       'DELETE FROM user_namespace_admissions WHERE user_id = $1', 'DELETE FROM delegated_role_admin_scopes WHERE admin_user_id = $1',
       'DELETE FROM delegated_role_admin_activation WHERE admin_user_id = $1', 'DELETE FROM delegated_role_admin_member_groups WHERE admin_user_id = $1',
-      'DELETE FROM platform_member_group_members WHERE user_id = $1',
+      'DELETE FROM platform_member_group_members WHERE user_id = $1', `UPDATE users SET permissions = '[]'::jsonb WHERE id = $1`,
     ]) await q(statement, [userId])
   }
   const holds = (userId: string, roleId: string) => q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [userId, roleId])
@@ -199,6 +200,25 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
   ]
 
   const admin = (method: string, path: string, body?: Record<string, unknown>) => fx.call('aAdmin', method, path, { body })
+  const holdsOld = (user: string) => q(`UPDATE users SET permissions = '["approvals:read"]'::jsonb WHERE id = $1`, [user])
+  /** What only a platform administrator decides in an authorization operation, and what a delegate decides as well. */
+  const decided: Writer[] = [
+    { name: 'authorization operation: give a role', inBody: true, actor: 'aAdmin',
+      send: (by, user) => operation(by, user, { action: { kind: 'role.assign', roleId: PULLER } }) },
+    { name: 'authorization operation: take a role', inBody: true, actor: 'aAdmin', before: user => holds(user, PULLER),
+      send: (by, user) => operation(by, user, { action: { kind: 'role.revoke', roleId: PULLER } }) },
+    { name: 'authorization operation: open a namespace', inBody: true, actor: 'aAdmin',
+      send: (by, user) => operation(by, user, { action: { kind: 'admission.set' }, admissionChanges: [{ namespace: 'stock-prep', enabled: true }] }) },
+    { name: 'authorization operation: give a code', inBody: true, actor: 'aAdmin',
+      send: (by, user) => operation(by, user, { action: { kind: 'direct.grant', code: 'approvals:read' }, reason: 'test' }) },
+    { name: 'authorization operation: take a code', inBody: true, actor: 'aAdmin',
+      before: user => q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [user]),
+      send: (by, user) => operation(by, user, { action: { kind: 'direct.revoke', code: 'approvals:read' } }) },
+    { name: 'authorization operation: take a code of old', inBody: true, actor: 'aAdmin', before: holdsOld,
+      send: (by, user) => operation(by, user, { action: { kind: 'legacy.revoke', code: 'approvals:read' } }) },
+    { name: 'authorization operation: apply a template', inBody: true, actor: 'aAdmin',
+      send: (by, user) => operation(by, user, { action: { kind: 'template.apply', templateId: 'attendance-employee' }, reason: 'test' }) },
+  ]
   const platform: Writer[] = [
     { name: 'accounts: change several', actor: 'aAdmin',
       send: (_by, user) => admin('POST', '/api/admin/users/batch/update', { items: [{ userId: user, roleId: PULLER }] }) },
@@ -214,8 +234,11 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     { name: 'permissions: take a code', actor: 'aAdmin',
       before: user => q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [user]),
       send: (_by, user) => admin('POST', '/api/permissions/revoke', { userId: user, permission: 'approvals:read', reason: 'test' }) },
-    { name: 'authorization operation: give a role', inBody: true, actor: 'aAdmin',
-      send: (by, user) => operation(by, user, { action: { kind: 'role.assign', roleId: PULLER } }) },
+    { name: 'permissions: take a code of old', actor: 'aAdmin', before: holdsOld,
+      send: (_by, user) => admin('POST', '/api/permissions/legacy/revoke', { userId: user, permission: 'approvals:read', reason: 'test' }) },
+    { name: 'permissions: apply a template', actor: 'aAdmin',
+      send: (_by, user) => admin('POST', '/api/admin/permission-templates/apply', { userId: user, templateId: 'attendance-employee', reason: 'test' }) },
+    ...decided,
   ]
 
   beforeAll(async () => {
@@ -282,7 +305,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     if (!writer.keepsCache) expect(dropped).toContain(people.local)
   })
 
-  it.each([...checked, ...listed, ...grouped, ...taken])('$actor – $name: compatibility mode reaches the same people as before', async (writer) => {
+  it.each([...checked, ...listed, ...grouped, ...taken, ...platform])('$actor – $name: compatibility mode reaches the same people as before', async (writer) => {
     await reset(people.foreign)
     await writer.before?.(people.foreign)
     const before = await stored(people.foreign)
@@ -390,7 +413,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     })
   })
 
-  it.each([...checked, ...listed, ...grouped])('$actor – $name: refused when the home moves while the write waits for the person', async (writer) => {
+  it.each([...checked, ...listed, ...grouped, ...decided])('$actor – $name: refused when the home moves while the write waits for the person', async (writer) => {
     await reset(people.local)
     await writer.before?.(people.local)
     const before = await stored(people.local)
@@ -419,6 +442,37 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       await other.query('COMMIT')
       other.release()
     }
+  })
+
+  it.each([...checked.filter(({ name }) => name.startsWith('authorization')), ...decided])('$actor – $name: an account in use elsewhere is answered like one nobody has', async (writer) => {
+    // The key of the account and not its row: with any row of the table held an operation is busy whomever it names.
+    const { deriveUserAccessLockKey, USER_ACCESS_LOCK_NAMESPACE } = await import('../../src/auth/user-access-lock')
+    const other = await fx.db.connect()
+    try {
+      for (const user of [people.foreign, people.homeless]) {
+        await reset(user)
+        await writer.before?.(user)
+        await other.query('BEGIN')
+        await other.query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [USER_ACCESS_LOCK_NAMESPACE, deriveUserAccessLockKey(user)])
+        const reply = await writer.send(writer.actor, user)
+        expect.soft({ status: reply.status, text: reply.text }, user).toEqual({ status: 422, text: (await writer.send(writer.actor, people.unknown)).text })
+        await other.query('ROLLBACK')
+      }
+    } finally {
+      await other.query('ROLLBACK')
+      other.release()
+    }
+  })
+
+  it.each(decided)('$name: whoever gives no rights is refused first, whomever they name', async (writer) => {
+    const bodies = new Set<string>()
+    for (const user of [people.local, people.foreign, people.unknown]) {
+      await reset(user)
+      const reply = await writer.send('aMember', user)
+      expect.soft({ status: reply.status, code: reply.code }, user).toEqual({ status: 403, code: 'FORBIDDEN' })
+      bodies.add(reply.text)
+    }
+    expect(bodies.size).toBe(1)
   })
 
   it.each(grouped)('$actor – $name: refused when the membership ends while the write waits for the person', async (writer) => {
@@ -472,7 +526,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     }
   })
 
-  it('the receipt of an operation on somebody who has left is not there for the delegate, the platform administrator still reads it', async () => {
+  it('the receipt of an operation on somebody who has left is not there any more, whoever made it', async () => {
     const root = '/api/admin/authorization-operations'
     const read = async (actor: ActorKey, id: string) => {
       const { status, text } = await fx.call(actor, 'GET', `${root}/${id}`)
@@ -510,12 +564,14 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       // id stands in the path: this asks whether the outcome is known, and an operation still under way is answered so, too.
       expect(answer.status).toBe(200)
       for (const id of [randomUUID(), taken]) expect(await read('delegate', id)).toEqual(answer)
-      expect(JSON.parse((await read('aAdmin', taken)).text)).toMatchObject({ status: 'committed' })
-      expect(JSON.parse((await compatibility(() => read('delegate', given))).text)).toMatchObject({ status: 'committed' })
+      expect(await read('aAdmin', taken)).toEqual(answer)
+      for (const [actor, id] of [['delegate', given], ['aAdmin', taken]] as const) {
+        expect(JSON.parse((await compatibility(() => read(actor, id))).text)).toMatchObject({ status: 'committed' })
+      }
     } finally {
       await moveHome(fx.orgs.a)
     }
-    expect(await read('delegate', given)).toEqual(before[0])
+    expect([await read('delegate', given), await read('aAdmin', taken)]).toEqual(before)
   })
 
   it('a scope names a department of the organization, one of another organization is an unknown department', async () => {
@@ -535,15 +591,26 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     expect((await compatibility(() => assign(theirs))).status).toBe(200)
   })
 
-  it.each(platform)('the platform administrator – $name: also in another organization', async (writer) => {
-    for (const user of [people.foreign, people.homeless]) {
+  it.each(platform)('the platform administrator – $name: only for the people of the own organization', async (writer) => {
+    const answers = new Set<string>()
+    for (const user of OUTSIDE) {
       await reset(user)
-      await writer.before?.(user)
+      if (user !== people.unknown) await writer.before?.(user)
       const before = await stored(user)
+      dropped.length = 0
       const reply = await writer.send(writer.actor, user)
-      expect(reply.status, reply.text).toBe(200)
-      expect({ ...await stored(user), audits: 0, version: 0 }).not.toEqual({ ...before, audits: 0, version: 0 })
+      answers.add(`${reply.status} ${reply.text.replaceAll(user, 'the person')}`)
+      expect.soft(await stored(user), user).toEqual(before)
+      expect.soft(dropped, user).toEqual([])
     }
+    expect([...answers]).toEqual([expect.stringMatching(/NOT_FOUND|PRINCIPAL_NOT_IN_ORG/)])
+
+    await reset(people.local)
+    await writer.before?.(people.local)
+    const before = await stored(people.local)
+    const reply = await writer.send(writer.actor, people.local)
+    expect(reply.status, reply.text).toBe(200)
+    expect({ ...await stored(people.local), audits: 0, version: 0 }).not.toEqual({ ...before, audits: 0, version: 0 })
   })
 
   it('gives the rights of the first sign-in only to somebody with a home organization', async () => {
@@ -614,10 +681,12 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       expect((await enter(home)).status).toBe(200)
       const refused = await enter(elsewhere)
       expect({ status: refused.status, code: refused.code }, refused.text).toEqual({ status: 403, code: 'SESSION_ORG_REQUIRED' })
-      // It is the stored row that opens the namespace, and only the platform administrator can close it from here.
+      // It is the stored row that opens the namespace, and nobody closes it from here, only from the home of the person.
+      const closed = `/api/admin/users/${people.guest}/namespaces/stock-prep/admission`
       expect((await delegation('aAdmin', 'PATCH', people.guest, 'namespaces/stock-prep/admission', { enabled: false })).code).toBe(NOT_FOUND.code)
+      expect((await admin('PATCH', closed, { enabled: false })).code).toBe(NOT_FOUND.code)
       expect((await enter(home)).status).toBe(200)
-      expect((await admin('PATCH', `/api/admin/users/${people.guest}/namespaces/stock-prep/admission`, { enabled: false })).status).toBe(200)
+      expect((await fx.call('bAdmin', 'PATCH', closed, { body: { enabled: false } })).status).toBe(200)
       expect((await enter(home)).status).toBe(403)
     } finally {
       await rule('shadow')

@@ -355,11 +355,14 @@ describeIfDatabase('approval personal notices with real transactions', () => {
     "UPDATE orgs SET status='suspended' WHERE org_id='my-org'",
   ])('rechecks the business event after preparation (%s)', async change => {
     await post().expect(200)
+    const revalidate = vi.fn(async () => true)
     prepare.mockImplementationOnce(async () => {
       await db.query(change)
-      return { ok: true, revalidate: async () => true, send }
+      return { ok: true, revalidate, send }
     })
     await run()
+    // The approval of another organization is not found for the notice at all. Any other change is found out afterwards.
+    expect(revalidate).toHaveBeenCalledTimes(change.includes("org_id='other'") ? 0 : 1)
     expect(prepare).toHaveBeenCalledTimes(1)
     expect(send).not.toHaveBeenCalled()
     expect(await status()).toEqual([{ status: 'skipped', attempts: 1, reason: 'ineligible' }])

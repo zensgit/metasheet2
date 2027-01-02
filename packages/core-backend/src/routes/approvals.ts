@@ -10,11 +10,12 @@ import { Router } from 'express'
 import type { Request, Response } from 'express'
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import type { OrgBoundAccess } from '../org/object-org'
+import { approvalInstanceOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { listPage, pageOf } from '../util/response'
 import { orgGroupCondition } from '../org/org-directory-search'
 import { PrincipalNotInOrgError } from '../org/principal-wall'
 import { CrossOrgReferenceError } from '../org/reference-wall'
+import { refuseInStrictMode } from '../org/strict-mode-surface-gate'
 import { Logger } from '../core/logger'
 import { IPLMAdapter } from '../di/identifiers'
 import { randomUUID } from 'node:crypto'
@@ -66,11 +67,13 @@ import {
   buildApprovalRemindNotificationMessage,
 } from '../services/approval-remind-notification'
 import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
+import { hasApprovalInstance, lockApprovalInstance } from '../services/approval-instance-org-loader'
 import { insertApprovalRecordWithNotice } from '../services/approval-personal-enqueue'
 import {
   canReadApprovalInstance,
   canAccessBoundHandoffOrg,
   isOrgPinEnabled,
+  readableApprovalInstances,
   viewerActiveOrgIds,
   viewerRolesFailClosed,
 } from '../services/approval-instance-readability'
@@ -169,22 +172,10 @@ const MAX_APPROVAL_PAGE_SIZE = 200
 // Bounded per contract §5: never silently truncated — `X-Approval-Export-Capped` reports whether
 // the underlying scoped query itself hit this bound.
 //
-// Fix round (P2-1, gate finding): lowered from 5000 to 500. `canReadApprovalInstance` (§1.5's
-// per-row admission check below) costs THREE queries per row — `viewerRoles`'s two lookups
-// (`SELECT role FROM users …`, `SELECT ur.role_id, r.name FROM user_roles …`) plus the main
-// admission `SELECT` — and FOUR with `APPROVAL_S1_ORG_PIN_ENABLED=true` (an extra
-// `viewerActiveOrgIds` lookup). The admission loop runs these SEQUENTIALLY, on one pooled
-// connection, for a `viewerId` that never changes across the whole loop. The gate measured
-// 1.20 ms/row on loopback against near-empty tables — a best case — and projected 30-75 s per
-// export at a realistic 2-5 ms DB round-trip, against a pool whose default is `max: 20`
-// (`src/integration/db/connection-pool.ts`): a handful of concurrent exports would starve every
-// other request on the instance.
-//
-// Second fix round (P3-E, gate-2 finding) — corrected arithmetic: with `APPROVAL_S1_ORG_PIN_
-// ENABLED=true` the admission check is FOUR queries/row, so the worst case at this cap is
-// 500 * 4 * 5ms = 10s at the TOP of the stated 2-5ms RTT range, not "single-digit seconds" as
-// this comment previously claimed (10s is not single-digit). Honest range: roughly 4s (pin off,
-// 3 queries/row, 2ms RTT) to 10s (pin on, 4 queries/row, 5ms RTT).
+// Fix round (P2-1, gate finding): lowered from 5000 to 500, when the admission check (§1.5, below)
+// asked the database three or four times for every row. It now asks the same few statements for
+// the whole export (`readableApprovalInstances`); the cap stays as the bound on the rows one
+// request loads and serializes.
 //
 // Second fix round (P3-E, gate-2 finding) — this cap was asserted ONLY by
 // `tests/integration/approval-export-csv.db.test.ts`, which runs in the `approval-realdb-
@@ -203,12 +194,8 @@ const MAX_APPROVAL_PAGE_SIZE = 200
 // `test (18.x)`) is the required context. So a regression in this cap or its clamping now also
 // fails a REQUIRED check, not only the advisory real-DB lane.
 //
-// Do NOT fix this by adding an export-local roles/admission cache: that would FORK the canonical
-// predicate the mutation-tested §2 row A relies on (contract §1 forbids a second path; "不接受
-// 「注释声明复用」" applies exactly as much to a memoized copy as to a rewritten query). Raising
-// this cap back up is gated on a Lock-10 follow-up that memoizes the role lookup INSIDE
-// `canReadApprovalInstance` itself (or adds an optional pre-resolved-roles parameter), touching
-// all 9 existing call sites under its own authorization — not on this slice.
+// The export takes its admission from the module of `canReadApprovalInstance` and keeps no copy of
+// the predicate or of the roles: contract §1 forbids a second path.
 export const APPROVAL_EXPORT_ROW_CAP = 500
 
 /**
@@ -581,6 +568,11 @@ function resolveApprovalActorDepartmentIds(req: Request): string[] {
 function approvalSessionOrg(req: Request): { authenticatedTenantId?: string } {
   const authenticatedTenantId = isMultiOrgStrict() && actingOrgOf(req)
   return authenticatedTenantId ? { authenticatedTenantId } : {}
+}
+
+/** The same as a last argument, added to a call only in strict organization mode. */
+function approvalReadOrg(req: Request): [access?: OrgBoundAccess] {
+  return isMultiOrgStrict() ? [approvalSessionOrg(req)] : []
 }
 
 function resolveApprovalTenantId(req: Request): string | undefined {
@@ -1565,7 +1557,7 @@ async function settleLegacyDecisionThroughSharedPath(
   id: string,
   action: 'approve' | 'reject',
   comment: string | null,
-  actor: { userId: string; userName: string; roles: string[]; ip: string | null; userAgent: string | null },
+  actor: OrgBoundAccess & { userId: string; userName: string; roles: string[]; ip: string | null; userAgent: string | null },
   precondition: { expectedVersion: number; reason: string | null },
 ): Promise<{ status: string; version: number }> {
   await productService.dispatchAction(
@@ -2887,13 +2879,15 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       }
 
       const bridgeService = getBridgeService(options)
-      if (sourceSystem === 'plm' && !bridgeService.hasPlmAdapter()) {
+      // The external system is closed in strict organization mode: it is not asked, and its records belong to nobody.
+      const asksPlm = sourceSystem === 'plm' && !isMultiOrgStrict()
+      if (asksPlm && !bridgeService.hasPlmAdapter()) {
         return res.status(503).json(
           approvalErrorResponse('PLM_APPROVAL_BRIDGE_UNAVAILABLE', 'PLM approval bridge is not configured'),
         )
       }
 
-      if (sourceSystem === 'plm') {
+      if (asksPlm) {
         await bridgeService.syncPlmApprovals({
           status,
           limit,
@@ -2951,6 +2945,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         annotateCcUnread: !isCsvExport && isApprovalCcUnreadBadgeEnabled(),
         // 我发起的 per-row new outcome: same rule — only while its own switch is on, never for CSV.
         annotateMineOutcomeUnseen: !isCsvExport && isApprovalMineOutcomeBadgeEnabled(),
+        requireActorRoles: isCsvExport,
       })
 
       if (isCsvExport) {
@@ -2962,25 +2957,17 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         // recorded list⊋detail defect, not a feature — a row can appear in the feed and still
         // 404 on open. A CSV export is a persistent artifact that LEAVES the system, so it must
         // NOT inherit that gap: it takes the NARROWER of the two planes, i.e.
-        // `export ⊆ read(detail)`. Every candidate row is re-checked, one at a time, through the
-        // SAME `canReadApprovalInstance` that gates detail/history/metrics/comments/attachments —
+        // `export ⊆ read(detail)`. All candidate rows are re-checked at once through
+        // `readableApprovalInstances`, the batched form of the SAME `canReadApprovalInstance` that
+        // gates detail/history/metrics/comments/attachments (one statement builder for both) —
         // never a second predicate, never "trust the list scope". No resolvable actor id ⇒ admit
         // nothing (fail-closed, the same posture the list scope itself takes for an unresolved
-        // actor).
-        //
-        // Cost, stated rather than hidden: one admission probe per candidate row. Bounded by
-        // `limit` (≤ `APPROVAL_EXPORT_ROW_CAP`) above, so this is O(cap), never O(table).
+        // actor). A lookup that fails throws into the `catch` below: no file, and no empty one.
         const exportViewerId = actorId || null
-        const admitted: UnifiedApprovalDTO[] = []
-        if (exportViewerId && pool) {
-          for (const dto of result.data) {
-            // eslint-disable-next-line no-await-in-loop -- sequential, deliberately: bounded by the
-            // row cap, and keeps this a plain per-row admission check rather than a burst of
-            // concurrent queries against the same pool for one export request.
-            const readable = await canReadApprovalInstance(pool, exportViewerId, dto.id)
-            if (readable) admitted.push(dto)
-          }
-        }
+        const readableIds = exportViewerId && pool
+          ? await readableApprovalInstances(pool, exportViewerId, result.data.map((dto) => dto.id), approvalSessionOrg(req))
+          : new Set<string>()
+        const admitted = result.data.filter((dto) => readableIds.has(dto.id))
 
         // §5 — bounded, never silently truncated: `result.total` is the COUNT for the SAME
         // (wider) list-scope query `result.data` came from, so `result.total > limit` means the
@@ -3090,6 +3077,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   })
 
   r.post('/api/approvals/sync/plm', authenticate, rbacGuard('approvals', 'read'), async (req: Request, res: Response) => {
+    if (refuseInStrictMode(req, res)) return
     try {
       const bridgeService = getBridgeService(options)
       if (!bridgeService.hasPlmAdapter()) {
@@ -3414,6 +3402,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         pendingScopeRoles.length > 0 ? pendingScopeRoles : [APPROVAL_LIST_SCOPE_NO_MATCH],
         pendingScopePermissions.length > 0 ? pendingScopePermissions : [APPROVAL_LIST_SCOPE_NO_MATCH],
       ]
+      const organization = fenceOrgOf(approvalSessionOrg(req))
       const pendingScopeConditions = [
         `approval_instances.status = 'pending'`,
         `COALESCE(approval_instances.source_system, 'platform') = 'platform'`,
@@ -3425,7 +3414,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           // this endpoint anyway, because the platform-only conjunct already excludes every
           // non-platform row.
           actorResolved: true,
-        }),
+        }) + approvalInstanceOrgCondition(organization, 'approval_instances', pendingScopeParams),
       ]
 
       // ORG PIN, written in the SAME shape as `listApprovals`'s (non-platform exempt OR org match),
@@ -3434,8 +3423,8 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // kept verbatim so the two conjuncts read identically: scoping this endpoint while leaving
       // the pin off it would make one flag mean two different things on two GETs of the same
       // router the day it is switched on. As in the canonical predicate, `org_id` is named in the
-      // SQL text only while the pin is on.
-      if (isOrgPinEnabled()) {
+      // SQL text only while the pin is on. Strict organization mode has its own condition above.
+      if (organization === undefined && isOrgPinEnabled()) {
         const pendingOrgIds = await viewerActiveOrgIds(pool, userId)
         pendingScopeParams.push(pendingOrgIds.length > 0 ? pendingOrgIds : [APPROVAL_LIST_SCOPE_NO_MATCH])
         pendingScopeConditions.push(
@@ -3538,6 +3527,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           actorId: userId,
           roles: await resolveApprovalActorRoles(req),
           permissions: resolveApprovalActorPermissions(req),
+          organizationId: fenceOrgOf(approvalSessionOrg(req)),
         },
         sourceSystem,
       )
@@ -3600,7 +3590,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         actorId: userId,
         actorRoles: await resolveApprovalActorRoles(req),
         actorPermissions: resolveApprovalActorPermissions(req),
-      })
+      }, approvalSessionOrg(req))
       res.json({ count })
     } catch (error) {
       handleApprovalsError(
@@ -3657,7 +3647,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         actorId: userId,
         actorRoles: await resolveApprovalActorRoles(req),
         actorPermissions: resolveApprovalActorPermissions(req),
-      })
+      }, approvalSessionOrg(req))
       res.json({ count })
     } catch (error) {
       handleApprovalsError(
@@ -3702,17 +3692,25 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // Resolved before the write so a failed role read answers 500 without a half-reported mark.
       const actorRoles = await resolveApprovalActorRoles(req)
 
+      const params: unknown[] = [userId, id]
+      const organization = approvalInstanceOrgCondition(fenceOrgOf(approvalSessionOrg(req)), 'approval_instances', params)
       const markReadResult = await pool.query<{ instance_id: string }>(
         `INSERT INTO approval_reads (user_id, instance_id, read_at)
          SELECT $1, id, now()
          FROM approval_instances
-         WHERE id = $2
+         WHERE id = $2${organization}
          ON CONFLICT (user_id, instance_id)
          DO UPDATE SET read_at = EXCLUDED.read_at
          RETURNING instance_id`,
-        [userId, id],
+        params,
       )
       if (markReadResult.rows.length === 0) {
+        // Strict organization mode has no external source to wait for: the approval is not there for this session.
+        if (isMultiOrgStrict()) {
+          return res.status(404).json(
+            approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
+          )
+        }
         // Unsynced PLM / external reference — no-op so the detail view's
         // fire-and-forget call never toasts an error.
         return res.json({ ok: true, skipped: true, reason: 'instance_not_materialized' })
@@ -3791,6 +3789,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         conditions.push(`COALESCE(i.source_system, 'platform') = $${params.length + 1}`)
         params.push(sourceSystem)
       }
+      const organization = approvalInstanceOrgCondition(fenceOrgOf(approvalSessionOrg(req)), 'i', params)
 
       // The INSERT target distinct instance_ids so the role-join duplicates
       // don't produce constraint contention inside a single statement.
@@ -3801,7 +3800,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
            FROM approval_assignments a
            INNER JOIN approval_instances i ON i.id = a.instance_id
            LEFT JOIN approval_reads r ON r.instance_id = a.instance_id AND r.user_id = $1
-           WHERE ${conditions.join(' AND ')}
+           WHERE ${conditions.join(' AND ')}${organization}
              AND r.instance_id IS NULL
          ) AS targets
          ON CONFLICT (user_id, instance_id)
@@ -3863,8 +3862,8 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
       const { id } = req.params
       // 与详情 / 历史接口的访问校验保持一致。
-      if (!isPlmApprovalId(id)) {
-        const readable = await canReadApprovalInstance(pool, userId, id)
+      if (isMultiOrgStrict() || !isPlmApprovalId(id)) {
+        const readable = await canReadApprovalInstance(pool, userId, id, ...approvalReadOrg(req))
         if (!readable) {
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
@@ -3885,29 +3884,22 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       try {
         await client.query('BEGIN')
 
-        const instanceResult = await client.query<{
+        const instance = await lockApprovalInstance<{
           id: string
           status: string
           source_system: string | null
           requester_snapshot: { id?: string | null } | null
           title: string | null
           request_no: string | null
-        }>(
-          `SELECT id, status, source_system, requester_snapshot, title, request_no
-           FROM approval_instances
-           WHERE id = $1
-           FOR UPDATE`,
-          [id],
-        )
+        }>(client, 'remind', id, approvalSessionOrg(req))
 
-        if (instanceResult.rows.length === 0) {
+        if (!instance) {
           await cleanup.rollback()
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
           )
         }
 
-        const instance = instanceResult.rows[0]
         const requesterId = instance.requester_snapshot?.id ?? null
         const actorPerms = Array.isArray(req.user?.permissions)
           ? req.user!.permissions.filter((p): p is string => typeof p === 'string')
@@ -4180,6 +4172,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
    * fewer rows than that answer implies, and a client that renders "this approver has nothing
    * pending" off an empty list is making a claim this endpoint does not support. Not reachable on
    * the shipped default.
+   *
+   * IN STRICT ORGANIZATION MODE `true` REACHES NO FURTHER THAN THE ACTING ORGANIZATION. Every list,
+   * read and action then stays inside the organization of the session, for an administrator too and
+   * whatever the pin says; approvals of other organizations are never part of what `true` promises.
    */
   r.get('/api/approvals/admin/capability', authenticate, async (req: Request, res: Response) => {
     try {
@@ -4294,7 +4290,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const token = typeof req.query?.t === 'string' ? req.query.t : ''
       const result = await getApprovalCardDeliverySummary(
         { query: (sql, params) => pool.query(sql, params) },
-        { deliveryId: String(req.params.deliveryId ?? ''), token, viewerUserId: userId },
+        { deliveryId: String(req.params.deliveryId ?? ''), token, viewerUserId: userId, ...approvalSessionOrg(req) },
       )
       if (result.status === 'not_found') {
         // Invalid token and unknown id are indistinguishable on purpose (no existence oracle).
@@ -4398,6 +4394,8 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   r.post('/api/approvals/:id/inbox-decision', readOnlyAuthorizationJwtAuth, rbacGuard('approvals:act'), inboxDecision)
 
   r.post('/api/approvals/:id/actions', authenticate, rbacGuard('approvals', 'act'), async (req: Request, res: Response) => {
+    // A decision on a record of the external system is handed to its adapter.
+    if (isPlmApprovalId(req.params.id) && refuseInStrictMode(req, res)) return
     try {
       const bridgeService = getBridgeService(options)
 
@@ -4523,7 +4521,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       if (!approval) {
         const templateRuntimeInstance = isPlmApprovalId(req.params.id)
           ? false
-          : await productService.isTemplateRuntimeInstance(req.params.id)
+          : await productService.isTemplateRuntimeInstance(req.params.id, ...approvalReadOrg(req))
         if (templateRuntimeInstance) {
           approval = await productService.dispatchAction(
             req.params.id,
@@ -4548,6 +4546,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           )
         } else {
           if (action !== 'approve' && action !== 'reject') {
+            // In strict organization mode an approval that is not there is answered as such, whatever was asked of it.
+            if (!(await hasApprovalInstance(pool, req.params.id, actor))) {
+              throw new ServiceError('Approval not found', 404, 'APPROVAL_NOT_FOUND')
+            }
             return res.status(400).json({
               error: {
                 code: 'VALIDATION_ERROR',
@@ -4630,21 +4632,15 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       try {
         await client.query('BEGIN')
 
-        const instanceResult = await client.query<ApprovalInstance>(
-          `SELECT * FROM approval_instances
-           WHERE id = $1 AND COALESCE(source_system, 'platform') = 'platform'
-           FOR UPDATE`,
-          [id],
-        )
+        const instance = await lockApprovalInstance<ApprovalInstance>(client, 'route', id, approvalSessionOrg(req))
 
-        if (instanceResult.rows.length === 0) {
+        if (!instance) {
           await cleanup.rollback()
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
           )
         }
 
-        const instance = instanceResult.rows[0]
         if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
           await cleanup.rollback()
           return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
@@ -4956,21 +4952,15 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       try {
         await client.query('BEGIN')
 
-        const instanceResult = await client.query<ApprovalInstance>(
-          `SELECT * FROM approval_instances
-           WHERE id = $1 AND COALESCE(source_system, 'platform') = 'platform'
-           FOR UPDATE`,
-          [id],
-        )
+        const instance = await lockApprovalInstance<ApprovalInstance>(client, 'route', id, approvalSessionOrg(req))
 
-        if (instanceResult.rows.length === 0) {
+        if (!instance) {
           await cleanup.rollback()
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
           )
         }
 
-        const instance = instanceResult.rows[0]
         if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
           await cleanup.rollback()
           return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
@@ -5252,9 +5242,9 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // intended `404`, an existence oracle (500 vs 404) plus a timing oracle (query-count
       // difference) over another tenant's data. A nonexistent id still short-circuits to the same
       // values-free 404 it always did — S1 now denies it one step earlier, with no query at all.
-      if (!isPlmApprovalId(req.params.id)) {
+      if (isMultiOrgStrict() || !isPlmApprovalId(req.params.id)) {
         const viewerId = resolveApprovalActorId(req)
-        const readable = viewerId && pool ? await canReadApprovalInstance(pool, viewerId, req.params.id) : false
+        const readable = viewerId && pool ? await canReadApprovalInstance(pool, viewerId, req.params.id, approvalSessionOrg(req)) : false
         if (!readable) {
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),

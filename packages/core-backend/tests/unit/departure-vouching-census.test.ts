@@ -66,7 +66,7 @@ const CLASSIFIED: ReadonlyArray<{ path: string; contains: string; category: 'dis
   // another link, and nobody is kept or let go by it.
   {
     path: 'org/grant-target.ts',
-    contains: 'NOT EXISTS (SELECT 1 FROM user_home_org decided WHERE decided.user_id = u.id)',
+    contains: 'NOT EXISTS (SELECT 1 FROM user_home_org decided WHERE decided.user_id = ',
     category: 'account owner read',
   },
 ]

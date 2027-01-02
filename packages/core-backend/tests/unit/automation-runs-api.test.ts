@@ -863,12 +863,12 @@ describe('AOI-13 — census of the production calls of AutomationService.retryEx
     expect(files).toEqual(expect.arrayContaining(['multitable/automation-service.ts', 'routes/automation.ts']))
   })
 
-  it('the only calls are the two route calls, each passing the route\'s mirror read check as its third argument', () => {
+  it('the only calls are the two route calls, each passing the route\'s mirror read check as its third argument and the organization of the session after it', () => {
     expect(census().sites).toEqual([
       'multitable/automation-service.ts definition resumeExecution',
       'multitable/automation-service.ts definition retryExecution',
-      'routes/automation.ts call resumeExecution args=3 third=runsSheetReadCheck(req)',
-      'routes/automation.ts call retryExecution args=3 third=runsSheetReadCheck(req)',
+      'routes/automation.ts call resumeExecution args=4 third=runsSheetReadCheck(req)',
+      'routes/automation.ts call retryExecution args=4 third=runsSheetReadCheck(req)',
     ])
   })
 })

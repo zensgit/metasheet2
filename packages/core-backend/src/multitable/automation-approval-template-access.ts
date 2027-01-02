@@ -42,18 +42,26 @@ export async function automationUserHasApprovalRead(
   }
 }
 
-/** Does this approval template belong to the organization that acts, or to everybody? Asked in strict mode only. */
-export async function approvalTemplateInOrg(query: QueryFn, templateId: string, access: OrgBoundAccess): Promise<boolean> {
+/**
+ * Does this approval template belong to the organization that acts, or to everybody? Asked in strict mode only. With
+ * `stored`, one that is gone counts too: what is stored names it already.
+ */
+export async function approvalTemplateInOrg(
+  query: QueryFn, templateId: string, access: OrgBoundAccess, stored = false,
+): Promise<boolean> {
   if (!isMultiOrgStrict()) return true
+  const found = 'SELECT 1 FROM approval_templates WHERE id::text = lower($1)'
   const params: unknown[] = [templateId]
   const inside = approvalTemplateOrgCondition(access, params)
-  const { rows } = await query(`SELECT 1 FROM approval_templates WHERE id::text = lower($1)${inside}`, params)
-  return rows.length > 0
+  if ((await query(found + inside, params)).rows.length > 0) return true
+  return stored && (await query(found, [templateId])).rows.length === 0
 }
 
 /** The same for the organization of the sheet. */
-export async function approvalTemplateInSheetOrg(query: QueryFn, templateId: string, sheetId: string): Promise<boolean> {
-  return !isMultiOrgStrict() || approvalTemplateInOrg(query, templateId, await actingForSheet(query, sheetId))
+export async function approvalTemplateInSheetOrg(
+  query: QueryFn, templateId: string, sheetId: string, stored = false,
+): Promise<boolean> {
+  return !isMultiOrgStrict() || approvalTemplateInOrg(query, templateId, await actingForSheet(query, sheetId), stored)
 }
 
 /** One user's template-visibility actor plus the `approvals:read` verdict from the SAME code fetch. */

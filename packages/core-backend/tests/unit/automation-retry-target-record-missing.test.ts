@@ -94,7 +94,8 @@ describe('final review F2 — retryExecution refuses an execution skipped becaus
       sheetId: 'sheet_1',
       triggerEvent: { eventType: 'approval.approved', approval: { instanceId: 'approval' } },
     }))
-    const { execSpy, retried } = armEligibleRetry()
+    const { getRule, execSpy, retried } = armEligibleRetry()
+    getRule.mockResolvedValue(Object.assign(currentRule(), { created_by: 'owner' }))
     queryFn.mockImplementation(async (sql: string, args: unknown[]) => {
       if (sql.includes('SELECT org_id FROM approval_instances')) {
         expect(args).toEqual(['approval'])
@@ -102,7 +103,8 @@ describe('final review F2 — retryExecution refuses an execution skipped becaus
       }
       if (sql === SHEETS_OF_ORG_SQL) return { rows: args[1] === 'org_a' ? [{ id: 'sheet_1' }] : [] }
       if (sql.startsWith('SELECT b.org_id FROM meta_sheets')) {
-        expect(args).toEqual(['sheet_1'])
+        // Asked for the sheet, and with the owner of the rule: is this person an active member there.
+        expect(args).toEqual(sql.includes('user_orgs') ? ['sheet_1', 'owner'] : ['sheet_1'])
         return { rows: [{ org_id: 'org_a' }] }
       }
       if (sql.startsWith('SELECT id, deleted_at FROM meta_sheets')) return { rows: [{ id: 'sheet_1', deleted_at: null }] }

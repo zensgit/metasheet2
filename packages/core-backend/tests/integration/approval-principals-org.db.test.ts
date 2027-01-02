@@ -5,6 +5,7 @@
  * name them were published before that. Requests go over HTTP. What no request starts, a time limit or somebody's
  * departure, runs on the service the way its timer starts it.
  */
+import { CANCEL_ROUND_TEMPLATE_ID } from '../../src/db/seeds/approval-cancel-round-published-definition'
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
@@ -604,7 +605,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       await done(returned, 'aAdmin', { action: 'return', targetNodeKey: 'one' })
       expect.soft(await seats(returned), 'return').toEqual([fx.users.aAdmin])
       await q(`UPDATE approval_metrics SET current_node_deadline_at = now() - interval '1 minute', current_node_timeout_effect = 'jump' WHERE instance_id = $1`, [timed])
-      await (await service()).applyNodeTimeoutEffect(timed, 'jump')
+      await (await service()).applyNodeTimeoutEffect(timed, 'jump', { actingOrgId: fx.orgs.a })
       expect.soft(await seats(timed), 'time limit').toEqual([boss])
     })
 
@@ -758,8 +759,13 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       await q(`UPDATE approval_metrics SET current_node_deadline_at = now() - interval '1 minute', current_node_timeout_effect = 'jump' WHERE instance_id = $1`, [id])
       const { version } = await approval(id)
       const reply = await fx.call('aAdmin', 'POST', `/api/approvals/${id}/jump`, { body: { version, targetNodeKey: 'two', reason: 'r' } })
-      expect(reply.status, reply.text).toBeGreaterThanOrEqual(400)
-      await expect((await service()).applyNodeTimeoutEffect(id, 'jump')).rejects.toMatchObject({ code: 'APPROVAL_ORG_UNRESOLVED' })
+      expect(reply.status, reply.text).toBe(404)
+      // The timeout scanner cannot take a row lock or consume the deadline without the instance's organization.
+      const scanner = await service()
+      expect(await scanner.applyNodeTimeoutEffect(id, 'jump')).toBe('skipped_stale')
+      expect(await scanner.applyNodeTimeoutEffect(id, 'jump', { actingOrgId: fx.orgs.a })).toBe('skipped_stale')
+      const armed = await q('SELECT current_node_timeout_effect AS effect, current_node_deadline_at < now() AS due FROM approval_metrics WHERE instance_id = $1', [id])
+      expect(armed).toEqual([{ effect: 'jump', due: true }])
       expect(await approval(id)).toMatchObject({ status: 'pending', version })
     })
 
@@ -948,7 +954,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       for (const [to, expected] of [[left, fx.users.aAdmin], [boss, boss]] as const) {
         const id = await started(await passes(to))
         await q(`UPDATE approval_metrics SET current_node_deadline_at = now() - interval '1 minute', current_node_timeout_effect = 'transfer' WHERE instance_id = $1`, [id])
-        await (await service()).applyNodeTimeoutEffect(id, 'transfer')
+        await (await service()).applyNodeTimeoutEffect(id, 'transfer', { actingOrgId: fx.orgs.a })
         expect.soft(await seats(id)).toEqual([expected])
       }
     })
@@ -975,6 +981,9 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     const { buildApprovalCancelRoundEntryPort } = await import('../../src/approvals/approval-cancel-round-entry-port')
     const id = await started(await published({ config: people(fx.users.moved) }))
     await done(id, 'moved', { action: 'approve' })
+    // The attendance side starts it, and its request names the organization.
+    await q(`INSERT INTO attendance_requests (id, org_id, user_id, work_date, request_type, status, approval_instance_id, approval_workflow_key)
+      SELECT $1, $2, $3, CURRENT_DATE, 'leave', 'approved', id, workflow_key FROM approval_instances WHERE id = $4`, [randomUUID(), fx.orgs.a, fx.users.aMember, id])
     const cancel = () => buildApprovalCancelRoundEntryPort().launch(id, { userId: fx.users.aMember })
     await member(fx.users.moved, fx.orgs.a, false)
     const before = await picture()
@@ -1138,6 +1147,32 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       actions = replace(actions::text, action_config->>'templateId', $2)::jsonb WHERE id = $1`, [rule, templateId])
     afterEach(async () => {
       await q('UPDATE automation_rules SET enabled = false')
+    })
+
+    it('names templates of the organization of its sheet, and the system ones', async () => {
+      const mine = await published({})
+      const shapes: Record<string, (id: string) => object> = {
+        starts, completed: id => waits('approval.completed', id), 'a new task': id => waits('approval.task_created', id),
+      }
+      for (const [what, shape] of Object.entries(shapes)) {
+        for (const actor of ['aMember', 'aAdmin'] as const) {
+          const rule = await save(shape(mine), actor)
+          for (const ask of [(id: string) => fx.call(actor, 'POST', rules(), { body: shape(id) }), (id: string) => fx.call(actor, 'PATCH', `${rules()}/${rule}`, { body: shape(id) })]) {
+            const answer = await refusal(`${actor} ${what}`, fx.objects.b.ids.approvalTemplate!, randomUUID(), ask)
+            expect.soft([answer.status, answer.code], `${actor} ${what}`).toEqual([422, 'CROSS_ORG_REFERENCE'])
+          }
+        }
+      }
+      await save(waits('approval.task_created', CANCEL_ROUND_TEMPLATE_ID))
+      // A rule that starts approvals may go on naming a template that is gone, but not one of the other organization.
+      const rule = await save(starts(mine))
+      const change = async (templateId: string) => {
+        await name(rule, templateId)
+        return fx.call('aAdmin', 'PATCH', `${rules()}/${rule}`, { body: { actionConfig: starts(templateId).actionConfig } })
+      }
+      const changed = await change(randomUUID())
+      expect(changed.status, changed.text).toBe(200)
+      expect((await change(fx.objects.b.ids.approvalTemplate!)).code).toBe('CROSS_ORG_REFERENCE')
     })
 
     it('starts an approval of the own organization, and with a foreign template fails as with none', async () => {

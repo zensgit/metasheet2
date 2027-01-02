@@ -776,6 +776,35 @@ suite('Multitable bases in strict mode', () => {
     expect(await check('aAdmin', fx.users.bAdmin)).toBe('unknown')
   })
 
+  it('knows of somebody of another organization no more than of nobody when it is asked what they may do', async () => {
+    const policies = [
+      { policyId: 'approval-templates.list', mode: 'single', permissions: ['approvals:read'] },
+      { policyId: 'attendance.decision-trace', mode: 'single', permissions: ['attendance:read'] },
+      { policyId: 'approval-templates.directory.roles', mode: 'any', permissions: ['approval-templates:manage', 'approvals:admin-templates'] },
+      { policyId: 'multitable.context.sheet', resource: { kind: 'sheet', baseId: fx.objects.b.ids.base, sheetId: fx.objects.b.ids.sheet } },
+      { policyId: 'multitable.context.sheet', resource: { kind: 'sheet', baseId: fx.objects.a.ids.base, sheetId: fx.objects.a.ids.sheet } },
+      // Refused before anybody is looked up.
+      { policyId: 'approval-templates.list', mode: 'single', permissions: ['approvals:write'] },
+    ]
+    const ask = async (userId: string, policy: object, actor: ActorKey = 'bAdmin') => {
+      const reply = await fx.call(actor, 'POST', '/api/permissions/v2/business-check', { body: { subject: { kind: 'target', userId }, ...policy } })
+      return [reply.status, { ...reply.data, evaluatedAt: undefined }]
+    }
+    for (const policy of policies) {
+      const nobody = await ask(randomUUID(), policy)
+      for (const userId of [fx.users.aMember, fx.users.aAdmin]) expect.soft(await ask(userId, policy), JSON.stringify(policy)).toEqual(nobody)
+    }
+    // Of the own people it says what they may do, and of oneself without asking whose one is.
+    expect(await ask(fx.users.bMember, policies[0]!)).toMatchObject([200, { result: 'allow' }])
+    expect(await ask(fx.users.bAdmin, policies[0]!)).toMatchObject([200, { result: 'allow' }])
+    mode.strict = false
+    try {
+      expect(await ask(fx.users.aMember, policies[0]!)).toMatchObject([200, { result: 'allow' }])
+    } finally {
+      mode.strict = true
+    }
+  })
+
   it('checks the destination before previewing a draft and preserves it through confirmation', async () => {
     const path = '/business-assistant/drafts'
     const draft = { kind: 'emptyTable', baseId: base, name: 'Draft', fields: [{ type: 'string', name: 'Notes' }] }
@@ -1104,7 +1133,7 @@ suite('Multitable bases in strict mode', () => {
 
   it('filters automation runs before limits and counts, and resolves only names in the session organization', async () => {
     const a = fx.objects.a, b = fx.objects.b
-    // A historical execution keeps its own sheet even when the current rule belongs to another sheet.
+    // 'run-old' ran on a sheet of B for a rule that is on a sheet of A now: it is a run of neither.
     await fx.db.query(`INSERT INTO multitable_automation_executions
       (id, rule_id, sheet_id, triggered_by, triggered_at, status, steps, created_at) VALUES
       ('run-a', $1, $2, 'event', now(), 'success', '[]', now() - interval '3 minutes'),
@@ -1119,10 +1148,8 @@ suite('Multitable bases in strict mode', () => {
       { id: 'run-a', sheetName: a.marker + '-sheet', ruleName: a.marker + '-rule' },
     ])
     const other = await call('bAdmin', 'GET', list + '?limit=2')
-    expect.soft(other.data.executions).toMatchObject([
-      { id: 'run-old', sheetName: b.marker + '-sheet', ruleName: a.ids.rule },
-      { id: 'run-b', sheetName: b.marker + '-sheet', ruleName: b.marker + '-rule' },
-    ])
+    expect.soft(other.data.executions).toHaveLength(1)
+    expect.soft(other.data.executions).toMatchObject([{ id: 'run-b', sheetName: b.marker + '-sheet', ruleName: b.marker + '-rule' }])
     expect.soft((await call('aAdmin', 'GET', list + '?sheetId=' + b.ids.sheet)).text)
       .toBe((await call('aAdmin', 'GET', list + '?sheetId=missing')).text)
     const rule = '/sheets/' + sheet + '/automations/' + a.ids.rule

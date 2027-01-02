@@ -78,7 +78,11 @@ const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKin
 const stepConfig = (root: string): ReadonlyArray<readonly [string, JsonKind]> => [
   ...automationConfig(root),
   [`${root}.resultWriteback.targetBaseId`, 'base'], [`${root}.resultWriteback.targetSheetId`, 'sheet'],
-  [`${root}.resultWriteback.targetRecordId`, 'record'], [`${root}.publicFormViewId`, 'view'], [`${root}.internalViewId`, 'view'],
+  [`${root}.resultWriteback.targetRecordId`, 'record'], [`${root}.resultWriteback.statusField`, 'field'],
+  [`${root}.resultWriteback.approverField`, 'field'], [`${root}.resultWriteback.completedAtField`, 'field'],
+  [`${root}.publicFormViewId`, 'view'], [`${root}.internalViewId`, 'view'],
+  // What a rule writes, by the field it goes to: people in a person field, records in a link field, a literal in any other.
+  [`${root}.fields.keyvalue().key`, 'field'], [`${root}.data.keyvalue().key`, 'field'], [`${root}.fields.**`, 'any'], [`${root}.data.**`, 'any'],
 ]
 
 /**
@@ -92,7 +96,7 @@ const ruleActionConfig = (config: string): ReadonlyArray<readonly [string, JsonK
   ...[`${config}.branches[*]`, `${config}.defaultBranch`].flatMap((branch): ReadonlyArray<readonly [string, JsonKind]> => [
     ...stepConfig(`${branch}.actions[*].config`), [`${branch}.actions[*].config.**`, 'any'],
   ]),
-  [`${config}.branches[*].conditions.**`, 'any'],
+  [`${config}.branches[*].conditions.**.fieldId`, 'field'], [`${config}.branches[*].conditions.**`, 'any'],
 ]
 
 const triggerEvent: ReadonlyArray<readonly [string, JsonKind]> = [
@@ -188,10 +192,10 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     paths: ruleActionConfig('$[*].config'),
     skip: { '$[*].config.operation.workspaceId': workspaceHandle, '$[*].config.recordLinkFieldId': formField },
   },
-  'automation_rules.conditions': { paths: [['$[*].value', 'any'], ['$.**.value', 'any'], ['$.**.value[*]', 'any']] },
+  'automation_rules.conditions': { paths: [['$.**.fieldId', 'field'], ['$[*].value', 'any'], ['$.**.value', 'any'], ['$.**.value[*]', 'any']] },
   'automation_rules.trigger_config': { paths: [
-    ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.job.pipelineId', 'pipeline'],
-    ['$.binding.principalId', 'user'], ['$.binding.tenantId', 'org'],
+    ['$.fieldId', 'field'], ['$.dateFieldId', 'field'], ['$.templateId', 'template'], ['$.job.pipelineId', 'pipeline'],
+    ['$.binding.principalId', 'user'], ['$.binding.tenantId', 'org'], ['$.value', 'any'], ['$.value[*]', 'any'],
   ] },
   'bpmn_user_tasks.candidate_groups': { paths: [['$[*]', 'group']] },
   'bpmn_user_tasks.candidate_users': { paths: [['$[*]', 'user']] },

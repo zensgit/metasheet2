@@ -22,6 +22,7 @@ import { assertBindingsCoveredByLockedFields, batchConfigTemplateId, lockSharedB
 import { batchWorkflowReferencesUnreadableField } from '../multitable/template-batch-workflow'
 import { VersionConflictError, RecordValidationError, RecordFieldForbiddenError } from '../multitable/record-write-service'
 import { loadAuthorizedApprovalActor } from '../multitable/automation-approval-bridge-service'
+import { hasApprovalInstance } from '../services/approval-instance-org-loader'
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
 import { lockRecordLinkMultiTargetAuthorityPhasedOnQuery } from '../services/approval-record-link-txn-auth'
 import { acquireRecordLinkRowAuthLockOnQuery } from '../services/approval-record-link-row-auth-lock'
@@ -90,8 +91,8 @@ export function createMultitableBatchPushRoutes(): Router {
   async function verifyPostTenant(query: BatchQuery, instanceId: string, access: Awaited<ReturnType<typeof actor>>) {
     if (!(await isBatchOrgMember(query, instanceId, access))) denied()
   }
-  async function activeResultRound(query: BatchQuery, instanceId: string, actorId: string) {
-    try { return await product.batchResultHandler(query, instanceId, actorId) }
+  async function activeResultRound(query: BatchQuery, instanceId: string, access: Awaited<ReturnType<typeof actor>>) {
+    try { return await product.batchResultHandler(query, instanceId, access.userId!, false, access) }
     catch (error) {
       if (![403, 409].includes((error as { statusCode?: number }).statusCode ?? 0)) throw error
       return null
@@ -379,7 +380,8 @@ export function createMultitableBatchPushRoutes(): Router {
       const { group, post } = await pool.transaction(async ({ query }) => {
         await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         const storedGroup = await resultGroup(query, req.params.instanceId)
-        if (!storedGroup || !await isSheetInsideFence(query, storedGroup.sheet_id, access)) return missing()
+        if (!storedGroup || !await isSheetInsideFence(query, storedGroup.sheet_id, access)
+          || !await hasApprovalInstance({ query }, req.params.instanceId, access)) return missing()
         const post = postFor(storedGroup, input.nodeKey, access.userId!)
         if (storedGroup.handler_results?.posts?.some(item => item.nodeKey === input.nodeKey) && !post) denied()
         if (post) await verifyPostTenant(query, req.params.instanceId, access)
@@ -390,7 +392,7 @@ export function createMultitableBatchPushRoutes(): Router {
       })
       if (input.rows.some(row => !group.records.some(member => member.id === row.id))) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '请选择本批记录和已配置的结果列')
       // Choose a write path from the frozen graph only. The transaction checks the seat and mode again.
-      const active = await activeResultRound(query, req.params.instanceId, access.userId!)
+      const active = await activeResultRound(query, req.params.instanceId, access)
       if (active?.nodeKey === input.nodeKey && !active.independent && !group.result_fields.length) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '请选择本批记录和已配置的结果列')
       const updated: string[] = []; const failed: Array<{ recordId: string; reason: string; code: string }> = []
       const historyBatchId = randomUUID()
@@ -417,7 +419,7 @@ export function createMultitableBatchPushRoutes(): Router {
             await lockRecordLinkMultiTargetAuthorityPhasedOnQuery(q, { userId: access.userId!, targets: [{ baseId: sheet!.base_id, sheetId: group.sheet_id }] })
             await acquireRecordLinkRowAuthLockOnQuery(q, group.sheet_id, row.id)
             await q('SELECT id FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[]) ORDER BY id FOR SHARE', [group.sheet_id, group.result_fields.map(field => field.id)])
-            const round = await product.batchResultHandler(q, req.params.instanceId, access.userId!, true)
+            const round = await product.batchResultHandler(q, req.params.instanceId, access.userId!, true, access)
             if (round.nodeKey !== input.nodeKey || round.entryEpoch !== input.entryEpoch || round.independent !== active.independent) throw new BatchPushError(409, 'BATCH_HANDLER_CHANGED', '办理环节已变化，请重新读取')
             if (post) {
               await verifyPostTenant(q, req.params.instanceId, access)
@@ -567,7 +569,7 @@ export function createMultitableBatchPushRoutes(): Router {
         await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         const access = await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!, requestAccess)
         if (!access.userId || (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read'))) denied()
-        if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()
+        if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId, access))) missing()
         const group = await resultGroup(query, req.params.instanceId)
         if (!group) return null
         if (!await isSheetInsideFence(query, group.sheet_id, access)) missing()
@@ -581,7 +583,7 @@ export function createMultitableBatchPushRoutes(): Router {
         const { deletedCount } = source
         const visible = { ...group, records: source.rows }
         const round = access.isAdminRole || hasPermission(access.permissions, 'approvals:act')
-          ? await activeResultRound(query, req.params.instanceId, access.userId!) : null
+          ? await activeResultRound(query, req.params.instanceId, requestAccess) : null
         const post = round && postFor(group, round.nodeKey, access.userId)
         const sourceActive = !post || await postSourceActive(query, group.sheet_id, source.access, source.rows.map(row => row.id))
         if (hasPosts && !post) await linkedProject(query, group.sheet_id, source.access, 'manage')

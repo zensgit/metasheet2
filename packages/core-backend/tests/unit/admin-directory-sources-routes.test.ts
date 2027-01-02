@@ -78,7 +78,7 @@ function fakeSnapshot(options: { registry?: boolean } = {}) {
     }
     if (/to_regclass\('public\.orgs'\)/.test(sql)) return { rows: [{ present: registry }] }
     if (/to_regclass\('public\.user_home_org'\)/.test(sql)) return { rows: [{ present: registry }] }
-    if (/AS homeless/.test(sql)) return { rows: [{ dual: '1', outside: '2', homeless: '1', skipped: '3' }] }
+    if (/AS homeless/.test(sql)) return { rows: [{ dual: '1', outside: '2', homeless: '1', homeless_rights: '4', skipped: '3' }] }
     if (/AS only_business/.test(sql)) {
       return { rows: [{ malformed: '1', case_conflicts: '2', total: '5', backfill: '3', auto: '2', api: '0', active: '5', suspended: '0', closed: '0', only_business: '1' }] }
     }
@@ -176,7 +176,7 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     const data = (res.body as { data: Record<string, unknown> }).data
     expect(data.home).toEqual({
       mode: 'shadow', ready: false, blockers: { activeInSeveralOrganizations: 1, activeOutsideHome: 2 },
-      usersWithoutHome: 1, syncMembersSkipped: 3,
+      usersWithoutHome: 1, usersWithRightsWithoutHome: 4, syncMembersSkipped: 3,
     })
   })
 

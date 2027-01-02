@@ -49,6 +49,7 @@
  * query as the instance row instead of a second round trip.
  */
 import type { Pool } from '../db/pg'
+import { approvalInstanceOrgCondition } from '../org/object-org'
 import type { SeatedAssignment } from './approval-seat-authorization'
 import { handoffApprovalOrgCondition } from './approval-instance-readability'
 
@@ -151,12 +152,9 @@ export function buildApprovalPendingConditions(
     conditions.push(`COALESCE(i.source_system, 'platform') = $${params.length + 1}`)
     params.push(sourceSystem)
   }
-  if (viewer.organizationId !== undefined) {
-    conditions.push(`i.org_id = $${params.length + 1}`)
-    params.push(viewer.organizationId)
-  }
+  const organization = approvalInstanceOrgCondition(viewer.organizationId, 'i', params)
 
-  return { whereSql: conditions.join(' AND '), params }
+  return { whereSql: conditions.join(' AND ') + organization, params }
 }
 
 export interface ApprovalPendingCountResult {

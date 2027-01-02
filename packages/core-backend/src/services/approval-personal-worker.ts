@@ -55,7 +55,7 @@ async function settle(
 async function eligible(db: Pool | PoolClient, row: ApprovalNoticeRow): Promise<boolean> {
   if (!await isApprovalNoticeEligible(db, row)) return false
   const { recipient_user_id: id } = row
-  if (!await canReadApprovalInstance(db, id, row.instance_id, 'background')) return false
+  if (!await canReadApprovalInstance(db, id, row.instance_id, { actingOrgId: row.org_id }, 'background')) return false
   const query = db.query.bind(db)
   if (await isAdmin(id, query)) return true
   const permissions = await listUserPermissions(id, query)

@@ -817,7 +817,7 @@ describe('e-learning notification delivery ledger (real PostgreSQL)', () => {
       orgId: orgA,
       assignmentMemberId: a.memberId,
       recipientUserId: b.userId,
-    })).rejects.toMatchObject({ code: 'unavailable' })
+    })).resolves.toBe(false)
     await expect(produceElearningAssignmentReminder(db, {
       orgId: orgA,
       assignmentMemberId: a.memberId,
@@ -962,7 +962,7 @@ describe('e-learning notification delivery ledger (real PostgreSQL)', () => {
       orgId: orgA,
       assignmentMemberId: b.memberId,
       recipientUserId: b.userId,
-    })).rejects.toMatchObject({ code: 'not_found' })
+    })).resolves.toBe(false)
     let crossOrg: unknown
     try {
       await produceElearningAssignmentReminder(db, {

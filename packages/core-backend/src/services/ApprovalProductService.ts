@@ -1,14 +1,15 @@
 import { notifyBatchPostInbox } from './approval-batch-inbox'
-import { approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { approvalInstanceOrgCondition, approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition } from '../org/org-directory-search'
-import { activeMemberInOrgSql } from '../org/org-membership'
+import { activeMemberInOrgSql, holdActiveMembers } from '../org/org-membership'
 import { assertPrincipals, keepPrincipals } from '../org/principal-wall'
-import { CrossOrgReferenceError } from '../org/reference-wall'
+import { assertApprovalInstanceReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { orgRoleCondition } from '../org/role-home-org'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
 import type { InboxSession } from './approval-inbox-decision'
 import type { InboxDecisionBinding } from './inbox-decision-input'
+import { hasApprovalInstance, lockApprovalInstance } from './approval-instance-org-loader'
 import { canAccessBoundHandoffOrg, canReadApprovalInstance } from './approval-instance-readability'
 import { enqueueApprovalNotice } from './approval-personal-enqueue'
 import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-business-trip-locks'
@@ -5147,8 +5148,11 @@ export async function actorHasActiveSeatAtInstance(
   instanceId: string,
   actorId: string,
   actorRoles: readonly string[],
+  access: OrgBoundAccess = {},
 ): Promise<boolean> {
-  const instanceResult = await db.query('SELECT current_node_key, metadata FROM approval_instances WHERE id = $1', [instanceId])
+  const params: unknown[] = [instanceId]
+  const organization = approvalInstanceOrgCondition(fenceOrgOf(access), 'approval_instances', params)
+  const instanceResult = await db.query(`SELECT current_node_key, metadata FROM approval_instances WHERE id = $1${organization}`, params)
   const row = instanceResult.rows[0] as { current_node_key?: string | null; metadata?: Record<string, unknown> | null } | undefined
   const activeNodeKeys = collectActiveNodeKeys(row?.current_node_key ?? null, row?.metadata ?? null)
   if (activeNodeKeys.length === 0) return false
@@ -6381,10 +6385,11 @@ function referenceRefusal(before: ServiceError): ServiceError {
 
 export class ApprovalProductService {
   /** Source-result writes share the runtime's seats, frozen graph and round resolver. */
-  async batchResultHandler(query: BatchQuery, instanceId: string, userId: string, lock = false) {
+  async batchResultHandler(query: BatchQuery, instanceId: string, userId: string, lock = false, access: OrgBoundAccess = {}) {
     const client = { query: query as typeof pool.query }
-    const instance = (await client.query<ApprovalInstanceRow>(
-      `SELECT * FROM approval_instances WHERE id=$1 AND COALESCE(source_system,'platform')='platform' ${lock ? 'FOR UPDATE' : ''}`, [instanceId],
+    const params: unknown[] = [instanceId]
+    const instance = lock ? await lockApprovalInstance<ApprovalInstanceRow>(client, 'batchHandler', instanceId, access) : (await client.query<ApprovalInstanceRow>(
+      `SELECT * FROM approval_instances WHERE id=$1 AND COALESCE(source_system,'platform')='platform' ${approvalInstanceOrgCondition(fenceOrgOf(access), 'approval_instances', params)}`, params,
     )).rows[0]
     if (!instance || instance.status !== 'pending' || !instance.published_definition_id || !instance.metadata?.multitableBatchGroupId) {
       throw new ServiceError('Batch handling is not active', 409, 'BATCH_HANDLER_INACTIVE')
@@ -9309,9 +9314,14 @@ export class ApprovalProductService {
       // specifically "authorized, but org unresolvable". Runs on the transaction client, matching
       // the two guards above it — never the pool (TOCTOU against the just-locked authority rows).
       let approvalOrgId: string
+      const actingOrgId = fenceOrgOf(actor)
+      // Strict mode: the organization stays active and the requester a member of it until the approval is committed.
+      if (actingOrgId && !(await holdActiveMembers((sqlText, params) => client!.query(sqlText, params), actingOrgId, [actor.userId])).has(actor.userId)) {
+        throw new ServiceError('Forbidden', 403, 'FORBIDDEN')
+      }
       try {
         // In strict mode the acting organization: without one the template was not found above.
-        approvalOrgId = fenceOrgOf(actor) ?? await deriveApprovalInstanceOrgId(
+        approvalOrgId = actingOrgId ?? await deriveApprovalInstanceOrgId(
           (sqlText, params) => client!.query(sqlText, params),
           typeof requesterSnapshot.id === 'string' ? requesterSnapshot.id : '',
         )
@@ -9601,11 +9611,7 @@ export class ApprovalProductService {
       // §9-4 order for this path: no rollout/advisory lock is taken here at all (creation never
       // touches W4 attendance calculation) — the only row this transaction must serialize against
       // is the original document instance itself, locked FIRST and before any INSERT (Q-A).
-      const originalResult = await client.query<ApprovalInstanceRow & { org_id: string | null }>(
-        `SELECT * FROM approval_instances WHERE id = $1 FOR UPDATE`,
-        [documentId],
-      )
-      const original = originalResult.rows[0]
+      const original = await lockApprovalInstance<ApprovalInstanceRow & { org_id: string | null }>(client, 'any', documentId, actor)
       if (!original) {
         throw new ServiceError('Approval instance not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
@@ -10395,6 +10401,7 @@ export class ApprovalProductService {
   private async evaluateCancelRoundFinalInLock(
     client: ApprovalDbClient,
     engineInstanceId: string,
+    access: OrgBoundAccess,
   ): Promise<{
     readonly roundId: string
     readonly documentId: string
@@ -10426,11 +10433,7 @@ export class ApprovalProductService {
         'CANCEL_ROUND_INVARIANT_VIOLATION',
       )
     }
-    const originalResult = await client.query<ApprovalInstanceRow>(
-      `SELECT * FROM approval_instances WHERE id = $1 FOR UPDATE`,
-      [roundProbe.rows[0].document_id],
-    )
-    const original = originalResult.rows[0]
+    const original = await lockApprovalInstance<ApprovalInstanceRow>(client, 'any', roundProbe.rows[0].document_id, access)
     if (!original) {
       throw new ServiceError(
         'Cancel-round document instance not found at final evaluation',
@@ -10904,11 +10907,7 @@ export class ApprovalProductService {
       cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
-      const instanceResult = await client.query<ApprovalInstanceRow>(
-        `SELECT * FROM approval_instances WHERE id = $1 AND COALESCE(source_system, 'platform') = 'platform' FOR UPDATE`,
-        [id],
-      )
-      const instance = instanceResult.rows[0]
+      const instance = await lockApprovalInstance<ApprovalInstanceRow>(client, 'platform', id, actor)
       if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
@@ -11197,11 +11196,12 @@ export class ApprovalProductService {
     if (explicitIds.length > 200) {
       throw new ServiceError('Bulk reassign supports at most 200 instances per request', 400, 'VALIDATION_ERROR')
     }
+    await assertApprovalInstanceReferences(pool.query.bind(pool), actor, explicitIds)
 
     // In strict mode only the approvals of the acting organization, which the target is a member of.
-    const org = fenceOrgOf(actor)
     let candidateIds = explicitIds
     if (!hasExplicitInstanceIds) {
+      const params: unknown[] = [fromUserId]
       const candidates = await pool.query<{ instance_id: string }>(
         `SELECT DISTINCT a.instance_id
            FROM approval_assignments a
@@ -11210,11 +11210,10 @@ export class ApprovalProductService {
             AND a.assignee_id = $1
             AND a.is_active = TRUE
             AND i.status = 'pending'
-            AND COALESCE(i.source_system, 'platform') = 'platform'${org === undefined ? '' : `
-            AND i.org_id = $2`}
+            AND COALESCE(i.source_system, 'platform') = 'platform'${approvalInstanceOrgCondition(fenceOrgOf(actor), 'i', params)}
           ORDER BY a.instance_id ASC
           LIMIT 200`,
-        [fromUserId, ...(org === undefined ? [] : [org])],
+        params,
       )
       // P26: discovery excludes unauthorized attendance rows (published_definition_id is not a filter).
       candidateIds = await filterBulkReassignDiscoveryForAttendance(
@@ -11242,13 +11241,8 @@ export class ApprovalProductService {
         cleanup = pgClientCleanup(client)
         await client.query('BEGIN')
 
-        const instanceResult = await client.query<ApprovalInstanceRow>(
-          `SELECT * FROM approval_instances WHERE id = $1 AND COALESCE(source_system, 'platform') = 'platform' FOR UPDATE`,
-          [instanceId],
-        )
-        const instance = instanceResult.rows[0]
-        if (!instance || (org !== undefined && (instance.org_id ?? '') !== org)
-          || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
+        const instance = await lockApprovalInstance<ApprovalInstanceRow>(client, 'platform', instanceId, actor)
+        if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
           await cleanup.rollback()
           skip(instanceId, 'not-found')
           continue
@@ -11625,8 +11619,8 @@ export class ApprovalProductService {
     // because that path is an interactive admin request). A departure is a one-time system-fired
     // sweep of exactly one now-departed user's own pending seats — bounded by how many approvals a
     // single person can hold, not by an admin's blast radius — so no cap is applied here.
-    const candidates = await pool.query<{ instance_id: string }>(
-      `SELECT DISTINCT a.instance_id
+    const candidates = await pool.query<{ instance_id: string; org_id?: string | null }>(
+      `SELECT DISTINCT a.instance_id${isMultiOrgStrict() ? ', i.org_id' : ''}
          FROM approval_assignments a
          JOIN approval_instances i ON i.id = a.instance_id
         WHERE a.assignment_type = 'user'
@@ -11648,14 +11642,11 @@ export class ApprovalProductService {
         cleanup = pgClientCleanup(client)
         await client.query('BEGIN')
 
-        const instanceResult = await client.query<ApprovalInstanceRow>(
-          `SELECT * FROM approval_instances WHERE id = $1 AND COALESCE(source_system, 'platform') = 'platform' FOR UPDATE`,
-          [instanceId],
-        )
-        const instance = instanceResult.rows[0]
+        const instance = await lockApprovalInstance<ApprovalInstanceRow>(client, 'platform', instanceId, { actingOrgId: candidateRow.org_id ?? undefined })
         if (!instance) {
           await cleanup.rollback()
-          skipDepartureTransfer(instanceId, 'not-found')
+          // The search has just found it, so its organization is not active. That is reported as failed: no later run asks again.
+          skipDepartureTransfer(instanceId, candidateRow.org_id ? 'error' : 'not-found')
           continue
         }
         if (instance.status !== 'pending') {
@@ -11946,8 +11937,12 @@ export class ApprovalProductService {
    * - QS-b terminal gate (ships CLOSED): a jump resolution that cascades to a TERMINAL state is
    *   resolved FIRST and inspected — when APPROVAL_NODE_TIMEOUT_TERMINAL_EFFECTS is not enabled, the
    *   effect is skipped with zero approval-state mutation (only the timeout is consumed).
+   * - `access` names the organization the scan found the instance in. When that is not active any more, nothing is
+   *   consumed and a later scan finds the row again.
    */
-  async applyNodeTimeoutEffect(id: string, scannedEffect: 'transfer' | 'jump'): Promise<ApprovalNodeTimeoutEffectOutcome> {
+  async applyNodeTimeoutEffect(
+    id: string, scannedEffect: 'transfer' | 'jump', access: OrgBoundAccess = {},
+  ): Promise<ApprovalNodeTimeoutEffectOutcome> {
     if (!pool) throw new Error('Database not available')
 
     let cleanup: ReturnType<typeof pgClientCleanup> | undefined
@@ -11973,11 +11968,7 @@ export class ApprovalProductService {
         return outcome
       }
 
-      const instanceResult = await client.query<ApprovalInstanceRow>(
-        `SELECT * FROM approval_instances WHERE id = $1 AND COALESCE(source_system, 'platform') = 'platform' FOR UPDATE`,
-        [id],
-      )
-      const instance = instanceResult.rows[0]
+      const instance = await lockApprovalInstance<ApprovalInstanceRow>(client, 'platform', id, access)
       if (!instance) {
         await cleanup.rollback()
         return 'skipped_stale'
@@ -12348,6 +12339,11 @@ export class ApprovalProductService {
         cleanup = pgClientCleanup(client)
       }
 
+      // The read below goes by the id alone, and the locks after it belong to the organization of the round.
+      if (!(await hasApprovalInstance(client, id, actor))) {
+        throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
+      }
+
       // ─── Lock §3 C-2 全局锁序 — the rollout lock must precede every row lock ────────────────────
       // BEFORE `BEGIN`, by construction: PostgreSQL fixes a transaction's isolation level at its
       // FIRST statement, so this read cannot live inside the transaction without foreclosing
@@ -12379,11 +12375,7 @@ export class ApprovalProductService {
         if (!handover) await client.query('BEGIN')
       }
 
-      const instanceResult = await client.query<ApprovalInstanceRow>(
-        `SELECT * FROM approval_instances WHERE id = $1 AND COALESCE(source_system, 'platform') = 'platform' FOR UPDATE`,
-        [id],
-      )
-      const instance = instanceResult.rows[0]
+      const instance = await lockApprovalInstance<ApprovalInstanceRow>(client, 'platform', id, actor)
       if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
@@ -12547,7 +12539,7 @@ export class ApprovalProductService {
       // can see this instance may learn its new version. The cancel-round gate already ran.
       if (request.action === 'handle' && request.handlerVersion !== undefined
         && request.handlerVersion !== instance.version
-        && (actorCanAct || await canReadApprovalInstance(client, actor.userId, id))
+        && (actorCanAct || await canReadApprovalInstance(client, actor.userId, id, actor))
         && !(actorCanAct && isIndependentHandler(runtimeGraph.nodes.find(node => node.key === currentNodeKey))
           && await this.onlyIndependentPeersSubmitted(client, instance, actor.userId, request.handlerVersion))) {
         throw new ServiceError('Approval instance version mismatch', 409, 'APPROVAL_VERSION_CONFLICT', {
@@ -14170,7 +14162,7 @@ export class ApprovalProductService {
       // the condition under which the enqueue below builds a completion event.
       if (resolution.status === 'approved' && isCancelRoundInstance(instance)) {
         const { evaluation, policySnapshotAtDecision, roundId } =
-          await this.evaluateCancelRoundFinalInLock(client, id)
+          await this.evaluateCancelRoundFinalInLock(client, id, actor)
         // The evaluation the C-3 closure below acts on. It starts as the in-lock evaluator's answer
         // and is REPLACED by `blocked` when C-1 declines on business grounds — C-3's two causes
         // (窗口/策略已关 ⇒ `expired`, 业务不可逆 ⇒ `blocked`) share one closure writer, and this is
@@ -14799,18 +14791,19 @@ export class ApprovalProductService {
     return dto
   }
 
-  async isTemplateRuntimeInstance(id: string): Promise<boolean> {
+  async isTemplateRuntimeInstance(id: string, access: OrgBoundAccess = {}): Promise<boolean> {
     if (!pool) throw new Error('Database not available')
 
+    const params: unknown[] = [id]
     const result = await pool.query<{ exists: boolean }>(
       `SELECT EXISTS(
         SELECT 1
         FROM approval_instances
         WHERE id = $1
           AND COALESCE(source_system, 'platform') = 'platform'
-          AND published_definition_id IS NOT NULL
+          AND published_definition_id IS NOT NULL${approvalInstanceOrgCondition(fenceOrgOf(access), 'approval_instances', params)}
       ) AS exists`,
-      [id],
+      params,
     )
 
     return Boolean(result.rows[0]?.exists)

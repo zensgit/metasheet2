@@ -3,6 +3,7 @@ import { Logger } from '../core/logger'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet } from '../org/object-org'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
+import { keepPrincipals } from '../org/principal-wall'
 import type { DingTalkDestinationRow } from '../services/automation-dingtalk'
 import type { AutomationDeps } from './automation-executor'
 import type { SendDingTalkGroupMessageConfig, SendDingTalkPersonMessageConfig } from './automation-actions'
@@ -37,11 +38,10 @@ export function normalizeNotificationRecipients(userIds: unknown): string[] {
   ))
 }
 
-interface NotificationRecipientGate {
-  ok: boolean
-  error?: string
-  rejected?: number
-}
+type NotificationRecipientGate =
+  /** The recipients to write to: in strict mode without those who are no active member of the sheet's organization. */
+  | { ok: true; recipients: string[] }
+  | { ok: false; error: string; rejected: number }
 
 /**
  * Every recipient must be on the platform's selectable-people roster (same as the button
@@ -56,6 +56,7 @@ export async function checkNotificationRecipients(
   let memberSet: Set<string>
   try {
     memberSet = await loadSheetMemberUserIdSet(queryFn, context.sheetId)
+    recipients = (await keepPrincipals(queryFn, { sheetId: context.sheetId }, { userIds: recipients })).userIds
   } catch (err) {
     logger.warn('[automation.send_notification] recipient roster unreadable; delivery refused', {
       sheetId: context.sheetId,
@@ -76,19 +77,20 @@ export async function checkNotificationRecipients(
     })
     return { ok: false, error: AUTOMATION_RECIPIENT_NOT_AUTHORIZED_ERROR, rejected }
   }
-  return { ok: true }
+  return { ok: true, recipients }
 }
 
 /**
  * The caller controls the transaction boundary. The returned event is for after commit only.
- * Replaying an idempotent insert does not manufacture a second realtime notification.
+ * Replaying an idempotent insert does not manufacture a second realtime notification. Strict mode answers the people it
+ * wrote to, and the event names them only.
  */
 export async function persistAutomationNotification(
   query: QueryFn,
   notification: { userIds: string[]; sheetId: string; recordId?: string; message: string; actorId?: string | null },
   idempotencyKey?: string,
 ) {
-  const { inserted } = await insertRecordSubscriptionNotifications(query, {
+  const { inserted, userIds } = await insertRecordSubscriptionNotifications(query, {
     ...notification,
     eventType: 'notification.sent',
     actorId: notification.actorId ?? null,
@@ -96,8 +98,9 @@ export async function persistAutomationNotification(
   })
   return {
     inserted,
+    userIds,
     emit(eventBus: AutomationDeps['eventBus']) {
-      if (inserted > 0) eventBus.emit('automation.notification', notification)
+      if (inserted > 0) eventBus.emit('automation.notification', userIds ? { ...notification, userIds } : notification)
     },
   }
 }

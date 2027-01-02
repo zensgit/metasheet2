@@ -5,7 +5,7 @@ import type { QueryResult } from 'pg'
 const mocks = vi.hoisted(() => ({ query: vi.fn() }))
 vi.mock('../../src/db/pg', () => ({ query: mocks.query }))
 
-import { createUserSession } from '../../src/auth/session-registry'
+import { createUserSession, revokeUserSession } from '../../src/auth/session-registry'
 
 const options = { sessionId: 'session', expiresAt: '2030-01-01T00:00:00.000Z' }
 
@@ -53,5 +53,31 @@ describe('createUserSession caller executor', () => {
       ipAddress: null, userAgent: null, createdAt: expect.any(String), updatedAt: expect.any(String),
     })
     await expect(createUserSession('user', { ...options, expectedAccessGeneration: 7 })).resolves.toBeNull()
+  })
+})
+
+describe('revokeUserSession caller executor', () => {
+  const by = { revokedBy: 'admin', reason: 'ended' }
+
+  beforeEach(() => {
+    mocks.query.mockReset().mockResolvedValue({ rows: [] })
+  })
+
+  it('sends the same statement on the transaction of the caller and nothing on the pool', async () => {
+    await expect(revokeUserSession('session', by)).resolves.toBeNull()
+    const sent = mocks.query.mock.calls[0]
+    mocks.query.mockClear()
+    const callerQuery = vi.fn<Parameters<typeof query>, Promise<QueryResult<never>>>().mockResolvedValue({ rows: [], command: 'UPDATE', rowCount: 0, oid: 0, fields: [] })
+    await expect(revokeUserSession('session', by, { query: callerQuery })).resolves.toBeNull()
+    expect(callerQuery.mock.calls).toEqual([sent])
+    expect(mocks.query).not.toHaveBeenCalled()
+  })
+
+  it('a missing table is no session on the pool and a failure of the transaction of the caller', async () => {
+    const error = Object.assign(new Error('schema absent'), { code: '42P01' })
+    mocks.query.mockRejectedValue(error)
+    await expect(revokeUserSession('session', by)).resolves.toBeNull()
+    const callerQuery = vi.fn<Parameters<typeof query>, Promise<QueryResult<never>>>().mockRejectedValue(error)
+    await expect(revokeUserSession('session', by, { query: callerQuery })).rejects.toBe(error)
   })
 })

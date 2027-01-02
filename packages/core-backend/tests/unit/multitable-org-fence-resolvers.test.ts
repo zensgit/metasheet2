@@ -315,7 +315,10 @@ describe('automation organization scope', () => {
       if (named && sql === SHEETS_OF_ORG_SQL && params[1] === 'org-b') return { rows: [{ id: target }] }
       if (named && sql.endsWith(ORG_OF_SHEET) && params[1] === 'sheet-b') return { rows: [{ id: target }] }
       if (named && sql.startsWith('SELECT 1 FROM meta_sheets')) return { rows: [{}] }
+      if (sql.startsWith('SELECT 1 FROM approval_templates')) return { rows: [{}] }
       if (named && sql.includes("->> 'system_kind'")) return { rows: [{ id: target }] }
+      // The record and the columns of the target are there, in the organization of their sheet only.
+      if (sql.startsWith('SELECT count(*)::int AS found')) return { rows: [{ found: params[2] === 'org-b' ? JSON.parse(String(params[0])).length : 0 }] }
       return query(sql, params)
     })
     const shape = (targetSheetId: string) => {
@@ -350,7 +353,8 @@ describe('automation organization scope', () => {
   it('keeps retry and resume bound to the original run sheet when the rule has changed sheets', async () => {
     const service = rulesOn(['sheet-b'])
     const rule = (await service.listRules('sheet-b'))[0]
-    vi.spyOn(service, 'getRule').mockResolvedValue(rule)
+    // 'trigger' is another sheet of the organization of the run.
+    const current = vi.spyOn(service, 'getRule').mockResolvedValue({ ...rule, sheet_id: 'trigger' })
     vi.spyOn(service.logs, 'getById').mockResolvedValue({
       id: 'run', sheetId: 'sheet-a', ruleId: rule.id, status: 'failed', steps: [],
       triggerEvent: { recordId: 'r' }, triggeredAt: new Date().toISOString(),
@@ -362,8 +366,15 @@ describe('automation organization scope', () => {
     } as never)
     const check = async (id?: string | null) => id === 'sheet-a'
     const missing = { status: 409, code: 'RULE_MISSING_OR_DISABLED' }
-    await expect(service.resumeExecution('pending', 'admin', check)).resolves.toMatchObject(missing)
-    await expect(service.retryExecution('run', 'admin', check)).resolves.toMatchObject(missing)
+    await expect(service.resumeExecution('pending', 'admin', check, { authenticatedTenantId: 'org-a' })).resolves.toMatchObject(missing)
+    await expect(service.retryExecution('run', 'admin', check, { authenticatedTenantId: 'org-a' })).resolves.toMatchObject(missing)
+    // For nobody's organization, and for another, the suspended run is not there, whatever the check of the route says.
+    for (const access of [undefined, { authenticatedTenantId: 'org-b' }]) {
+      await expect(service.resumeExecution('pending', 'admin', check, access)).resolves.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+    }
+    // Nor is it there for its own one when the rule is on a sheet of the other.
+    current.mockResolvedValue(rule)
+    await expect(service.resumeExecution('pending', 'admin', check, { authenticatedTenantId: 'org-a' })).resolves.toMatchObject({ status: 404, code: 'NOT_FOUND' })
   })
 
   it('scopes cross-base writes to the trigger sheet even when the actor owns both target bases', async () => {

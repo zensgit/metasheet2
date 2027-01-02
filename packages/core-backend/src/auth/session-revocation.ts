@@ -1,6 +1,7 @@
 import { Logger } from '../core/logger'
 import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from './user-access-transaction'
 import { query } from '../db/pg'
+import { assertOwnAccounts, GrantTargetOutsideOrgError } from '../org/grant-target'
 import { isDatabaseSchemaError } from '../utils/database-errors'
 import { declareUserAccess } from './user-access-lock'
 
@@ -133,6 +134,12 @@ export async function revokeUserSessions(
     reason: string
     /** Epoch milliseconds by which the request this write belongs to should have committed. */
     deadlineAt?: number
+    /**
+     * Strict mode, for a request that ends the sessions and changes nothing else: the organization it acts in. An
+     * account it does not look after once the key is held is refused (GrantTargetOutsideOrgError) and nothing is
+     * written. A watermark that belongs to a committed change names none: it is written wherever the account went since.
+     */
+    actingOrgId?: string
   },
 ): Promise<SessionRevocationSnapshot> {
   try {
@@ -141,13 +148,14 @@ export async function revokeUserSessions(
     // issued while this writer waited for the key is older than the watermark and is covered by it.
     const row = await transaction(async (client) => {
       await declareUserAccess(client, { exclusive: [userId] }, { deadlineAt: options.deadlineAt })
+      if (options.actingOrgId !== undefined) await assertOwnAccounts(client.query, options.actingOrgId, [userId])
       return writeWatermarkRow(client, userId, options)
     })
     return snapshotOf(row)
   } catch (error) {
     // Every failure is a failure, a missing table included: nothing here answers as if there were
     // simply no watermark to report. The caller decides how the item is answered.
-    if (!(error instanceof UserAccessOutcomeUnknownError)) reportWatermarkNotWritten(error)
+    if (!(error instanceof UserAccessOutcomeUnknownError || error instanceof GrantTargetOutsideOrgError)) reportWatermarkNotWritten(error)
     throw error
   }
 }
@@ -172,7 +180,8 @@ export async function passwordChangeSessionIssuedAt(userId: string, watermark: R
 
 /**
  * The outcome of the watermark write of a change that is already committed. A failure is handed back
- * as a value: it is neither swallowed nor thrown past the place that knows what took effect.
+ * as a value: it is neither swallowed nor thrown past the place that knows what took effect. Only the refusal
+ * of an account of another organization is thrown: nothing took effect, and the route answers it.
  */
 export async function sessionWatermarkOutcome(
   write: () => Promise<SessionRevocationSnapshot>,
@@ -180,6 +189,7 @@ export async function sessionWatermarkOutcome(
   try {
     return { written: true, revocation: await write() }
   } catch (error) {
+    if (error instanceof GrantTargetOutsideOrgError) throw error
     if (error instanceof UserAccessOutcomeUnknownError) return { written: false, outcomeUnknown: true }
     return { written: false }
   }

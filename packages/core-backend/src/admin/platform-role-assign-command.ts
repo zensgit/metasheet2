@@ -9,11 +9,13 @@ import type { AuthorizationInputPlan, AuthorizationInputTx } from '../rbac/autho
 import { assignUserRoles } from '../rbac/role-assignment'
 import type { RoleAssignmentResult } from '../rbac/role-assignment'
 import { AccessGraphUserUnavailableError } from '../directory/access-graph-mutex'
+import { assertOwnAccounts } from '../org/grant-target'
 import { assertPlatformActorAuthority, PlatformActorAuthorityLost } from './platform-actor-authority'
 import { lockRoleRowForShare, RoleRowMissingError } from './role-row-contract'
 import { syncLegacyAdminProfile } from './legacy-admin-profile'
 
-type PlatformRoleAssignInput = Readonly<{ actorId: string; userId: string; roleId: string; expectedUpdatedAt: number | null }>
+/** `orgId`: the organization the request acts in; strict mode refuses everybody without one. */
+type PlatformRoleAssignInput = Readonly<{ orgId?: string; actorId: string; userId: string; roleId: string; expectedUpdatedAt: number | null }>
 type PlatformRoleAssignContext = PlatformRoleAssignInput & Readonly<{ action: 'platform-role-assign'; plan: AuthorizationInputPlan }>
 
 function invalidContext(): never {
@@ -70,6 +72,8 @@ export async function assignPlatformUserRoleCommand(input: PlatformRoleAssignInp
   const context = Object.freeze({ actorId, userId, roleId, expectedUpdatedAt, action: 'platform-role-assign' as const, plan })
   return withAuthorizationInputTransaction(context.plan, async (tx) => {
     assertContext(tx, context)
+    // Strict mode: asked before the wait by the route and again here; a move of the home takes the same locks.
+    await assertOwnAccounts(tx.query, input.orgId, [context.userId])
     const roleState = tx.roleRows.get(context.roleId)
     if (roleState === 'missing') throw new RoleRowMissingError()
     if (roleState !== 'held') invalidContext()

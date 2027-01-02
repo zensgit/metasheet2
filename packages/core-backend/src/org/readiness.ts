@@ -9,6 +9,7 @@
  * enterprise, an actor or a timestamp: the response type below is the whole allowed shape (the switch's mode, booleans
  * and counts, plus the names of active plugins), and the route tests assert its exact keys.
  */
+import { isMultiOrgStrict } from './multi-org-mode'
 import type { HardRuleReport } from './hard-rule-scanner'
 import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
 import { readStrictModeReadiness, type StrictModeReadiness } from './strict-mode-readiness'
@@ -261,17 +262,28 @@ export interface HomeOrganizationReadiness {
   }
   /** Users with a membership (active or not) and no home organization. */
   usersWithoutHome: number
+  /** Users with no home organization who hold any right: a role, a code, a namespace, a delegated scope, a member group or
+   *  something shared with them (`mo.mo_user_holds_grants`). In strict mode no organization administers them, and once
+   *  this rule is enforced they are given no home either while they hold it. Has to be zero before isolation is turned on,
+   *  and is brought there by giving each a home, or taking the rights away, while the rule still is in `shadow`. */
+  usersWithRightsWithoutHome: number
   /** Directory sync members skipped by the last run of their connection because their home is elsewhere. */
   syncMembersSkipped: number
 }
 
-// The two blockers are the two queries of the switch guard (`mo.mo_oir_home_guard`), counting users.
-const HOME_SQL = `SELECT
+// The two blockers are the two queries of the switch guard (`mo.mo_oir_home_guard`), counting users. Who holds a right is
+// asked of those without a home only: the function reads thirteen tables for each. It leaves out the two roles that do not
+// keep a home from moving, and the administrator named by the account row alone; a purged account is nobody any more.
+const HOME_SQL = `WITH homeless AS MATERIALIZED (SELECT u.id, u.role FROM users u
+    WHERE u.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = u.id))
+  SELECT
   (SELECT count(*) FROM (SELECT 1 FROM user_orgs WHERE is_active GROUP BY user_id HAVING count(*) > 1) d) AS dual,
   (SELECT count(DISTINCT o.user_id) FROM user_orgs o WHERE o.is_active
      AND NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = o.user_id AND h.org_id = o.org_id)) AS outside,
   (SELECT count(DISTINCT o.user_id) FROM user_orgs o
     WHERE NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = o.user_id)) AS homeless,
+  (SELECT count(*) FROM homeless u WHERE u.role = 'admin'
+     OR EXISTS (SELECT 1 FROM user_roles held WHERE held.user_id = u.id) OR mo.mo_user_holds_grants(u.id)) AS homeless_rights,
   (SELECT count(*) FROM directory_home_org_reviews) AS skipped`
 
 /** Null on a database the MO-A3a migration has not reached yet. */
@@ -286,6 +298,7 @@ export async function readHomeOrganizationReadiness(query: IsolationRulesQuery):
     ready: blockers.activeInSeveralOrganizations === 0 && blockers.activeOutsideHome === 0,
     blockers,
     usersWithoutHome: n(row.homeless),
+    usersWithRightsWithoutHome: n(row.homeless_rights),
     syncMembersSkipped: n(row.skipped),
   }
 }
@@ -297,6 +310,8 @@ export type ReadinessReport = DirectorySourcesReadiness & {
   isolation: IsolationReadiness | null
   home: HomeOrganizationReadiness | null
   strictMode: StrictModeReadiness
+  /** Approvals no business page shows. GET /api/admin/approvals/unattributed lists them. */
+  approvalsWithoutOrganization?: number
   /** Null here: the scan reads every referencing row, so it runs on its own connection and only when asked for
    *  (hard-rule-scan-run.ts), and on production it is an owner step (O-1). The route fills it in. */
   hardRules: HardRuleReport | null
@@ -309,7 +324,12 @@ export async function readReadiness(
   const organization = await readOrganizationReadiness(query)
   const home = await readHomeOrganizationReadiness(query)
   const strictMode = await readStrictModeReadiness(query, organization !== null, activePlugins, closedSurfaces)
-  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode, hardRules: null }
+  const report: ReadinessReport = { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode, hardRules: null }
+  if (isMultiOrgStrict() && organization && home) {
+    const approvals = await query('SELECT count(*) AS total FROM approval_instances WHERE org_id IS NULL')
+    report.approvalsWithoutOrganization = n(approvals.rows[0]?.total)
+  }
+  return report
 }
 
 /** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */

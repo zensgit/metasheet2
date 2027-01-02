@@ -1,5 +1,6 @@
 import { ATTENDANCE_SELF_SERVICE_NAMESPACE } from '../auth/attendanceSelfServiceBackfill'
 import { claimNonEmptyLoginAliasesOrThrow } from '../auth/login-alias-service'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { assertAuthorizationInputTx, AuthorizationInputContractError } from '../rbac/authorization-input-brand'
 import {
   AUTHORIZATION_INPUT_LOCK_TIMEOUT_MS,
@@ -21,6 +22,8 @@ type AdminBatchBirthInput = Readonly<{
   department: string | null
   passwordHash: string
   roleId: string | null
+  /** The home organization of the account, and its first membership. Given in strict mode, and only there. */
+  orgId?: string
 }>
 
 type BirthContext = Readonly<{
@@ -31,6 +34,7 @@ type BirthContext = Readonly<{
   department: string | null
   passwordHash: string
   roleId: string | null
+  orgId: string | undefined
   roleIds: readonly string[]
   actors: readonly string[]
   plan: AuthorizationInputPlan
@@ -185,6 +189,7 @@ export async function createAdminBatchUserCommand(input: AdminBatchBirthInput): 
   const department = input.department
   const passwordHash = input.passwordHash
   const roleId = input.roleId ? input.roleId : null
+  const orgId = input.orgId
   const roleIds = Object.freeze(roleId ? [roleId] : [])
   const actors = Object.freeze([actorId])
   const witness = Object.freeze({ userIds: actors, admissionUserIds: actors })
@@ -201,11 +206,13 @@ export async function createAdminBatchUserCommand(input: AdminBatchBirthInput): 
     department,
     passwordHash,
     roleId,
+    orgId,
     roleIds,
     actors,
     plan,
   })
   if (actorId === userId) invalidContext()
+  if (!orgId && isMultiOrgStrict()) invalidContext()
   await withAuthorizationInputTransaction(plan, async (tx) => {
     assertShape(tx, context, [])
     await assertActorAuthority(tx, context)
@@ -228,6 +235,7 @@ export async function createAdminBatchUserCommand(input: AdminBatchBirthInput): 
         assignmentSource: 'creation',
         scope: { kind: 'platform-admin' },
         executor: tx,
+        homeOrgId: context.orgId,
       })
       assertReady(tx, context)
     }
@@ -238,5 +246,10 @@ export async function createAdminBatchUserCommand(input: AdminBatchBirthInput): 
       actorId: context.actorId,
       source: 'admin_batch_create',
     }, tx)
+    if (context.orgId) {
+      assertReady(tx, context)
+      // The first membership makes the organization the home of the account (mo.mo_uo_home).
+      await tx.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [context.userId, context.orgId])
+    }
   })
 }

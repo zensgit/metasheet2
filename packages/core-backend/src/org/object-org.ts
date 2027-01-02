@@ -30,6 +30,7 @@ export function fenceOrgOf(access: OrgBoundAccess): string | null | undefined {
 export const SHEETS_OF_ORG_SQL =
   'SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE s.id = ANY($1::text[]) AND b.org_id = $2'
 export const BASES_OF_ORG_SQL = 'SELECT id FROM meta_bases WHERE id = ANY($1::text[]) AND org_id = $2'
+const APPROVALS_OF_ORG_SQL = 'SELECT id FROM approval_instances WHERE id = ANY($1::text[]) AND org_id = $2'
 
 async function insideFence(
   query: ObjectOrgQuery, statement: string, ids: readonly string[], access: OrgBoundAccess,
@@ -57,6 +58,13 @@ export function basesInsideFence(query: ObjectOrgQuery, baseIds: readonly string
 
 export async function isBaseInsideFence(query: ObjectOrgQuery, baseId: string, access: OrgBoundAccess): Promise<boolean> {
   return (await basesInsideFence(query, [baseId], access)).has(baseId)
+}
+
+/** Of the given approval instances, those inside the fence of the access. One without an organization is in none. */
+export function approvalInstancesInsideFence(
+  query: ObjectOrgQuery, instanceIds: readonly string[], access: OrgBoundAccess,
+): Promise<ReadonlySet<string>> {
+  return insideFence(query, APPROVALS_OF_ORG_SQL, instanceIds, access)
 }
 
 /**
@@ -112,4 +120,14 @@ export function scopeTemplateInOrgSql(templateColumn: string, orgParameter: stri
     SELECT 1 FROM delegated_role_scope_templates own JOIN user_home_org h ON h.user_id = own.created_by
     WHERE own.id = ${templateColumn} AND h.org_id = ${orgParameter}
   )`
+}
+
+/**
+ * SQL after the last condition of a statement that reads approval instances: those of one organization, given as
+ * `fenceOrgOf` answers it. Undefined adds nothing. Null leaves none, and an instance without an organization never matches.
+ */
+export function approvalInstanceOrgCondition(org: string | null | undefined, alias: string, params: unknown[]): string {
+  if (org === undefined) return ''
+  params.push(org)
+  return ` AND ${alias}.org_id = $${params.length}`
 }

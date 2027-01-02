@@ -453,7 +453,42 @@ const subscription = (subscribe: boolean): SealedWrite => ({
   shows: (rows, _sent, fx) => rows.some(row => row.user_id === fx.users.aMember) === subscribe,
 })
 
+// ── Automation rules ──────────────────────────────────────────────────────────────────────────────────
+
+const ruleBody = (name: string) => (fx: MultiOrgFixture, set: ObjectSet) => ({
+  name, triggerType: 'record.created', triggerConfig: {}, enabled: false,
+  actionType: 'update_record', actionConfig: { fields: { [idOf(fx, set, 'field')]: 'value' } },
+})
+
+const ruleWrites = (sheets: string): Record<string, SealedWrite> => {
+  const deleteRule: SealedWrite = {
+    owner: 'aMember',
+    state: rowsOf('automation_rules', 'id', 'rule'),
+    shows: rows => rows.length === 0,
+    restore: async fx => {
+      const created = await made(fx, 'aMember', `/api/multitable/sheets/${idOf(fx, 'a', 'sheet')}/automations`, ruleBody(`${fx.objects.a.marker}-rule`)(fx, 'a'))
+      fx.objects.a.ids = { ...fx.objects.a.ids, rule: created.data.rule.id }
+    },
+  }
+  return {
+    [`POST ${sheets}/:sheetId/automations`]: {
+      owner: 'aMember', body: ruleBody(`added through ${sheets}`),
+      state: rowsOf('automation_rules', 'sheet_id', 'sheet'),
+      shows: (rows, sent) => rows.some(row => row.name === sent.name),
+    },
+    [`PATCH ${sheets}/:sheetId/automations/:ruleId`]: {
+      owner: 'aMember', body: () => ({ name: `renamed through ${sheets}` }),
+      state: rowsOf('automation_rules', 'id', 'rule'),
+      shows: (rows, sent) => rows.some(row => row.name === sent.name),
+    },
+    [`DELETE ${sheets}/:sheetId/automations/:ruleId`]: deleteRule,
+    [`OVERRIDE DELETE ${sheets}/:sheetId/automations/:ruleId`]: deleteRule,
+  }
+}
+
 export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
+  ...ruleWrites('/api/multitable/sheets'),
+  ...ruleWrites('/api/univer-meta/sheets'),
   'POST /api/multitable/webhooks': {
     owner: 'aMember', body: webhookBody,
     refusedAs: reply => reply.status === 422 && reply.code === 'CROSS_ORG_REFERENCE',

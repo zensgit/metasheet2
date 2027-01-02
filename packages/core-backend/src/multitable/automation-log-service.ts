@@ -118,10 +118,14 @@ export interface AutomationStats {
   avgDuration: number
 }
 
+/** A run whose rule is on a sheet of another organization by now belongs to neither. A rule that is gone says nothing. */
 function readableExecutions(access: OrgBoundAccess) {
   const runs = db.selectFrom('multitable_automation_executions')
   const visible = executionSheetIdsInFence(access)
-  return visible ? runs.where('sheet_id', 'in', visible) : runs
+  return visible
+    ? runs.where('sheet_id', 'in', visible).where(({ not, exists, selectFrom }) => not(exists(selectFrom('automation_rules as r').select('r.id')
+      .whereRef('r.id', '=', 'multitable_automation_executions.rule_id').where('r.sheet_id', 'not in', visible))))
+    : runs
 }
 
 export class AutomationLogService {
@@ -377,15 +381,13 @@ export class AutomationLogService {
   }
 
   /**
-   * Get a specific execution by ID.
+   * Get a specific execution by ID. Strict organization mode answers one of the organization of `reader` only, and nothing
+   * to a reader who names none. 'continuation' is work that has found the run by other means: what goes on with it, and a
+   * retry that looks up the runs it descends from.
    */
-  async getById(executionId: string): Promise<AutomationExecution | undefined> {
-    const row = await db
-      .selectFrom('multitable_automation_executions')
-      .selectAll()
-      .where('id', '=', executionId)
-      .executeTakeFirst()
-
+  async getById(executionId: string, reader: OrgBoundAccess | 'continuation' = {}): Promise<AutomationExecution | undefined> {
+    const runs = reader === 'continuation' ? db.selectFrom('multitable_automation_executions') : readableExecutions(reader)
+    const row = await runs.selectAll().where('id', '=', executionId).executeTakeFirst()
     return row ? toExecution(row) : undefined
   }
 

@@ -451,6 +451,7 @@ import { adminRoleMembersRouter } from './routes/admin-role-members'
 import { ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware, orgProfileRouter } from './routes/org-profile'
 import { adminDirectoryRouter } from './routes/admin-directory'
 import { adminOrgsRouter } from './routes/admin-orgs'
+import { adminApprovalsRouter } from './routes/admin-approvals'
 import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fence'
 import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
 import { strictSessionOrgMiddleware } from './routes/strict-session-org-middleware'
@@ -2606,6 +2607,8 @@ export class MetaSheetServer {
     this.app.use('/api/admin/directory', adminDirectoryRouter(directoryOptions))
     // MO-A2b: organization lifecycle and registry close (platform administrators; ensurePlatformAdmin in each handler).
     this.app.use('/api/admin/orgs', adminOrgsRouter())
+    // Approvals without an organization (platform administrators, read only).
+    this.app.use('/api/admin/approvals', adminApprovalsRouter())
     // Canonical Org MVP B2 (local departments/accounts/memberships CRUD) — mounted alongside
     // adminDirectoryRouter under the same base path, sharing its `ensurePlatformAdmin` RBAC gate.
     this.app.use('/api/admin/directory/local', adminDirectoryLocalRouter())
@@ -5138,8 +5141,8 @@ export class MetaSheetServer {
         },
         // T1-1 slice-2: apply due transfer/jump timeout effects (system actor, single-shot inside the
         // service transaction). Throws propagate to the scheduler's per-row catch → retried next tick.
-        onNodeEffect: async ({ instanceId, effect }) =>
-          new ApprovalProductService().applyNodeTimeoutEffect(instanceId, effect),
+        onNodeEffect: async ({ instanceId, effect, ...access }) =>
+          new ApprovalProductService().applyNodeTimeoutEffect(instanceId, effect, access),
       })
       this.logger.info('Approval SLA scheduler initialized')
     } catch (e) {
@@ -5581,8 +5584,8 @@ export class MetaSheetServer {
       // (`approval-comment-service.ts`) is FAIL-CLOSED (`async () => false`) — this is the ONE
       // place that opens it, by delegating to the SAME S1 predicate the routes themselves gate on
       // (a mentioned user can be notified iff they could read the instance).
-      setApprovalCommentNotifyChecker(async ({ instanceId, userId }) =>
-        canReadApprovalInstance(poolManager.get(), userId, instanceId))
+      setApprovalCommentNotifyChecker(async ({ instanceId, userId, actingOrgId }) =>
+        canReadApprovalInstance(poolManager.get(), userId, instanceId, { actingOrgId }))
       setApprovalCommentMentionDelivery((userId, event, payload, organizationId) =>
         collabService.sendTo(userId, event, payload, organizationId))
       // Realtime protection. The first read of the local switches and of the installation

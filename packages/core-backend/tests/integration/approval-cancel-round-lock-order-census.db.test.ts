@@ -855,7 +855,7 @@ describeIfDatabase(
       const method = source.slice(source.indexOf('private async evaluateCancelRoundFinalInLock('))
       const body = method.slice(0, method.indexOf('private async closeCancelRoundSystemTerminalInTxn('))
       expect(body.length).toBeGreaterThan(500)
-      const docLock = body.indexOf('FROM approval_instances WHERE id = $1 FOR UPDATE')
+      const docLock = body.indexOf("await lockApprovalInstance<ApprovalInstanceRow>(client, 'any', roundProbe.rows[0].document_id, access)")
       const roundLock = body.indexOf("WHERE engine_instance_id = $1 AND outcome = 'pending'\n        FOR UPDATE")
       expect(docLock, 'the document-instance FOR UPDATE was not found in the evaluator').toBeGreaterThan(-1)
       expect(roundLock, 'the round-row FOR UPDATE was not found in the evaluator').toBeGreaterThan(-1)
@@ -1292,7 +1292,7 @@ describeIfDatabase('WI-0 lock-order census (Q-F): the dispatchAction entry restr
     const serializableBegin = body.indexOf("await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE')")
     const plainBegin = body.indexOf("await client.query('BEGIN')")
     const rolloutAcquire = body.indexOf('await acquireAttendanceCalculationRolloutLock(')
-    const instanceRowLock = body.indexOf('FROM approval_instances WHERE id = $1')
+    const instanceRowLock = body.indexOf("await lockApprovalInstance<ApprovalInstanceRow>(client, 'platform', id, actor)")
     const reAssert = body.indexOf('const rolloutLockUnderRowLock = await resolveCancelRoundRolloutLockRequirementV1(client, id, request.action)')
 
     for (const offset of [preRead, serializableBegin, plainBegin, rolloutAcquire, instanceRowLock, reAssert]) {

@@ -1,7 +1,8 @@
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { ObjectOrgQuery } from '../org/object-org'
+import { assertPrincipals } from '../org/principal-wall'
 import { assertSheetReferences, CrossOrgReferenceError, ORG_OF_SHEET, orgOfSheetSql } from '../org/reference-wall'
-import { mapFieldType, normalizeJson, normalizeLinkIds } from './field-codecs'
+import { mapFieldType, normalizeJson, normalizeJsonArray, normalizeLinkIds } from './field-codecs'
 import { resolveForeignSheetId } from './link-writer-fence'
 import { assertPersonCells, type CellField } from './person-cell-wall'
 import type { RecordChange } from './record-write-service'
@@ -168,6 +169,49 @@ export async function assertAutomationPatchReferences(
   if (!record) return
   const { fields } = await assertLinkValueReferences(query, sheetId, [patch])
   await assertPersonCells(query, sheetId, [{ data: patch, previous: normalizeJson(record.data) }], fields)
+}
+
+/** A value that a setting writes into a field, or compares the field with. */
+export interface NamedValue { readonly fieldId: string; readonly value: unknown }
+
+/** The fields whose value is somebody: a person field, and who made or changed the record. */
+const PERSON_TYPES = new Set(['person', 'user', 'createdBy', 'modifiedBy'])
+
+/**
+ * The values a setting keeps for fields. That of a link names records, that of a person names people, and both have to be
+ * there as in a cell somebody fills in, the record in the sheet the link points to; any other value is a literal. What
+ * `stored` names for the same field may stay: a record that is gone, or is not where the link points by now, and somebody who
+ * has left. A run that writes them asks again. Values for fields nobody has are left to the check of the fields.
+ */
+export async function assertNamedValues(
+  query: ObjectOrgQuery, sheetId: string, named: readonly NamedValue[], stored: readonly NamedValue[] = [],
+): Promise<void> {
+  if (!isMultiOrgStrict() || !named.length) return
+  const { rows } = await query('SELECT id, type, property FROM meta_fields WHERE id = ANY($1::text[])', [[...new Set(named.map(({ fieldId }) => fieldId))]])
+  const fields = new Map((rows as Array<{ id: string; type: string; property: unknown }>).map(field => [field.id, field]))
+  const linksOf = (values: readonly NamedValue[]) => values.flatMap(({ fieldId, value }) =>
+    (mapFieldType(fields.get(fieldId)?.type ?? '') === 'link' ? normalizeLinkIds(value).map(id => ({ fieldId, id })) : []))
+  const peopleOf = (values: readonly NamedValue[]) => values.flatMap(({ fieldId, value }) =>
+    (PERSON_TYPES.has(fields.get(fieldId)?.type ?? '') ? normalizeJsonArray([value].flat()).map(id => ({ fieldId, id })) : []))
+  const use = ({ fieldId, id }: { fieldId: string; id: string }): string => JSON.stringify([fieldId, id])
+  const kept = new Set([...linksOf(stored), ...peopleOf(stored)].map(use))
+  const links = linksOf(named)
+  if (links.length) {
+    const found = await query(
+      `SELECT r.id, r.sheet_id, coalesce(${orgOfSheetSql('r.sheet_id')} = ${ORG_OF_SHEET}, false) AS own FROM meta_records r WHERE r.id = ANY($1::text[])`,
+      [[...new Set(links.map(({ id }) => id))], sheetId])
+    const records = new Map((found.rows as Array<{ id: string; sheet_id: string; own: boolean }>).map(record => [record.id, record]))
+    for (const link of links) {
+      const record = records.get(link.id)
+      const target = resolveForeignSheetId(fields.get(link.fieldId)!.property)
+      if (record?.own && target.kind === 'resolved' && target.sheetId === record.sheet_id) continue
+      if ((record && !record.own) || !kept.has(use(link))) throw new CrossOrgReferenceError()
+    }
+  }
+  const people = peopleOf(named)
+  const [old, added] = [true, false].map(known => people.filter(person => kept.has(use(person)) === known).map(({ id }) => id))
+  await assertPrincipals(query, { sheetId }, { userIds: added })
+  await assertPrincipals(query, { sheetId }, { userIds: old }, { userIds: old })
 }
 
 /** Partial batches commit per row. Check the whole selection before starting, then each write in its transaction. */

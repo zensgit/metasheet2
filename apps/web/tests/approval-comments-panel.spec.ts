@@ -331,6 +331,31 @@ describe('ApprovalCommentsPanel — delete flow re-hydrates the tombstone (appro
   })
 })
 
+describe('ApprovalCommentsPanel — a refused mention', () => {
+  it.each([
+    ['zh-CN', '请去掉该 @ 后再提交'],
+    ['en', 'Remove that mention and submit again'],
+  ] as const)('says what to do about it and keeps the draft (%s)', async (locale, text) => {
+    useLocale().setLocale(locale)
+    createCommentMock.mockRejectedValue(Object.assign(
+      new Error('A person or member group named here does not belong to this organization'), { status: 422, code: 'PRINCIPAL_NOT_IN_ORG' },
+    ))
+    const container = mount(ApprovalCommentsPanel, { instanceId: 'apv_1', currentUserId: 'u1' })
+    await flushUi()
+    const textarea = container.querySelector('textarea')!
+    textarea.value = 'please look'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    container.querySelector<HTMLButtonElement>('.meta-comment-composer__submit')!.click()
+    await flushUi()
+
+    expect(createCommentMock).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain(text)
+    expect(container.textContent).not.toContain('member group')
+    expect(container.querySelector('textarea')!.value).toBe('please look')
+  })
+})
+
 describe('ApprovalCommentsPanel — member-display-identity guard covers the MENTION DROPDOWN too (not just the thread list)', () => {
   // O-8 / F8-1: pins the zh-CN spelling of the ordinal (the English one is covered above).
   beforeEach(() => {

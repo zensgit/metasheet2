@@ -6,11 +6,11 @@
  */
 
 /**
- *   organization  gives or takes a right of somebody; the person has to be at home in the acting organization, unless a
- *                 platform administrator asks on the platform's own surfaces
+ *   organization  gives or takes a right of somebody; the person has to be at home in the acting organization, or, where a
+ *                 platform administrator asks on the platform's own surfaces, be one whose account it looks after
  *   catalogue     changes what a role is; the catalogue belongs to the deployment, a role the stock preparation made to
  *                 its organization
- *   platform      a platform administrator only, about anybody
+ *   platform      a platform administrator only, about no person
  *   follows       clears up after another write of this list, or decides where rights apply; gives nobody anything
  *   birth         makes an account, with what it starts with
  *   elsewhere     writes no right of anybody; its rows belong to the slice named
@@ -22,11 +22,13 @@ const GRANTS = 'integration/org-grant-writers.db.test.ts'
 const ROLES = 'integration/org-role-owners.db.test.ts'
 const GROUPS = 'integration/org-member-groups.db.test.ts'
 const HOME = 'integration/org-home.db.test.ts'
+const ACCOUNTS = 'integration/admin-account-own-org.db.test.ts'
 const PEOPLE = 'integration/org-people-candidates.db.test.ts'
 
 const OUTSIDE: Proof = [GRANTS, '$actor – $name: nobody outside the organization']
 const SCOPES: Proof = [GRANTS, '$actor – $name: only for a member at home here']
-const ANYWHERE: Proof = [GRANTS, 'the platform administrator – $name: also in another organization']
+const OWN: Proof = [GRANTS, 'the platform administrator – $name: only for the people of the own organization']
+const PURGED: Proof = [ACCOUNTS, 'the recycle bin is emptied and cleaned again for the own people only, and by the sweep for everybody']
 const SYNCHRONISED: Proof = [GRANTS, 'synchronises rights only to people of the organization of the connection']
 const FIRST_SIGN_IN: Proof = [GRANTS, 'gives the rights of the first sign-in only to somebody with a home organization']
 const CATALOGUE: Proof = [GRANTS, 'is changed by a platform administrator only: %s']
@@ -36,23 +38,23 @@ const MADE_ROLE: Proof = [ROLES, '$actor gives it $name only when it belongs her
 /** By the id of the writer in src/rbac/authorization-input-writers.ts. */
 export const WRITER_SCOPES: Readonly<Record<string, readonly [scope: WriterScope, how: string, proof?: Proof]>> = {
   'W-01': ['organization', 'callers check the person, the writer itself whose role it is', OUTSIDE],
-  'W-02': ['organization', 'callers check the person; a platform administrator takes a role from anybody', OUTSIDE],
+  'W-02': ['organization', 'callers check the person; a platform administrator takes also a role that may not be given', OUTSIDE],
   'W-03': ['follows', 'the scopes a revoked role carried, whichever organization they name', [GROUPS, 'names every scope that goes with a revoked role, also one that was kept from another organization']],
-  'W-04': ['platform', 'a delegate is refused every direct code (evaluateAuthorizationOperationAccess)', ANYWHERE],
-  'W-05': ['platform', 'as W-04', ANYWHERE],
-  'W-26': ['platform', 'as W-04', ANYWHERE],
+  'W-04': ['organization', 'a platform administrator only, about the own people; a delegate is refused every direct code (evaluateAuthorizationOperationAccess)', OWN],
+  'W-05': ['organization', 'as W-04', OWN],
+  'W-26': ['organization', 'as W-04', OWN],
   'W-07a': ['birth', 'without a home organization the account starts with no code', FIRST_SIGN_IN],
-  'W-07b': ['birth', 'the organization of the account is given with it and its role has to belong there', NEW_ACCOUNT],
+  'W-07b': ['birth', 'the organization of the account is given with it, without a name the one of the session, and its role has to belong there', NEW_ACCOUNT],
   'W-08': ['follows', 'mirrors the administrator role of W-01 and W-02 in the account row', OUTSIDE],
-  'W-10': ['platform', 'the batch of the accounts page', ANYWHERE],
-  'W-11': ['platform', 'takes everything from an account that is purged'],
+  'W-10': ['organization', 'the batch of the accounts page, about the own people', OWN],
+  'W-11': ['organization', 'takes everything from an account that is purged: one of the own people, or by the sweep whoever is due', PURGED],
   'W-12': ['organization', 'the person and the department are checked under the locks', SCOPES],
   'W-13': ['organization', 'the person and the member group are checked under the locks', SCOPES],
   'W-14': ['organization', 'the person and the template are checked under the locks', SCOPES],
   'W-14a': ['follows', 'the switch that comes with the first scope of W-12 to W-14', SCOPES],
   'W-14b': ['organization', 'the person is checked under the locks', SCOPES],
   'W-15': ['birth', 'as W-07b', NEW_ACCOUNT],
-  'W-16': ['organization', 'callers check the person; the platform commands write anybody', OUTSIDE],
+  'W-16': ['organization', 'callers check the person, the platform commands themselves as well', OUTSIDE],
   'W-17': ['follows', 'closes the namespaces a revoked role opened', OUTSIDE],
   'W-18': ['organization', 'the synchronisation keeps the people of the organization of its connection', SYNCHRONISED],
   'W-19': ['catalogue', 'platform administrator only', CATALOGUE],

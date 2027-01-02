@@ -326,7 +326,7 @@ suite('MO-A3a home organization (real tables)', () => {
       const readiness = async () => ((await sent(api().get('/api/admin/directory/sources/readiness'))).body.data as Row).home
       expect(await readiness()).toEqual({
         mode: 'shadow', ready: false, blockers: { activeInSeveralOrganizations: 1, activeOutsideHome: 1 },
-        usersWithoutHome: 0, syncMembersSkipped: 0,
+        usersWithoutHome: 0, usersWithRightsWithoutHome: expect.any(Number), syncMembersSkipped: 0,
       })
       expect((await switchRule('enforcing')).body.error?.code).toBe('SINGLE_HOME_DUAL_MEMBER')
 

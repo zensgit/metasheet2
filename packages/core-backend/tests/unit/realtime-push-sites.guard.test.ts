@@ -50,7 +50,7 @@ const reviewed: Record<string, Review[]> = {
     ['createCoreAPI → sendTo', 'sendTo', '$event', 'userId', pluginPush, '...organization'],
     ['createCoreAPI → join', 'join', 'join', 'this.injector.get(ICollabService).join(room, options)', plugin],
     ['startOnce', 'setCommentTargetReadChecker', 'comment:mention / comment:activity', '{ spreadsheetId, rowId, userId, actingOrgId }', mention],
-    ['startOnce', 'setApprovalCommentNotifyChecker', 'approval-comment:mention', '{ instanceId, userId }', approval],
+    ['startOnce', 'setApprovalCommentNotifyChecker', 'approval-comment:mention', '{ instanceId, userId, actingOrgId }', approval],
     ['startOnce', 'setApprovalCommentMentionDelivery', '$event', 'userId', approval],
     ['startOnce → setApprovalCommentMentionDelivery', 'sendTo', '$event', 'userId', approval, 'organizationId'],
   ],

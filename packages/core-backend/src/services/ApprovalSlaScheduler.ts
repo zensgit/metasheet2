@@ -61,6 +61,8 @@ export interface ApprovalSlaSchedulerOptions {
 export interface ApprovalNodeTimeoutEffectRequest {
   instanceId: string
   effect: 'transfer' | 'jump'
+  /** The organization of the approval; in strict mode only. */
+  actingOrgId?: string
 }
 
 /** Minimal DB surface the scheduler needs for node-timeout assignee resolution (pg Pool satisfies it). */
@@ -245,7 +247,7 @@ export class ApprovalSlaScheduler {
    * un-fired (retried next tick, at-least-once) and never breaks the rest of the batch or the tick.
    */
   private async fireNodeTimeouts(now: Date): Promise<void> {
-    let due: Array<{ instanceId: string; effect: string }> = []
+    let due: Array<{ instanceId: string; effect: string; actingOrgId?: string }> = []
     try {
       due = await this.metrics.scanNodeTimeouts(now)
     } catch (error) {
@@ -264,7 +266,7 @@ export class ApprovalSlaScheduler {
           // Slice-2 state-mutating effects: the service call owns the single-shot consumption inside
           // its transaction — no markNodeTimeoutFired here. A throw leaves the row un-fired (nothing
           // mutated) and it retries next tick.
-          const outcome = await this.onNodeEffect({ instanceId: row.instanceId, effect: row.effect })
+          const outcome = await this.onNodeEffect({ ...row, effect: row.effect })
           this.logger.info(`Node-timeout ${row.effect} for ${row.instanceId}: ${outcome}`)
         } else {
           // auto_* (runtime-inert) or an unwired effect hook — leave the row un-fired rather than

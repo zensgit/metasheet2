@@ -62,7 +62,7 @@ const QUALIFIERS: ReadonlySet<string> = new Set(['qualify', 'qualified', 'quoteI
 
 export const PENDING_COLUMN = '(to add)'
 /** The unreadable part of a statement. */
-const HOLE = '\u0000'
+export const HOLE = '\u0000'
 
 export interface InsertSite {
   /** `<table> | <file> | <enclosing declaration> | <digest>`, `~2`… for identical statements in one declaration. */
@@ -107,17 +107,17 @@ export function readSource(row: TableClassEntry, columns: ReadonlySet<string>): 
 const printer = ts.createPrinter({ removeComments: true })
 const collapse = (text: string) => text.replace(/\s+/g, ' ').trim()
 
-function unwrap(node: ts.Expression): ts.Expression {
+export function unwrap(node: ts.Expression): ts.Expression {
   let at = node
   while (ts.isAsExpression(at) || ts.isTypeAssertionExpression(at) || ts.isParenthesizedExpression(at)
     || ts.isSatisfiesExpression(at) || ts.isNonNullExpression(at)) at = at.expression
   return at
 }
 
-const isPlus = (node: ts.Node): node is ts.BinaryExpression =>
+export const isPlus = (node: ts.Node): node is ts.BinaryExpression =>
   ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
 
-function plusOperands(node: ts.Expression): ts.Expression[] {
+export function plusOperands(node: ts.Expression): ts.Expression[] {
   return isPlus(node) ? [...plusOperands(node.left), ...plusOperands(node.right)] : [node]
 }
 
@@ -206,7 +206,7 @@ function bindingOf(name: string, from: ts.Node): Binding {
   return { kind: 'opaque' }
 }
 
-class Sources {
+export class Sources {
   private readonly parsed = new Map<string, ts.SourceFile | null>()
   constructor(readonly root: string, readonly overrides: Overrides) {}
 
@@ -547,7 +547,7 @@ function builderColumns(sources: Sources, call: ts.CallExpression, deps: ts.Node
 /* ───────────────────────────── the census ───────────────────────────── */
 
 /** `Class.method` / `function` / `const` names from the outermost declaration in. */
-function enclosingName(node: ts.Node, source: ts.SourceFile): string {
+export function enclosingName(node: ts.Node, source: ts.SourceFile): string {
   const names: string[] = []
   for (let at: ts.Node | undefined = node; at; at = at.parent) {
     if ((ts.isFunctionDeclaration(at) || ts.isMethodDeclaration(at) || ts.isPropertyDeclaration(at) || ts.isFunctionExpression(at))

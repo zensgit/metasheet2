@@ -1,5 +1,5 @@
 import { transaction, query } from '../db/pg'
-import { assertGrantTargets, GrantTargetOutsideOrgError } from '../org/grant-target'
+import { assertGrantTargets, assertOwnAccounts, GrantTargetOutsideOrgError } from '../org/grant-target'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { mayGiveRole } from '../org/role-home-org'
 import { PrincipalNotInOrgError } from '../org/principal-refusal'
@@ -27,13 +27,16 @@ export type AuthorizationOperationAccess = { kind: 'platform' } | { kind: 'deleg
 function assertActiveActor(actor: Record<string, unknown> | undefined): void {
   if (!actor || actor.is_active !== true || actor.activation_status !== 'activated' || actor.deleted_at || actor.purged_at) return deny(403, 'FORBIDDEN')
 }
+function isPlatformActor(snapshot: OperationSnapshot, actorId: string): boolean {
+  return snapshot.actor?.role === 'admin' || snapshot.memberships.some(row => row.user_id === actorId && row.role_id === 'admin')
+}
 /** Rights are derived only from the current fenced or repeatable-read snapshot. */
 export function evaluateAuthorizationOperationAccess(snapshot: OperationSnapshot, actorId: string, input: AuthorizationOperationRequest, impact: AuthorizationOperationReceipt['impact']): AuthorizationOperationAccess {
   const actor=snapshot.actor ?? undefined
   assertActiveActor(actor)
   const roles=snapshot.memberships.filter(row=>row.user_id===actorId)
   if (isExceptionAction(input.action) && !roles.some(row=>row.role_id==='admin')) return deny(403,'FORBIDDEN')
-  if (actor?.role==='admin' || roles.some(row=>row.role_id==='admin')) {
+  if (isPlatformActor(snapshot, actorId)) {
     if (!snapshot.target || snapshot.target.deleted_at || snapshot.target.purged_at) return deny(404, 'NOT_FOUND')
     return {kind:'platform'}
   }
@@ -104,8 +107,9 @@ async function readReceipt(run: OperationQuery, actorId: string, id: string): Pr
 }
 /**
  * What a decision is made on. In strict mode a delegated administrator decides about people at home in the organization
- * only, and a role another organization made is refused like one that does not exist. What was decided before (`decided`) is
- * told also when the role is gone since.
+ * only, a platform administrator about the accounts it looks after, and a role another organization made is refused like one
+ * that does not exist. What was decided before (`decided`) is told also when the role is gone since. Whoever is neither is
+ * refused by the evaluation of their rights, whomever they name.
  */
 async function readDecisionSnapshot(
   run: OperationQuery, actorId: string, input: AuthorizationOperationRequest, orgId?: string, decided = false,
@@ -113,9 +117,9 @@ async function readDecisionSnapshot(
   const snapshot = await readOperationSnapshot(run, actorId, input, orgId)
   if (!isMultiOrgStrict()) return snapshot
   const delegated = Boolean(snapshot.delegatedWitness?.namespaces.length)
-  if (delegated) {
+  if (delegated || isPlatformActor(snapshot, actorId)) {
     assertActiveActor(snapshot.actor ?? undefined)
-    await assertGrantTargets(run, orgId, [input.targetUserId])
+    await (delegated ? assertGrantTargets : assertOwnAccounts)(run, orgId, [input.targetUserId])
   }
   // A platform administrator takes away also what may not be given.
   if (decided || !isRoleAction(input.action) || (!delegated && input.action.kind === 'role.revoke')) return snapshot
@@ -182,7 +186,7 @@ export async function getAuthorizationOperation(actorId: string, clientOperation
     try {
       snapshot = await readDecisionSnapshot(run, actorId, row.action, orgId, true)
     } catch (error) {
-      // An operation on somebody who is not of the organization (any more) is not there for its delegate.
+      // An operation on somebody who is not of the organization (any more) is not there.
       if (error instanceof GrantTargetOutsideOrgError) return unknown
       throw error
     }
@@ -197,11 +201,17 @@ export async function commitAuthorizationOperation(actorId: string, input: Autho
 async function commitAuthorizationOperationWithinDeadline(actorId: string, input: AuthorizationOperationCommitRequest, syncLegacyAdminProfile: (userId: string, enabled: boolean, query: OperationQuery) => Promise<void>, signal: AbortSignal, deadlineAt: number, orgId?: string): Promise<AuthorizationOperationLookup> {
   const { clientOperationId, expectedVersion, ...request } = input
   const requestDigest = operationDigest({ actorId, expectedVersion, request })
+  const read: OperationQuery = (sql, params) => query(sql, params)
   for (let attempt = 0; attempt < 2; attempt += 1) {
     // This pre-read plans locks only; no authority or success is decided from it.
-    const known = await readReceipt((sql, params) => query(sql, params), actorId, clientOperationId)
+    const known = await readReceipt(read, actorId, clientOperationId)
     if (signal.aborted) return deny(503, 'AUTHORIZATION_OPERATION_OUTCOME_UNKNOWN')
     const actual = known?.action ?? request
+    // But a refusal in strict mode: whether an account of another organization is in use at the moment is not told either.
+    if (isMultiOrgStrict()) {
+      await readActorOnly(read, actorId)
+      await assertOwnAccounts(read, orgId, [actual.targetUserId])
+    }
     const ids = [...new Set([actorId, actual.targetUserId])].sort()
     const memberships = await query<{ role_id: string }>('SELECT DISTINCT role_id::text AS role_id FROM user_roles WHERE user_id::text = ANY($1::text[])', [ids])
     const plannedRoles = [...new Set([...memberships.rows.map(row => row.role_id), ...(isRoleAction(actual.action) ? [actual.action.roleId] : [])])].sort()

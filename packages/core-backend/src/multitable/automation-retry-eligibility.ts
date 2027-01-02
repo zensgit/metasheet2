@@ -3,6 +3,7 @@ import {
   EVENT_DEDUP_LEDGER_SWEEP_INTERVAL_MS,
   EVENT_DEDUP_RETENTION_DAYS,
 } from './automation-event-dedup'
+import { SEND_EMAIL_OUTCOME_REASONS } from '../services/notification-delivery-outcome'
 import { TARGET_RECORD_MISSING_SKIP_REASON } from './automation-executor'
 import { isClassBOutboundEnabled } from './automation-outbound-intent'
 import { enumerateRuleActions } from './automation-rule-fingerprint'
@@ -143,6 +144,11 @@ export function isTargetRecordMissingSkippedExecution(execution: {
     && !Array.isArray(step.output)
     && (step.output as Record<string, unknown>).reason === TARGET_RECORD_MISSING_SKIP_REASON
   ))
+}
+
+/** Some receivers of one of its emails have it and others do not. A step in a branch leaves only its error on record. */
+export function isEmailPartlySent(execution: { steps?: ReadonlyArray<{ error?: string }> | null }): boolean {
+  return (execution.steps ?? []).some(({ error }) => error?.includes(SEND_EMAIL_OUTCOME_REASONS.partlySent))
 }
 
 export function isWithinAutomationRetryWindow(triggeredAt: string, nowMs = Date.now()): boolean {

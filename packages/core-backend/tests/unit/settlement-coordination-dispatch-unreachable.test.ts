@@ -36,7 +36,7 @@ describe('the policy-refusal branch is unreachable in handed-over mode (r6.1 §1
     const body = SOURCE.slice(start, end)
     // Handed over, only a cancel-round instance gets past the row lock (Codex S3 §4 B): the refusal
     // comes right after the instance row is read, before the gate and before any write.
-    const rowRead = body.indexOf("FOR UPDATE`")
+    const rowRead = body.indexOf('await lockApprovalInstance<ApprovalInstanceRow>(')
     const cancelRoundOnly = body.indexOf('if (handover && !isCancelRoundInstance(instance)) {')
     expect(rowRead).toBeGreaterThan(-1)
     expect(cancelRoundOnly).toBeGreaterThan(rowRead)

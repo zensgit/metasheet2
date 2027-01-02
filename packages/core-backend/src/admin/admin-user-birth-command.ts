@@ -8,6 +8,7 @@ import {
   tryAcquireAttendanceCalculationRolloutLockForBirthV1,
 } from '../attendance/w4c0-identity'
 import type { CanonicalAttendanceRolloutOrgKeyV1 } from '../attendance/w4c0-identity'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { PlatformActorAuthorityLost } from './platform-actor-authority'
 import { RoleRowMissingError } from './role-row-contract'
 import { assertAuthorizationInputTx, AuthorizationInputContractError } from '../rbac/authorization-input-brand'
@@ -103,6 +104,7 @@ export type AdminUserBirthInput = {
   isActive: boolean
   roleId: string
   admissionNamespaces: readonly string[]
+  /** The home organization of the account, and its first membership. Strict mode makes no account without one. */
   attendanceOrgId: string | null
   attendanceGroupId: string | null
   attendanceGroupName: string | null
@@ -234,6 +236,7 @@ function freezeBirth(input: AdminUserBirthInput): BirthContext {
   if (roleId.trim() !== roleId) invalid('birth_input')
   const passwordHash = requiredText(input.passwordHash, 'birth_input')
   if (passwordHash.length === 0) invalid('birth_input')
+  if (!input.attendanceOrgId && isMultiOrgStrict()) invalid('birth_home_org')
   const directPermissions = stringList(input.directPermissions, 'birth_input')
   const admissionNamespaces = stringList(input.admissionNamespaces, 'birth_input')
   const actorIds = Object.freeze([actorId])

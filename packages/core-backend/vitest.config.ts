@@ -284,6 +284,8 @@ export default defineConfig({
       // First admission and linking of people through a directory: a scratch database of their own; approval-db lane of plugin-tests.yml.
       'tests/integration/identity-first-admission-org.db.test.ts',
       'tests/integration/identity-link-existing-org.db.test.ts',
+      // The account of a person, administered from their own organization: its own scratch database; approval-db lane of plugin-tests.yml.
+      'tests/integration/admin-account-own-org.db.test.ts',
       // MO-S1 strict sessions: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/strict-session.db.test.ts',
       // MO-S2a entry matrix (own scratch database); approval-db lane of plugin-tests.yml.
@@ -318,10 +320,13 @@ export default defineConfig({
       'tests/integration/multitable-cross-org-values-wall.db.test.ts',
       'tests/integration/approval-projection-org.db.test.ts',
       'tests/integration/approval-breach-org.db.test.ts',
+      'tests/integration/automation-org-rules.db.test.ts',
       'tests/integration/org-people-grants.db.test.ts',
       'tests/integration/org-people-cells.db.test.ts',
       'tests/integration/org-grant-writers.db.test.ts',
       'tests/integration/org-role-owners.db.test.ts',
+      'tests/integration/approval-read-org.db.test.ts',
+      'tests/integration/approval-action-org.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.

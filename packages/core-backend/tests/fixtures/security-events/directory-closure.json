@@ -2275,7 +2275,7 @@
       "symbol": "result",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "8f8fc92d7747cc664b542202822ada419ecdd45dd564c6cca75504d3e1ce4eb1",
+      "sha256": "c929b9a9b918fbc509ac9a1b9ef8d081f7da83b90c38abdc50fd292a2f9dff23",
       "coverage": "pending_other_source"
     },
     {
@@ -4499,6 +4499,14 @@
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "5eca8b66ffe45be3e2e6c52749b89eaa06353c6d6283eb00094063ffa91f6a80",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-service.ts",
+      "symbol": "rulesHaveToWait",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "18a602af2cb63222efca8f12fa510a927b87fa473e33867047dcd1835f0e7709",
       "coverage": "pending_other_source"
     },
     {
@@ -6860,7 +6868,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 13,
-      "sha256": "10e374ec317bf282e6582d491eb64520a4cd8b31a33d0769dc8c19280863a145",
+      "sha256": "42583931047e06daee6b61a94fb5a126a795bf9558a281fea378bb1a588a27f2",
       "coverage": "pending_other_source"
     },
     {

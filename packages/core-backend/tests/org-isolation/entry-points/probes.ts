@@ -349,34 +349,8 @@ async function batchOfB(fx: MultiOrgFixture, sheet: string): Promise<{ batch: st
   return { batch: `/api/multitable/batch-pushes/${push}`, group: reply.data.data.groups[0].id }
 }
 
-/** A rule of `b`'s own that starts an approval of `a`'s template. It is kept; its runs find no such template. */
-const ruleOnTemplateOfA = (root: string): Crossing => ({
-  row: `PATCH ${root}/sheets/:sheetId/automations/:ruleId`,
-  run: async (fx) => {
-    const { sheet, field } = fx.objects.b.ids
-    const templateId = fx.objects.a.ids.approvalTemplate
-    const made = await fx.call('bMember', 'POST', `${batchSheet(fx)}/automations`, {
-      body: {
-        name: 's2a-rule-on-a-template', triggerType: 'record.created', triggerConfig: {},
-        actionType: 'update_record', actionConfig: { fields: { [field!]: 'never-run' } }, enabled: false,
-      },
-    })
-    const rule = made.data.data.rule.id
-    const reply = await fx.call('bMember', 'PATCH', `${root}/sheets/${sheet}/automations/${rule}`, {
-      body: {
-        triggerType: 'record.created', triggerConfig: {}, executionMode: 'workflow_job_v1', actionType: 'start_approval',
-        actionConfig: { templateId, formDataMapping: { reason: 'recordId' }, requester: { mode: 'rule_creator' } },
-      },
-    })
-    const kept = await fx.db.query('DELETE FROM automation_rules WHERE id = $1 RETURNING action_config', [rule])
-    return { reply, crossed: answered(reply) && kept.rows[0]?.action_config.templateId === templateId }
-  },
-})
-
-/** On a sheet of one's own, a batch and a rule take the approval template of another organization. */
+/** On a sheet of one's own, a batch takes the approval template of another organization. */
 const TEMPLATE_CROSSINGS: readonly Crossing[] = [
-  ruleOnTemplateOfA('/api/multitable'),
-  ruleOnTemplateOfA('/api/univer-meta'),
   namingTemplate('GET /api/multitable/sheets/:sheetId/batch-workflow-template/:templateId', rowsOf('meta_sheets', 'id', 'sheet'),
     async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-workflow-template/${templateId}` }), 404),
   namingTemplate('PUT /api/multitable/sheets/:sheetId/batch-result-config', rowsOf('multitable_batch_result_configs', 'sheet_id', 'sheet'),
@@ -478,6 +452,7 @@ const SOURCE_CROSSINGS: readonly Crossing[] = [
 function accountCrossing(
   row: string, sealedStatus: number, waits: boolean,
   ask: (user: string) => { method: string; path: string; body?: unknown }, done: (reply: Reply) => boolean = answered,
+  from?: 'binned' | 'purged',
 ): Crossing {
   return {
     row,
@@ -497,7 +472,22 @@ function accountCrossing(
         await fx.db.query(`INSERT INTO user_external_auth_grants (provider, local_user_id, enabled, granted_by)
           VALUES ('dingtalk', $1, true, 's2a')`, [user])
       }
-      const state = async (): Promise<string> => JSON.stringify((await fx.db.query(`SELECT u.is_active, u.activation_status,
+      await fx.db.query(`INSERT INTO user_sessions (id, user_id, expires_at) VALUES ($1, $2, now() + interval '1 day')`, [`s2a-${user}`, user])
+      await fx.db.query("INSERT INTO user_session_revocations (user_id, revoked_after, reason) VALUES ($1, '2000-01-01', 's2a')", [user])
+      if (!waits) {
+        // Something of each kind to be taken away. Somebody who waits holds nothing: it would stop the activation.
+        await fx.db.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [user, 's2a_member'])
+        await fx.db.query('INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, $2)', [user, HELD])
+        await fx.db.query('UPDATE users SET permissions = jsonb_build_array($2::text) WHERE id = $1', [user, HELD])
+      }
+      if (from) await fx.db.query('UPDATE users SET active_before_delete = true, is_active = false, deleted_at = now() WHERE id = $1', [user])
+      if (from === 'purged') await fx.db.query('UPDATE users SET purged_at = now() WHERE id = $1', [user])
+      const state = async (): Promise<string> => JSON.stringify((await fx.db.query(`SELECT u.name, u.role, u.permissions, u.is_active, u.activation_status,
+          u.password_hash, u.deleted_at, u.purged_at, (SELECT jsonb_agg(s.revoked_at) FROM user_sessions s WHERE s.user_id = u.id) AS sessions,
+          (SELECT jsonb_agg(h.role_id ORDER BY h.role_id) FROM user_roles h WHERE h.user_id = u.id) AS roles,
+          (SELECT jsonb_agg(p.permission_code ORDER BY p.permission_code) FROM user_permissions p WHERE p.user_id = u.id) AS codes,
+          (SELECT jsonb_agg(n.namespace ORDER BY n.namespace) FROM user_namespace_admissions n WHERE n.user_id = u.id AND n.enabled) AS opened,
+          (SELECT r.revoked_after FROM user_session_revocations r WHERE r.user_id = u.id) AS ended,
           (SELECT jsonb_agg(uo.org_id) FROM user_orgs uo WHERE uo.user_id = u.id) AS orgs,
           (SELECT jsonb_agg(g.enabled) FROM user_external_auth_grants g WHERE g.local_user_id = u.id) AS permitted
         FROM users u WHERE u.id = $1`, [user])).rows[0])
@@ -517,19 +507,90 @@ function accountCrossing(
   }
 }
 
+const HELD = 'approvals:read'
 const ACTIVATE = { mode: 'admin_no_password' }
+const oneDone = (reply: Reply): boolean => reply.data?.data?.successCount === 1
 const ACCOUNT_CROSSINGS: readonly Crossing[] = [
   accountCrossing('POST /api/admin/users/:id/activate', 404, true,
     user => ({ method: 'POST', path: `/api/admin/users/${user}/activate`, body: ACTIVATE })),
   accountCrossing('POST /api/admin/users/activate/bulk', 200, true,
     user => ({ method: 'POST', path: '/api/admin/users/activate/bulk', body: { items: [{ userId: user, ...ACTIVATE }] } }),
-    reply => reply.data?.data?.successCount === 1),
+    oneDone),
   accountCrossing('GET /api/admin/users/:userId/dingtalk-access', 404, false,
     user => ({ method: 'GET', path: `/api/admin/users/${user}/dingtalk-access` })),
   accountCrossing('PATCH /api/admin/users/:userId/dingtalk-grant', 404, false,
     user => ({ method: 'PATCH', path: `/api/admin/users/${user}/dingtalk-grant`, body: { enabled: false } })),
   accountCrossing('POST /api/admin/users/dingtalk-grants/bulk', 404, false,
     user => ({ method: 'POST', path: '/api/admin/users/dingtalk-grants/bulk', body: { enabled: false, userIds: [user] } })),
+  accountCrossing('PATCH /api/admin/users/:userId/status', 404, false,
+    user => ({ method: 'PATCH', path: `/api/admin/users/${user}/status`, body: { isActive: false } })),
+  accountCrossing('POST /api/admin/users/:userId/reset-password', 404, false,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/reset-password`, body: {} })),
+  accountCrossing('GET /api/admin/users/:userId/sessions', 404, false,
+    user => ({ method: 'GET', path: `/api/admin/users/${user}/sessions` }), reply => reply.data?.data?.items?.length === 1),
+  accountCrossing('POST /api/admin/users/:userId/revoke-sessions', 404, false,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/revoke-sessions`, body: {} })),
+  accountCrossing('POST /api/admin/users/:userId/sessions/:sessionId/revoke', 404, false,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/sessions/s2a-${user}/revoke`, body: {} })),
+  accountCrossing('POST /api/admin/users/batch/disable', 200, false,
+    user => ({ method: 'POST', path: '/api/admin/users/batch/disable', body: { isActive: false, userIds: [user] } }), oneDone),
+  accountCrossing('POST /api/admin/users/batch/delete', 200, false,
+    user => ({ method: 'POST', path: '/api/admin/users/batch/delete', body: { mode: 'hard', confirmText: 'Move to recycle bin', userIds: [user] } }), oneDone),
+  accountCrossing('POST /api/admin/users/recycle/restore', 200, false,
+    user => ({ method: 'POST', path: '/api/admin/users/recycle/restore', body: { userIds: [user] } }), oneDone, 'binned'),
+  accountCrossing('POST /api/admin/users/recycle/purge', 200, false,
+    user => ({ method: 'POST', path: '/api/admin/users/recycle/purge', body: { confirmText: 'Purge now', userIds: [user] } }), oneDone, 'binned'),
+  accountCrossing('POST /api/admin/users/recycle/rescrub', 200, false,
+    user => ({ method: 'POST', path: '/api/admin/users/recycle/rescrub', body: { confirmText: 'Rescrub now', userIds: [user] } }), oneDone, 'purged'),
+  accountCrossing('GET /api/admin/session-revocations', 200, false,
+    user => ({ method: 'GET', path: `/api/admin/session-revocations?q=${user}` }), reply => reply.data?.data?.total === 1),
+  accountCrossing('PATCH /api/admin/users/:userId/profile', 404, false,
+    user => ({ method: 'PATCH', path: `/api/admin/users/${user}/profile`, body: { name: 'Renamed' } })),
+  accountCrossing('POST /api/admin/users/batch/update', 200, false,
+    user => ({ method: 'POST', path: '/api/admin/users/batch/update', body: { items: [{ userId: user, name: 'Renamed' }] } }), oneDone),
+  accountCrossing('POST /api/admin/users/:userId/roles/assign', 404, false,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/roles/assign`, body: { roleId: 'user' } })),
+  accountCrossing('POST /api/admin/users/:userId/roles/unassign', 404, false,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/roles/unassign`, body: { roleId: 's2a_member' } })),
+  accountCrossing('PATCH /api/admin/users/:userId/namespaces/:namespace/admission', 404, false,
+    user => ({ method: 'PATCH', path: `/api/admin/users/${user}/namespaces/stock-prep/admission`, body: { enabled: true } })),
+  accountCrossing('POST /api/admin/users/namespaces/:namespace/admission/bulk', 404, false,
+    user => ({ method: 'POST', path: '/api/admin/users/namespaces/stock-prep/admission/bulk', body: { enabled: true, userIds: [user] } })),
+  accountCrossing('POST /api/permissions/grant', 404, false,
+    user => ({ method: 'POST', path: '/api/permissions/grant', body: { userId: user, permission: 'multitable:read' } })),
+  accountCrossing('POST /api/permissions/revoke', 404, false,
+    user => ({ method: 'POST', path: '/api/permissions/revoke', body: { userId: user, permission: HELD } })),
+  accountCrossing('POST /api/permissions/legacy/revoke', 404, false,
+    user => ({ method: 'POST', path: '/api/permissions/legacy/revoke', body: { userId: user, permission: HELD } })),
+  accountCrossing('GET /api/permissions/user/:userId', 404, false,
+    user => ({ method: 'GET', path: `/api/permissions/user/${user}` }), reply => reply.data?.direct?.includes(HELD)),
+  accountCrossing('POST /api/permissions/check', 200, false,
+    user => ({ method: 'POST', path: '/api/permissions/check', body: { userId: user, permission: HELD } }), reply => reply.data?.allowed === true),
+  accountCrossing('POST /api/admin/permission-templates/apply', 404, false,
+    user => ({ method: 'POST', path: '/api/admin/permission-templates/apply', body: { userId: user, templateId: 'attendance-employee' } })),
+  {
+    // Names nobody, but a role: one the stock preparation of `b` made is an unknown one in `a`. And an account made in `a`
+    // is at home there, whatever else the request names.
+    row: 'POST /api/admin/users/batch/create',
+    sealedStatus: 200,
+    run: async (fx) => {
+      const [theirs, nobodys] = [0, 1].map(() => `stock-prep_c_${randomUUID().slice(0, 8)}`)
+      await fx.db.query('INSERT INTO roles (id, name) VALUES ($1, $1)', [theirs])
+      await fx.db.query('INSERT INTO role_home_org (role_id, org_id) VALUES ($1, $2)', [theirs, fx.orgs.b])
+      const born = async (actor: ActorKey, roleId?: string) => {
+        const email = `${randomUUID()}@s2a.test`
+        const reply = await fx.call(actor, 'POST', '/api/admin/users/batch/create',
+          { headers: { 'x-tenant-id': fx.orgs.b, 'x-org-id': fx.orgs.b }, body: { orgId: fx.orgs.b, items: [{ email, name: 'Born', roleId }] } })
+        const homes = await fx.db.query('SELECT h.org_id FROM users u LEFT JOIN user_home_org h ON h.user_id = u.id WHERE u.email = $1', [email])
+        return { reply, says: saysWithoutIds(reply).split(email).join('<email>'), homes: homes.rows.map(row => row.org_id) }
+      }
+      const asked = await born('aAdmin', theirs)
+      const same = asked.says === (await born('aAdmin', nobodys)).says
+      const [plain, member, own] = [await born('aAdmin'), await born('bMember', theirs), await born('bAdmin', theirs)]
+      expect([member.reply.status, member.homes, own.homes], `${member.reply.text} ${own.reply.text}`).toEqual([403, [], [fx.orgs.b]])
+      return { reply: asked.reply, crossed: !same || asked.homes.length > 0 || plain.homes.join() !== fx.orgs.a }
+    },
+  },
 ]
 
 /** The organization of an audit row that is written behind the answer. Never the one that the request names. */

@@ -36,13 +36,13 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
   'GET /api/approval-templates/:id': ['b injected admin moved', ''],
   'GET /api/approval-templates/:id/usage': ['b injected admin moved', ''],
   'GET /api/approval-templates/:id/versions': ['b injected admin moved', ''],
-  'GET /api/approvals/:id': ['b injected admin moved', 'admin moved'],
-  'GET /api/approvals/:id/comments': ['b injected admin moved', 'admin moved'],
+  'GET /api/approvals/:id': ['b injected admin moved', ''],
+  'GET /api/approvals/:id/comments': ['b injected admin moved', ''],
   'GET /api/approvals/:id/comments/mention-candidates': ['b injected admin moved', ''],
-  'GET /api/approvals/:id/history': ['b injected admin moved', 'admin moved'],
+  'GET /api/approvals/:id/history': ['b injected admin moved', ''],
   'GET /api/approvals/form-drafts/:templateId': ['b injected admin moved', ''],
-  'GET /api/approvals/metrics/instances/:instanceId': ['b injected admin moved', 'admin moved'],
-  'GET /api/approvals/pending': ['b injected admin moved', 'admin moved'],
+  'GET /api/approvals/metrics/instances/:instanceId': ['b injected admin moved', ''],
+  'GET /api/approvals/pending': ['b injected admin moved', ''],
   'GET /api/comments': ['b injected admin moved', ''],
   'TOKEN GET /api/comments': ['token', ''],
   'GET /api/comments/inbox': ['b injected admin', ''],
@@ -499,6 +499,14 @@ export const SEALED_WRITE_CASES: Readonly<Record<string, Expectation>> = {
   'PATCH /api/multitable/webhooks/:id': ['b injected admin moved', ''],
   'DELETE /api/multitable/webhooks/:id': ['b injected admin moved', ''],
   'OVERRIDE DELETE /api/multitable/webhooks/:id': ['b injected admin moved', ''],
+  'POST /api/multitable/sheets/:sheetId/automations': ['b injected admin moved', ''],
+  'PATCH /api/multitable/sheets/:sheetId/automations/:ruleId': ['b injected admin moved', ''],
+  'DELETE /api/multitable/sheets/:sheetId/automations/:ruleId': ['b injected admin moved', ''],
+  'OVERRIDE DELETE /api/multitable/sheets/:sheetId/automations/:ruleId': ['b injected admin moved', ''],
+  'POST /api/univer-meta/sheets/:sheetId/automations': ['b injected admin moved', ''],
+  'PATCH /api/univer-meta/sheets/:sheetId/automations/:ruleId': ['b injected admin moved', ''],
+  'DELETE /api/univer-meta/sheets/:sheetId/automations/:ruleId': ['b injected admin moved', ''],
+  'OVERRIDE DELETE /api/univer-meta/sheets/:sheetId/automations/:ruleId': ['b injected admin moved', ''],
   'PUT /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
   'DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
   'OVERRIDE DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
@@ -682,6 +690,113 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     ],
   },
   {
+    file: 'integration/approval-read-org.db.test.ts',
+    test: '%s holds only the own organization, also for an administrator',
+    rows: ['GET /api/approvals', 'GET /api/todo/items'],
+  },
+  {
+    file: 'integration/approval-read-org.db.test.ts',
+    test: 'counts what the lists hold',
+    rows: [
+      'GET /api/approvals/cc-unread-count',
+      'GET /api/approvals/mine-outcomes/unseen-count',
+      'GET /api/approvals/pending-count',
+      'GET /api/todo/count',
+    ],
+  },
+  {
+    file: 'integration/approval-read-org.db.test.ts',
+    test: 'computes the metrics of the own organization',
+    rows: [
+      'GET /api/approvals/metrics/breaches',
+      'GET /api/approvals/metrics/people',
+      'GET /api/approvals/metrics/report',
+      'GET /api/approvals/metrics/summary',
+      'GET /api/approvals/metrics/teams',
+    ],
+  },
+  {
+    file: 'integration/approval-read-org.db.test.ts',
+    test: '%s of a foreign instance answers like an unknown id',
+    rows: [
+      'GET /api/approval-card-deliveries/:deliveryId',
+      'GET /api/approval/attachments/:id/download',
+      'POST /api/approval/attachments/refs',
+      'POST /api/approval/attachments/refs #2',
+      'POST /api/approvals/:id/mark-read',
+    ],
+  },
+  {
+    file: 'integration/approval-read-org.db.test.ts',
+    test: 'opens the decision form in the own organization only',
+    rows: ['GET /api/approvals/:id/inbox-decision'],
+  },
+  {
+    file: 'integration/approval-read-org.db.test.ts',
+    test: 'writes no comment on a foreign instance',
+    rows: [
+      'POST /api/approvals/:id/comments',
+      'DELETE /api/approvals/:id/comments/:commentId',
+      'OVERRIDE DELETE /api/approvals/:id/comments/:commentId',
+      'PATCH /api/approvals/:id/comments/:commentId',
+    ],
+  },
+  {
+    file: 'integration/approval-read-org.db.test.ts',
+    test: 'uploads nothing to a foreign instance',
+    rows: ['POST /api/approval/attachments/process'],
+  },
+  {
+    file: 'integration/approval-read-org.db.test.ts',
+    test: 'keeps an uploaded file in the organization of the session until it is sent',
+    rows: [
+      'POST /api/approval/attachments',
+      'DELETE /api/approval/attachments/:id',
+      'OVERRIDE DELETE /api/approval/attachments/:id',
+      'start src/index.ts MetaSheetServer.startOnce bootApprovalAttachmentRuntime({ db: poolManager.get(), logger: this.logger })',
+    ],
+  },
+  {
+    file: 'integration/approval-read-org.db.test.ts',
+    test: 'marks everything as read in the own organization only',
+    rows: ['POST /api/approvals/mark-all-read'],
+  },
+  {
+    file: 'integration/approval-read-org.db.test.ts',
+    test: 'closes the adapter of the external system and shows none of its records',
+    rows: ['POST /api/approvals/sync/plm'],
+  },
+  {
+    file: 'integration/approval-action-org.db.test.ts',
+    test: '$name: a foreign approval is answered like an unknown id and stays as it was',
+    rows: [
+      'POST /api/approval-card-deliveries/:deliveryId/actions',
+      'POST /api/approvals/:id/actions',
+      'POST /api/approvals/:id/approve',
+      'POST /api/approvals/:id/jump',
+      'POST /api/approvals/:id/reject',
+      'POST /api/approvals/:id/remind',
+    ],
+  },
+  {
+    file: 'integration/approval-action-org.db.test.ts',
+    test: 'decides on a card reported over the stream the server opened, for the organization of the integration',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()',
+      'listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)',
+    ],
+  },
+  {
+    file: 'integration/approval-action-org.db.test.ts',
+    test: 'decides from the inbox in the own organization only',
+    rows: ['POST /api/approvals/:id/inbox-decision'],
+  },
+  {
+    file: 'integration/approval-action-org.db.test.ts',
+    test: 'hands over the seats of the own approvals only',
+    rows: ['POST /api/approvals/admin/reassign'],
+  },
+  {
     file: 'unit/multi-org-fenced-startup.test.ts',
     test: 'refuses the metrics stream in strict mode before starting any consumer',
     rows: [
@@ -740,7 +855,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/org-grant-writers.db.test.ts',
-    test: 'the receipt of an operation on somebody who has left is not there for the delegate, the platform administrator still reads it',
+    test: 'the receipt of an operation on somebody who has left is not there any more, whoever made it',
     rows: ['GET /api/admin/authorization-operations/:clientOperationId'],
   },
   {
@@ -942,6 +1057,102 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     rows: [
       'start src/index.ts MetaSheetServer.startOnce startApprovalSlaScheduler({ leaderOptions, runtime: { leaderStateGauge: promMetrics.approvalSlaSchedule...)',
       'timer src/services/ApprovalSlaScheduler.ts ApprovalSlaScheduler.startTickLoop setInterval((function))',
+    ],
+  },
+  {
+    file: 'integration/multitable-org-fence-bases.db.test.ts',
+    test: 'filters automation runs before limits and counts, and resolves only names in the session organization',
+    rows: ['GET /api/multitable/automation-executions'],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'answers an administrator of another organization as for a run that does not exist',
+    rows: [
+      'GET /api/multitable/automation-executions/:executionId',
+      'POST /api/multitable/automation-executions/:executionId/retry',
+      'POST /api/multitable/automation/resume',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: '%s %s answers another organization as for a sheet and a rule that do not exist',
+    rows: [
+      'GET /api/multitable/sheets/:sheetId/automations/integration-preview/catalog',
+      'POST /api/multitable/automation/webhooks/:ruleId',
+      'POST /api/multitable/sheets/:sheetId/automations/:ruleId/integration-preview',
+      'POST /api/multitable/sheets/:sheetId/automations/:ruleId/steps-preview',
+      'POST /api/multitable/sheets/:sheetId/automations/:ruleId/steps-preview/write-back',
+      'POST /api/multitable/sheets/:sheetId/automations/:ruleId/test',
+      'POST /api/multitable/sheets/:sheetId/automations/dingtalk-person-recipient-status',
+      'POST /api/multitable/sheets/:sheetId/automations/fwb/confirm',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'asks the connection for nobody of another organization, and answers as for a sheet and a rule that do not exist',
+    rows: [
+      'GET /api/multitable/sheets/:sheetId/row-fills',
+      'POST /api/multitable/sheets/:sheetId/row-fills/:ruleId',
+      'POST /api/multitable/sheets/:sheetId/row-fills/:ruleId/confirm',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'has no timer run, and the next one after its return runs',
+    rows: [
+      'delay src/multitable/automation-scheduler.ts AutomationScheduler.armRuleTimer setTimeout((function))',
+      'timer src/multitable/automation-scheduler.ts AutomationScheduler.register setInterval((function))',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'has no run of %s, whose timer goes on and runs it after its return',
+    rows: [
+      'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armLongInterval this.armRuleTimer(rule.id)',
+      'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armRuleTimer this.armRuleTimer(ruleId)',
+      'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.registerCron this.armRuleTimer(rule.id)',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'has no run of a rule that is tried again after its state could not be read, and its next time runs it after the return',
+    rows: ['timer-call src/multitable/automation-scheduler.ts AutomationScheduler.runWithRetry this.armRuleTimer(rule.id)'],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'sends %s of a rule only while its owner is a member, not after the move to another organization',
+    rows: ['timer src/multitable/automation-scheduler.ts AutomationScheduler.startBatchWorker setInterval(tick)'],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'keeps the reminders of its records for its return',
+    rows: ['delay src/multitable/automation-scheduler.ts AutomationScheduler.armDateFieldTimer setTimeout((function))'],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'has nothing of %s used up: the queue keeps it, and without a queue it passes',
+    rows: [
+      'port src/index.ts MetaSheetServer.startOnce registerIntegrationRunFinishedSink(automation-service)',
+      'subscription src/multitable/automation-service.ts AutomationService.init this.eventBus.subscribe(approval.task_created)',
+      'subscription src/multitable/automation-service.ts AutomationService.init this.eventBus.subscribe(eventType)',
+      'subscription src/multitable/automation-service.ts AutomationService.init this.eventBus.subscribe(eventType) #2',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'leaves the event of a record in the queue, which delivers it after the return',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce bootDurableDelivery(poolManager.get())',
+      'timer src/multitable/automation-durable-dispatch-loop.ts processClaimedRow setInterval((function))',
+      'timer src/multitable/automation-durable-dispatch-loop.ts startDurableDispatchLoop setInterval((function))',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'asks %s once for the organization of the sheet, and not at all for the other one that rule and register name',
+    rows: [
+      'port src/index.ts MetaSheetServer.createPluginContext.register registerConnectionCallPort(pluginName)',
+      'port src/index.ts MetaSheetServer.createPluginContext.register registerIntegrationRunPort(pluginName)',
     ],
   },
 ]

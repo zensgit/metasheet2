@@ -1048,13 +1048,14 @@ describe.skipIf(!url)('approval templates, starts and delegations of two organiz
     })
 
     const { AfterSalesApprovalBridgeService } = await import('../../src/services/AfterSalesApprovalBridgeService')
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
     const refunds = new AfterSalesApprovalBridgeService(fx.db as never)
     const refund = async (project: string) => {
-      const { approvalId } = await refunds.submitRefundApproval({
+      const { approvalId } = await tenantContext.runAsync(project.split(':')[0]!, () => refunds.submitRefundApproval({
         bridge: 'after-sales-refund', sourceSystem: 'after-sales', topic: 'refund', title: 'Refund', businessKey: randomUUID(),
         requester: { id: fx.users.bMember },
         subject: { projectId: project, ticketId: '1', ticketNo: 'T-1', title: 'Refund', refundAmount: 1 },
-      })
+      }))
       return (await query('SELECT org_id FROM approval_instances WHERE id = $1', [approvalId])).rows[0].org_id
     }
     expect(await refund(`${fx.orgs.b}:after-sales`)).toBe(fx.orgs.b)
@@ -1068,6 +1069,49 @@ describe.skipIf(!url)('approval templates, starts and delegations of two organiz
       expect(await Promise.all([`${fx.orgs.b}:after-sales`, `${fx.orgs.c}:after-sales`, 'after-sales'].map(refund)))
         .toEqual([fx.orgs.b, null, null])
     })
+  })
+
+  it('offers the linked workflow of a batch by the members and the delegations of the acting organization', async () => {
+    const { presentWorkflowLinks } = await import('../../src/multitable/batch-workflow-links')
+    const { sheet, field } = fx.objects.a.ids
+    const [first, second, both] = [fx.users.aMember, fx.users.aAdmin, fx.users.delegate]
+    const other = (await ok('aMember', 'POST', '/api/multitable/fields', { sheetId: sheet, name: 'second post', type: 'string' })).data.field.id
+    const { id } = await ok('aMember', 'POST', root, {
+      key: 'linked', name: 'linked', formSchema, approvalGraph: {
+        nodes: [
+          { key: 'start', type: 'start', config: {} }, { key: 'end', type: 'end', config: {} },
+          { key: 'collect', type: 'handler', config: {
+            handlerMode: 'all', handlerWorkMode: 'independent', assigneeSources: [{ kind: 'static_user', userIds: [first, second] }],
+          } },
+        ],
+        edges: [{ key: 'e1', source: 'start', target: 'collect' }, { key: 'e2', source: 'collect', target: 'end' }],
+      },
+    })
+    await ok('aMember', 'POST', `${root}/${id}/publish`, { policy: { handlerDedup: 'none', allowRevoke: true } })
+    const definitionId = (await fx.db.query('SELECT id FROM approval_published_definitions WHERE template_id = $1', [id])).rows[0].id
+    const post = (userId: string, fieldId: string) =>
+      ({ nodeKey: 'collect', userId, label: userId, fields: [{ id: fieldId, required: true, type: 'string' }] })
+    await fx.db.query('INSERT INTO multitable_batch_workflow_links (sheet_id, version, links, updated_by) VALUES ($1, 1, $2::jsonb, $3)',
+      [sheet, JSON.stringify([{ templateId: id, definitionId, posts: [post(first, field!), post(second, other)] }]), first])
+    const offered = async () => (await presentWorkflowLinks(
+      (statement, params) => fx.db.query(statement, params), sheet!, { userId: both, actingOrgId: fx.orgs.a },
+      [field!, other].map(one => ({ id: one, type: 'string' as const })), false,
+    )).links.map(link => link.templateId)
+    const delegate = (delegator: string, org: string) => fx.db.query(`INSERT INTO approval_delegations
+      (id, delegator_user_id, delegatee_user_id, start_at, end_at, org_id) VALUES ($1, $2, $3, now(), now() + interval '1 day', $4)`,
+    [randomUUID(), delegator, both, org])
+    await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [both, fx.orgs.b])
+    try {
+      expect(await offered()).toEqual([id])
+      await delegate(first, fx.orgs.b)
+      expect(await offered()).toEqual([id])
+      // A fixed post is not handed on, so a delegation in this organization takes the link away.
+      await delegate(second, fx.orgs.a)
+      expect(await offered()).toEqual([])
+    } finally {
+      await fx.db.query('DELETE FROM approval_delegations WHERE delegatee_user_id = $1', [both])
+      await fx.db.query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [both, fx.orgs.b])
+    }
   })
 
   it('changes nothing in compatibility mode', async () => {

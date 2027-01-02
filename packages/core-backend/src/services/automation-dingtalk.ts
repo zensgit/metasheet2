@@ -77,12 +77,13 @@ export function sendDingTalkPersonBatch(
   title: string,
   content: string,
   fetchFn?: typeof fetch,
+  guard: Pick<NonNullable<Parameters<typeof sendDingTalkWorkNotification>[3]>, 'beforeWorkNotificationSend'> = {},
 ) {
   return sendDingTalkWorkNotification(
     credentials.accessToken,
     { userIds: batch.map((recipient) => recipient.dingtalkUserId), title, content },
     credentials.messageConfig,
-    { fetchFn },
+    { fetchFn, ...guard },
   )
 }
 

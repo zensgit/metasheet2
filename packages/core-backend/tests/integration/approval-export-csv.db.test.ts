@@ -8,14 +8,14 @@ import {
   grantApprovalOrgMembership,
 } from '../helpers/approval-schema-bootstrap'
 import { RECORD_LINK_INACCESSIBLE_VALUE } from '../../src/services/approval-record-link-read-projection'
-import { canReadApprovalInstance } from '../../src/services/approval-instance-readability'
+import { readableApprovalInstances } from '../../src/services/approval-instance-readability'
 import { ApprovalBridgeService } from '../../src/services/ApprovalBridgeService'
 import type { UnifiedApprovalDTO } from '../../src/services/approval-bridge-types'
 
-// Fix round (P3-2, gate finding) — wraps `canReadApprovalInstance` (the SAME function the export's
-// admission loop calls, `routes/approvals.ts`) so ONE test below can force it to reject for a
-// single call, proving the response never ships CSV headers when the loop throws. Default
-// behaviour (`vi.fn(actual.canReadApprovalInstance)`) calls straight through to the REAL
+// Fix round (P3-2, gate finding) — wraps `readableApprovalInstances` (the SAME function the export's
+// admission check calls, `routes/approvals.ts`) so ONE test below can force it to reject for a
+// single call, proving the response never ships CSV headers when the check throws. Default
+// behaviour (`vi.fn(actual.readableApprovalInstances)`) calls straight through to the REAL
 // implementation, so every OTHER test in this file keeps observing real admission decisions —
 // same shape as `approval-instance-readability-s1-consumers.db.test.ts`'s own spy wrapper. `vi.mock`
 // is hoisted by vitest regardless of declaration order, so it applies to the `MetaSheetServer`
@@ -24,7 +24,7 @@ vi.mock('../../src/services/approval-instance-readability', async (importOrigina
   const actual = await importOriginal<typeof import('../../src/services/approval-instance-readability')>()
   return {
     ...actual,
-    canReadApprovalInstance: vi.fn(actual.canReadApprovalInstance),
+    readableApprovalInstances: vi.fn(actual.readableApprovalInstances),
   }
 })
 
@@ -34,7 +34,8 @@ vi.mock('../../src/services/approval-instance-readability', async (importOrigina
  *
  * WHAT THIS SUITE GATES, mapped to the contract's five owner-named acceptance rows (§2):
  *   (A) export rides the SAME permission predicate as read — proven here by CONSTRUCTION (the
- *       route calls `canReadApprovalInstance`, the SAME function `GET /api/approvals/:id` calls)
+ *       route calls `readableApprovalInstances`, which shares its statement with the
+ *       `canReadApprovalInstance` that `GET /api/approvals/:id` calls)
  *       plus a real-DB witness: a row the WIDER list scope admits but the canonical per-instance
  *       predicate refuses (a `source_queue` seat; a `plm:` mirror — §1.5) must be ABSENT from the
  *       export, with a positive control (a genuine seat on the very same row) proving the filter
@@ -594,13 +595,13 @@ describeIfDatabase('P3-1 — GET /api/approvals?format=csv', () => {
       }
     })
 
-    it('additional guard: a throw in the EARLIER admission loop also never ships CSV headers (already true before this fix)', async () => {
-      // NOT the discriminating test for this fix (an admission-loop throw was always before any
+    it('additional guard: a throw in the EARLIER admission check also never ships CSV headers (already true before this fix)', async () => {
+      // NOT the discriminating test for this fix (an admission throw was always before any
       // header was set, even pre-fix) — kept as a general "any throw on the export path answers in
       // JSON" regression guard, since it exercises a different real failure surface
-      // (`canReadApprovalInstance` itself rejecting) than the serialization-loop test above.
-      const mockedCanRead = vi.mocked(canReadApprovalInstance)
-      mockedCanRead.mockRejectedValueOnce(new Error('P31-FIX3-ADMISSION-THROW (test-only)'))
+      // (`readableApprovalInstances` itself rejecting) than the serialization-loop test above.
+      const mockedReadable = vi.mocked(readableApprovalInstances)
+      mockedReadable.mockRejectedValueOnce(new Error('P31-FIX3-ADMISSION-THROW (test-only)'))
       try {
         const token = await authToken(participantId, 'user', 'approvals:read')
         const res = await exportCsv(token, 'tab=pending')
@@ -611,8 +612,8 @@ describeIfDatabase('P3-1 — GET /api/approvals?format=csv', () => {
         // `mockRejectedValueOnce` is already consumed after the one call above; this just clears
         // call-history bookkeeping. Do NOT `vi.restoreAllMocks()` — that would tear down the
         // `vi.mock` wrapper itself, which every OTHER test in this file relies on to reach the
-        // real `canReadApprovalInstance`.
-        mockedCanRead.mockClear()
+        // real `readableApprovalInstances`.
+        mockedReadable.mockClear()
       }
     })
 

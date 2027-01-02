@@ -873,6 +873,14 @@ suite('MO-H0 hard-rule scan', () => {
         good: async () => { await conversions(A) },
         expected: { violations: 2 },
       },
+      'v:V-13.rule-without-owner': {
+        bad: async () => { await seeder.insert('automation_rules', { enabled: true, created_by: null }) },
+        good: async () => {
+          await seeder.insert('automation_rules', { enabled: true, created_by: 'h0-owner' })
+          await seeder.insert('automation_rules', { enabled: false, created_by: null })
+        },
+        expected: { listed: 1 },
+      },
       'v:V-18.plugin-table-on-shared-base': {
         bad: async () => { await pluginSheet(B) },
         good: async () => { await pluginSheet('default') },

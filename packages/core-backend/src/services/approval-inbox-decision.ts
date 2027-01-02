@@ -106,7 +106,7 @@ export async function readInboxDecision(
         AND NOT EXISTS (SELECT 1 FROM approval_attachments WHERE instance_id = i.id AND status = 'bound')`,
     [id, orgId],
   )
-  if (!row || !await canReadApprovalInstance(client, userId, id)) unavailable()
+  if (!row || !await canReadApprovalInstance(client, userId, id, { authenticatedTenantId: orgId })) unavailable()
   const { title, version, definitionId, nodeKey, graph, schema, form } = row
   if (expected && (expected.version !== version || expected.definitionId !== definitionId || expected.nodeKey !== nodeKey)) stale()
   if (row.status !== 'pending' || !title?.trim() || !nodeKey || !Array.isArray(graph?.nodes)
