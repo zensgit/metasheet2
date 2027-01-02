@@ -16,6 +16,7 @@ import { YIDA_SAVED_CONNECTION_ORGANIZATION_UP_SQL } from '../../src/db/migratio
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { YIDA_CONFIG_ACTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions'
 import { YIDA_RECONCILIATION_GENERATION_DOWN_SQL, YIDA_RECONCILIATION_GENERATION_UP_SQL } from '../../src/db/migrations/zzzz20261227220000_add_integration_yida_reconciliation_generation'
+import { YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL } from '../../src/db/migrations/zzzz20261230153000_add_integration_yida_reconciliation_count_keys'
 import { createYidaConnectionTestRuntime } from '../../src/integration/yida-connection-test-runtime'
 import type { YidaRotationInput } from '../../src/integration/yida-credential-rotation-runtime'
 import { provisionYidaInitializationAnchor } from '../../src/integration/yida-initialization-bootstrap'
@@ -103,8 +104,8 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
   }
   async function startRun() {
     await first.client.query(`INSERT INTO integration_yida_reconciliation_runs
-      (id,command_id,tenant_id,owner_id,target_ref,project_no,project_key_target,key_definition_digest,mode,page_size)
-      SELECT $1,$2,tenant_id,owner_id,target_ref,'DEMO-P1','project',key_definition_digest,'count',50
+      (id,command_id,tenant_id,owner_id,target_ref,project_no,project_key_target,key_definition_digest,mode,page_size,count_keys_page)
+      SELECT $1,$2,tenant_id,owner_id,target_ref,'DEMO-P1','project',key_definition_digest,'count',50,0
       FROM integration_yida_approved_target WHERE target_ref=$3`, [randomUUID(), randomUUID(), targetRef])
   }
   async function state(slot = 1) {
@@ -169,7 +170,7 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
     for (const sql of [YIDA_MULTI_TARGET_UP_SQL, YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL, YIDA_SOURCE_BINDING_UP_SQL,
       YIDA_RECONCILED_EXISTING_UP_SQL, YIDA_GENERATED_LAYOUT_UP_SQL, YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL, YIDA_SAVED_CONNECTIONS_UP_SQL,
       YIDA_SAVED_CONNECTION_ORGANIZATION_UP_SQL, YIDA_TARGET_REANCHORS_UP_SQL, YIDA_RECONCILIATION_GENERATION_UP_SQL,
-      YIDA_CONFIG_ACTIONS_UP_SQL]) await first.client.query(sql)
+      YIDA_CONFIG_ACTIONS_UP_SQL, YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL.replaceAll('public.', `"${schema}".`)]) await first.client.query(sql)
     const createBinding = (await load('yida-initialization-producer.mjs')).createYidaInitializationBinding as
       (options: { security: typeof security }) => YidaInitializationRuntimeBinding
     binding = createBinding({ security })

@@ -39,6 +39,7 @@ const remote = (index, project = 'DEMO-P1') => ({ formInstanceId: `FINST-${index
 async function harness(options = {}) {
   const { createYidaReconciliationPortForTests } = await portPromise
   const memory = options.memory ?? createMemoryDb()
+  const context = options.context ?? CONTEXT
   const compiled = await registration(options.rawTarget)
   const definition = compiled.keyDefinition
   const calls = []
@@ -73,13 +74,13 @@ async function harness(options = {}) {
         reanchor: { executionIdentity: 'synthetic-user' } }
     },
     async readExecutionMaterial() {
-      return { tenantId: CONTEXT.tenantId, workspaceId: null, ownerId: CONTEXT.ownerId, credentialRef: 'synthetic-credential',
+      return { tenantId: context.tenantId, workspaceId: null, ownerId: context.ownerId, credentialRef: 'synthetic-credential',
         credentialGeneration: target.credential_generation, appKey: 'synthetic-key', appSecret: 'synthetic-secret', systemToken: 'synthetic-system',
         userId: options.userId ?? 'synthetic-user' }
     },
     credentialStore: { async loadTokenCredential(binding) { return { ...binding, appKey: 'synthetic-key', appSecret: 'synthetic-secret' } } },
   }
-  const port = createYidaReconciliationPortForTests({ db: memory.db, security: { encrypt() {}, decrypt() {} }, context: CONTEXT,
+  const port = createYidaReconciliationPortForTests({ db: memory.db, security: { encrypt() {}, decrypt() {} }, context,
     fetch, readEnablement, readProjectSheetsEnablement: options.readProjectSheetsEnablement ?? (() => undefined),
     sleep: async (ms) => { sleeps.push(ms) } }, internals)
   const input = (patch = {}) => ({ commandId: options.commandId ?? '11111111-2222-4333-8444-555555555555', mode: 'register',
@@ -204,6 +205,144 @@ test('RC9: count mode reads the project and inserts no ledger row', async () => 
   assert.equal(view.counts.would_register, 2)
   assert.equal(h.memory.rows(LEDGER).length, 0)
   assert.equal(h.memory.rows('integration_yida_delivery_audit').length, 0)
+})
+
+test('RC9: count is independent of page size, including a repeated instance and a non-adjacent duplicate', async () => {
+  const records = [remote(1), remote(2), { ...remote(1), formInstanceId: 'FINST-3' }, remote(1)]
+  for (const pageSize of [4, 2, 1]) {
+    const pages = Array.from({ length: records.length / pageSize }, (_, i) => records.slice(i * pageSize, (i + 1) * pageSize))
+    const h = await harness({ pages })
+    const input = h.input({ mode: 'count', pageSize, pagesPerStep: 4 })
+    const result = await h.port.step(input)
+    assert.equal(result.status, 'completed')
+    assert.deepEqual([result.counts.scanned, result.counts.would_register, result.counts.duplicate_remote], [4, 2, 2])
+    assert.equal(h.memory.rows('integration_yida_reconciliation_observations').length, 2)
+    assert.deepEqual((await h.port.step(input)).counts, result.counts)
+    assert.equal(h.calls.filter(call => call.url === SEARCH_URL).length, pages.length)
+    assert.equal(h.memory.rows(LEDGER).length, 0)
+    assert.equal(h.memory.rows('integration_yida_delivery_audit').length, 0)
+  }
+})
+
+for (const pageSize of [4, 1]) {
+  test(`RC9: changed keys predict the same registrations at page size ${pageSize} with a new port per page`, async () => {
+    const records = [remote(1), { ...remote(2), formInstanceId: 'FINST-1' }, remote(2), { ...remote(3), formInstanceId: 'FINST-2' }]
+    const pages = pageSize === 4 ? [records] : records.map(row => [row])
+    const memory = createMemoryDb()
+    for (let i = 0; i < pages.length; i++) {
+      const h = await harness({ memory, pages })
+      const prediction = await h.port.step(h.input({ mode: 'count', pageSize, pagesPerStep: 1 }))
+      const scanned = (i + 1) * pageSize
+      assert.deepEqual([prediction.counts.scanned, prediction.counts.would_register, prediction.counts.duplicate_remote],
+        [scanned, Math.ceil(scanned / 2), Math.floor(scanned / 2)])
+    }
+    assert.equal(memory.rows(LEDGER).length, 0)
+    assert.deepEqual(memory.rows('integration_yida_reconciliation_observations').map(row => row.observed_instance_id),
+      ['FINST-1', 'FINST-2'])
+    const actual = await harness({ memory, pages })
+    const result = await actual.port.step(actual.input({ commandId: OTHER_COMMAND, pageSize, pagesPerStep: 4 }))
+    assert.deepEqual([result.counts.registered, result.counts.duplicate_remote], [2, 2])
+  })
+}
+
+test('RC9: a second window can commit the same count page while the first waits for its response', async () => {
+  const pages = [[remote(1)], [remote(1)], [remote(2)]]
+  const fast = await harness({ pages })
+  const input = fast.input({ mode: 'count', pageSize: 1, pagesPerStep: 1 })
+  await fast.port.step(input)
+  let advanced
+  const slow = await harness({ memory: fast.memory, searchResponse: async ({ pageNumber }) => {
+    advanced = await fast.port.step(input)
+    return Response.json({ pageNumber, totalCount: 3, data: pages[pageNumber - 1] })
+  } })
+  const late = await slow.port.step(input)
+  assert.deepEqual(late, advanced)
+  assert.deepEqual([late.pagesDone, late.counts.would_register, late.counts.duplicate_remote], [2, 1, 1])
+  const last = await fast.port.step(input)
+  assert.deepEqual([last.status, last.counts.would_register, last.counts.duplicate_remote], ['completed', 2, 1])
+  assert.equal(fast.memory.rows('integration_yida_reconciliation_pages').length, 3)
+})
+
+test('RC9: committed count pages survive restart, throttling and abandon, scoped to one tenant and command', async () => {
+  const memory = createMemoryDb()
+  const pages = [[remote(1)], [remote(2)], [remote(1)]]
+  const first = await harness({ memory, pages })
+  const input = first.input({ mode: 'count', pageSize: 1, pagesPerStep: 1 })
+  const started = await first.port.step(input)
+  const other = await harness({ memory, pages, context: { ...CONTEXT, tenantId: 'synthetic-second' } })
+  await assert.rejects(other.port.inspect({ runId: started.runId }), { code: 'YIDA_RECONCILE_NOT_FOUND' })
+  const fail = await harness({ memory, searchResponse: () => new Response('{}', { status: 429 }) })
+  assert.equal((await fail.port.step(input)).lastErrorCode, 'THROTTLED')
+  const resumed = await harness({ memory, pages })
+  const second = await resumed.port.step(input)
+  assert.equal(second.nextPageNumber, 3)
+  assert.deepEqual(await resumed.port.abandon({}), { ...second, status: 'failed', lastErrorCode: 'ABORTED', tokenIssued: false })
+  const restarted = await harness({ memory, pages })
+  for (const result of [
+    await other.port.step({ ...input, pagesPerStep: 3 }),
+    await first.port.step({ ...input, commandId: OTHER_COMMAND, pagesPerStep: 3 }),
+    await restarted.port.step(input),
+  ]) {
+    assert.deepEqual([result.status, result.counts.would_register, result.counts.duplicate_remote], ['completed', 2, 1])
+  }
+  assert.equal(restarted.calls.filter(call => call.url === SEARCH_URL).length, 1)
+  assert.equal(new Set(memory.rows(RUNS).map(row => row.id)).size, 3)
+})
+
+test('RC9: old count pages require a fresh command, including retry, inspection and completed replay', async () => {
+  const pages = [[remote(1)], [remote(1)]]
+  const h = await harness({ pages })
+  const input = h.input({ mode: 'count', pageSize: 1, pagesPerStep: 1 })
+  const first = await h.port.step(input)
+  h.memory.rows(RUNS)[0].count_keys_page = null
+  h.memory.rows('integration_yida_reconciliation_pages')[0].count_key_digests = null
+  const resumed = await harness({ memory: h.memory, pages })
+  const refresh = { code: 'YIDA_RECONCILE_REFRESH_REQUIRED' }
+  await assert.rejects(resumed.port.inspect({ runId: first.runId }), refresh)
+  await assert.rejects(resumed.port.step(input), refresh)
+  assert.equal(h.memory.rows(RUNS)[0].status, 'failed')
+  await assert.rejects(resumed.port.step(input), refresh)
+  assert.equal(resumed.calls.length, 0)
+  const fresh = { ...input, commandId: OTHER_COMMAND, pagesPerStep: 2 }
+  const completed = await resumed.port.step(fresh)
+  assert.deepEqual([completed.status, completed.counts.would_register], ['completed', 1])
+  h.memory.rows(RUNS)[1].count_keys_page = null
+  await assert.rejects(resumed.port.step(fresh), refresh)
+  await assert.rejects(resumed.port.inspect({ runId: completed.runId }), refresh)
+  assert.equal(h.memory.rows(RUNS)[1].status, 'completed')
+})
+
+test('RC9: explicitly stopping a legacy count confirms the stop without reporting its totals', async () => {
+  const pages = [[remote(1)], [remote(2)]]
+  const h = await harness({ pages })
+  const input = h.input({ mode: 'count', pageSize: 1, pagesPerStep: 1 })
+  const first = await h.port.step(input)
+  const expectedRun = { commandId: input.commandId, credentialGeneration: 1, updatedAt: '2026-12-28 09:00:00+00' }
+  Object.assign(h.memory.rows(RUNS)[0], { count_keys_page: null, updated_at: expectedRun.updatedAt })
+  h.memory.rows('integration_yida_reconciliation_pages')[0].count_key_digests = null
+  const restarted = await harness({ memory: h.memory, pages })
+  const receipt = await restarted.port.abandon({ expectedRun })
+  assert.deepEqual(receipt, { ...first, status: 'failed', lastErrorCode: 'ABORTED', tokenIssued: false,
+    counts: null, totalCountFirst: null, totalCountLast: null })
+  const stopped = h.memory.rows(RUNS)[0]
+  assert.deepEqual([stopped.status, stopped.last_error_code, stopped.count_would_register], ['failed', 'ABORTED', 1])
+  const refresh = { code: 'YIDA_RECONCILE_REFRESH_REQUIRED' }
+  await assert.rejects(restarted.port.inspect({ runId: first.runId }), refresh)
+  await assert.rejects(restarted.port.step(input), refresh)
+  assert.equal(restarted.calls.length, 0)
+  const fresh = await restarted.port.step({ ...input, commandId: OTHER_COMMAND })
+  await assert.rejects(restarted.port.abandon({ expectedRun }), { code: 'YIDA_RECONCILE_CONFLICT' })
+  assert.equal((await restarted.port.inspect({ runId: fresh.runId })).status, 'running')
+})
+
+test('RC9: a previous build that never committed page one can retry from the beginning', async () => {
+  const h = await harness({ searchResponse: () => new Response('{}', { status: 429 }) })
+  const input = h.input({ mode: 'count', pageSize: 1 })
+  const start = await h.port.step(input)
+  h.memory.rows(RUNS)[0].count_keys_page = null
+  const next = await harness({ memory: h.memory, pages: [[remote(1)], [remote(1)]] })
+  const result = await next.port.step(input)
+  assert.deepEqual([result.runId, result.status, result.counts.would_register], [start.runId, 'completed', 1])
 })
 
 test('RC9: a resumed run already showing different totals stops before the next search', async () => {

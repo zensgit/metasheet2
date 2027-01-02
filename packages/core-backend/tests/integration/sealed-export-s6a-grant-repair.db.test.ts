@@ -92,8 +92,10 @@ function digest(seed: string): string {
   return crypto.createHash('sha256').update(seed).digest('hex')
 }
 
+// One clock for the whole file: a replay must send the same expiry even when a second passes between.
+const startedAt = Date.now()
 function futureIso(daysAhead: number): string {
-  return new Date(Date.now() + daysAhead * 86400000)
+  return new Date(startedAt + daysAhead * 86400000)
     .toISOString()
     .replace(/\.\d{3}Z$/, 'Z')
 }

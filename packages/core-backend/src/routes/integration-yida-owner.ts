@@ -10,7 +10,7 @@ import { knownYidaFormReadCode, yidaConnectionTestErrorCode, yidaFormFieldOption
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
 import type { YidaRotationInput } from '../integration/yida-credential-rotation-runtime'
 import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
-import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
+import { isYidaLegacyCountStop, yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from '../integration/yida-send-budget'
 import {
   parseYidaSheetSourceInput, readYidaSheetSourceRows, yidaSheetSourceErrorCode, type YidaSheetSourceBinding,
@@ -116,6 +116,7 @@ const statuses: Readonly<Record<string, number>> = Object.freeze({
   // R-71 ⑦.5 cut-over reconciliation (its own switch). Values-free fixed codes.
   YIDA_RECONCILE_INPUT: 400, YIDA_RECONCILE_DISABLED: 403, YIDA_RECONCILE_DENIED: 403, YIDA_RECONCILE_NOT_FOUND: 404,
   YIDA_RECONCILE_CONFLICT: 409, YIDA_RECONCILE_CANCELLED: 409, YIDA_RECONCILE_INACTIVE: 503, YIDA_RECONCILE_UNAVAILABLE: 503,
+  YIDA_RECONCILE_REFRESH_REQUIRED: 409,
 })
 function fail(code = 'YIDA_OWNER_HTTP_INPUT'): never {
   const error = new Error(code)
@@ -615,11 +616,11 @@ function reconcileInput(value: unknown, multiTarget: boolean): YidaReconciliatio
     ...(Object.hasOwn(input, 'pageSize') ? { pageSize: integer(input.pageSize, 1, 100) } : {}),
     ...(Object.hasOwn(input, 'pagesPerStep') ? { pagesPerStep: integer(input.pagesPerStep, 1, 10) } : {}) }
 }
-function reconcileView(value: unknown, runId?: string) {
+function reconcileView(value: unknown, runId?: string, abandoned = false) {
   const row = record(value, ['runId', 'commandId', 'targetRef', 'mode', 'status', 'nextPageNumber', 'pagesDone', 'totalCountFirst',
     'totalCountLast', 'counts', 'lastErrorCode', 'tokenIssued', 'canSend', 'externalWriteAttempted', 'businessVerified',
     'historyVerified', 'formOwnershipVerified'])
-  const counts = record(row.counts, reconcileCountKeys)
+  const counts = abandoned && isYidaLegacyCountStop(row) ? null : record(row.counts, reconcileCountKeys)
   if (typeof row.runId !== 'string' || !UUID.test(row.runId) || (runId !== undefined && row.runId !== runId)
     || typeof row.commandId !== 'string' || !UUID.test(row.commandId) || !['count', 'register'].includes(row.mode as string)
     || !['running', 'completed', 'failed'].includes(row.status as string) || typeof row.tokenIssued !== 'boolean'
@@ -630,7 +631,7 @@ function reconcileView(value: unknown, runId?: string) {
   return { runId: row.runId, commandId: row.commandId, targetRef: literalId(row.targetRef), mode: row.mode, status: row.status,
     nextPageNumber: integer(row.nextPageNumber, 1, 601), pagesDone: integer(row.pagesDone, 0, 600),
     totalCountFirst: total(row.totalCountFirst), totalCountLast: total(row.totalCountLast),
-    counts: Object.fromEntries(reconcileCountKeys.map(key => [key, integer(counts[key], 0, 60000)])),
+    counts: counts === null ? null : Object.fromEntries(reconcileCountKeys.map(key => [key, integer(counts[key], 0, 60000)])),
     lastErrorCode: row.lastErrorCode, tokenIssued: row.tokenIssued, canSend: false, externalWriteAttempted: false,
     businessVerified: false, historyVerified: false, formOwnershipVerified: false }
 }
@@ -658,6 +659,12 @@ function sendError(res: Response, error: unknown) {
     res.append('Access-Control-Expose-Headers', YIDA_FIELD_INDEX_HEADER)
   }
   if (settingReason && !res.headersSent && !res.destroyed) res.setHeader(YIDA_SETTING_REASON_HEADER, settingReason)
+  if (safe === 'YIDA_RECONCILE_REFRESH_REQUIRED') {
+    if (!res.writableEnded && !res.destroyed) res.status(409).json({ ok: false, error: {
+      code: safe, message: '请刷新页面。若旧任务仍在运行，请先停止，再用新命令号从第一页重算。',
+    } })
+    return
+  }
   if (safe === 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED' || safe === 'YIDA_OWNER_HTTP_REFRESH_REQUIRED') {
     if (!res.writableEnded && !res.destroyed) res.status(409).json({ ok: false, error: { code: safe, message: '请刷新页面后重试。' } })
     return
@@ -1112,7 +1119,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     const input = Object.hasOwn(body, 'targetRef') ? { targetRef: literalId(body.targetRef) } : {}
     if (!reconciliationPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await reconciliationPort.abandon(operator, input, { signal })
-    return dto(() => reconcileView(result))
+    return dto(() => reconcileView(result, undefined, true))
   })))
   router.get('/reconciliations/:runId', whenReconcile(route(200, async (req, operator, signal) => {
     empty(req.body)

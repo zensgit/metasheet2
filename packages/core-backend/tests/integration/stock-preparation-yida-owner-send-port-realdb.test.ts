@@ -7,6 +7,7 @@ import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz2
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL, YIDA_SEND_RETRY_EVENTS_DOWN_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { YIDA_RECONCILIATION_GENERATION_UP_SQL } from '../../src/db/migrations/zzzz20261227220000_add_integration_yida_reconciliation_generation'
+import { YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL } from '../../src/db/migrations/zzzz20261230153000_add_integration_yida_reconciliation_count_keys'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -1764,6 +1765,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     await owner.query(receipt.YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL)
     await owner.query(reconcile.YIDA_RECONCILED_EXISTING_UP_SQL)
     await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL.replaceAll('public.', ident(schema) + '.'))
     const example = planner.createYidaProtocolExample()
     const sevenKey: Input = { config: { ...example.config, target: { appType: 'synthetic_owner_app', formUuid: 'synthetic_owner_form' } },
       rowsText: example.text, allocation: { mode: 'original' } }
@@ -1854,7 +1856,9 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       [other, operator].map(({ actorId }, i) => ({ operator_id: actorId, target_ref: resumed.targetRef,
         outcome: 'started', command_id: commandId, result_version: i + 1 })))
     const completed = await runtime.step(operator, request)
-    expect(completed.status).toBe('completed')
+    expect(completed).toMatchObject({ status: 'completed', counts: { scanned: 2, would_register: 1, duplicate_remote: 1 } })
+    expect(await tableRows(LEDGER)).toEqual([])
+    expect(await tableRows(LEDGER_AUDIT)).toEqual([])
     expect((await runtime.step(other, request)).status).toBe('completed')
     await runtime.inspect(other, { runId: completed.runId })
     expect(await log()).toHaveLength(5)
