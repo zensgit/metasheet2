@@ -183,24 +183,72 @@ suite('member groups belong to one organization', () => {
           .rejects.toMatchObject({ constraint: 'idx_platform_member_groups_name' })
         expect(await q(`SELECT indexname FROM pg_indexes WHERE tablename = 'platform_member_groups'
           AND indexdef LIKE 'CREATE UNIQUE INDEX % (org_id, name)'`)).toEqual([{ indexname: 'idx_platform_member_groups_org_name' }])
-        // While the older one is there, a name is refused because another organization uses it: not ready for strict mode.
-        // Loaded here: what it imports reads the address of the database, which is that of the scratch one since the setup.
-        const { readStrictModeReadiness } = await import('../../src/org/strict-mode-readiness')
-        const apart = async () => (await readStrictModeReadiness(async (statement, params) => pool.query(statement, params as unknown[])))
-          .memberGroupNamesPerOrganization
-        expect(await apart()).toBe(false)
-        await q('DROP INDEX idx_platform_member_groups_name')
-        try {
-          expect(await apart()).toBe(true)
-          await q(`INSERT INTO platform_member_groups (name, org_id) VALUES ('Local', 'other')`)
-          await expect(q(`INSERT INTO platform_member_groups (name, org_id) VALUES ('Local', 'other')`))
-            .rejects.toMatchObject({ constraint: 'idx_platform_member_groups_org_name' })
-        } finally {
-          await q(`DELETE FROM platform_member_groups WHERE name = 'Local' AND org_id = 'other'`)
-          await q('CREATE UNIQUE INDEX idx_platform_member_groups_name ON platform_member_groups(name)')
-        }
       } finally {
         strict.value = true
+      }
+    })
+
+    /** What the report says about the two name indexes while `change` stands. Afterwards both are back and no probe is left. */
+    const namesWhile = async (change: readonly string[], then: () => Promise<void> = async () => {}) => {
+      // Loaded here: what it imports reads the address of the database, which is that of the scratch one since the setup.
+      const { readStrictModeReadiness } = await import('../../src/org/strict-mode-readiness')
+      try {
+        // An index that cannot be built concurrently stays behind, not valid: that is what makes one here.
+        for (const statement of change) await q(statement).catch((error) => { if (!statement.includes('CONCURRENTLY')) throw error })
+        await then()
+        return (await readStrictModeReadiness(async (statement, params) => pool.query(statement, params as unknown[]))).memberGroupNamesPerOrganization
+      } finally {
+        await q('DROP INDEX IF EXISTS idx_platform_member_groups_name, idx_platform_member_groups_org_name')
+        await q(`DELETE FROM platform_member_groups WHERE name LIKE 'probe%'`)
+        await q('CREATE UNIQUE INDEX idx_platform_member_groups_name ON platform_member_groups(name)')
+        await q('CREATE UNIQUE INDEX idx_platform_member_groups_org_name ON platform_member_groups (org_id, name)')
+      }
+    }
+    const withoutOlder = 'DROP INDEX idx_platform_member_groups_name'
+    const withoutNew = 'DROP INDEX idx_platform_member_groups_org_name'
+    const older = (how: string, where = '') => `CREATE UNIQUE INDEX ${how} idx_platform_member_groups_name ON platform_member_groups (name) ${where}`
+    const perOrganization = (how: string, keys = 'org_id, name', where = '') =>
+      `CREATE UNIQUE INDEX ${how} idx_platform_member_groups_org_name ON platform_member_groups (${keys}) ${where}`
+    const probes = (...orgs: string[]) => `INSERT INTO platform_member_groups (name, org_id) VALUES ${orgs.map(org => `('probe', '${org}')`).join(', ')}`
+
+    it.each<[string, string[], [boolean, boolean]]>([
+      ['as they are migrated', [], [true, false]],
+      ['once the older one is gone', [withoutOlder], [true, true]],
+      ['when the older one covers some rows only', [withoutOlder, older('', `WHERE name LIKE 'probe%'`)], [true, false]],
+      ['when the older one is there and not valid', [withoutOlder, probes('default', 'other'), older('CONCURRENTLY')], [true, false]],
+      ['when the one for each organization is missing', [withoutOlder, withoutNew], [false, true]],
+      ['when the one for each organization covers some rows only', [withoutOlder, withoutNew, perOrganization('', 'org_id, name', 'WHERE description IS NULL')], [false, true]],
+      ['when the one for each organization is not valid', [withoutOlder, withoutNew, probes('other', 'other'), perOrganization('CONCURRENTLY')], [false, true]],
+      ['when the one for each organization has its columns the other way round', [withoutOlder, withoutNew, perOrganization('', 'name, org_id')], [true, true]],
+    ])('reports on the two name indexes %s', async (_when, change, [uniquePerOrganization, olderIndexRemoved]) => {
+      const left = change.some(statement => statement.includes('CONCURRENTLY'))
+      const notValid = async () =>
+        expect(await q(`SELECT count(*)::int AS n FROM pg_index WHERE indrelid = 'platform_member_groups'::regclass AND NOT indisvalid`)).toEqual([{ n: left ? 1 : 0 }])
+      expect(await namesWhile(change, notValid)).toEqual({ uniquePerOrganization, olderIndexRemoved, met: uniquePerOrganization && olderIndexRemoved })
+    })
+
+    it('answers a name another organization uses like a free one, and one of its own as taken, once the older index is gone', async () => {
+      const create = (actor: string, name: string) => post(actor, '/member-groups', { name })
+      const names = await namesWhile([withoutOlder], async () => {
+        await create('owner', 'probe of a').expect(200)
+        const [free, foreign] = [await create('admin-b', 'probe of b'), await create('admin-b', 'probe of a')]
+        expect([free.status, foreign.status], foreign.text).toEqual([200, 200])
+        const plain = ({ body }: { body: { data: { item: Record<string, unknown> } } }, name: string) =>
+          JSON.stringify(body).replaceAll(String(body.data.item.id), '<id>').replaceAll(name, '<name>').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<time>')
+        expect(plain(foreign, 'probe of a')).toBe(plain(free, 'probe of b'))
+        for (const [actor, name] of [['owner', 'probe of a'], ['admin-b', 'probe of a']] as const) {
+          const again = await create(actor, name)
+          expect([again.status, again.body.error?.code]).toEqual([409, 'PLATFORM_MEMBER_GROUP_NAME_CONFLICT'])
+        }
+        expect(await q(`SELECT org_id FROM platform_member_groups WHERE name = 'probe of a' ORDER BY org_id`)).toEqual([{ org_id: 'default' }, { org_id: 'other' }])
+      })
+      expect(names.met).toBe(true)
+      // What the report is for: with the older index there, the same request says that another organization has the name.
+      try {
+        await create('owner', 'probe of a').expect(200)
+        expect((await create('admin-b', 'probe of a')).status).toBe(409)
+      } finally {
+        await q(`DELETE FROM platform_member_groups WHERE name LIKE 'probe%'`)
       }
     })
 

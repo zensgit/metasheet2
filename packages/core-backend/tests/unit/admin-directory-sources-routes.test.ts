@@ -91,7 +91,7 @@ function fakeSnapshot(options: { registry?: boolean } = {}) {
     if (/FROM directory_web_login/.test(sql)) return { rows: [] }
     if (/FROM users u/.test(sql)) return { rows: [{ count: '0' }] }
     // The unique indexes of the member groups, the one over all organizations still among them.
-    if (/platform_member_groups/.test(sql)) return { rows: [{ keys: ['id', 'name', 'org_id,name'] }] }
+    if (/platform_member_groups/.test(sql)) return { rows: [['id'], ['name'], ['name', 'org_id']].map(keys => ({ complete: true, keys })) }
     if (/FROM org_directory_sources s/.test(sql)) {
       return { rows: [{ id: 'src-1', org_id: 'org-a', provider: 'dingtalk', tenant_key: 'corp-a', state: 'bound', slot: 0, tenant_claim: 0, first_synced_at: null, revision: '1', updated_at: new Date(), integration_count: '1' }] }
     }
@@ -139,7 +139,8 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(Object.keys(data).sort()).toEqual(['blockers', 'hardRules', 'home', 'isolation', 'mode', 'neverSyncedSources',
       'organizationsWithSeveralEnterprises', 'ready', 'registry', 'shadowLog', 'sources', 'strictMode', 'unfinishedEnterpriseTransfers'])
     expect(data.hardRules).toBeNull()
-    expect(data.strictMode).toMatchObject({ activePlugins: ['plugin-attendance', 'sample-basic'], pluginsToDisable: ['sample-basic'], ready: false, memberGroupNamesPerOrganization: false })
+    expect(data.strictMode).toMatchObject({ activePlugins: ['plugin-attendance', 'sample-basic'], pluginsToDisable: ['sample-basic'], ready: false,
+      memberGroupNamesPerOrganization: { uniquePerOrganization: true, olderIndexRemoved: false, met: false } })
     expect(Object.keys(data.strictMode as object).sort())
       .toEqual(['activePlugins', 'closedSurfaces', 'loginSource', 'memberGroupNamesPerOrganization', 'platformAdministratorsWithoutOrganization', 'pluginsToDisable', 'ready', 'switches'])
     expect(Object.keys(data.blockers as object).sort()).toEqual(['accountsSplitAcrossConnections', 'emptyEnterpriseKey',
