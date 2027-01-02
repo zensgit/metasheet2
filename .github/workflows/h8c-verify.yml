@@ -1,0 +1,82 @@
+name: MO-pack6 h8c verify
+on: [push]
+concurrency: { group: "mo-pack6-h8c-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  gen:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - name: Regenerate, then check types
+        run: |
+          set +e; cd packages/core-backend; export NODE_OPTIONS=--max-old-space-size=6000; fail=0
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --all | grep -i pinned
+          npx tsx tests/org-isolation/generate-hard-rule-spec.ts | grep checks
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check | tail -1 || fail=1
+          npx tsc --noEmit -p tsconfig.json > /tmp/tsc.log 2>&1 || fail=1; head -30 /tmp/tsc.log; echo "tsc errors $(grep -c 'error TS' /tmp/tsc.log)"
+          cd ../..; git diff --binary > gen.patch; git status --short; exit $fail
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: gen, path: gen.patch, if-no-files-found: ignore }
+  db:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - name: The head
+        env: { EXPECT_DB: '1' }
+        run: |
+          list=(); for f in identity-credential-change-confirmation.db strict-dingtalk-entry.db dingtalk-login-enterprise-match.db identity-first-admission-org.db security-action-proof.db directory-member-comparison.db; do list+=("tests/integration/$f.test.ts"); done
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run "${list[@]}" --reporter=dot
+      - name: Red before, then each judgement weakened
+        if: always()
+        env: { EXPECT_DB: '1' }
+        run: |
+          set +e
+          src=packages/core-backend/src
+          run() { echo "=================== $1"; pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run tests/integration/identity-credential-change-confirmation.db.test.ts -t 'a connection that is switched off' --reporter=verbose 2>&1 | grep -E '✓|✗|×|AssertionError|expected|Test Files|Tests ' | head -90; git checkout -q HEAD -- $src; }
+          weaken() { python3 - "$1" "$2" "$3" <<'PY'
+          import sys
+          path, old, new = sys.argv[1:]
+          text = open(path).read()
+          assert text.count(old) == 1, (path, old, text.count(old))
+          open(path, 'w').write(text.replace(old, new))
+          PY
+          [ $? = 0 ] || echo "WEAKENING NOT APPLIED: $2"; }
+          git checkout -q 6878cb170e6dac122a602db2cb4ade0c09c99ec8 -- $src; git diff --cached --stat; run "before: the product code of 6878cb170e"
+          git reset -q
+          weaken $src/directory/org-directory-sources.ts " AND status = 'active'" ""; run "weak 1: the one judgement does not look at the status"
+          weaken $src/auth/security-action-directory-target.ts "return await isDirectoryConnectionInUse(executor, target.orgId, target.connectionId) ? target : null" "return target"; run "weak 2: a proof is made without the judgement"
+          weaken $src/auth/login-identity-confirmation.ts "      targets: (targets.get(owner.id) ?? []).filter((target) => inUse.has(target))," "      targets: targets.get(owner.id) ?? [],"; run "weak 3: a permission proof is used without the judgement"
+          weaken $src/directory/directory-sync.ts "  if (strict && !await isDirectoryConnectionInUse(client, orgId, account.integration_id)) {" "  if (strict && !await isDirectoryAdmitting(client, orgId, [account.integration_id])) {"; run "weak 4: a link is written without the judgement"
+          weaken $src/directory/org-directory-sources.ts "AND status = 'active'\${hold ? ' FOR SHARE' : ''}" "AND status = 'active'"; run "weak 5: the connection is judged without being held"
