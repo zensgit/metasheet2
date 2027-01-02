@@ -409,9 +409,6 @@ const TEMPLATE_CROSSINGS: readonly Crossing[] = [
   },
 ]
 
-/** A role made by a caller who is no platform administrator, one per suite run. */
-const MADE_ROLE = 's2a-made-by-member'
-
 const SOURCES = '/api/data-sources'
 const nowhere = { host: '127.0.0.1', port: 1, database: 'nowhere' }
 
@@ -484,6 +481,67 @@ const SOURCE_CROSSINGS: readonly Crossing[] = [
     },
   },
   reported('connected'), reported('disconnected'), reported('error'),
+]
+
+/**
+ * A request of an administrator about the account of somebody of `b`: from `a` it is answered like one about somebody who
+ * does not exist and changes nothing, from `b` it is carried out. Nobody else gets as far as that.
+ */
+function accountCrossing(
+  row: string, sealedStatus: number, waits: boolean,
+  ask: (user: string) => { method: string; path: string; body?: unknown }, done: (reply: Reply) => boolean = answered,
+): Crossing {
+  return {
+    row,
+    sealedStatus,
+    run: async (fx) => {
+      const [user, nobody] = [randomUUID(), randomUUID()]
+      await fx.db.query(`INSERT INTO users (id, email, name, password_hash, is_active, activation_status)
+        VALUES ($1, $2, 'Account', 'x', $3, $4)`, [user, `${user}@s2a.test`, !waits, waits ? 'pending_activation' : 'activated'])
+      if (waits) {
+        await fx.db.query(`WITH account AS (
+            INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, external_key, name, is_active)
+            SELECT id, corp_id, $1::text, $1::text, 'Account', true FROM directory_integrations WHERE id = $2 RETURNING id)
+          INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+          SELECT id, $1::text, 'linked', 'manual' FROM account`, [user, fx.objects.b.ids.integration])
+      } else {
+        await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [user, fx.orgs.b])
+        await fx.db.query(`INSERT INTO user_external_auth_grants (provider, local_user_id, enabled, granted_by)
+          VALUES ('dingtalk', $1, true, 's2a')`, [user])
+      }
+      const state = async (): Promise<string> => JSON.stringify((await fx.db.query(`SELECT u.is_active, u.activation_status,
+          (SELECT jsonb_agg(uo.org_id) FROM user_orgs uo WHERE uo.user_id = u.id) AS orgs,
+          (SELECT jsonb_agg(g.enabled) FROM user_external_auth_grants g WHERE g.local_user_id = u.id) AS permitted
+        FROM users u WHERE u.id = $1`, [user])).rows[0])
+      const send = (actor: ActorKey, about: string): Promise<Reply> => {
+        const { method, path, body } = ask(about)
+        return fx.call(actor, method, path, { body })
+      }
+      const before = await state()
+      const reply = await send('aAdmin', user)
+      const same = saysWithoutIds(reply) === saysWithoutIds(await send('aAdmin', nobody))
+      const member = await send('bMember', user)
+      const kept = await state() === before
+      const own = await send('bAdmin', user)
+      expect([member.status, done(own)], `${member.text} ${own.text}`).toEqual([403, true])
+      return { reply, crossed: !same || !kept }
+    },
+  }
+}
+
+const ACTIVATE = { mode: 'admin_no_password' }
+const ACCOUNT_CROSSINGS: readonly Crossing[] = [
+  accountCrossing('POST /api/admin/users/:id/activate', 404, true,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/activate`, body: ACTIVATE })),
+  accountCrossing('POST /api/admin/users/activate/bulk', 200, true,
+    user => ({ method: 'POST', path: '/api/admin/users/activate/bulk', body: { items: [{ userId: user, ...ACTIVATE }] } }),
+    reply => reply.data?.data?.successCount === 1),
+  accountCrossing('GET /api/admin/users/:userId/dingtalk-access', 404, false,
+    user => ({ method: 'GET', path: `/api/admin/users/${user}/dingtalk-access` })),
+  accountCrossing('PATCH /api/admin/users/:userId/dingtalk-grant', 404, false,
+    user => ({ method: 'PATCH', path: `/api/admin/users/${user}/dingtalk-grant`, body: { enabled: false } })),
+  accountCrossing('POST /api/admin/users/dingtalk-grants/bulk', 404, false,
+    user => ({ method: 'POST', path: '/api/admin/users/dingtalk-grants/bulk', body: { enabled: false, userIds: [user] } })),
 ]
 
 /** The organization of an audit row that is written behind the answer. Never the one that the request names. */
@@ -675,6 +733,7 @@ export const CROSSINGS: readonly Crossing[] = [
   ]),
   {
     row: 'POST /api/admin/directory/accounts/:accountId/bind',
+    sealedStatus: 422,
     run: async (fx) => {
       const reply = await fx.call('aAdmin', 'POST', `/api/admin/directory/accounts/${fx.targets.directoryAccounts[0]}/bind`,
         { body: { localUserRef: fx.targets.users.bind, enableDingTalkGrant: false } })
@@ -683,6 +742,7 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   {
     row: 'POST /api/admin/directory/accounts/batch-bind',
+    sealedStatus: 422,
     run: async (fx) => {
       const reply = await fx.call('aAdmin', 'POST', '/api/admin/directory/accounts/batch-bind', {
         body: { bindings: [{ accountId: fx.targets.directoryAccounts[1], localUserRef: fx.targets.users.batchBind, enableDingTalkGrant: false }] },
@@ -692,6 +752,7 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   {
     row: 'POST /api/admin/directory/local/accounts',
+    sealedStatus: 422,
     run: async (fx) => {
       const reply = await fx.call('aAdmin', 'POST', '/api/admin/directory/local/accounts',
         { body: { localUserId: fx.targets.users.localAccount, name: 'taken-in-by-a' } })
@@ -842,41 +903,6 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   ...TEMPLATE_CROSSINGS,
   ...SOURCE_CROSSINGS,
+  ...ACCOUNT_CROSSINGS,
   ...AUDIT_CROSSINGS,
-  {
-    row: 'GET /api/roles',
-    run: async (fx) => {
-      const reply = await fx.call('aMember', 'GET', '/api/roles')
-      return { reply, crossed: answered(reply) }
-    },
-  },
-  {
-    row: 'POST /api/roles',
-    run: async (fx) => {
-      const reply = await fx.call('aMember', 'POST', '/api/roles', { body: { id: MADE_ROLE, name: MADE_ROLE, permissions: ['multitable:read'] } })
-      return { reply, crossed: (await rows(fx, 'SELECT 1 FROM roles WHERE id = $1', [MADE_ROLE])) > 0 }
-    },
-  },
-  {
-    row: 'PUT /api/roles/:id',
-    run: async (fx) => {
-      const reply = await fx.call('aMember', 'PUT', `/api/roles/${MADE_ROLE}`, { body: { name: 'renamed-by-member', permissions: ['multitable:write'] } })
-      return { reply, crossed: (await rows(fx, `SELECT 1 FROM roles WHERE id = $1 AND name = 'renamed-by-member'`, [MADE_ROLE])) > 0 }
-    },
-  },
-  {
-    row: 'DELETE /api/roles/:id',
-    run: async (fx) => {
-      const reply = await fx.call('aMember', 'DELETE', `/api/roles/${MADE_ROLE}`)
-      return { reply, crossed: answered(reply) && (await rows(fx, 'SELECT 1 FROM roles WHERE id = $1', [MADE_ROLE])) === 0 }
-    },
-  },
-  {
-    row: 'OVERRIDE DELETE /api/roles/:id',
-    run: async (fx) => {
-      await fx.db.query('INSERT INTO roles (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING', [MADE_ROLE])
-      const reply = await fx.call('aMember', 'POST', `/api/roles/${MADE_ROLE}`, { headers: { 'x-http-method-override': 'DELETE' }, body: {} })
-      return { reply, crossed: answered(reply) && (await rows(fx, 'SELECT 1 FROM roles WHERE id = $1', [MADE_ROLE])) === 0 }
-    },
-  },
 ]

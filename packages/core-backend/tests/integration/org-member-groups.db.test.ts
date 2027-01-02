@@ -410,8 +410,12 @@ suite('member groups belong to one organization', () => {
         .toEqual(Array(3).fill([403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE']))
       for (const user of ['nobody', 'member-b', 'outsider']) {
         expect(list.text).not.toContain(user + '@example.test')
-        await preview(user).expect(403)
       }
+      // An operation names the person in its body: somebody of another organization is a wrong reference, like nobody.
+      const wrong = [await preview('nobody').expect(422), await preview('member-b').expect(422)]
+      expect(wrong[1].text).toBe(wrong[0].text)
+      expect(wrong[0].text).toContain('PRINCIPAL_NOT_IN_ORG')
+      await preview('outsider').expect(403)
       await get('delegate', '/users/member/access').expect(200)
       const { body: { expectedVersion } } = await preview('member').expect(200)
       const clientOperationId = randomUUID()
@@ -424,6 +428,23 @@ suite('member groups belong to one organization', () => {
       await lookup().expect(403)
       await post('owner', '/users/member-b/member-groups/unassign', { groupId: local }).expect(404)
       await post('owner', '/users/member-b/scope-groups/unassign', { groupId: local, namespace }).expect(404)
+    })
+
+    it('names every scope that goes with a revoked role, also one that was kept from another organization', async () => {
+      await q(`INSERT INTO users (id, email, password_hash, role, is_active, activation_status)
+        VALUES ('resigning', 'resigning@example.test', 'x', 'user', true, 'activated')`)
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('resigning', 'default', true)`)
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ('resigning', 'stock-prep_admin')`)
+      const held = await q(`INSERT INTO delegated_role_admin_member_groups (admin_user_id, namespace, group_id)
+        VALUES ('resigning', $3, $1), ('resigning', $3, $2) RETURNING id::text`, [local, foreign, namespace])
+      const operation = (path: string, more: Record<string, unknown>) => request(server.url())
+        .post('/api/admin/authorization-operations' + path).auth(tokens.get('owner')!, { type: 'bearer' })
+        .send({ targetUserId: 'resigning', action: { kind: 'role.revoke', roleId: 'stock-prep_admin' }, admissionChanges: [], ...more })
+      const { body: { expectedVersion } } = await operation('/preview', {}).expect(200)
+      const { body: { receipt } } = await operation('', { expectedVersion, clientOperationId: randomUUID() }).expect(200)
+      expect(await q(`SELECT 1 FROM delegated_role_admin_member_groups WHERE admin_user_id = 'resigning'`)).toEqual([])
+      const named = (receipt.impact.scopeCleanup as Array<{ id: string }>).map(({ id }) => id)
+      expect(named.sort()).toEqual(held.map(({ id }) => String(id)).sort())
     })
 
     it('decides again under its locks: an ended membership and a template that became foreign are refused', async () => {
@@ -502,8 +523,6 @@ suite('member groups belong to one organization', () => {
       expect(await assign(foreign, 'default')).toMatchObject({ refused: 'missing-group' })
       await expect(assign(local)).rejects.toThrow()
       expect(await assign(local, 'default')).toMatchObject({ refused: false })
-      // The cases below start without a group of the own organization.
-      await q(`DELETE FROM delegated_role_admin_member_groups WHERE admin_user_id = 'delegate' AND group_id = $1`, [local])
     })
 
     describe('delegation by department', () => {
@@ -527,6 +546,8 @@ suite('member groups belong to one organization', () => {
         .map((item: { directoryDepartmentId: string }) => item.directoryDepartmentId).sort()
 
       beforeAll(async () => {
+        // Here the delegate has no group of the own organization.
+        await q(`DELETE FROM delegated_role_admin_member_groups WHERE admin_user_id = 'delegate' AND group_id = $1`, [local])
         const [connection] = await q(`INSERT INTO directory_integrations (org_id, provider, name, corp_id, status)
           VALUES ('default', 'dingtalk', 'Local directory', 'local', 'active') RETURNING id`)
         const owners = { local: [connection!.id, 'local'], beside: [connection!.id, 'local'], foreign: [integration, 'other'] }

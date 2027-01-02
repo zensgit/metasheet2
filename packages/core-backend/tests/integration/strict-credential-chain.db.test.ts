@@ -1054,6 +1054,7 @@ async function openPublishedPair(prefix: string): Promise<PublishedPair> {
 
 async function installNativeCallerTables(pool: Pool): Promise<void> {
   await pool.query(`
+    CREATE TABLE orgs (org_id text PRIMARY KEY, status text NOT NULL);
     CREATE TABLE directory_accounts (
       id uuid PRIMARY KEY,
       integration_id uuid NOT NULL,

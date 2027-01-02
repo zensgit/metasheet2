@@ -974,7 +974,7 @@ async function copyInsideTransaction(
   ]
   const here = await assertPermissionSubjects(query, { sheetId: plan.newSheetId }, inherited.map(row => ({
     subjectType: row.subject_type, subjectId: row.subject_id,
-  })), true)
+  })), actor.access.isAdminRole, true)
   // Nobody who has left gets a right in the copy. Their rows stay where they take something away: on fields, as 'none'
   // on records, and on a view that has no other row and would be open to everybody without one.
   const users = new Set(here.userIds)

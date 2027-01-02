@@ -281,6 +281,9 @@ export default defineConfig({
       'tests/integration/org-member-groups.db.test.ts',
       'tests/integration/org-people-candidates.db.test.ts',
       'tests/integration/org-root-tables.db.test.ts',
+      // First admission and linking of people through a directory: a scratch database of their own; approval-db lane of plugin-tests.yml.
+      'tests/integration/identity-first-admission-org.db.test.ts',
+      'tests/integration/identity-link-existing-org.db.test.ts',
       // MO-S1 strict sessions: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/strict-session.db.test.ts',
       // MO-S2a entry matrix (own scratch database); approval-db lane of plugin-tests.yml.
@@ -291,6 +294,9 @@ export default defineConfig({
       'tests/integration/multitable-org-fence-resolvers.db.test.ts',
       // Background work on sheets of two organizations (own scratch database).
       'tests/integration/multitable-org-fence-background.db.test.ts',
+      // Departures of a member of several organizations, and what is left to them there (own scratch databases).
+      'tests/integration/deprovision-other-org-membership.db.test.ts',
+      'tests/integration/departed-member-abilities.db.test.ts',
       // Multitable API token organizations (own scratch database).
       'tests/integration/multitable-api-token-org.db.test.ts',
       // MO-H0 hard-rule scan: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
@@ -306,6 +312,8 @@ export default defineConfig({
       'tests/integration/multitable-cross-org-values-wall.db.test.ts',
       'tests/integration/org-people-grants.db.test.ts',
       'tests/integration/org-people-cells.db.test.ts',
+      'tests/integration/org-grant-writers.db.test.ts',
+      'tests/integration/org-role-owners.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.

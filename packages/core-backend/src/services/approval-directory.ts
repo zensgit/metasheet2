@@ -1,6 +1,7 @@
 import { query } from '../db/pg'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { orgGroupCondition, orgPeopleCondition } from '../org/org-directory-search'
+import { orgRoleCondition } from '../org/role-home-org'
 
 /**
  * Minimal-exposure directory lookups for the approval-authoring assignee picker.
@@ -206,9 +207,12 @@ export async function resolveDirectoryUsersByIds(ids: readonly string[], access:
  * List roles as id/name options. Deliberately leaner than admin-users' fetchRoleCatalog
  * (which also computes permissions + member counts); the picker only needs id + label.
  */
-export async function listDirectoryRoles(): Promise<DirectoryRoleOption[]> {
+export async function listDirectoryRoles(access: OrgBoundAccess): Promise<DirectoryRoleOption[]> {
+  const params: unknown[] = []
+  const org = orgRoleCondition(access, 'r.id', params)
   const result = await query<{ id: string; name: string }>(
-    `SELECT r.id, r.name FROM roles r ORDER BY r.id ASC`,
+    `SELECT r.id, r.name FROM roles r${org && ` WHERE TRUE${org}`} ORDER BY r.id ASC`,
+    ...(org ? [params] : []),
   )
   return result.rows.map((row) => ({ id: row.id, name: row.name ?? '' }))
 }
@@ -220,9 +224,12 @@ export async function listDirectoryRoles(): Promise<DirectoryRoleOption[]> {
  * The publish/dry-run HARD GATE re-validates against the same curated set, so the picker is convenience,
  * not the security boundary.
  */
-export async function listFormulaConditionRoles(): Promise<DirectoryRoleOption[]> {
+export async function listFormulaConditionRoles(access: OrgBoundAccess): Promise<DirectoryRoleOption[]> {
+  const params: unknown[] = []
+  const org = orgRoleCondition(access, 'r.id', params)
   const result = await query<{ id: string; name: string }>(
-    `SELECT r.id, r.name FROM roles r WHERE r.approval_usable = true ORDER BY r.id ASC`,
+    `SELECT r.id, r.name FROM roles r WHERE r.approval_usable = true${org} ORDER BY r.id ASC`,
+    ...(org ? [params] : []),
   )
   return result.rows.map((row) => ({ id: row.id, name: row.name ?? '' }))
 }

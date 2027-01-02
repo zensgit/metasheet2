@@ -15,6 +15,7 @@ import {
   withAuthorizationInputTransaction,
 } from '../rbac/authorization-input-lock'
 import type { AuthorizationInputPlan, AuthorizationInputTx } from '../rbac/authorization-input-lock'
+import { assertGrantTargets } from '../org/grant-target'
 import { disableNamespaceAdmissionsWithoutRoles, listRoleNamespaces } from '../rbac/namespace-admission'
 import { assignUserRoles, unassignUserRoles } from '../rbac/role-assignment'
 import type { RoleAssignmentResult } from '../rbac/role-assignment'
@@ -28,6 +29,8 @@ export const ATTENDANCE_TEMPLATE_ROLE_IDS = Object.freeze([
 ])
 
 type AttendanceGlobalRoleCommandInput = Readonly<{
+  /** The acting organization in strict mode. */
+  orgId?: string
   actorId: string
   userIds: readonly string[]
   roleId: string
@@ -146,6 +149,7 @@ function commandContext(
   const subjects = subjectIds(input.actorId, userIds)
   const intent = action === 'attendance-global-role-assign' ? 'GRANT_ROLE' : 'REVOKE_ROLE'
   return Object.freeze({
+    orgId: input.orgId,
     actorId: input.actorId,
     userIds,
     roleId: input.roleId,
@@ -234,6 +238,7 @@ export async function assignAttendanceGlobalRolesCommand(
   return withAuthorizationInputTransaction(context.plan, async (tx) => {
     assertContext(tx, context)
     await assertLockedActorScope(tx, context.actorId, context.legacyAdminClaim)
+    await assertGrantTargets(tx.query, context.orgId, context.userIds)
     const runQuery = tx.query as typeof query
     const targets = await resolveBatchUsers([...context.userIds], { kind: 'global' }, runQuery, true)
     assertAllRoleTargetsEligible([...context.userIds], targets)
@@ -264,6 +269,7 @@ export async function unassignAttendanceGlobalRolesCommand(
   return withAuthorizationInputTransaction(context.plan, async (tx) => {
     assertContext(tx, context)
     await assertLockedActorScope(tx, context.actorId, context.legacyAdminClaim)
+    await assertGrantTargets(tx.query, context.orgId, context.userIds)
     const runQuery = tx.query as typeof query
     const targets = await resolveBatchUsers([...context.userIds], { kind: 'global' }, runQuery, true)
     assertAllRoleTargetsEligible([...context.userIds], targets)

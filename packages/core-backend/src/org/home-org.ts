@@ -9,6 +9,7 @@
 import { transaction } from '../auth/user-access-transaction'
 import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite } from '../directory/access-graph-mutex'
 import { IsolationRuleChangedError, IsolationRuleMissingError, switchIsolationRule, type IsolationRulesQuery } from './isolation-rules'
+import { isMultiOrgStrict } from './multi-org-mode'
 import { notifyRealtimeInvalidation } from '../realtime-authz/invalidation-notify'
 
 export const HOME_ORG_ELSEWHERE_CODE = 'HOME_ORG_ELSEWHERE'
@@ -58,8 +59,11 @@ export async function refusingOutsideHome<T>(write: Promise<T>): Promise<T> {
  * organization when this would be a first membership (the trigger's refusals). The last branch is the directory's
  * own: a pending account that only another organization's connection holds is left alone, although its home is not
  * decided until it is activated.
+ *
+ * `strict` does not wait for the rule. While the rule still watches, somebody who already is an active member of the
+ * organization as well is left as they are, like everywhere else.
  */
-function belongsElsewhereSql(userSql: string, orgSql: string): string {
+function belongsElsewhereSql(userSql: string, orgSql: string, strict = false): string {
   // Every alias is this condition's own: `userSql` may name a column of the caller's query.
   const linked = (sameOrg: '=' | '<>') => `EXISTS (SELECT 1 FROM directory_account_links held_link
       JOIN directory_accounts held_account ON held_account.id = held_link.directory_account_id
@@ -67,7 +71,8 @@ function belongsElsewhereSql(userSql: string, orgSql: string): string {
      WHERE held_link.local_user_id = ${userSql} AND held_link.link_status = 'linked' AND held_connection.org_id ${sameOrg} ${orgSql})`
   const member = (sameOrg: '=' | '<>') => `EXISTS (SELECT 1 FROM user_orgs held_member
      WHERE held_member.user_id = ${userSql} AND held_member.is_active AND held_member.org_id ${sameOrg} ${orgSql})`
-  return `(mo.mo_rule_mode('single_home') = 'enforcing'
+  const enforced = `mo.mo_rule_mode('single_home') = 'enforcing'`
+  return `(${strict ? `(${enforced} OR NOT ${member('=')})` : enforced}
     AND CASE WHEN EXISTS (SELECT 1 FROM user_home_org held_home WHERE held_home.user_id = ${userSql})
              THEN EXISTS (SELECT 1 FROM user_home_org held_home WHERE held_home.user_id = ${userSql} AND held_home.org_id <> ${orgSql})
              ELSE ${member('<>')}
@@ -78,13 +83,14 @@ function belongsElsewhereSql(userSql: string, orgSql: string): string {
 }
 
 const ELSEWHERE_SQL = `SELECT true AS elsewhere WHERE ${belongsElsewhereSql('$1::text', '$2::text')}`
+const STRICT_ELSEWHERE_SQL = `SELECT true AS elsewhere WHERE ${belongsElsewhereSql('$1::text', '$2::text', true)}`
 
 /**
  * The same condition as a row predicate, for a writer that selects several people at once and must leave those of
  * other organizations alone.
  */
 export function belongsElsewhereRowSql(userColumn: string, orgParam: string): string {
-  return belongsElsewhereSql(userColumn, orgParam)
+  return belongsElsewhereSql(userColumn, orgParam, isMultiOrgStrict())
 }
 
 /** Whether `single_home` is enforced, read in the caller's transaction. */
@@ -94,11 +100,12 @@ export async function isSingleHomeEnforced(client: Client): Promise<boolean> {
 }
 
 /**
- * True when the database would refuse an active membership of `orgId` for this user: for the one writer that must
- * skip the person and carry on (directory sync). Run in the writing transaction.
+ * True when the database would refuse an active membership of `orgId` for this user, in strict mode also while the
+ * rule only watches: for the one writer that must skip the person and carry on (directory sync), and in strict mode for
+ * every writer that makes an existing account a member. Run in the writing transaction.
  */
 export async function isHomeOrgElsewhere(client: Client, membership: { userId: string; orgId: string }): Promise<boolean> {
-  const result = await client.query(ELSEWHERE_SQL, [membership.userId, membership.orgId])
+  const result = await client.query(isMultiOrgStrict() ? STRICT_ELSEWHERE_SQL : ELSEWHERE_SQL, [membership.userId, membership.orgId])
   return result.rows[0]?.elsewhere === true
 }
 

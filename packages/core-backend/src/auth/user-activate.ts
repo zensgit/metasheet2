@@ -18,7 +18,10 @@
  *   Request body corp/provider hints are never consulted.
  */
 
-import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgRefusal } from '../org/home-org'
+import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgElsewhere, isHomeOrgRefusal } from '../org/home-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { keepOwnAccounts } from '../org/grant-target'
+import { AccountLinkRefusedError, accountsGivenNewSignIn } from './account-link-refusal'
 import * as bcrypt from 'bcryptjs'
 import { transaction } from './user-access-transaction'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
@@ -36,6 +39,7 @@ import {
   canDirectoryAccountEnableDingTalkGrant,
   type DirectoryAccountGrantOpenIdSource,
 } from '../directory/dingtalk-grant-open-id'
+import { isDirectoryAdmitting } from '../directory/org-directory-sources'
 import {
   closedDingTalkOrigin,
   closedPasswordOrigin,
@@ -69,6 +73,11 @@ export type ActivateUserInput = {
   userId: string
   mode: ActivateMode
   adminUserId?: string
+  /**
+   * Strict mode: the organization the administrator acts in. Somebody it does not look after is not found, and only its
+   * own directory accounts are a source.
+   */
+  actingOrgId?: string
   /** When mode=temp_password; generated if omitted. */
   temporaryPassword?: string
   orgId?: string | null
@@ -194,10 +203,14 @@ export async function activatePendingUser(
   // error — every ACTIVATE_* reason included — rethrows unchanged.
   const session = await translateRecoveryConflict(() => transaction(async (client) => {
     if (input.loginSource) await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    const isOwn = async (): Promise<boolean> =>
+      input.actingOrgId === undefined || (await keepOwnAccounts(client.query, input.actingOrgId, [userId])).length > 0
+    // Asked before the wait as well: an account of another organization is neither waited for nor held.
+    if (!await isOwn()) throwCoded('User not found', 'ACTIVATE_USER_NOT_FOUND')
     await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [userId])
     const user = lockedUsers.get(userId)
-    if (!user) {
+    if (!user || !await isOwn()) {
       throwCoded('User not found', 'ACTIVATE_USER_NOT_FOUND')
     }
     if (user.activationStatus !== 'pending_activation') {
@@ -227,7 +240,11 @@ export async function activatePendingUser(
       requireDingTalkSso: input.mode === 'sso',
       expectedDingTalkIdentity: input.expectedDingTalkIdentity ?? null,
       requestedOrgId: activationOrgId(input.orgId) || null,
+      actingOrgId: input.actingOrgId,
     })
+    if (isMultiOrgStrict() && !await isDirectoryAdmitting(client, source.orgId, source.connectionIds)) {
+      throwCoded('Directory integration is not active; cannot activate', 'ACTIVATE_INTEGRATION_INACTIVE')
+    }
     membershipOrgId = source.orgId
     const activationScope = await resolveActivationCredentialScope(client, {
       mode: input.mode,
@@ -272,6 +289,15 @@ export async function activatePendingUser(
       }
     }
 
+    // Strict mode: the permission to sign in is a new way to sign in, so the owner says yes to it, by activating the
+    // account with a DingTalk sign-in that proved who they are. An activation by an administrator, with a temporary
+    // password or without one, writes none: asked for it, nothing is activated.
+    const claimedByOwner = input.mode === 'sso' && input.expectedDingTalkIdentity != null
+    if (isMultiOrgStrict() && input.enableDingTalkGrant === true && !skipLegacyDingTalkGrant && !claimedByOwner
+      && (await accountsGivenNewSignIn(client, { provider: 'dingtalk', userIds: [userId], permission: true })).length > 0) {
+      throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+    }
+
     const updated = await client.query(
       `UPDATE users
           SET activation_status = 'activated',
@@ -291,6 +317,9 @@ export async function activatePendingUser(
 
     // Active membership for current org when provided.
     if (membershipOrgId) {
+      if (isMultiOrgStrict() && await isHomeOrgElsewhere(client, { userId, orgId: membershipOrgId })) {
+        throwCoded(HOME_ORG_ELSEWHERE_MESSAGE, 'ACTIVATE_HOME_ORG_ELSEWHERE')
+      }
       // `user_orgs` is (user_id, org_id, is_active, created_at) with PK (user_id, org_id) — there
       // is no `updated_at`. Writing one raised `42703` and aborted this transaction, which is why
       // the "schema variance" fallback underneath could never help: once a statement fails inside
@@ -480,6 +509,8 @@ async function assertDirectorySourceActiveForActivate(
     requireDingTalkSso: boolean
     expectedDingTalkIdentity: ActivateUserInput['expectedDingTalkIdentity']
     requestedOrgId: string | null
+    /** Accounts of any other organization are as good as not there. */
+    actingOrgId?: string
   },
 ): Promise<{ orgId: string; connectionIds: readonly string[] }> {
   // Closed set: linked directory account must be active; integration active.
@@ -550,7 +581,8 @@ async function assertDirectorySourceActiveForActivate(
     ? [options.directoryAccountId]
     : [options.userId]
   const result = await client.query(sql, params)
-  const rows = result.rows as DirectorySourceRow[]
+  const rows = (result.rows as DirectorySourceRow[])
+    .filter((candidate) => options.actingOrgId === undefined || candidate.integration_org_id === options.actingOrgId)
   const row = rows[0]
 
   if (!row) {

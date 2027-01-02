@@ -67,6 +67,7 @@ import {
 } from '../../src/directory/directory-sync'
 import { strictLoginUninstalledRows } from '../utils/strict-login-uninstalled-fixture'
 import { DirectoryUserPaginationError } from '../../src/directory/directory-user-pagination'
+import { AccountLinkRefusedError } from '../../src/auth/account-link-refusal'
 import { LoginAliasClaimError } from '../../src/auth/login-alias-service'
 import { LoginNameRuleError } from '../../src/auth/login-name-rule'
 import { PasswordPolicyError } from '../../src/auth/password-policy-error'
@@ -115,6 +116,7 @@ const MEMBER_FACTORIES: Readonly<Record<string, () => Error>> = {
   LoginNameRuleError: () => new LoginNameRuleError(),
   PasswordPolicyError: () => new PasswordPolicyError(['Password must contain at least one number']),
   LoginAliasClaimError: () => new LoginAliasClaimError('ALIAS_CONFLICT', 'email'),
+  AccountLinkRefusedError: () => new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED'),
 }
 
 // ── fixtures (the directory-sync-bind-account shapes) ───────────────────────────────────────────────────────
@@ -277,7 +279,9 @@ function expectPartial(outcome: DirectoryAccountBatchOutcome, failure: unknown, 
   // The first account committed — this is a PARTIALLY successful batch, answered at 200 with `failed[]`.
   expect(outcome.succeeded).toHaveLength(1)
   expect(outcome.succeeded[0].account.id).toBe(OK_ID)
-  expect(outcome.failed).toEqual([{ accountId: FAIL_ID, error: text }])
+  // The refusal of a link carries its code as well.
+  const code = failure instanceof AccountLinkRefusedError ? { code: failure.code } : {}
+  expect(outcome.failed).toEqual([{ accountId: FAIL_ID, error: text, ...code }])
   expect(outcome.failedErrors).toHaveLength(1)
   expect(outcome.failedErrors[0]).toBe(failure)
 }

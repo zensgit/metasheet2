@@ -8798,6 +8798,17 @@ function sendWriterFenceConflict(res: Response, err: unknown): Response | null {
   })
 }
 
+/**
+ * The subject of a grant stands in the path of these routes, so a role that is not of the organization, or does not exist,
+ * is not found. In a body the same role is a wrong reference (422).
+ */
+function sendGrantSubjectRefusal(res: Response, subjectType: string, err: unknown): Response | null {
+  if (subjectType === 'role' && err instanceof PrincipalNotInOrgError) {
+    return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Role not found' } })
+  }
+  return sendWriterFenceConflict(res, err)
+}
+
 function serializePatchFailure(recordId: string, err: unknown): PatchFailurePayload | null {
   if (err instanceof ConflictError) {
     return { recordId, code: 'CONFLICT', message: err.message }
@@ -9971,15 +9982,15 @@ async function loadLivePermissionGrant(query: TxnQuery, scope: PermissionScope, 
 
 /** Apply a de-escalation: set the grant to `target` (rev.before; null = revoke), mirroring the forward grant write,
  * + record a source='restore' permission revision (live → target). Caller MUST have verified de-escalation vs live. */
-async function applyPermissionDeEscalation(query: TxnQuery, opts: { scope: PermissionScope; parts: string[]; sheetId: string; entityId: string; live: PermGrant; target: PermGrant; actorId: string | null; restoredFromId: string | null }): Promise<void> {
-  const { scope, parts, sheetId, entityId, live, target, actorId, restoredFromId } = opts
+async function applyPermissionDeEscalation(query: TxnQuery, opts: { scope: PermissionScope; parts: string[]; sheetId: string; entityId: string; live: PermGrant; target: PermGrant; actorId: string | null; platformAdmin: boolean; restoredFromId: string | null }): Promise<void> {
+  const { scope, parts, sheetId, entityId, live, target, actorId, platformAdmin, restoredFromId } = opts
   if (scope === 'field') {
     const [fieldId, subjectType, subjectId] = parts
     if (!target) await query('DELETE FROM field_permissions WHERE sheet_id = $1 AND field_id = $2 AND subject_type = $3 AND subject_id = $4', [sheetId, fieldId, subjectType, subjectId])
     // Stamped for the same reason as the forward authoring write above: a restored grant is an
     // operator decision too, and leaving it unattributed would make it retirable by a pack reconcile.
     else {
-      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
+      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], platformAdmin)
       await query('INSERT INTO field_permissions(sheet_id, field_id, subject_type, subject_id, visible, read_only, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (sheet_id, field_id, subject_type, subject_id) DO UPDATE SET visible = EXCLUDED.visible, read_only = EXCLUDED.read_only, created_by = EXCLUDED.created_by', [sheetId, fieldId, subjectType, subjectId, target.visible !== false, target.readOnly === true, operatorFieldPermissionCreatedBy(actorId)])
     }
   } else if (scope === 'view') {
@@ -9989,7 +10000,7 @@ async function applyPermissionDeEscalation(query: TxnQuery, opts: { scope: Permi
     if (granting && subjectType !== 'role') await lockViewOnSheet(query, sheetId, viewId)
     await query('DELETE FROM meta_view_permissions WHERE view_id = $1 AND subject_type = $2 AND subject_id = $3', [viewId, subjectType, subjectId])
     if (granting) {
-      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
+      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], platformAdmin)
       await query('INSERT INTO meta_view_permissions(view_id, subject_type, subject_id, permission) VALUES ($1,$2,$3,$4)', [viewId, subjectType, subjectId, permission])
     }
   } else {
@@ -9998,7 +10009,7 @@ async function applyPermissionDeEscalation(query: TxnQuery, opts: { scope: Permi
     const al = target && typeof target.accessLevel === 'string' ? target.accessLevel : null
     const code = al && al !== 'none' ? (CANONICAL_SHEET_PERMISSION_CODE_BY_ACCESS_LEVEL as Record<string, string>)[al] : undefined
     if (code) {
-      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
+      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], platformAdmin)
       await query('INSERT INTO spreadsheet_permissions(sheet_id, user_id, subject_type, subject_id, perm_code) VALUES ($1,$2,$3,$4,$5)', [sheetId, subjectType === 'user' ? subjectId : null, subjectType, subjectId, code])
     }
   }
@@ -12368,7 +12379,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness, stockPrepOverview } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness, stockPrepOverview } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // S3 fix round 1 (R1): the stock-preparation project overview keeps access management (so it can be
@@ -12420,7 +12431,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           [sheetId, subjectType, subjectId, MANAGED_SHEET_PERMISSION_CODES],
         )
         if (parsed.data.accessLevel !== 'none') {
-          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
+          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], access.isAdminRole)
           await query(
             `INSERT INTO spreadsheet_permissions(sheet_id, user_id, subject_type, subject_id, perm_code)
              VALUES ($1, $2, $3, $4, $5)`,
@@ -12473,7 +12484,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
-      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
+      if (err instanceof PrincipalNotInOrgError) return sendGrantSubjectRefusal(res, subjectType, err)
       if (isRecoveryAuthorityBusyError(err)) return sendRecoveryAuthorityBusy(res)
       // #5938: the in-transaction liveness re-check (under the row lock) found the sheet gone. Same
       // values-free body the pre-transaction gate answers, so the window is not an existence oracle.
@@ -12842,7 +12853,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           [viewId, subjectType, subjectId],
         )
         if (parsed.data.permission !== 'none') {
-          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
+          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], access.isAdminRole)
           await query(
             `INSERT INTO meta_view_permissions(view_id, subject_type, subject_id, permission)
              VALUES ($1, $2, $3, $4)`,
@@ -12879,7 +12890,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { viewId, subjectType, subjectId, permission: parsed.data.permission } })
     } catch (err) {
-      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendGrantSubjectRefusal(res, subjectType, err)
       // #5938: in-transaction liveness re-check (under the owning sheet's row lock) refused.
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
       const hint = getDbNotReadyMessage(err)
@@ -13026,7 +13037,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageFields) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
@@ -13083,7 +13094,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           // stock-preparation-field-permissions.ts's `operator` classification a property of the
           // data. Rows written before this shipped stay NULL, which that classifier also treats as
           // an operator row — that is the fallback, not the design.
-          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
+          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], access.isAdminRole)
           await query(
             `INSERT INTO field_permissions(sheet_id, field_id, subject_type, subject_id, visible, read_only, created_by)
              VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -13141,7 +13152,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         data: { sheetId, fieldId, subjectType, subjectId, visible: parsed.data.visible ?? true, readOnly: parsed.data.readOnly ?? false },
       })
     } catch (err) {
-      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
+      if (err instanceof PrincipalNotInOrgError) return sendGrantSubjectRefusal(res, subjectType, err)
       if (isRecoveryAuthorityBusyError(err)) return sendRecoveryAuthorityBusy(res)
       // #5938: in-transaction liveness re-check (under the sheet row lock) refused.
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
@@ -13618,7 +13629,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const grant = await pool.transaction(({ query }) =>
         issueHistoryAuditGrant(
           query,
-          { baseId, subjectType, subjectId, reason: parsed.data.reason, ticket: parsed.data.ticket, expiresAt: parsed.data.expiresAt, standing: parsed.data.standing },
+          { baseId, subjectType, subjectId, reason: parsed.data.reason, ticket: parsed.data.ticket, expiresAt: parsed.data.expiresAt, standing: parsed.data.standing, platformAdmin: access.isAdminRole },
           access.userId,
           Date.now(),
         ),
@@ -14213,7 +14224,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (permissionRevertDirection(parsedPerm.scope, target, live) !== 'de-escalation') {
             return { status: 422, code: 'RESTORE_NOT_SUPPORTED', message: 'This permission revert is not a de-escalation (it would not reduce the subject\'s access); refused.' }
           }
-          await applyPermissionDeEscalation(query, { scope: parsedPerm.scope, parts: parsedPerm.parts, sheetId, entityId: rev.entity_id, live, target, actorId: getRequestActorId(req), restoredFromId: rev.id })
+          await applyPermissionDeEscalation(query, { scope: parsedPerm.scope, parts: parsedPerm.parts, sheetId, entityId: rev.entity_id, live, target, actorId: getRequestActorId(req), platformAdmin: access.isAdminRole, restoredFromId: rev.id })
           return null
         })
         if (failure) return res.status(failure.status).json({ ok: false, error: { code: failure.code, message: failure.message } })
@@ -16454,7 +16465,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const { subjectType, subjectId, accessLevel } = parsed.data
         const missing = await missingPermissionSubject(query, subjectType, subjectId)
         if (missing) return { kind: 'error', status: 404, ...missing }
-        await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
+        await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }], requestAccess.isAdminRole)
 
         await query(
           `INSERT INTO record_permissions(sheet_id, record_id, subject_type, subject_id, access_level, created_by)

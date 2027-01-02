@@ -17,6 +17,8 @@ import { requestWriteDeadlineAt } from '../auth/user-access-deadline'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
 import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { orgRoleCondition } from '../org/role-home-org'
 import { invalidateUserPerms } from '../rbac/service'
 import { deriveDelegatedAdminNamespace, roleIdMatchesNamespace } from '../rbac/namespace-admission'
 import {
@@ -402,6 +404,35 @@ async function lockRoleCatalogAuthority(
   }
 }
 
+/** Every organization uses the catalogue, so in strict mode nobody but a platform administrator changes it. */
+function roleCatalogRefusal(): RolePermissionRequestError {
+  return new RolePermissionRequestError(403, 'ROLE_CATALOG_PLATFORM_ONLY', 'Only a platform administrator may change the role catalogue')
+}
+
+/**
+ * In strict mode, before the request is read: what somebody else is answered depends on nothing they sent. True when the
+ * response is sent; the transaction asks again under its locks.
+ */
+async function refusesRoleCatalogChange(
+  res: Response, action: 'create' | 'update' | 'delete', actorId: string | undefined, roleId: string,
+): Promise<boolean> {
+  if (!isMultiOrgStrict()) return false
+  try {
+    if (pool && await readsAsPlatformActorAuthority(pool, actorId, { requireLiveRbacAdmin: true })) return false
+    const error = roleCatalogRefusal()
+    await recordRoleWriteRefusal({ action, actorId, roleId, error })
+    sendRolePermissionRequestError(res, error)
+  } catch (error) {
+    sendRoleWriteFailure(res, error, action, roleId)
+  }
+  return true
+}
+
+/** In strict mode, once the role row is locked. */
+async function assertRoleCatalogAuthority(client: AccessGraphTransactionClient, actorId: string | undefined): Promise<void> {
+  if (isMultiOrgStrict() && !await lockRoleCatalogAuthority(client, actorId)) throw roleCatalogRefusal()
+}
+
 /** Apply the same authority to elevated grants, revocations and protected roles. */
 async function assertRoleGrantAuthority(params: {
   client: AccessGraphTransactionClient
@@ -599,9 +630,15 @@ export function rolesRouter(): Router {
   r.get('/api/roles', rbacGuard('roles', 'read'), async (req: Request, res: Response) => {
     const { page, pageSize, offset } = parsePagination(req.query as Record<string, unknown>)
     if (pool) {
-      const count = await pool.query('SELECT COUNT(*)::int AS c FROM roles')
+      // In strict mode the roles another organization made are not listed, except to a platform administrator.
+      const fenced = isMultiOrgStrict() && !await readsAsPlatformActorAuthority(pool, req.user?.id?.toString(), { requireLiveRbacAdmin: true })
+      const countParams: unknown[] = []
+      const pageParams: unknown[] = [pageSize, offset]
+      const counted = fenced ? ` WHERE TRUE${orgRoleCondition(req, 'id', countParams)}` : ''
+      const listed = fenced ? ` WHERE TRUE${orgRoleCondition(req, 'id', pageParams)}` : ''
+      const count = await pool.query(`SELECT COUNT(*)::int AS c FROM roles${counted}`, ...(fenced ? [countParams] : []))
       const total = count.rows[0]?.c || 0
-      const { rows } = await pool.query('SELECT id, name, created_at, updated_at FROM roles ORDER BY id ASC LIMIT $1 OFFSET $2', [pageSize, offset])
+      const { rows } = await pool.query(`SELECT id, name, created_at, updated_at FROM roles${listed} ORDER BY id ASC LIMIT $1 OFFSET $2`, pageParams)
       return res.json({ ok: true, data: { items: rows, page, pageSize, total } })
     }
     const arr = Array.from(roles.values())
@@ -621,6 +658,7 @@ export function rolesRouter(): Router {
     const id = String(req.body?.id || `role_${Date.now()}`)
     const name = req.body?.name || 'unnamed'
     const actorId = req.user?.id?.toString()
+    if (await refusesRoleCatalogChange(res, 'create', actorId, id)) return
     // A role id is born exactly as sent and `roles.id` carries no CHECK, so an id that only
     // differs from an existing one by invisible padding (`'attendance_admin '`, a leading
     // U+FEFF) or an embedded format/control character renders as a duplicate of the real
@@ -656,9 +694,10 @@ export function rolesRouter(): Router {
           // The first lock: the operator, whose row the authority check below may lock.
           await declareUsersForAccessGraphWrite(client, [], { shared: actorId ? [actorId] : [], deadlineAt })
           await client.query('INSERT INTO roles(id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [id, name])
-          if (!perms.length) return
           // Serializes against a concurrent PUT/POST on the same role.
-          await client.query('SELECT id FROM roles WHERE id=$1 FOR UPDATE', [id])
+          if (perms.length) await client.query('SELECT id FROM roles WHERE id=$1 FOR UPDATE', [id])
+          await assertRoleCatalogAuthority(client, actorId)
+          if (!perms.length) return
           const current = await client.query('SELECT permission_code FROM role_permissions WHERE role_id=$1', [id])
           const currentCodes = new Set(
             (current.rows as Array<{ permission_code: string }>).map((row) => row.permission_code),
@@ -746,6 +785,7 @@ export function rolesRouter(): Router {
     const id = req.params.id
     const stockPrepRole = roleIdMatchesNamespace(id, STOCK_PREP_MEMBERS_NAMESPACE)
     const actorId = req.user?.id?.toString()
+    if (await refusesRoleCatalogChange(res, 'update', actorId, id)) return
     let desired: string[] | null
     let expectedUpdatedAt: number | null
     let expectedPermissions: string[] | null
@@ -779,6 +819,7 @@ export function rolesRouter(): Router {
           // would otherwise both read the pre-state under READ COMMITTED and interleave
           // their DELETE/INSERT pairs into the union of both desired sets.
           const locked = await client.query('SELECT id, name, updated_at FROM roles WHERE id=$1 FOR UPDATE', [id])
+          await assertRoleCatalogAuthority(client, actorId)
           const lockedRow = (locked.rows as Array<{ id: string; name: string; updated_at?: unknown }>)[0]
           if (!lockedRow) {
             throw new RolePermissionRequestError(404, 'NOT_FOUND', 'Role not found')
@@ -952,6 +993,7 @@ export function rolesRouter(): Router {
   r.delete('/api/roles/:id', rbacGuard('roles', 'write'), async (req: Request, res: Response) => {
     const id = req.params.id
     const actorId = req.user?.id?.toString()
+    if (await refusesRoleCatalogChange(res, 'delete', actorId, id)) return
     // Before any lock or write. A platform administrator used to be allowed through, and
     // a role_id CASCADE then removed every admin membership. The refusal does not depend
     // on whether that foreign key exists.
@@ -1042,6 +1084,7 @@ export function rolesRouter(): Router {
             if (protection && !await lockRoleCatalogAuthority(client, actorId, memberIds)) {
               throw protectedRoleDeleteRefusal(id, protection)
             }
+            if (!protection) await assertRoleCatalogAuthority(client, actorId)
             if (protection && protection.kind !== 'platform_admin_role') {
               removesProtectedMemberships = true
               if (memberIds.length > 0) {

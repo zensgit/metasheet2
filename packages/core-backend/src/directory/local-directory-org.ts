@@ -27,6 +27,7 @@
  */
 
 import * as crypto from 'crypto'
+import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import {
@@ -42,7 +43,8 @@ import {
   upsertActiveUserOrgMembership,
   deactivateUserOrgMembershipIfNoOtherActiveBinding,
 } from './directory-sync'
-import { refusingOutsideHome } from '../org/home-org'
+import { isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
@@ -699,6 +701,97 @@ export interface CreateLocalAccountInput {
   refuseMembershipHistory?: boolean
 }
 
+type LocalAccountFields = {
+  orgId: string
+  localUserId: string
+  name: string
+  email: string | null
+  mobile: string | null
+  title: string | null
+}
+
+async function insertLocalAccount(
+  client: LocalDirectoryTransactionClient,
+  integrationId: string,
+  account: LocalAccountFields,
+): Promise<string> {
+  const inserted = await client.query(
+    `INSERT INTO directory_accounts (
+           integration_id, provider, corp_id, external_user_id, external_key, name, email, mobile,
+           title, is_active, raw, last_seen_at, created_at, updated_at
+         )
+         VALUES ($1, 'local', NULL, $2, $3, $4, $5, $6, $7, true, $8::jsonb, NOW(), NOW(), NOW())
+         RETURNING id`,
+    [
+      integrationId,
+      account.localUserId,
+      `${account.orgId}:${account.localUserId}`,
+      account.name,
+      account.email,
+      account.mobile,
+      account.title,
+      // Provenance ONLY — NO leader_in_dept here (design lock §5.3 owner fix).
+      JSON.stringify({ source: 'local', localUserId: account.localUserId }),
+    ],
+  )
+  return (inserted.rows[0] as { id: string }).id
+}
+
+async function linkLocalAccount(
+  client: LocalDirectoryTransactionClient,
+  accountId: string,
+  localUserId: string,
+  matchStrategy: LocalAccountMatchStrategy,
+): Promise<void> {
+  // Same ON CONFLICT (directory_account_id) DO UPDATE shape directory-sync.ts's own
+  // admission/link paths use (see e.g. syncDirectoryIntegration's link upsert).
+  await client.query(
+    `INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy, created_at, updated_at)
+         VALUES ($1, $2, 'linked', $3::text, NOW(), NOW())
+         ON CONFLICT (directory_account_id) DO UPDATE SET
+           local_user_id = EXCLUDED.local_user_id,
+           link_status = EXCLUDED.link_status,
+           match_strategy = EXCLUDED.match_strategy,
+           updated_at = NOW()`,
+    [accountId, localUserId, matchStrategy],
+  )
+}
+
+/**
+ * Makes somebody a manual member of an organization whose membership an administrator gives back by
+ * hand: the local account vouches for them from then on, so the next departure run leaves the
+ * membership alone. An account that exists is used, an archived one is active again.
+ *
+ * Runs in the caller's transaction. The caller has the anchor (`integrationId`) before it locks the
+ * person, holds that lock, and writes the membership itself.
+ */
+export async function ensureLocalAccountInTransaction(
+  client: LocalDirectoryTransactionClient,
+  integrationId: string,
+  member: { orgId: string; localUserId: string },
+): Promise<void> {
+  const existing = await client.query(
+    `UPDATE directory_accounts
+        SET is_active = true, updated_at = NOW()
+      WHERE integration_id = $1 AND provider = 'local' AND external_user_id = $2
+      RETURNING id`,
+    [integrationId, member.localUserId],
+  )
+  let accountId = (existing.rows[0] as { id: string } | undefined)?.id
+  if (!accountId) {
+    const person = await client.query(`SELECT name, email FROM users WHERE id = $1`, [member.localUserId])
+    const user = person.rows[0] as { name: string | null; email: string | null } | undefined
+    accountId = await insertLocalAccount(client, integrationId, {
+      ...member,
+      name: (normalizeText(user?.name) || normalizeText(user?.email) || member.localUserId).slice(0, MAX_NAME_LENGTH),
+      email: user?.email ?? null,
+      mobile: null,
+      title: null,
+    })
+  }
+  await linkLocalAccount(client, accountId, member.localUserId, DEFAULT_LOCAL_ACCOUNT_MATCH_STRATEGY)
+}
+
 /**
  * Creates a `provider='local'` account row bound to an existing platform user, and links it via
  * `directory_account_links` — never `user_external_identities` (design lock §5.3: local users
@@ -712,8 +805,6 @@ export async function createLocalAccount(input: CreateLocalAccountInput): Promis
   const localUserId = normalizeText(input.localUserId)
   if (!localUserId) throw new LocalDirectoryValidationError('localUserId is required')
 
-  const externalUserId = localUserId
-  const externalKey = `${input.orgId}:${localUserId}`
   const actorId = normalizeText(input.actorId) || 'system:local-directory'
   const matchStrategy = resolveLocalAccountMatchStrategy(input.matchStrategy)
 
@@ -724,6 +815,10 @@ export async function createLocalAccount(input: CreateLocalAccountInput): Promis
     return await withLocalAnchorTransaction(input.orgId, async (client, integration) => {
       const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
       const user = lockedUsers.get(localUserId)
+      // Strict mode: somebody who belongs to another organization is answered like somebody who does not exist.
+      if (isMultiOrgStrict() && (!user || await isHomeOrgElsewhere(client, { userId: localUserId, orgId: input.orgId }))) {
+        throw new AccountLinkRefusedError('PRINCIPAL_NOT_IN_ORG')
+      }
       if (!user) throw new LocalDirectoryNotFoundError('local user not found')
       if (!user.isActive) throw new LocalDirectoryConflictError('local user is inactive')
 
@@ -735,26 +830,9 @@ export async function createLocalAccount(input: CreateLocalAccountInput): Promis
       const mobile = input.mobile !== undefined ? normalizeText(input.mobile) || null : null
       const title = input.title !== undefined ? normalizeText(input.title) || null : null
 
-      const inserted = await client.query(
-        `INSERT INTO directory_accounts (
-           integration_id, provider, corp_id, external_user_id, external_key, name, email, mobile,
-           title, is_active, raw, last_seen_at, created_at, updated_at
-         )
-         VALUES ($1, 'local', NULL, $2, $3, $4, $5, $6, $7, true, $8::jsonb, NOW(), NOW(), NOW())
-         RETURNING id`,
-        [
-          integration.id,
-          externalUserId,
-          externalKey,
-          name,
-          email,
-          mobile,
-          title,
-          // Provenance ONLY — NO leader_in_dept here (design lock §5.3 owner fix).
-          JSON.stringify({ source: 'local', localUserId }),
-        ],
-      )
-      const accountId = (inserted.rows[0] as { id: string }).id
+      const accountId = await insertLocalAccount(client, integration.id, {
+        orgId: input.orgId, localUserId, name, email, mobile, title,
+      })
 
       // Slice C guard. Runs under the user's access-graph row lock taken above and BEFORE the link,
       // the membership upsert and the evidence supersede; a refusal rolls back the whole transaction
@@ -768,18 +846,7 @@ export async function createLocalAccount(input: CreateLocalAccountInput): Promis
         }
       }
 
-      // Same ON CONFLICT (directory_account_id) DO UPDATE shape directory-sync.ts's own
-      // admission/link paths use (see e.g. syncDirectoryIntegration's link upsert).
-      await client.query(
-        `INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy, created_at, updated_at)
-         VALUES ($1, $2, 'linked', $3::text, NOW(), NOW())
-         ON CONFLICT (directory_account_id) DO UPDATE SET
-           local_user_id = EXCLUDED.local_user_id,
-           link_status = EXCLUDED.link_status,
-           match_strategy = EXCLUDED.match_strategy,
-           updated_at = NOW()`,
-        [accountId, localUserId, matchStrategy],
-      )
+      await linkLocalAccount(client, accountId, localUserId, matchStrategy)
 
       // W4-PRE-1b item A: this connects an EXISTING platform user (`localUserId`, validated
       // above) to `input.orgId` via a local directory account — maintain their ACTIVE

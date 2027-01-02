@@ -189,6 +189,9 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
       expect.objectContaining({ cell: 'core|admin/attendance-role-target-read.ts|authenticatedTenantId', from: 0, to: 1 }),
       expect.objectContaining({ cell: 'core|routes/admin-users.ts|authenticatedTenantId', from: 1, to: 3 }),
       expect.objectContaining({ cell: 'core|services/stock-preparation-members.ts|authenticatedTenantId', from: 11, to: 12 }),
+      // MO-A3b: the same organization handed on to the condition on roles.
+      expect.objectContaining({ cell: 'core|routes/admin-users.ts|authenticatedTenantId', from: 3, to: 6 }),
+      expect.objectContaining({ cell: 'core|services/stock-preparation-members.ts|authenticatedTenantId', from: 12, to: 36 }),
     ])
     expect(measured.plugin.ix[DISPLAY_RULE_OPTION]).toBe(3)
     expect(measured.plugin.ix[LENIENT_RULE_MODE]).toBe(6)

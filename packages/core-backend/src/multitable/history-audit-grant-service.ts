@@ -47,6 +47,8 @@ export interface IssueHistoryAuditGrantInput {
   expiresAt?: string | null
   /** D5: explicit standing (no expiry). Must be set deliberately; never the implicit default. */
   standing?: boolean
+  /** The issuer is a platform administrator. */
+  platformAdmin?: boolean
 }
 
 export type HistoryAuditGrantErrorCode = 'SELF_GRANT' | 'INVALID_EXPIRY'
@@ -180,7 +182,7 @@ export async function issueHistoryAuditGrant(
     isStanding = false
   }
 
-  await assertPermissionSubjects(query, { baseId: input.baseId }, [input])
+  await assertPermissionSubjects(query, { baseId: input.baseId }, [input], input.platformAdmin === true)
   const res = await query(
     `INSERT INTO meta_history_audit_grants
        (base_id, subject_type, subject_id, granted_by, reason, ticket, expires_at, is_standing)

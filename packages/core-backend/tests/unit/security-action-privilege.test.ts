@@ -59,6 +59,8 @@ const POLICY_MODULE_IMPORT_ALLOWLIST: ReadonlyArray<ImportEdge> = [
   ['auth/admin-grant-proof.ts', './security-action-privilege'],
   ['auth/strict-dingtalk-entry.ts', './security-action-privilege'],
   ['auth/strict-dingtalk-entry.ts', './external-login-assurance'],
+  // MO-H8b: a directory link that would hand on administrative rights is refused by the same classification.
+  ['directory/directory-sync.ts', '../auth/security-action-privilege'],
 ]
 const MODULE_PATH = path.join(SRC, 'auth', 'security-action-privilege.ts')
 const DB_SPEC = 'tests/integration/security-action-privilege.db.test.ts'

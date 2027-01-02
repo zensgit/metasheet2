@@ -143,6 +143,7 @@ const EXPECTED_LISTS: readonly string[] = [
  * from a list is red until pinned or unpinned here. Lower a count in the same change that removes sites.
  */
 const EXPECTED_CONSTRUCTION_COUNTS: Readonly<Record<string, number>> = {
+  AccountLinkRefusedError: 5,
   DingTalkConfigValidationError: 13,
   DingTalkCorpNotAllowedError: 2,
   // Listed by the work-notification verification module's inline list; its five constructions (the

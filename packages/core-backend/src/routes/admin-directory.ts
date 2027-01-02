@@ -109,6 +109,7 @@ import {
 } from '../auth/user-access-capacity'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 import { LoginNameRuleError } from '../auth/login-name-rule'
+import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { PasswordPolicyError } from '../auth/password-policy-error'
 // NOT a directory error: thrown by the alias claim inside admission (directory-sync.ts) with a fixed sentence.
 import { LoginAliasClaimError } from '../auth/login-alias-service'
@@ -258,6 +259,12 @@ function sendDirectoryFailure(res: Response, error: unknown, code: string, fallb
   // MO-A3a: a bind or admission that would put the person in a second organization.
   if (error instanceof HomeOrgElsewhereError) {
     jsonError(res, 409, error.code, error.message)
+    return
+  }
+  // Strict mode: a link an administrator may not make for an account that exists.
+  if (error instanceof AccountLinkRefusedError) {
+    if (error.status === 422) jsonError(res, 422, error.code, error.message)
+    else jsonError(res, 409, error.code, error.message)
     return
   }
   // A run that covers more accounts than one run may change is refused before it locks anything.
