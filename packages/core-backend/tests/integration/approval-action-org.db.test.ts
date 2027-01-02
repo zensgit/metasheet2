@@ -108,6 +108,8 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     for (const [name, value] of Object.entries({ STREAM_ENABLED: 'true', CLIENT_ID: 'app', CLIENT_SECRET: 'secret', TEMPLATE_ID: 'template' })) {
       vi.stubEnv(`DINGTALK_INTERACTIVE_CARD_${name}`, value)
     }
+    fx = await createMultiOrgFixture(url!)
+    // The module the server runs in: the fixture loads the modules anew.
     const { MetaSheetServer } = await import('../../src/index')
     const host = MetaSheetServer.prototype as unknown as {
       handleAfterSalesApprovalDecisionCallback(approval: { id: string; subject?: { ticketId?: string } | null }, decision: { action: string }): Promise<void>
@@ -117,7 +119,6 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
       decisions.push({ approval: approval.id, ticket: approval.subject?.ticketId, decision: decision.action })
       return pass.call(this, approval, decision)
     })
-    fx = await createMultiOrgFixture(url!)
     for (const org of ['a', 'b'] as const) {
       const projectId = `${fx.orgs[org]}:after-sales`
       const { sheet, fields } = await fx.pluginContext('plugin-after-sales').api.multitable.provisioning.ensureObject({
