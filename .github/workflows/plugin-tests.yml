@@ -3739,10 +3739,41 @@ jobs:
           path: packages/core-backend/coverage/lcov.info
           if-no-files-found: error
 
-      - name: Comment coverage on PR
-        if: github.event_name == 'pull_request'
-        uses: romeovs/lcov-reporter-action@v0.3.1
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          lcov-file: ./packages/core-backend/coverage/lcov.info
-        continue-on-error: true
+      - name: Summarize backend coverage
+        run: |
+          # Use the uploaded LCOV totals without giving PR code a write token.
+          LC_ALL=C awk -F: '
+            function row(metric, hit, total, pct) {
+              pct = total ? sprintf("%.2f%%", int(10000 * hit / total) / 100) : "n/a"
+              printf "| %s | %d / %d | %s |\n", metric, hit, total, pct
+            }
+            /^SF:/ {
+              if (source || length($0) == 3) invalid = 1
+              source = 1
+            }
+            /^(LH|LF|FNH|FNF|BRH|BRF):/ {
+              if (!source || NF != 2 || $2 !~ /^[0-9]+$/ || $1 in file) invalid = 1
+              file[$1] = $2 + 0
+              fields++
+            }
+            /^end_of_record$/ {
+              if (fields != 6 || file["LH"] > file["LF"] || file["FNH"] > file["FNF"] || file["BRH"] > file["BRF"]) invalid = 1
+              for (key in file) { sum[key] += file[key]; delete file[key] }
+              source = fields = 0
+              records++
+            }
+            END {
+              if (invalid || source || fields || !records) {
+                print "Incomplete or invalid LCOV record" > "/dev/stderr"
+                exit 1
+              }
+              print "### Backend coverage"
+              print ""
+              print "| Metric | Covered / total | Coverage |"
+              print "| --- | ---: | ---: |"
+              row("Lines", sum["LH"], sum["LF"])
+              row("Functions", sum["FNH"], sum["FNF"])
+              row("Branches", sum["BRH"], sum["BRF"])
+              print "\nDownload the full report from the backend-lcov artifact in this run."
+            }
+          ' packages/core-backend/coverage/lcov.info >> "$GITHUB_STEP_SUMMARY"
