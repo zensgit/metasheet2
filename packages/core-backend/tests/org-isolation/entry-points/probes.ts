@@ -468,6 +468,67 @@ const SOURCE_CROSSINGS: readonly Crossing[] = [
   reported('connected'), reported('disconnected'), reported('error'),
 ]
 
+/**
+ * A request of an administrator about the account of somebody of `b`: from `a` it is answered like one about somebody who
+ * does not exist and changes nothing, from `b` it is carried out. Nobody else gets as far as that.
+ */
+function accountCrossing(
+  row: string, sealedStatus: number, waits: boolean,
+  ask: (user: string) => { method: string; path: string; body?: unknown }, done: (reply: Reply) => boolean = answered,
+): Crossing {
+  return {
+    row,
+    sealedStatus,
+    run: async (fx) => {
+      const [user, nobody] = [randomUUID(), randomUUID()]
+      await fx.db.query(`INSERT INTO users (id, email, name, password_hash, is_active, activation_status)
+        VALUES ($1, $2, 'Account', 'x', $3, $4)`, [user, `${user}@s2a.test`, !waits, waits ? 'pending_activation' : 'activated'])
+      if (waits) {
+        await fx.db.query(`WITH account AS (
+            INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, external_key, name, is_active)
+            SELECT id, corp_id, $1::text, $1::text, 'Account', true FROM directory_integrations WHERE id = $2 RETURNING id)
+          INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+          SELECT id, $1::text, 'linked', 'manual' FROM account`, [user, fx.objects.b.ids.integration])
+      } else {
+        await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [user, fx.orgs.b])
+        await fx.db.query(`INSERT INTO user_external_auth_grants (provider, local_user_id, enabled, granted_by)
+          VALUES ('dingtalk', $1, true, 's2a')`, [user])
+      }
+      const state = async (): Promise<string> => JSON.stringify((await fx.db.query(`SELECT u.is_active, u.activation_status,
+          (SELECT jsonb_agg(uo.org_id) FROM user_orgs uo WHERE uo.user_id = u.id) AS orgs,
+          (SELECT jsonb_agg(g.enabled) FROM user_external_auth_grants g WHERE g.local_user_id = u.id) AS permitted
+        FROM users u WHERE u.id = $1`, [user])).rows[0])
+      const send = (actor: ActorKey, about: string): Promise<Reply> => {
+        const { method, path, body } = ask(about)
+        return fx.call(actor, method, path, { body })
+      }
+      const before = await state()
+      const reply = await send('aAdmin', user)
+      const same = saysWithoutIds(reply) === saysWithoutIds(await send('aAdmin', nobody))
+      const member = await send('bMember', user)
+      const kept = await state() === before
+      const own = await send('bAdmin', user)
+      expect([member.status, done(own)], `${member.text} ${own.text}`).toEqual([403, true])
+      return { reply, crossed: !same || !kept }
+    },
+  }
+}
+
+const ACTIVATE = { mode: 'admin_no_password' }
+const ACCOUNT_CROSSINGS: readonly Crossing[] = [
+  accountCrossing('POST /api/admin/users/:id/activate', 404, true,
+    user => ({ method: 'POST', path: `/api/admin/users/${user}/activate`, body: ACTIVATE })),
+  accountCrossing('POST /api/admin/users/activate/bulk', 200, true,
+    user => ({ method: 'POST', path: '/api/admin/users/activate/bulk', body: { items: [{ userId: user, ...ACTIVATE }] } }),
+    reply => reply.data?.data?.successCount === 1),
+  accountCrossing('GET /api/admin/users/:userId/dingtalk-access', 404, false,
+    user => ({ method: 'GET', path: `/api/admin/users/${user}/dingtalk-access` })),
+  accountCrossing('PATCH /api/admin/users/:userId/dingtalk-grant', 404, false,
+    user => ({ method: 'PATCH', path: `/api/admin/users/${user}/dingtalk-grant`, body: { enabled: false } })),
+  accountCrossing('POST /api/admin/users/dingtalk-grants/bulk', 404, false,
+    user => ({ method: 'POST', path: '/api/admin/users/dingtalk-grants/bulk', body: { enabled: false, userIds: [user] } })),
+]
+
 /** The organization of an audit row that is written behind the answer. Never the one that the request names. */
 async function auditedFor(fx: MultiOrgFixture, table: 'audit_logs' | 'operation_audit_logs', where: string, value: string): Promise<string | null> {
   for (const end = Date.now() + 10_000; Date.now() < end; await new Promise(next => setTimeout(next, 50))) {
@@ -862,5 +923,6 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   ...TEMPLATE_CROSSINGS,
   ...SOURCE_CROSSINGS,
+  ...ACCOUNT_CROSSINGS,
   ...AUDIT_CROSSINGS,
 ]
