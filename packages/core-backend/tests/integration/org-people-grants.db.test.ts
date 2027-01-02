@@ -287,16 +287,15 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
   it.each(['create', 'patch', 'share'])('checks new form users and member groups on view %s', async (path) => {
     const sheetId = fx.objects.a.ids.sheet!
     const views = '/api/multitable/views'
-    const id = randomUUID()
-    const create = { sheetId, id, name: 'Form', type: 'form' }
-    if (path !== 'create') expectOk(await admin('POST', views, create))
-    const save = (user: string, group: string, viewId = id) => {
+    const create = { sheetId, name: `Form ${randomUUID()}`, type: 'form' }
+    const id = path === 'create' ? '' : await newView(create)
+    const save = (user: string, group: string) => {
       const publicForm = { accessMode: 'dingtalk', allowedUserIds: [user], allowedMemberGroupIds: [group] }
       if (path === 'share') return admin('PATCH', `/api/multitable/sheets/${sheetId}/views/${id}/form-share`, publicForm)
       if (path === 'patch') return admin('PATCH', `${views}/${id}`, { config: { publicForm } })
-      return admin('POST', views, { ...create, id: viewId, config: { publicForm } })
+      return admin('POST', views, { ...create, config: { publicForm } })
     }
-    const stored = async () => (await fx.db.query('SELECT config FROM meta_views WHERE id = $1', [id])).rows
+    const stored = async () => (await fx.db.query('SELECT config FROM meta_views WHERE sheet_id = $1 AND name = $2', [sheetId, create.name])).rows
     const before = await stored()
     expectRefused(await save(fx.users.bMember, groupA))
     expectRefused(await save(fx.users.aMember, fx.targets.group))
@@ -305,7 +304,7 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
     expectOk(await save(fx.users.aMember, groupA))
     expect(await stored()).toMatchObject([{ config: { publicForm: { allowedUserIds: [fx.users.aMember], allowedMemberGroupIds: [groupA] } } }])
     mode.strict = false
-    expectOk(await save(fx.users.bMember, fx.targets.group, randomUUID()))
+    expectOk(await save(fx.users.bMember, fx.targets.group))
     mode.strict = true
     if (path !== 'create') {
       expectOk(await admin('PATCH', `${views}/${id}`, { name: 'Renamed' }))
@@ -320,13 +319,12 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
   ] as const)('checks the whole sharing list when restoring a view %s naming %s', async (action, user) => {
     if (action === 'delete') vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNDELETE', 'true')
     const sheetId = fx.objects.a.ids.sheet!
-    const id = randomUUID()
     const views = '/api/multitable/views'
     mode.strict = user === 'aMember'
     const group = randomUUID()
     await fx.db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [group, group, fx.orgs.a])
     const publicForm = { accessMode: 'dingtalk', allowedUserIds: [fx.users[user]], allowedMemberGroupIds: [group] }
-    expectOk(await admin('POST', views, { id, sheetId, name: 'Form', type: 'form', config: { publicForm } }))
+    const id = await newView({ sheetId, name: 'Form', type: 'form', config: { publicForm } })
     mode.strict = true
     await fx.db.query('DELETE FROM platform_member_groups WHERE id = $1', [group])
     if (user === 'moved') await fx.db.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [fx.users.moved, fx.orgs.a])
