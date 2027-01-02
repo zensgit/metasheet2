@@ -89,7 +89,7 @@ validate_prerequisites() {
     fi
 
     # Check required commands
-    for cmd in jq curl npx bc; do
+    for cmd in jq curl node npx bc; do
         if ! command -v $cmd &> /dev/null; then
             log_error "Required command not found: $cmd"
             exit 1
@@ -104,17 +104,18 @@ fetch_raw_metrics() {
     local metrics_url="$1"
     local temp_file="$2"
 
-    log_info "Fetching raw metrics from $metrics_url..."
+    log_info "Fetching raw metrics..."
 
-    local curl_args=(-fsS)
+    local curl_args=(-fs)
     local auth_header
     auth_header=$(metrics_auth_header)
     if [ -n "$auth_header" ]; then
         curl_args+=(-H "$auth_header")
     fi
 
-    if ! curl "${curl_args[@]}" "$metrics_url" > "$temp_file"; then
-        log_error "Failed to fetch metrics from $metrics_url"
+    local status
+    if ! status=$(curl "${curl_args[@]}" --output "$temp_file" --write-out '%{http_code}' "$metrics_url") || [[ "$status" != 200 ]]; then
+        log_error "Failed to fetch metrics"
         exit 1
     fi
 
@@ -134,16 +135,17 @@ resolve_tsx_runner() {
 calculate_percentiles() {
     local metrics_url="$1"
     local output_file="$2"
+    local cache_scrape="$3"
 
     log_info "Calculating percentiles..."
 
-    local TSX_CMD
-    TSX_CMD=$(resolve_tsx_runner)
+    local -a tsx_cmd
+    read -r -a tsx_cmd <<< "$(resolve_tsx_runner)"
 
     # Ensure thresholds path is available to the TS script regardless of cwd (use non-readonly env var)
     export THRESHOLDS_PATH="$THRESHOLDS_FILE"
 
-    if ! eval "$TSX_CMD \"$PERCENTILES_SCRIPT\" \"$metrics_url\" \"$output_file\"" 2>&1 | grep -E '\[INFO\]|\[SUCCESS\]|\[ERROR\]' >&2; then
+    if ! "${tsx_cmd[@]}" "$PERCENTILES_SCRIPT" "$metrics_url" "$output_file" --cache-scrape "$cache_scrape" 2>&1 | grep -E '\[INFO\]|\[SUCCESS\]|\[ERROR\]' >&2; then
         log_error "Failed to calculate percentiles"
         exit 1
     fi
@@ -485,13 +487,14 @@ main() {
     fetch_raw_metrics "$metrics_url" "$temp_raw"
 
     # Calculate percentiles
-    calculate_percentiles "$metrics_url" "$temp_percentiles"
+    calculate_percentiles "$metrics_url" "$temp_percentiles" "$temp_raw"
 
     # Load percentiles data
     local percentiles_json=$(cat "$temp_percentiles")
 
     # Extract cache hit rate
-    local cache_hit_json=$(calculate_cache_hit_rate_json "$temp_raw")
+    local cache_hit_json
+    cache_hit_json=$(calculate_cache_hit_rate_json "$temp_raw")
     local cache_hit_rate=0
     local cache_hit_rate_source=$(echo "$cache_hit_json" | jq -r '.source')
     local cache_hits=$(echo "$cache_hit_json" | jq -r '.hits')
@@ -502,7 +505,11 @@ main() {
         cache_hit_rate=$(bc -l <<< "100 * $cache_hits / $cache_total")
         cache_hit_rate=${cache_hit_rate/#./0.}  # JSON requires a leading zero
     fi
-    log_info "Cache hit rate: ${cache_hit_rate}% (source=${cache_hit_rate_source}, hits=${cache_hits}, misses=${cache_misses}, total=${cache_total})"
+    if jq -e '.counter_input_invalid == true' <<< "$cache_hit_json" >/dev/null; then
+        log_info "Cache hit rate: N/A (invalid counter input)"
+    else
+        log_info "Cache hit rate: ${cache_hit_rate}% (source=${cache_hit_rate_source}, hits=${cache_hits}, misses=${cache_misses}, total=${cache_total})"
+    fi
 
     # Redis recent failures (15m): derive from last_failure_timestamp if present
     local redis_recent_failures=0
@@ -635,19 +642,21 @@ main() {
     local final_json=$(cat <<EOF
 {
   "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "metrics_url": "$metrics_url",
+  "metrics_url": "[redacted]",
   "configuration": {
     "count_cache_miss_as_fallback": $COUNT_CACHE_MISS_AS_FALLBACK,
     "thresholds_file": "$THRESHOLDS_FILE"
   },
   "percentiles": $(echo "$percentiles_json" | jq '.metrics'),
   "counters": {
+    "cache_producer": $(jq -c '.cache_scrapes.cache_producer' <<< "$percentiles_json"),
     "cache_hit_rate": $cache_hit_rate,
     "cache_hit_rate_source": "$cache_hit_rate_source",
     "cache_hits": $cache_hits,
     "cache_misses": $cache_misses,
     "cache_total": $cache_total,
     "cache_counter_evidence": $(jq -c '.counter_evidence' <<< "$cache_hit_json"),
+    "cache_counter_input_invalid": $(jq -c '.counter_input_invalid == true' <<< "$cache_hit_json"),
     "raw_fallback": $raw_fallback,
     "effective_fallback": $effective_fallback,
     "fallback_effective_ratio": $fallback_effective_ratio,
@@ -660,6 +669,7 @@ main() {
   "validation": {
     "fallback_taxonomy_valid": $fallback_taxonomy_valid
   },
+  "cache_latency_sampling": $(jq -c '.cache_scrapes.sampling' <<< "$percentiles_json"),
   "warnings": $warnings,
   "assertions": $assertions,
   "summary": {

@@ -1,3 +1,4 @@
+import { recordCacheEvent } from '../../metrics/phase5-cache'
 import type { Cache, Result } from '../../types/cache'
 import { metrics } from '../../metrics/metrics'
 import { performance } from 'node:perf_hooks'
@@ -59,6 +60,7 @@ export class RedisCache implements Cache {
       metrics.redisOperationDuration.labels(op).observe((performance.now() - t0) / 1000)
       return res
     } catch (e) {
+      if (op === 'get') recordCacheEvent('read_error')
       metrics.redisOperationDuration.labels(op).observe((performance.now() - t0) / 1000)
       metrics.redisLastFailureTimestamp.set(Date.now() / 1000)
       this.connected = false
@@ -73,6 +75,7 @@ export class RedisCache implements Cache {
   }
 
   async get<T = unknown>(key: string): Promise<Result<T | null>> {
+    recordCacheEvent('redis_read')
     const labels = { impl: 'redis', key_pattern: keyPrefix(key) }
     try {
       if (!this.connected) this.tryConnect()
@@ -84,6 +87,7 @@ export class RedisCache implements Cache {
         }
       } else {
         // Synthetic observation when not connected
+        recordCacheEvent('redis_unavailable')
         this.observeSynthetic('get')
       }
       if (value === null) {
@@ -93,6 +97,7 @@ export class RedisCache implements Cache {
       }
       return { ok: true, value: value as T | null }
     } catch (e) {
+      recordCacheEvent('read_error')
       metrics.cache_errors_total.inc(labels)
       metrics.redisLastFailureTimestamp.set(Date.now() / 1000)
       metrics.redisRecoveryAttemptsTotal.labels('error').inc()

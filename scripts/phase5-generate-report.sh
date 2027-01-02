@@ -209,7 +209,11 @@ EOF
     local fallback_effective_ratio=$(echo "$json" | jq -r '.counters.fallback_effective_ratio')
     local memory_rss=$(echo "$json" | jq -r '.counters.memory_rss_mb')
 
-    report+="- **Cache Hit Rate**: ${cache_display} (${cache_hit_rate_source}, hits=${cache_hits}, misses=${cache_misses}, total=${cache_total})
+    local cache_details="${cache_hit_rate_source}, hits=${cache_hits}, misses=${cache_misses}, total=${cache_total}"
+    if jq -e '.counters.cache_counter_input_invalid == true' <<< "$json" >/dev/null; then
+        cache_details="invalid counter input"
+    fi
+    report+="- **Cache Hit Rate**: ${cache_display} (${cache_details})
 - **HTTP Success Rate**: ${http_success_rate}%
 - **Error Rate**: ${error_rate}%
 - **Raw Fallback Count**: $raw_fallback
