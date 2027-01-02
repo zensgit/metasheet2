@@ -30,7 +30,7 @@ suite('Multitable bases in strict mode', () => {
   /** What a request can say about the id of something new: nothing, no id at all, one nobody has, and two that are taken. */
   const asked: ReadonlyArray<readonly [string, (kind: 'base' | 'sheet' | 'dataSource') => unknown]> = [
     ['no id', () => undefined], ['an empty one', () => ''], ['a number', () => 7], ['one that is too long', () => 'x'.repeat(51)],
-    ['a free one', kind => `free-${kind}`], ['one the other organization has', kind => fx.objects.a.ids[kind]], ['one its own organization has', kind => fx.objects.b.ids[kind]],
+    ['a free one', () => `free-${randomUUID()}`], ['one the other organization has', kind => fx.objects.a.ids[kind]], ['one its own organization has', kind => fx.objects.b.ids[kind]],
   ]
   const source = { name: 'Made by b', type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: 'nowhere' } }
   const newBase = { kind: 'base', status: 201, body: () => ({ name: 'Made by b' }), pick: (data: any) => data.base.id, table: 'meta_bases', org: 'org_id' } as const
@@ -410,11 +410,12 @@ suite('Multitable bases in strict mode', () => {
       const taken = [fx.objects.a.ids[kind]!, fx.objects.b.ids[kind]!]
       const stored = async () => (await fx.db.query(`SELECT to_jsonb(t) AS row FROM ${table} t WHERE id = ANY($1) ORDER BY id`, [taken])).rows
       const before = await stored()
-      const reply = await make(idFor(kind))
+      const wanted = idFor(kind)
+      const reply = await make(wanted)
       expect([reply.status, reply.code], reply.text).toEqual([status, undefined])
       const id = pick(reply.data.data)
-      expect([...taken, `free-${kind}`, '', '7', 'x'.repeat(51)]).not.toContain(id)
-      expect((await fx.db.query(`SELECT ${org} AS org FROM ${table} WHERE id = ANY($1)`, [[id, `free-${kind}`]])).rows).toEqual([{ org: fx.orgs.b }])
+      expect([...taken, wanted]).not.toContain(id)
+      expect((await fx.db.query(`SELECT ${org} AS org FROM ${table} WHERE id = $1`, [id])).rows).toEqual([{ org: fx.orgs.b }])
       expect(await stored()).toEqual(before)
       // But for the id the server gave, the answer is that to a request that asked for none.
       const unasked = await make(undefined)

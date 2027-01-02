@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 
 // Read when the harness is loaded. Nothing listens there: its look into the database reports `unknown`.
-process.env.DATABASE_URL = 'postgresql://nobody@127.0.0.1:1/none'
+Object.assign(process.env, { DATABASE_URL: 'postgresql://nobody@127.0.0.1:1/none', E2E_JWT_SECRET: 'x'.repeat(32) })
 const { registerExternalSystem, s6aConnectionReadable } = await import('./stock-preparation-e2e-functional-smoke.mjs')
 
 const fetchBefore = globalThis.fetch
