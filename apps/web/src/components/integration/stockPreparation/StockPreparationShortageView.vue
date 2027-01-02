@@ -353,6 +353,8 @@ function rowId(rowIndex: number): string {
 }
 
 function toggleProjects(rowIndex: number): void {
+  checkExpiry()
+  if (!data.value) return
   const id = rowId(rowIndex)
   expandedRow.value = expandedRow.value === id ? null : id
 }
@@ -376,7 +378,9 @@ function checkExpiry(): void {
   // Elapsed wall time covers sleep. Monotonic time covers a clock set back while the tab was open.
   const remaining = Math.min(expiry.wall - Date.now(), expiry.monotonic - performance.now())
   if (remaining > 0) {
-    expiryTimer = window.setTimeout(checkExpiry, Math.ceil(remaining))
+    // A laptop can sleep with the tab still focused and its timer paused. Recheck locally on wake.
+    const delay = document.hidden ? remaining : Math.min(remaining, 1000)
+    expiryTimer = window.setTimeout(checkExpiry, Math.ceil(delay))
     return
   }
   clearSummary()
@@ -447,7 +451,8 @@ function requestPage(page: number, detectUpdate: boolean): void {
 }
 
 function goToPage(page: number): void {
-  if (page < 1 || page > totalPages.value) return
+  checkExpiry()
+  if (!data.value || page < 1 || page > totalPages.value) return
   requestPage(page, true)
 }
 
@@ -463,7 +468,13 @@ function clearSummary(): void {
   dataUpdated.value = false
 }
 
+function clearReplacedInventory(): void {
+  clearSummary()
+  if (failure.value?.kind === 'conflict' && failure.value.details.reason === 'inventory_expired') failure.value = null
+}
+
 async function refreshInventory(): Promise<void> {
+  checkExpiry()
   if (!showRefreshInventory.value || refreshDisabled.value) return
   const generation = scopeGeneration
   const ticket = ++refreshTicket
@@ -482,7 +493,7 @@ async function refreshInventory(): Promise<void> {
     const result = await client.refreshInventory()
     if (!current()) return
     // A published snapshot supersedes the old one even if its source data has already expired.
-    clearSummary()
+    clearReplacedInventory()
     if (!result.configured || result.expired) {
       inventoryProblem.value = true
       inventoryNotice.value = result.expired
@@ -503,7 +514,7 @@ async function refreshInventory(): Promise<void> {
     inventoryProblem.value = true
     const refreshError = error instanceof StockPreparationOrgShortageCallError ? error : null
     const reason = refreshError?.refreshConflict
-    if (reason && reason !== 'updating') clearSummary()
+    if (reason && reason !== 'updating') clearReplacedInventory()
     if (reason === 'updating') {
       inventoryNotice.value = bi('已有库存刷新任务在进行，请稍后重试。', 'An inventory refresh is already running. Try again later.')
     } else if (reason === 'source_changed') {

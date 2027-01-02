@@ -183,6 +183,27 @@ describe('StockPreparationShortageView', () => {
     expect(h.apiFetch).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['timer', 'expand', 'next'])('detects sleep without a browser resume event on %s', async action => {
+    vi.useFakeTimers()
+    h.apiFetch.mockResolvedValueOnce(ok(page({
+      inventoryRemainingMs: 3_600_000, total: 51, items: materialItems(50, 'SLEEP'),
+    })))
+    const { root } = mount()
+    await tick()
+    expect(root.textContent).toContain('SLEEP-0')
+    vi.setSystemTime(new Date(Date.now() + 7_200_000))
+    if (action === 'timer') await tick(1000)
+    else {
+      const button = action === 'expand' ? 'expand-0' : 'next'
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-shortage-${button}"]`)!.click()
+      await nextTick()
+    }
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('SLEEP-0')
+    expect(root.querySelector('[data-testid="stock-prep-shortage-project-details"]')).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
   it('drops the visible page while waiting and cannot restore expired figures from a late second page', async () => {
     vi.useFakeTimers()
     let finish!: (response: Response) => void
@@ -260,6 +281,23 @@ describe('StockPreparationShortageView', () => {
     expect(root.textContent).not.toContain('NEW')
     expect(root.textContent).toContain('库存快照已过期')
     expect(h.apiFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('replaces the local expiry notice when a refresh reports an unconfigured source', async () => {
+    vi.useFakeTimers()
+    h.permissions = ['integration:admin']
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 100 })))
+      .mockResolvedValueOnce(ok(inventoryResult({
+        configured: false, reason: 'not_configured', hasSnapshot: false, dataAsOf: null, finishedAt: null, count: 0,
+      })))
+    const { root } = mount()
+    await tick(100)
+    expect(root.textContent).toContain('库存快照已过期')
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await tick()
+    expect(root.textContent).toContain('请先配置库存来源')
+    expect(root.textContent).not.toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('MAT-A')
   })
 
   it('shows summary, exact large and fractional decimal strings, and bounded project details', async () => {
