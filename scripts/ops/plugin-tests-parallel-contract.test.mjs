@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -359,8 +359,8 @@ function assertParallelWorkflow(doc) {
   for (const [id, hash] of Object.entries(baseline.otherJobs)) {
     // The LCOV repair updates only the optional coverage job. Keep the historical fixture intact.
     if (id === 'coverage') {
-      assert.equal(digest(doc.jobs[id]), 'b985b1a8749ec0c13a2e9d882c60bc5c206303a344b46cee22203aaf87ff7824',
-        'coverage must run the V8 reporter and upload the nonempty LCOV artifact')
+      assert.equal(digest(doc.jobs[id]), '7b3d54c399908ae5d28656dd5a0aeefa3c9715838aa8fcb925d5eed55bef7ad5',
+        'coverage must run the V8 reporter, upload LCOV and publish a read-only job summary')
     } else {
       assert.equal(digest(doc.jobs[id]), hash, `${id} remains unchanged`)
     }
@@ -865,6 +865,50 @@ exit "$VITEST_EXIT"
       '--coverage', '--coverage.reportOnFailure', '--maxWorkers=3', '--minWorkers=1',
     ].join('\n') + '\n')
     assert.equal(result.status, expected, `Vitest exit ${exitCode}, ${report} LCOV`)
+  }
+})
+
+test('backend coverage goes to the job summary without PR write access', t => {
+  const { steps } = parseYamlDocument(workflow).jobs.coverage
+  const report = steps.at(-1)
+  assert.equal(report.name, 'Summarize backend coverage')
+  assert.deepEqual(Object.keys(report).sort(), ['name', 'run'])
+  assert.equal(steps.at(-2).with.name, 'backend-lcov')
+  const cwd = mkdtempSync(join(tmpdir(), 'coverage-summary-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const path = join(cwd, 'packages/core-backend/coverage')
+  mkdirSync(path, { recursive: true })
+  const output = join(cwd, 'summary.md')
+  const summarize = input => {
+    writeFileSync(join(path, 'lcov.info'), input)
+    writeFileSync(output, 'Earlier step\n')
+    return spawnSync('bash', ['-e', '-c', report.run], {
+      cwd, env: { PATH: '/usr/bin:/bin', GITHUB_STEP_SUMMARY: output }, encoding: 'utf8',
+    })
+  }
+  // Weight by instrumented lines, truncate like Istanbul, and never print paths.
+  const first = 'SF:private-name.ts\nLF:1\nLH:1\nFNF:2\nFNH:1\nBRF:0\nBRH:0\nend_of_record\n'
+  const second = 'SF:other.ts\nLF:2\nLH:1\nFNF:1\nFNH:0\nBRF:4\nBRH:3\nend_of_record\n'
+  assert.equal(summarize(first + second).status, 0)
+  const text = readFileSync(output, 'utf8')
+  assert.ok(text.startsWith('Earlier step\n'))
+  assert.ok(text.includes('| Lines | 2 / 3 | 66.66% |'))
+  assert.ok(text.includes('| Functions | 1 / 3 | 33.33% |'))
+  assert.ok(text.includes('| Branches | 3 / 4 | 75.00% |'))
+  assert.ok(text.includes('backend-lcov'))
+  assert.doesNotMatch(text, /private-name|other\.ts/)
+  assert.equal(summarize(first).status, 0)
+  assert.ok(readFileSync(output, 'utf8').includes('| Branches | 0 / 0 | n/a |'))
+  for (const invalid of [
+    '', first.replace('LH:1', 'LH:2'), first.replace('LH:1', 'LH:bad'),
+    first + 'SF:truncated.ts\n', first.replace('SF:private-name.ts\n', ''),
+    first.replace('SF:private-name.ts', 'SF:'), 'SF:extra.ts\n' + first,
+    first.replace('LH:1', 'LH:2') + second,
+    first.replace('LH:1', '') + second.replace('LH:1', 'LH:1\nLH:0'),
+    first + second.replace('end_of_record', ''),
+  ]) {
+    assert.notEqual(summarize(invalid).status, 0)
+    assert.equal(readFileSync(output, 'utf8'), 'Earlier step\n')
   }
 })
 

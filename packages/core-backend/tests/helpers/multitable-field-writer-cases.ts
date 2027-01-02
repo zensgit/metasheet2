@@ -176,6 +176,24 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     expect((await db.query('SELECT id FROM meta_fields WHERE sheet_id = $1', [sheetId])).rowCount).toBe(0)
   })
 
+  it('a new view of a plugin names fields of this organization only', async () => {
+    setStrict(true)
+    const { createView } = await import('../../src/multitable/provisioning')
+    const { db, objects } = get()
+    const viewId = randomUUID()
+    const create = (fieldId: string) => createView({
+      query: db.query.bind(db), sheetId: objects.a.ids.sheet!, viewId, name: 'Tasks', config: { fieldOrder: [fieldId] },
+    })
+    const stored = async () => (await db.query('SELECT config FROM meta_views WHERE id = $1', [viewId])).rows
+    for (const fieldId of [objects.b.ids.field!, randomUUID()]) {
+      await expect.soft(create(fieldId)).rejects.toMatchObject(refusal)
+      expect.soft(await stored()).toEqual([])
+    }
+    await create(objects.a.ids.field!)
+    expect(await stored()).toEqual([{ config: { fieldOrder: [objects.a.ids.field] } }])
+    await db.query('DELETE FROM meta_views WHERE id = $1', [viewId])
+  })
+
   it('additive provisioning and preserve skip discarded descriptors', async () => {
     const { ensureObject, ensureMissingObjectFields, getObjectFieldId, ensureFields } = await import('../../src/multitable/provisioning')
     const fixture = get()

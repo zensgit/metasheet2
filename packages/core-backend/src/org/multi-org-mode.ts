@@ -21,7 +21,10 @@
  * code names it.
  */
 
-/** Flipped by MO-S3 only, once every isolation slice has merged. */
+/**
+ * Flipped by MO-S3 only, once every isolation slice has merged. Strict mode also needs the database rules in force
+ * (isolation = enforcing): they keep a sheet on its base and a base in its organization between a check and its write.
+ */
 export const MULTI_ORG_ISOLATION_BUILD_COMPLETE = false
 
 /** Passed by code only (router and server factories); never read from a request, the environment or the database. */

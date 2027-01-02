@@ -26,7 +26,17 @@ export class CrossOrgReferenceError extends Error {
 
 /** The organization of a base, of a sheet: expressions over `$2`. */
 export const ORG_OF_BASE = '(SELECT own.org_id FROM meta_bases own WHERE own.id = $2)'
-export const ORG_OF_SHEET = '(SELECT own.org_id FROM meta_sheets os JOIN meta_bases own ON own.id = os.base_id WHERE os.id = $2)'
+export const ORG_OF_SHEET = orgOfSheetSql('$2')
+
+/** The organization of the sheet an SQL expression names; NULL when it is gone or belongs to none. Never a request value. */
+export function orgOfSheetSql(sheet: string): string {
+  return `(SELECT own.org_id FROM meta_sheets os JOIN meta_bases own ON own.id = os.base_id WHERE os.id = ${sheet})`
+}
+
+/** A condition for a larger statement: the other sheets belong to the organization of the first. Empty in compatibility mode. */
+export function andBesideSql(sheet: string, ...others: string[]): string {
+  return isMultiOrgStrict() ? others.map(other => ` AND ${orgOfSheetSql(other)} = ${orgOfSheetSql(sheet)}`).join('') : ''
+}
 const SHEETS_BESIDE = 'SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE s.id = ANY($1::text[]) AND b.org_id = '
 const BASES_BESIDE = 'SELECT b.id FROM meta_bases b WHERE b.id = ANY($1::text[]) AND b.org_id = '
 
