@@ -327,9 +327,9 @@
               >
                 <MetaFilterConditionRow
                   v-if="useSharedFilterRow(rule)"
-                  :rule="rule"
+                  :rule="setFilterDrafts[idx]?.rule ?? rule"
                   :fields="configTargetFields"
-                  @update="replaceFilterRule(idx, $event)"
+                  @update="updateSharedFilterRule(idx, $event)"
                   @invalid="onFilterRuleInvalid(rule, $event)"
                   @remove="removeFilterRule(idx)"
                 />
@@ -364,6 +364,11 @@
                   <span v-else class="meta-view-mgr__rule-empty">{{ ml('view.noValue') }}</span>
                   <button class="meta-view-mgr__action meta-view-mgr__action--danger" @click="removeFilterRule(idx)">&times;</button>
                 </template>
+                <p v-if="setFilterDrafts[idx]?.unmatched" class="meta-view-mgr__warning" role="alert">
+                  {{ isZh
+                    ? '部分已保存的筛选值无法匹配当前选项。未重新选择时，保存将保留原值。'
+                    : 'Some saved filter options are unavailable. Saving keeps the original value unless you change the selection.' }}
+                </p>
               </div>
             </div>
             <MtButton variant="plain" v-if="configTargetFields.length" data-filter-add="true" @click="addFilterRule">{{ ml('view.addFilter') }}</MtButton>
@@ -514,6 +519,7 @@ import {
   zoomLabel,
 } from '../utils/meta-manager-labels'
 import { metaCoreLabel } from '../utils/meta-core-labels'
+import { filterSelectOptions, isSetFilterOperator } from '../utils/filter-condition-seed'
 import ConditionalFormattingDialog from './ConditionalFormattingDialog.vue'
 import MetaFilterConditionRow from './MetaFilterConditionRow.vue'
 import ScaleFormattingDialog from './ScaleFormattingDialog.vue'
@@ -1109,13 +1115,47 @@ function isPermissionHiddenFilterValue(rule: FilterRule): boolean {
   return !isUnaryFilterOperator(rule.operator) && props.fieldPermissions?.[rule.fieldId]?.visible === false
 }
 
-function isDateFilterField(fieldId: string): boolean {
-  const type = props.fields.find((field) => field.id === fieldId)?.type
+function useSharedFilterRow(rule: FilterRule): boolean {
+  if (props.fieldPermissions?.[rule.fieldId]?.visible === false) return false
+  const type = props.fields.find((field) => field.id === rule.fieldId)?.type
   return type === 'date' || type === 'dateTime'
+    || (type === 'select' && isSetFilterOperator(rule.operator))
 }
 
-function useSharedFilterRow(rule: FilterRule): boolean {
-  return isDateFilterField(rule.fieldId) && props.fieldPermissions?.[rule.fieldId]?.visible !== false
+// Keep the stored rule intact until save. An unrecognized legacy string was inactive on the
+// server, so applying just its recognized subset would silently change an unrelated edit.
+const setFilterDrafts = computed(() => filterDraft.conditions.map((rule) => {
+  if (!isSetFilterOperator(rule.operator) || isPermissionHiddenFilterValue(rule)) return
+  const field = props.fields.find((item) => item.id === rule.fieldId)
+  if (field?.type !== 'select') return
+  const options = filterSelectOptions(field).map((option) => option.value)
+  if (Array.isArray(rule.value)) {
+    return { rule, unmatched: rule.value.some((value) => !options.includes(value)) }
+  }
+  const text = rule.value ?? ''
+  if (typeof text !== 'string') return { rule, unmatched: true }
+  if (!text.trim()) return { rule: { ...rule, value: [] }, unmatched: false }
+  const match = (token: string) => {
+    const key = token.trim().toLowerCase()
+    return options.includes(token) ? token : options.find((value) => value.trim().toLowerCase() === key)
+  }
+  // An option itself may contain a separator. Only split if the entire text fails to match.
+  const whole = match(text)
+  if (whole !== undefined) return { rule: { ...rule, value: [whole] }, unmatched: false }
+  const tokens = text.split(/[,，;；、\n]/).filter((token) => token.trim())
+  const selected = tokens.map(match).filter((value): value is string => value !== undefined)
+  const unmatched = !tokens.length || selected.length !== tokens.length
+  return { rule: { ...rule, value: [...new Set(selected)] }, unmatched }
+}))
+
+function updateSharedFilterRule(index: number, rule: FilterRule) {
+  const previous = filterDraft.conditions[index]
+  if (!previous) return
+  if (setFilterDrafts.value[index]) {
+    if (rule.fieldId !== previous.fieldId) return updateFilterField(index, rule.fieldId)
+    if (rule.operator !== previous.operator) return updateFilterOperator(index, rule.operator)
+  }
+  replaceFilterRule(index, rule)
 }
 
 function hasIncompleteDateBetween(rule: FilterRule): boolean {
@@ -1189,11 +1229,14 @@ function updateFilterOperator(index: number, operator: string) {
   const rule = filterDraft.conditions[index]
   if (!rule) return
   onFilterRuleInvalid(rule, false)
-  replaceFilterRule(index, {
-    ...rule,
-    operator,
-    value: isUnaryFilterOperator(operator) ? undefined : rule.value ?? '',
-  })
+  let value: unknown = rule.value ?? ''
+  if (isUnaryFilterOperator(operator)) value = undefined
+  else if (isSetFilterOperator(operator)) {
+    if (!isSetFilterOperator(rule.operator) && props.fieldPermissions?.[rule.fieldId]?.visible !== false) value = []
+  } else if (setFilterDrafts.value[index] && Array.isArray(value)) {
+    value = value[0] ?? ''
+  }
+  replaceFilterRule(index, { ...rule, operator, value })
 }
 
 function updateFilterValue(index: number, value: string) {
@@ -1237,6 +1280,10 @@ function removeSortRule(index: number) {
 
 function buildFilterInfoPayload(): Record<string, unknown> {
   const leaves = filterDraft.conditions
+    .map((condition, index) => {
+      const draft = setFilterDrafts.value[index]
+      return draft && !draft.unmatched ? draft.rule : condition
+    })
     .filter((condition) => validFieldIds.value.has(condition.fieldId))
     .map((condition) => ({
       fieldId: condition.fieldId,

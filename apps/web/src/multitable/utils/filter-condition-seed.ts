@@ -2,6 +2,24 @@ import type { MetaField } from '../types'
 import type { FilterRule } from '../composables/useMultitableGrid'
 import { FILTER_OPERATORS_BY_TYPE, effectiveFilterTypeKey } from '../composables/useMultitableGrid'
 
+export function isSetFilterOperator(operator: string): boolean {
+  return operator === 'isAnyOf' || operator === 'isNoneOf'
+}
+
+export function filterSelectOptions(field: MetaField | undefined): Array<{ value: string; label: string }> {
+  const rawOptions = field?.options ?? (Array.isArray(field?.property?.options) ? field.property.options : [])
+  return rawOptions
+    .map((option) => {
+      if (typeof option === 'string') return { value: option, label: option }
+      if (option && typeof option === 'object' && 'value' in option) {
+        const value = String((option as { value?: unknown }).value ?? '')
+        return value ? { value, label: value } : null
+      }
+      return null
+    })
+    .filter((option): option is { value: string; label: string } => option !== null)
+}
+
 // Shared seeding for a brand-new filter condition (used by the toolbar "add condition" + the nested-group
 // editor's "add condition"/"add group"). Keeps a single source of truth for the default operator + value
 // so the flat and nested authoring paths can't drift.
