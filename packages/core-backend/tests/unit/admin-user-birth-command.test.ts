@@ -46,6 +46,7 @@ const { ACTOR, USER, ORG, GROUP, SHIFT, harness } = vi.hoisted(() => {
     child: false,
     codes: [] as unknown[],
     orgResult: true as boolean | 'rows' | 'bad',
+    administered: false,
     shift: 'rows' as 'rows' | 'none',
     segments: 0,
     rolloutResult: true as boolean | 'rows' | 'bad',
@@ -142,6 +143,7 @@ import {
 } from '../../src/rbac/authorization-input-lock'
 import { buildAttendanceTimezoneRuntimeOrgLockKeyV1 } from '../../src/attendance/attendance-timezone-runtime-locks'
 import { resolveSegmentCalculationPosture } from '../../src/attendance/w4c0-identity'
+import { firstAdministratorLockKey, OrgAdministersItselfError } from '../../src/org/org-administrators'
 import { PlatformActorAuthorityLost } from '../../src/admin/platform-actor-authority'
 import { RoleRowMissingError } from '../../src/admin/role-row-contract'
 import {
@@ -177,6 +179,7 @@ function input(over: Partial<AdminUserBirthInput> = {}): AdminUserBirthInput {
     roleId: 'role-1',
     admissionNamespaces: ['directory'],
     attendanceOrgId: null,
+    actingOrgId: null,
     attendanceGroupId: null,
     attendanceGroupName: null,
     defaultShiftId: null,
@@ -228,6 +231,7 @@ function makeTx(plan: AuthorizationInputPlan): AuthorizationInputTx {
         if (harness.orgResult === 'bad') return { rows: [{ acquired: 'yes' }] }
         return { rows: [{ acquired: harness.orgResult }] }
       }
+      if (text.startsWith('SELECT 1 FROM user_orgs uo')) return { rows: harness.administered ? [{ '?column?': 1 }] : [] }
       if (text.includes('FROM attendance_shifts')) return { rows: harness.shift === 'none' ? [] : [{ segment_count: harness.segments }] }
       if (text === 'SELECT pg_try_advisory_xact_lock_shared($1::bigint) AS acquired') {
         if (harness.rolloutResult === 'rows') return { rows: [] }
@@ -292,6 +296,7 @@ function reset() {
   harness.child = false
   harness.codes = []
   harness.orgResult = true
+  harness.administered = false
   harness.shift = 'rows'
   harness.segments = 0
   harness.rolloutResult = true
@@ -464,6 +469,31 @@ describe('createAdminUserBirthCommand', () => {
     reset()
     harness.orgResult = 'rows'
     await expect(birth(input({ attendanceOrgId: ORG, defaultShiftId: SHIFT }))).rejects.toMatchObject({ reason: 'birth_org_lock_result' })
+  })
+
+  it('makes an account from another organization only where nobody administers yet, asked behind a lock of that organization', async () => {
+    const LOCK = 'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired'
+    const asked = () => statements().findIndex((sql) => sql.startsWith('SELECT 1 FROM user_orgs uo'))
+    const elsewhere = (over: Partial<AdminUserBirthInput> = {}) => birth(input({ attendanceOrgId: ORG, actingOrgId: 'org-acting', ...over }))
+    expect(await elsewhere()).toEqual({ orgId: ORG, group: null, defaultShift: null })
+    expect(harness.sql.filter((call) => flat(call.sql) === LOCK).map((call) => call.params)).toEqual([[firstAdministratorLockKey(ORG)]])
+    expect(harness.sql[asked()].params).toEqual([ORG])
+    expect(asked()).toBeGreaterThan(statements().indexOf(LOCK))
+    reset()
+    harness.administered = true
+    await expect(elsewhere()).rejects.toBeInstanceOf(OrgAdministersItselfError)
+    expect(harness.inserts).toEqual([])
+    reset()
+    harness.orgResult = false
+    await expect(elsewhere()).rejects.toMatchObject({ name: 'AuthorizationInputBusyError', busyReason: 'lock_timeout' })
+    expect([asked(), harness.inserts]).toEqual([-1, []])
+    // The organization that acts, and compatibility mode, where none is given: neither the lock nor the question.
+    for (const actingOrgId of [ORG, null]) {
+      reset()
+      harness.administered = true
+      await birth(input({ attendanceOrgId: ORG, actingOrgId }))
+      expect([statements().indexOf(LOCK), asked(), harness.inserts.length]).toEqual([-1, -1, 1])
+    }
   })
 
   it('maps a false rollout try to the rollout busy error and a malformed result to the protocol code', async () => {

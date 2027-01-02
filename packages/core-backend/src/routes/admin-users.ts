@@ -4,6 +4,7 @@ import { orgRoleCondition, type RoleAccess } from '../org/role-home-org'
 import { PrincipalNotInOrgError } from '../org/principal-refusal'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition, orgRosterCondition } from '../org/org-directory-search'
+import { hasAdministratorInUse, OrgAdministersItselfError } from '../org/org-administrators'
 import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
 import { AccountLinkRefusedError } from '../auth/account-link-refusal'
@@ -251,6 +252,11 @@ function sendSessionRevocationFailed(res: Response, applied: Record<string, bool
 function sendNamedRoleNotFound(res: Response): void {
   if (isMultiOrgStrict()) return sendPrincipalNotInOrg(res, 'role')
   return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+}
+
+/** The organization a new account names is not there, or in strict mode is not open to another one (org-administrators.ts). */
+function sendNamedOrgNotFound(res: Response): void {
+  return jsonError(res, 404, 'ATTENDANCE_ORG_NOT_FOUND', 'attendanceOrgId does not match a known org')
 }
 
 function sendAdminUsersServerFailure(
@@ -5214,9 +5220,10 @@ export function adminUsersRouter(): Router {
       // Group and shift onboarding follows the session under enforce. An explicit org alone
       // is a platform-admin membership grant and keeps its independent authority below.
       // In strict mode every account has a home from the start: the session's organization, unless another one is named.
-      // Naming one is a platform command, like a move of the home organization: the first administrator of a new
-      // organization has to be made somewhere.
+      // Naming one is a platform command for the first administrator of a new organization, who has to be made somewhere: one
+      // that has an administrator in use makes its own accounts, and is as unknown here as an id nobody has.
       const strict = isMultiOrgStrict()
+      const actingOrgId = strict ? actingOrgOf(req) : null
       let attendanceOrgId: string | null = null
       if (cleanAttendanceGroupId || cleanDefaultShiftId || strict) {
         attendanceOrgId = strict || readAttendanceSessionOrgEnforceFlagV1()
@@ -5240,7 +5247,9 @@ export function adminUsersRouter(): Router {
         // MO-A2b: an organization exists when the registry (MO-A2a) holds it and it is not closed. An image that runs
         // before the MO-A2a migration has no registry (42P01): there it exists, as before, when it has a directory
         // integration (round 6 A2B-3b).
-        const orgAnchorParams = [cleanExplicitAttendanceOrgId]
+        const named = cleanExplicitAttendanceOrgId
+        const administersItself = strict && named !== actingOrgId && await hasAdministratorInUse(query, named)
+        const orgAnchorParams = [named]
         let orgAnchor: { rows: { found: number }[] }
         try {
           orgAnchor = await query<{ found: number }>(
@@ -5254,10 +5263,10 @@ export function adminUsersRouter(): Router {
             orgAnchorParams,
           )
         }
-        if (orgAnchor.rows.length === 0) {
-          return jsonError(res, 404, 'ATTENDANCE_ORG_NOT_FOUND', 'attendanceOrgId does not match a known org')
+        if (orgAnchor.rows.length === 0 || administersItself) {
+          return sendNamedOrgNotFound(res)
         }
-        if ((cleanAttendanceGroupId || cleanDefaultShiftId) && attendanceOrgId !== cleanExplicitAttendanceOrgId) {
+        if ((cleanAttendanceGroupId || cleanDefaultShiftId) && attendanceOrgId !== named) {
           return jsonError(
             res,
             400,
@@ -5265,7 +5274,7 @@ export function adminUsersRouter(): Router {
             'attendanceOrgId conflicts with the org resolved from attendanceGroupId/defaultShiftId',
           )
         }
-        attendanceOrgId = cleanExplicitAttendanceOrgId
+        attendanceOrgId = named
       }
 
       const defaultShiftStartDate = cleanDefaultShiftId
@@ -5326,6 +5335,7 @@ export function adminUsersRouter(): Router {
         roleId,
         admissionNamespaces: parsedAdmissionNamespaces,
         attendanceOrgId,
+        actingOrgId,
         attendanceGroupId: cleanAttendanceGroupId,
         attendanceGroupName,
         defaultShiftId: cleanDefaultShiftId,
@@ -5337,32 +5347,35 @@ export function adminUsersRouter(): Router {
       if (roleId) invalidateUserPerms(userId)
       if (directPermissions.length > 0) invalidateUserPerms(userId)
 
-      const madeElsewhere = strict && attendanceOrgId !== actingOrgOf(req)
-      await auditLog({
-        ...(madeElsewhere ? { orgId: null } : {}),
-        actorId: adminUserId,
-        actorType: 'user',
-        action: 'create',
-        resourceType: 'user',
-        resourceId: userId,
-        meta: {
-          ...(madeElsewhere ? { orgId: attendanceOnboarding?.orgId, actingOrgId: actingOrgOf(req) } : {}),
-          email: cleanEmail,
-          username: cleanUsername,
-          mobile: cleanMobile,
-          accountLabel,
-          name: cleanName,
-          adminUserId,
-          role: effectiveRole,
-          presetId: preset?.id || null,
-          roleId: roleId || null,
-          is_active: isActive,
-          must_change_password: mustChangePassword,
-          permissions: directPermissions,
-          generatedPassword: requestedPassword.length === 0,
-          attendanceOnboarding,
-        },
-      })
+      const madeElsewhere = strict && attendanceOrgId !== actingOrgId
+      // Made in another organization it is an event of the platform, and one of the organization the account is in now.
+      for (const orgId of madeElsewhere ? [null, attendanceOrgId] : [undefined]) {
+        await auditLog({
+          orgId,
+          actorId: adminUserId,
+          actorType: 'user',
+          action: 'create',
+          resourceType: 'user',
+          resourceId: userId,
+          meta: {
+            ...(madeElsewhere ? { orgId: attendanceOrgId, actingOrgId } : {}),
+            email: cleanEmail,
+            username: cleanUsername,
+            mobile: cleanMobile,
+            accountLabel,
+            name: cleanName,
+            adminUserId,
+            role: effectiveRole,
+            presetId: preset?.id || null,
+            roleId: roleId || null,
+            is_active: isActive,
+            must_change_password: mustChangePassword,
+            permissions: directPermissions,
+            generatedPassword: requestedPassword.length === 0,
+            attendanceOnboarding,
+          },
+        })
+      }
 
       const snapshot = await fetchUserAccessSnapshot(userId)
       if (!snapshot) {
@@ -5411,6 +5424,7 @@ export function adminUsersRouter(): Router {
       if (error instanceof AttendanceDefaultShiftNotFoundError) {
         return jsonError(res, error.status, error.code, error.message)
       }
+      if (error instanceof OrgAdministersItselfError) return sendNamedOrgNotFound(res)
       if (error instanceof AdminUserBirthAdmissionError) {
         if (error.code === 'NAMESPACE_NOT_SUPPORTED') {
           return jsonError(res, 400, 'NAMESPACE_NOT_SUPPORTED', 'namespace is not managed by plugin admission controls')

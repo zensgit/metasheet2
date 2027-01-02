@@ -20,7 +20,7 @@ const INPUTS = {
   mobile: 'cleanMobile', employeeNo: 'cleanEmployeeNo', department: 'cleanDepartment', position: 'cleanPosition', hireDate: 'cleanHireDate',
   passwordHash: 'passwordHash', mustChangePassword: 'mustChangePassword', role: 'effectiveRole', directPermissions: 'directPermissions',
   isActive: 'isActive', roleId: 'roleId', admissionNamespaces: 'parsedAdmissionNamespaces', attendanceOrgId: 'attendanceOrgId',
-  attendanceGroupId: 'cleanAttendanceGroupId', attendanceGroupName: 'attendanceGroupName', defaultShiftId: 'cleanDefaultShiftId',
+  actingOrgId: 'actingOrgId', attendanceGroupId: 'cleanAttendanceGroupId', attendanceGroupName: 'attendanceGroupName', defaultShiftId: 'cleanDefaultShiftId',
   defaultShiftName: 'defaultShiftName', defaultShiftStartDate: 'defaultShiftStartDate',
 }
 const ROW = { id: 'userId', email: 'email', username: 'username', name: 'name', mobile: 'mobile', employee_no: 'employeeNo',
@@ -196,7 +196,7 @@ function commandProblems(source: string): string[] {
   if (inserts.length !== 1 || !insert || owner(insert) !== work || !awaited(insert) || insert.arguments.length !== 1
     || !exactFields(insert.arguments[0], { ...Object.fromEntries(Object.entries(ROW).map(([key, value]) => [key, `context.${value}`])), activation_status: "'activated'", local_password_set: 'true' })) errors.push('one owned birth insert')
   if (work && ts.isArrowFunction(work) && insert) {
-    const sequence = ['assertToken', 'assertActor', 'assertAdmissions', 'freshRoleCodes', 'recheck', 'tryOrgLock', 'admitShift', 'recheck',
+    const sequence = ['assertToken', 'assertActor', 'assertAdmissions', 'freshRoleCodes', 'recheck', 'admitOtherOrg', 'tryOrgLock', 'admitShift', 'recheck',
       'tx.insertUserForBirth', 'recheck', 'claimNonEmptyLoginAliasesOrThrow', 'recheck', 'assignUserRoles', 'recheck', 'grantNamespaceAdmissions',
       'recheck', 'writeUserNamespaceAdmission', 'recheck', 'tx.query', 'tx.query', 'tx.query', 'tx.query', 'recheck']
     const actual = nodes(work).filter(ts.isCallExpression).filter(call => owner(call) === work && sequence.includes(call.expression.getText())).map(call => call.expression.getText())
@@ -301,6 +301,7 @@ describe('single user BIRTH producer and rollout try ownership', () => {
       ["r.post('/api/admin/users',", "r.post('/api/admin/other',"], ['actorId: adminUserId,\n        userId,\n        email: cleanEmail || null,', 'actorId: req.user.id,\n        userId,\n        email: cleanEmail || null,'],
       ['const attendanceOnboarding = await createAdminUserBirthCommand({', 'await transaction(async client => {}); const attendanceOnboarding = await createAdminUserBirthCommand({'],
       ['defaultShiftStartDate,\n      })', 'defaultShiftStartDate, runner: callback,\n      })'],
+      ['        actingOrgId,\n        attendanceGroupId:', '        attendanceGroupId:'], ['        actingOrgId,\n        attendanceGroupId:', '        actingOrgId: attendanceOrgId,\n        attendanceGroupId:'],
       ['const attendanceOnboarding = await createAdminUserBirthCommand({', "await query('INSERT INTO users (id) VALUES ($1)', [userId]); const attendanceOnboarding = await createAdminUserBirthCommand({"],
     ]) expect(references(ROUTE_FILE, changed(ROUTE, before, after)).length).toBeGreaterThan(0)
   })
@@ -314,6 +315,7 @@ describe('single user BIRTH producer and rollout try ownership', () => {
       ['const born = await tx.insertUserForBirth({', 'const alias = tx; const born = await tx.insertUserForBirth({'],
       ['const born = await tx.insertUserForBirth({', 'function shadow(tx) {}; const born = await tx.insertUserForBirth({'],
       ['const born = await tx.insertUserForBirth({', "await tx.query('INSERT INTO users (id) VALUES ($1)', [context.userId]); const born = await tx.insertUserForBirth({"],
+      ['    await admitOtherOrg(tx, context)\n', ''],
       ['|| !sameMembers(tx.born, born)', ''], ['|| !sameMembers(tx.witnessed.userIds, context.actorIds)', ''], ['tx.plan !== plan', "tx.plan.intent !== plan.intent"],
       [") invalid('birth_actor_witness')", ') {}'], ['Object.freeze([actorId])', 'Object.freeze([userId])'],
       ["if (born.id !== context.userId) invalid('birth_returned_id')", ''], ['recheck(tx, context, [context.userId])', 'recheck(tx, context, [])'],

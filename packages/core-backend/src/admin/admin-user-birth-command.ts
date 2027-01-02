@@ -9,6 +9,7 @@ import {
 } from '../attendance/w4c0-identity'
 import type { CanonicalAttendanceRolloutOrgKeyV1 } from '../attendance/w4c0-identity'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { firstAdministratorLockKey, hasAdministratorInUse, OrgAdministersItselfError } from '../org/org-administrators'
 import { PlatformActorAuthorityLost } from './platform-actor-authority'
 import { RoleRowMissingError } from './role-row-contract'
 import { assertAuthorizationInputTx, AuthorizationInputContractError } from '../rbac/authorization-input-brand'
@@ -106,6 +107,9 @@ export type AdminUserBirthInput = {
   admissionNamespaces: readonly string[]
   /** The home organization of the account, and its first membership. Strict mode makes no account without one. */
   attendanceOrgId: string | null
+  /** The organization of the session that asks. Given in strict mode, and only there: another one is the home of a new
+   *  account only while nobody administers it. */
+  actingOrgId: string | null
   attendanceGroupId: string | null
   attendanceGroupName: string | null
   defaultShiftId: string | null
@@ -132,6 +136,7 @@ const INPUT_KEYS = new Set([
   'roleId',
   'admissionNamespaces',
   'attendanceOrgId',
+  'actingOrgId',
   'attendanceGroupId',
   'attendanceGroupName',
   'defaultShiftId',
@@ -162,6 +167,7 @@ type BirthContext = Readonly<{
   actorIds: readonly string[]
   admissionNamespaces: readonly string[]
   attendanceOrgId: string | null
+  actingOrgId: string | null
   attendanceGroupId: string | null
   attendanceGroupName: string | null
   defaultShiftId: string | null
@@ -236,7 +242,7 @@ function freezeBirth(input: AdminUserBirthInput): BirthContext {
   if (roleId.trim() !== roleId) invalid('birth_input')
   const passwordHash = requiredText(input.passwordHash, 'birth_input')
   if (passwordHash.length === 0) invalid('birth_input')
-  if (!input.attendanceOrgId && isMultiOrgStrict()) invalid('birth_home_org')
+  if (!(input.attendanceOrgId && input.actingOrgId) && isMultiOrgStrict()) invalid('birth_home_org')
   const directPermissions = stringList(input.directPermissions, 'birth_input')
   const admissionNamespaces = stringList(input.admissionNamespaces, 'birth_input')
   const actorIds = Object.freeze([actorId])
@@ -267,6 +273,7 @@ function freezeBirth(input: AdminUserBirthInput): BirthContext {
     actorIds,
     admissionNamespaces,
     attendanceOrgId: nullableText(input.attendanceOrgId, 'birth_input'),
+    actingOrgId: nullableText(input.actingOrgId, 'birth_input'),
     attendanceGroupId: nullableText(input.attendanceGroupId, 'birth_input'),
     attendanceGroupName: nullableText(input.attendanceGroupName, 'birth_input'),
     defaultShiftId: nullableText(input.defaultShiftId, 'birth_input'),
@@ -389,15 +396,25 @@ function assertAdmissions(context: BirthContext, roleCodes: readonly string[]): 
   }
 }
 
-async function tryOrgLock(tx: AuthorizationInputTx, orgId: string): Promise<void> {
+async function tryOrgLock(tx: AuthorizationInputTx, key: string): Promise<void> {
   const result = await tx.query(
     'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired',
-    [buildAttendanceTimezoneRuntimeOrgLockKeyV1(orgId)],
+    [key],
   )
   if (result.rows.length !== 1) invalid('birth_org_lock_result')
   const acquired = result.rows[0]?.acquired
   if (acquired !== true && acquired !== false) invalid('birth_org_lock_result')
   if (acquired !== true) throw new AuthorizationInputBusyError('lock_timeout')
+}
+
+/**
+ * From another organization an account is made only where nobody administers yet. One at a time for an organization: of two
+ * that ask at once the other one is busy, and asked again it reads the administrator the first one made.
+ */
+async function admitOtherOrg(tx: AuthorizationInputTx, context: BirthContext): Promise<void> {
+  if (!context.attendanceOrgId || !context.actingOrgId || context.attendanceOrgId === context.actingOrgId) return
+  await tryOrgLock(tx, firstAdministratorLockKey(context.attendanceOrgId))
+  if (await hasAdministratorInUse((sql, params) => tx.query(sql, params), context.attendanceOrgId)) throw new OrgAdministersItselfError()
 }
 
 async function admitShift(
@@ -440,8 +457,9 @@ export async function createAdminUserBirthCommand(input: AdminUserBirthInput): P
     await assertActor(tx, context)
     assertAdmissions(context, await freshRoleCodes(tx, context))
     recheck(tx, context, [])
+    await admitOtherOrg(tx, context)
     if (context.attendanceOrgId && (context.attendanceGroupId || context.defaultShiftId)) {
-      await tryOrgLock(tx, context.attendanceOrgId)
+      await tryOrgLock(tx, buildAttendanceTimezoneRuntimeOrgLockKeyV1(context.attendanceOrgId))
     }
     await admitShift(tx, context)
     recheck(tx, context, [])

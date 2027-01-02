@@ -854,7 +854,7 @@ suite('MO-A3a home organization (real tables)', () => {
       await birth.createAdminUserBirthCommand({
         actorId, userId, email: `${userId}@example.test`, username: null, name: 'Born', mobile: null, employeeNo: null,
         department: null, position: null, hireDate: null, passwordHash: 'unused', mustChangePassword: true, role: 'user',
-        directPermissions: [], isActive: true, roleId: '', admissionNamespaces: [], attendanceOrgId: org,
+        directPermissions: [], isActive: true, roleId: '', admissionNamespaces: [], attendanceOrgId: org, actingOrgId: null,
         attendanceGroupId: null, attendanceGroupName: null, defaultShiftId: null, defaultShiftName: null,
         defaultShiftStartDate: null,
       } as never)
@@ -873,7 +873,7 @@ suite('MO-A3a home organization (real tables)', () => {
       await birth.createAdminUserBirthCommand({
         actorId, userId, email: `${userId}@example.test`, username: null, name: 'Born', mobile: null, employeeNo: null,
         department: null, position: null, hireDate: null, passwordHash: 'unused', mustChangePassword: true, role: 'user',
-        directPermissions: ['approvals:read'], isActive: true, roleId: '', admissionNamespaces: [], attendanceOrgId: org,
+        directPermissions: ['approvals:read'], isActive: true, roleId: '', admissionNamespaces: [], attendanceOrgId: org, actingOrgId: null,
         attendanceGroupId: null, attendanceGroupName: null, defaultShiftId: null, defaultShiftName: null,
         defaultShiftStartDate: null,
       } as never)

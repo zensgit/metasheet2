@@ -5,8 +5,9 @@
  * organization looks after only. Somebody of another organization is answered like somebody who does not exist, word for
  * word, and leaves the same trace: no row of theirs changes, and the audit says what it says about an id nobody has.
  *
- * A new account is at home from the start: in the organization named, or else in the one of the session, never nowhere. The
- * readiness report counts those who hold a right and are at home nowhere.
+ * A new account is at home from the start: in the organization named, or else in the one of the session, never nowhere.
+ * Another organization than that of the session is named for its first administrator only: once it has an administrator in
+ * use it is as unknown as one nobody has. The readiness report counts those who hold a right and are at home nowhere.
  *
  * The same rights given and taken by an authorization operation: org-grant-writers.db.test.ts.
  *
@@ -147,6 +148,19 @@ suite('the account of a person is administered from their own organization (real
   const holdsRole = (who: Person) => people.q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [who.id, ROLE])
   const holdsCode = (who: Person) => people.q('INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, $2)', [who.id, CODE])
   const holdsOldCode = (who: Person) => people.q('UPDATE users SET permissions = jsonb_build_array($2::text) WHERE id = $1', [who.id, CODE])
+
+  /** True once this many connections wait for a lock; false when the work is over without. */
+  async function untilWaiting(count: number, still: Promise<unknown>): Promise<boolean> {
+    let over = false
+    const done = () => { over = true }
+    void still.then(done, done)
+    for (let i = 0; i < 400 && !over; i += 1) {
+      const [{ n }] = await people.q(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)
+      if (Number(n) >= count) return true
+      await new Promise((next) => setTimeout(next, 10))
+    }
+    return false
+  }
 
   /** All that these requests may write about anybody, the order of authorization changes included. */
   async function written(): Promise<string> {
@@ -507,19 +521,6 @@ suite('the account of a person is administered from their own organization (real
   })
 
   describe('two at once', () => {
-    /** True once this many connections wait for a lock; false when the work is over without. */
-    async function untilWaiting(count: number, still: Promise<unknown>): Promise<boolean> {
-      let over = false
-      const done = () => { over = true }
-      void still.then(done, done)
-      for (let i = 0; i < 400 && !over; i += 1) {
-        const [{ n }] = await people.q(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)
-        if (Number(n) >= count) return true
-        await new Promise((next) => setTimeout(next, 10))
-      }
-      return false
-    }
-
     it.each(WRITTEN)('a home organization that moves while the request waits for the account refuses it (%s)', async (how) => {
       const { ask, from } = WRITES[how]
       const [who, nobody] = [await left(org), `nobody-${uid()}`]
@@ -681,6 +682,8 @@ suite('the account of a person is administered from their own organization (real
       const steered = (way: Way, item: object) => born(way, { ...item, orgId: other, tenantId: other },
         (test) => test.set('x-org-id', other).set('x-tenant-id', other), `?orgId=${other}&tenantId=${other}`)
       for (const way of WAYS) expect((await steered(way, { roleId: ROLE })).account, way).toMatchObject({ home: org, orgs: [org] })
+      // A batch has no field for an organization at all.
+      expect((await steered('in a batch', { roleId: ROLE, attendanceOrgId: other })).account).toMatchObject({ home: org, orgs: [org] })
       const ours = await steered('alone', { roleId: ROLE, attendanceGroupId: groups.ours })
       expect(ours.account, ours.text).toMatchObject({ home: org, orgs: [org] })
       expect(await people.q('SELECT org_id, group_id FROM attendance_group_members WHERE user_id = $1', [ours.account!.id]))
@@ -691,13 +694,19 @@ suite('the account of a person is administered from their own organization (real
       expect([both.status, both.code, both.account]).toEqual([400, 'ATTENDANCE_ORG_CONFLICT', undefined])
     })
 
-    it('another organization named: made and at home there, with a role of theirs only, and audited as the work of the platform', async () => {
-      const auditOf = (id: string) => people.q(
-        `SELECT org_id, org_attribution, action_details FROM audit_logs WHERE resource_type = 'user' AND resource_id = $1 AND action = 'create'`, [id])
+    /** What the audit says about the making of an account, that of the platform first. */
+    const auditOf = (id: string) => people.q(
+      `SELECT org_id, org_attribution, action_details FROM audit_logs WHERE resource_type = 'user' AND resource_id = $1 AND action = 'create'
+        ORDER BY org_id NULLS FIRST`, [id])
+
+    it('another organization named: made and at home there, with a role of theirs only, and in the audit of the platform and in theirs', async () => {
       const first = await born('alone', { attendanceOrgId: other, roleId: role.theirs })
       expect(first.account, first.text).toMatchObject({ home: other, orgs: [other], roles: [role.theirs] })
       const id = first.account!.id
-      expect(await auditOf(id)).toEqual([{ org_id: null, org_attribution: 'platform', action_details: expect.objectContaining({ orgId: other, actingOrgId: org, adminUserId: DIRECTORY_ADMIN, roleId: role.theirs }) }])
+      const details = expect.objectContaining({ orgId: other, actingOrgId: org, adminUserId: DIRECTORY_ADMIN, roleId: role.theirs })
+      expect(await auditOf(id)).toEqual([
+        { org_id: null, org_attribution: 'platform', action_details: details }, { org_id: other, org_attribution: 'org', action_details: details },
+      ])
       // From then on it is theirs, like every other account there.
       for (const how of ['given a role', 'switched off', 'rights read']) expect((await ASKS[how](id)).status, how).toBe(404)
       expect((await ASKS['given a role'](id).set('x-org', other)).status).toBe(200)
@@ -708,9 +717,211 @@ suite('the account of a person is administered from their own organization (real
       expect([nowhere.status, nowhere.code, nowhere.account]).toEqual([403, 'SESSION_ORG_REQUIRED', undefined])
       const own = await born('alone', { attendanceOrgId: org, roleId: role.ours })
       expect(own.account, own.text).toMatchObject({ home: org, orgs: [org] })
-      const [audited] = await auditOf(own.account!.id)
+      const [audited, ...more] = await auditOf(own.account!.id)
       expect(audited.org_attribution).not.toBe('platform')
       expect(audited.action_details).not.toHaveProperty('actingOrgId')
+      expect(more).toEqual([])
+    })
+
+    describe('another organization is named for its first administrator only', () => {
+      const LOCK = 'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired'
+      const QUESTION = /^SELECT 1 FROM user_orgs uo .*'admin:all'/
+      const UNKNOWN = 'people-nobody'
+      const named = (attendanceOrgId: string, item: object = {}) => born('alone', { attendanceOrgId, ...item })
+      const gives = (who: Person, roleId: string) => people.q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [who.id, roleId])
+      async function administrator(orgs: readonly string[], extra: { pending?: boolean } = {}): Promise<Person> {
+        const who = await person(orgs, extra)
+        await gives(who, 'admin')
+        return who
+      }
+      /** A role of the organization that gives this code. */
+      async function roleWith(at: string, code: string): Promise<string> {
+        const id = made()
+        await people.q('INSERT INTO roles (id, name) VALUES ($1, $1)', [id])
+        await people.q('INSERT INTO role_home_org (role_id, org_id) VALUES ($1, $2)', [id, at])
+        await people.q('INSERT INTO permissions (code, name) VALUES ($1, $1) ON CONFLICT (code) DO NOTHING', [code])
+        await people.q('INSERT INTO role_permissions (role_id, permission_code) VALUES ($1, $2)', [id, code])
+        return id
+      }
+      const holds = async (who: Person, code: string) => {
+        await people.q('INSERT INTO permissions (code, name) VALUES ($1, $1) ON CONFLICT (code) DO NOTHING', [code])
+        await people.q('INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, $2)', [who.id, code])
+      }
+      const rowSays = (who: Person, set: string) => people.q(`UPDATE users SET ${set} WHERE id = $1`, [who.id])
+      const accountsOf = async (at: string): Promise<number> =>
+        Number((await people.q('SELECT count(*)::int AS n FROM user_home_org WHERE org_id = $1', [at]))[0].n)
+      const audits = async (): Promise<number> => Number((await people.q('SELECT count(*)::int AS n FROM audit_logs'))[0].n)
+
+      /** Refused like an organization nobody has, whatever else is asked for, and without a trace. */
+      async function refused(at: string, items: readonly object[] = [{}, { roleId: 'admin' }]): Promise<void> {
+        const before = [await written(), await accountsOf(at), await audits()]
+        for (const item of items) {
+          const [there, nowhere] = [await named(at, item), await named(UNKNOWN, item)]
+          expect(there, JSON.stringify(item)).toEqual(nowhere)
+          expect([there.status, there.code, there.account]).toEqual([404, 'ATTENDANCE_ORG_NOT_FOUND', undefined])
+        }
+        expect([await written(), await accountsOf(at), await audits()]).toEqual(before)
+      }
+
+      it.each([
+        ['the role of an administrator', { roleId: 'admin' }],
+        ['being an administrator by the account row', { role: 'admin' }],
+      ])('made once, with %s; from then on the organization makes its own accounts', async (_how, item) => {
+        const fresh = await people.org()
+        // Whoever is no administrator does not open or close it.
+        expect((await named(fresh, { roleId: ROLE })).account).toMatchObject({ home: fresh, orgs: [fresh] })
+        const first = await named(fresh, item)
+        expect(first.account, first.text).toMatchObject({ home: fresh, orgs: [fresh] })
+        const group = randomUUID()
+        await people.q('INSERT INTO attendance_groups (id, org_id, name) VALUES ($1, $2, $3)', [group, fresh, `Group ${group}`])
+        await refused(fresh, [{}, { roleId: ROLE }, item, { role: 'admin', isActive: false }, { attendanceGroupId: group }])
+        const own = await born('alone', { roleId: 'admin' }, (test) => test.set('x-org', fresh))
+        expect(own.account, own.text).toMatchObject({ home: fresh, orgs: [fresh], roles: ['admin'] })
+        const ownNamed = await born('alone', { attendanceOrgId: fresh }, (test) => test.set('x-org', fresh))
+        expect(ownNamed.account, ownNamed.text).toMatchObject({ home: fresh, orgs: [fresh] })
+      })
+
+      const IN_USE: Record<string, (at: string) => Promise<unknown>> = {
+        'the role assigned': (at) => administrator([at]),
+        'the account row': async (at) => rowSays(await person([at]), `role = 'admin'`),
+        'the role assigned, over an account row that says disabled': async (at) => rowSays(await administrator([at]), `role = 'disabled'`),
+        'every code, in the account row': async (at) => rowSays(await person([at]), `permissions = '["*:*"]'::jsonb`),
+        'the code of an administrator': async (at) => holds(await person([at]), 'admin:all'),
+        'every code, by a role': async (at) => gives(await person([at]), await roleWith(at, '*:*')),
+        'the role assigned, at home elsewhere while one home is only watched': async (at) => administrator([await people.org(), at]),
+      }
+      it.each(Object.keys(IN_USE))('an administrator in use closes it: %s', async (how) => {
+        const at = await people.org()
+        await IN_USE[how](at)
+        await refused(at)
+      })
+
+      const NOT_IN_USE: Record<string, (at: string) => Promise<unknown>> = {
+        'nobody at all': async () => undefined,
+        'people without the rights of an administrator': async (at) => {
+          await gives(await person([at]), await roleWith(at, 'attendance:admin'))
+          await rowSays(await person([at]), 'is_admin = true')
+        },
+        'an administrator who is switched off': async (at) => switchOff(await administrator([at])),
+        'an administrator in the recycle bin': async (at) => bin(await administrator([at])),
+        'an administrator who was deleted while in use': async (at) => rowSays(await administrator([at]), 'deleted_at = now()'),
+        'an administrator who was purged': async (at) => purged(await administrator([at])),
+        'an administrator who waits for activation': async (at) => rowSays(await administrator([at], { pending: true }), 'is_active = true'),
+        'an administrator who left': async (at) => people.q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [(await administrator([at])).id]),
+        'an administrator of another organization': async () => administrator([await people.org()]),
+      }
+      it.each(Object.keys(NOT_IN_USE))('without an administrator in use it is open: %s', async (how) => {
+        const at = await people.org()
+        await NOT_IN_USE[how](at)
+        const first = await named(at, { roleId: 'admin' })
+        expect(first.account, first.text).toMatchObject({ home: at, orgs: [at], roles: ['admin'] })
+        await refused(at)
+      })
+
+      it('with one home for everybody in force the same, and a membership outside the home gives no administrator', async () => {
+        const at = await people.org()
+        await oneHome('enforcing')
+        try {
+          const stray = await administrator([await people.org()])
+          await people.q(`BEGIN; SET LOCAL session_replication_role = replica;
+            INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('${stray.id}', '${at}', true); COMMIT`)
+          const first = await named(at, { roleId: 'admin' })
+          expect(first.account, first.text).toMatchObject({ home: at, orgs: [at], roles: ['admin'] })
+          await refused(at)
+        } finally {
+          await oneHome('shadow')
+        }
+      })
+
+      it('moving the home of an administrator away does not open their organization while one home is only watched', async () => {
+        const at = await people.org()
+        const who = await administrator([at])
+        expect(await setHomeOrg({ userId: who.id, orgId: org, actorId: DIRECTORY_ADMIN })).toMatchObject({ changed: true })
+        await refused(at)
+      })
+
+      it('of two at once one is made; the other one is told to ask again, and is refused then', async () => {
+        const [at, item] = [await people.org(), { roleId: 'admin' }]
+        // Two administrators: the requests of one and the same wait for each other anyway.
+        const colleague = await administrator([org])
+        const { one, two, answered } = await people.whileHeld('nobody', async (holder) => {
+          // The first one has asked its question and stops at the row of the organization, which its membership refers to.
+          await holder.query('SELECT 1 FROM orgs WHERE org_id = $1 FOR UPDATE', [at])
+          const first = named(at, item)
+          expect(await untilWaiting(1, first)).toBe(true)
+          const second = born('alone', { attendanceOrgId: at, ...item }, (test) => test.set('x-actor', colleague.id))
+          const answered = !await untilWaiting(2, second)
+          await holder.query('COMMIT')
+          return { one: await first, two: await second, answered }
+        })
+        expect(one.account, one.text).toMatchObject({ home: at, orgs: [at], roles: ['admin'] })
+        expect([two.status, two.code, two.account], two.text).toEqual([409, 'AUTHORIZATION_INPUT_BUSY', undefined])
+        expect([answered, await accountsOf(at)]).toEqual([true, 1])
+        await refused(at, [item])
+      })
+
+      it('an administrator who comes while the request waits closes it', async () => {
+        const [at, item] = [await people.org(), { roleId: 'admin' }]
+        const asked = await people.whileHeld(DIRECTORY_ADMIN, async (holder) => {
+          const one = named(at, item)
+          expect(await untilWaiting(1, one)).toBe(true)
+          await administrator([at])
+          await holder.query('COMMIT')
+          return one
+        })
+        expect(asked).toEqual(await named(UNKNOWN, item))
+        expect(await accountsOf(at)).toBe(1)
+      })
+
+      it('the question is asked behind the lock, in the transaction that makes the account', async () => {
+        const at = await people.org()
+        const sent = await statementsOf(async () => { expect((await named(at)).account).toMatchObject({ home: at }) })
+        const [begin, lock, insert] = [/^BEGIN/, LOCK, /^INSERT INTO users /].map((what) =>
+          sent.findIndex((sql) => (typeof what === 'string' ? sql === what : what.test(sql))))
+        const questions = sent.flatMap((sql, i) => (QUESTION.test(sql) ? [i] : []))
+        expect([begin < lock, lock < questions[1], questions[1] < insert, questions.length], sent.join('\n')).toEqual([true, true, true, 2])
+        expect(questions[0]).toBeLessThan(begin)
+        // The organization that acts is asked nothing, and is not closed by its own administrator.
+        await administrator([org])
+        const own = await statementsOf(async () => { expect((await named(org)).account).toMatchObject({ home: org }) })
+        expect(own.filter((sql) => sql === LOCK || QUESTION.test(sql))).toEqual([])
+      })
+
+      it('the command refuses by itself, whoever calls it', async () => {
+        const { createAdminUserBirthCommand } = await import('../../src/admin/admin-user-birth-command')
+        const at = await people.org()
+        await administrator([at])
+        const before = [await written(), await accountsOf(at)]
+        const birth = (actingOrgId: string | null) => createAdminUserBirthCommand({
+          actorId: DIRECTORY_ADMIN, userId: randomUUID(), email: `born-${uid()}@people.test`, username: null, name: 'Born', mobile: null,
+          employeeNo: null, department: null, position: null, hireDate: null, passwordHash: 'x', mustChangePassword: true, role: 'user',
+          directPermissions: [], isActive: true, roleId: '', admissionNamespaces: [], attendanceOrgId: at, actingOrgId, attendanceGroupId: null,
+          attendanceGroupName: null, defaultShiftId: null, defaultShiftName: null, defaultShiftStartDate: null,
+        })
+        await expect(birth(org)).rejects.toMatchObject({ name: 'OrgAdministersItselfError' })
+        for (const nowhere of [null, '']) await expect(birth(nowhere)).rejects.toMatchObject({ code: 'AUTHORIZATION_INPUT_PLAN_INVALID' })
+        expect([await written(), await accountsOf(at)]).toEqual(before)
+      })
+
+      it('compatibility mode is as before: made there whoever administers it, without a question, and one line in the audit', async () => {
+        const at = await people.org()
+        await administrator([at])
+        mode.strict = false
+        try {
+          for (const change of [(test: Test) => test, (test: Test) => test.unset('x-org')]) {
+            const answers: Array<Awaited<ReturnType<typeof born>>> = []
+            const sent = await statementsOf(async () => { answers.push(await born('alone', { attendanceOrgId: at, roleId: role.theirs }, change)) })
+            const [{ text, account }] = answers
+            expect(account, text).toMatchObject({ home: at, orgs: [at], roles: [role.theirs] })
+            expect(sent.filter((sql) => sql === LOCK || QUESTION.test(sql))).toEqual([])
+            const audited = await auditOf(account!.id)
+            expect(audited).toHaveLength(1)
+            expect(audited[0].action_details).not.toHaveProperty('actingOrgId')
+          }
+        } finally {
+          mode.strict = true
+        }
+      })
     })
 
     it('with one home for everybody in force the same', async () => {
@@ -733,7 +944,7 @@ suite('the account of a person is administered from their own organization (real
       const input = () => ({ actorId: DIRECTORY_ADMIN, userId: randomUUID(), email: `born-${uid()}@people.test`, name: 'Born', department: null, passwordHash: 'x', roleId: ROLE })
       const alone = (attendanceOrgId: string | null) => createAdminUserBirthCommand({
         ...input(), username: null, mobile: null, employeeNo: null, position: null, hireDate: null, mustChangePassword: true, role: 'user',
-        directPermissions: [], isActive: true, admissionNamespaces: [], attendanceOrgId, attendanceGroupId: null, attendanceGroupName: null,
+        directPermissions: [], isActive: true, admissionNamespaces: [], attendanceOrgId, actingOrgId: org, attendanceGroupId: null, attendanceGroupName: null,
         defaultShiftId: null, defaultShiftName: null, defaultShiftStartDate: null,
       })
       for (const refused of [alone(null), alone(''), createAdminBatchUserCommand(input()), createAdminBatchUserCommand({ ...input(), orgId: '' })]) {
