@@ -384,6 +384,33 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
     expect(await orgOf('plugin_kv', 'key', long)).toBe(a)
   })
 
+  it('refuses the way back while an invitation has ended for good, which nothing else would say', async () => {
+    await fresh()
+    const { a, b } = fx.orgs
+    // Sent by somebody who has only ever been of `a`, to an account that has since moved to `b`: its organization can be
+    // derived again from the sender, so only the mark of its end would be lost.
+    const userId = randomUUID()
+    await query(`INSERT INTO users (id, email, name, password_hash) VALUES ($1, $1 || '@s2a.test', 'Moved', 'x')`, [userId])
+    await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [userId, a])
+    const [{ id }] = await query(`INSERT INTO user_invites (user_id, email, invited_by, invite_token, status, org_id)
+      VALUES ($1, $1 || '@s2a.test', $2, $3, 'revoked', $4) RETURNING id`, [userId, fx.users.aAdmin, randomUUID(), a])
+    await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
+    await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [userId, b])
+    await query('UPDATE user_invites SET ended_by_move_at = now() WHERE id = $1', [id])
+    try {
+      await expect(takeBack()).rejects.toThrow('an invitation has ended for good')
+      expect(await query('SELECT status, ended_by_move_at IS NOT NULL AS ended FROM user_invites WHERE id = $1', [id]))
+        .toEqual([{ status: 'revoked', ended: true }])
+      // One that was only revoked goes there and back.
+      await query('UPDATE user_invites SET ended_by_move_at = NULL WHERE id = $1', [id])
+      await takeBack()
+    } finally {
+      if (!await hasColumns()) await apply()
+    }
+    expect(await query('SELECT status, org_id FROM user_invites WHERE id = $1', [id])).toEqual([{ status: 'revoked', org_id: a }])
+    await clear()
+  })
+
   describe('writers', () => {
     // The fixture resets the module registry: this is the instance that the writers imported below read.
     async function inSession<T>(orgId: string | undefined, work: () => Promise<T>): Promise<T> {
@@ -866,6 +893,230 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
       expect((await fx.call('bAdmin', 'POST', `/api/admin/invites/${row.id}/resend`)).status).toBe(404)
       expect(await inviteRow(row.id)).toEqual(row)
       expect(await invitesOf(userId)).toHaveLength(1)
+    })
+
+    /** An account with no membership anywhere. */
+    async function newcomer(activation: 'activated' | 'pending_activation' = 'activated') {
+      const id = randomUUID()
+      await query(`INSERT INTO users (id, email, name, password_hash, is_active, activation_status)
+        VALUES ($1, $1 || '@s2a.test', 'Newcomer', 'x', $2, $3)`, [id, activation === 'activated', activation])
+      return id
+    }
+    const personViolations = async () => {
+      const { runHardRuleScan } = await import('../../src/org/hard-rule-scan-run')
+      const { HARD_RULE_SPEC } = await import('../../src/org/hard-rule-spec-generated')
+      return (await runHardRuleScan({
+        spec: { ...HARD_RULE_SPEC, checks: HARD_RULE_SPEC.checks.filter(check => check.id === 'p-live:user_invites.user_id') },
+      })).violations
+    }
+    const endOf = async (id: string) =>
+      (await query('SELECT status, ended_by_move_at IS NOT NULL AS ended FROM user_invites WHERE id = $1', [id]))[0]
+    const accountRow = async (id: string) =>
+      (await query('SELECT is_active, activation_status, password_hash, deleted_at FROM users WHERE id = $1', [id]))[0]
+    const bin = async (userId: string, work: 'move' | 'restore') => {
+      const recycle = await import('../../src/admin/user-recycle')
+      const input = { actorId: fx.users.bAdmin, rows: [{ index: 0, userId }] }
+      const [outcome] = await inSession(fx.orgs.b, () => work === 'move'
+        ? recycle.moveUsersToRecycleBin(input)
+        : recycle.restoreRecycleUsers(input))
+      expect(outcome).toMatchObject({ ok: true })
+    }
+
+    it('sends none to an account in the recycle bin, and sends again once it is restored', async () => {
+      const userId = await accountOf(fx.orgs.b)
+      const held = await invited(userId, fx.orgs.b)
+      await bin(userId, 'move')
+      const before = [await inviteRow(held.id), await accountRow(userId)]
+      const reply = await sendTo('bAdmin', userId)
+      expect([reply.status, reply.code], reply.text).toEqual([409, 'USER_IN_RECYCLE_BIN'])
+      expect([await inviteRow(held.id), await accountRow(userId)]).toEqual(before)
+      expect(await invitesOf(userId)).toHaveLength(1)
+      await bin(userId, 'restore')
+      expect((await sendTo('bAdmin', userId)).status).toBe(200)
+    })
+
+    it('accepts no invitation for an account that went to the recycle bin after it was sent', async () => {
+      const userId = await accountOf(fx.orgs.b)
+      const held = await invited(userId, fx.orgs.b)
+      await bin(userId, 'move')
+      const before = [await inviteRow(held.id), await accountRow(userId)]
+      const reply = await accept(held.token)
+      expect([reply.status, reply.code], reply.text).toEqual([409, 'INVITE_TARGET_UPDATE_MISMATCH'])
+      expect([await inviteRow(held.id), await accountRow(userId)]).toEqual(before)
+    })
+
+    it('sends none to an account that is switched off or still waits to be activated', async () => {
+      for (const change of [
+        'UPDATE users SET is_active = false WHERE id = $1',
+        "UPDATE users SET is_active = false, activation_status = 'pending_activation' WHERE id = $1",
+      ]) {
+        const userId = await accountOf(fx.orgs.b)
+        const held = await invited(userId, fx.orgs.b)
+        await query(change, [userId])
+        const before = await inviteRow(held.id)
+        const reply = await sendTo('bAdmin', userId)
+        expect([reply.status, reply.code], reply.text).toEqual([409, 'INVITE_ACCOUNT_NOT_ACTIVE'])
+        expect(await inviteRow(held.id)).toEqual(before)
+        expect(await invitesOf(userId)).toHaveLength(1)
+      }
+    })
+
+    it('asks the sender again under the locks: one who lost the role or left meanwhile sends nothing', async () => {
+      const sender = fx.users.bAdmin
+      const cases = [
+        {
+          name: 'role taken away', status: 403,
+          change: ["DELETE FROM user_roles WHERE user_id = $1 AND role_id = 'admin'", "UPDATE users SET role = 'user', is_admin = false WHERE id = $1"],
+          undo: ["INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')", "UPDATE users SET role = 'admin', is_admin = true WHERE id = $1"],
+        },
+        {
+          name: 'left the organization', status: 403,
+          change: ['UPDATE user_orgs SET is_active = false WHERE user_id = $1'],
+          undo: ['UPDATE user_orgs SET is_active = true WHERE user_id = $1'],
+        },
+        { name: 'still an administrator', status: 200, change: ['UPDATE users SET name = name WHERE id = $1'], undo: [] },
+      ]
+      for (const { name, status, change, undo } of cases) {
+        const userId = await accountOf(fx.orgs.b)
+        const held = await invited(userId, fx.orgs.b)
+        const other = await fx.db.connect()
+        let reply: Awaited<ReturnType<typeof sendTo>>
+        try {
+          // Another writer holds the account and has changed the sender, which is not committed yet.
+          await other.query('BEGIN')
+          await other.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [userId])
+          for (const statement of change) await other.query(statement, [sender])
+          let answered = false
+          const sending = sendTo('bAdmin', userId).finally(() => { answered = true })
+          await vi.waitFor(async () => {
+            const waiting = await query(`SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`)
+            expect(answered || waiting.length > 0).toBe(true)
+          }, { timeout: 10_000, interval: 100 })
+          await other.query('COMMIT')
+          reply = await sending
+        } finally {
+          await other.query('ROLLBACK')
+          other.release()
+        }
+        try {
+          expect(reply.status, `${name}: ${reply.text}`).toBe(status)
+          expect(await invitesOf(userId), name).toHaveLength(status === 200 ? 2 : 1)
+          expect((await inviteRow(held.id)).status, name).toBe(status === 200 ? 'revoked' : 'pending')
+        } finally {
+          for (const statement of undo) await query(statement, [sender])
+        }
+      }
+    })
+
+    it('ends the invitations of other organizations where a first membership names the home, however it comes', async () => {
+      const { a, b } = fx.orgs
+      const { upsertActiveUserOrgMembership } = await import('../../src/directory/directory-sync')
+      const { activatePendingUser } = await import('../../src/auth/user-activate')
+      const { setHomeOrg } = await import('../../src/org/home-org')
+      /** The directory admits the account into the organization. */
+      const admit = async (userId: string, orgId: string) => {
+        const client = await fx.db.connect()
+        try {
+          await client.query('BEGIN')
+          await upsertActiveUserOrgMembership(client, { userId, orgId })
+          await client.query('COMMIT')
+        } finally {
+          await client.query('ROLLBACK')
+          client.release()
+        }
+      }
+      /** An administrator activates a pending account that a directory connection of the organization holds. */
+      const activate = async (userId: string, orgId: string) => {
+        const corp = `h10c-${randomUUID()}`
+        const [integration] = await query(`INSERT INTO directory_integrations (org_id, provider, name, corp_id, status)
+          VALUES ($1, 'dingtalk', $2, $2, 'active') RETURNING id`, [orgId, corp])
+        const [account] = await query(`INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, external_key, name, is_active)
+          VALUES ($1::uuid, $2, $2, $2, 'held', true) RETURNING id`, [integration.id, corp])
+        await query(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+          VALUES ($1::uuid, $2, 'linked', 'manual')`, [account.id, userId])
+        await inSession(orgId, () => activatePendingUser({ userId, mode: 'admin_no_password', adminUserId: fx.users.bAdmin }))
+      }
+      for (const [how, status, join] of [['admitted', 'activated', admit], ['activated', 'pending_activation', activate]] as const) {
+        await query('DELETE FROM user_invites')
+        const elsewhere = await newcomer(status)
+        const sent = await invited(elsewhere, a)
+        await join(elsewhere, b)
+        expect(await endOf(sent.id), how).toEqual({ status: 'revoked', ended: true })
+        expect(await personViolations(), how).toBe(0)
+        // Back in `a` it stays ended.
+        await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [elsewhere])
+        await setHomeOrg({ userId: elsewhere, orgId: a, actorId: fx.users.aAdmin })
+        await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [elsewhere, a])
+        const again = await fx.call('aAdmin', 'POST', `/api/admin/invites/${sent.id}/resend`)
+        expect([again.status, again.code], `${how} ${again.text}`).toEqual([409, 'INVITE_ENDED_BY_MOVE'])
+
+        // A first membership in the organization that sent it leaves it as it is.
+        const own = await newcomer(status)
+        const kept = await invited(own, a)
+        await join(own, a)
+        expect(await endOf(kept.id), how).toEqual({ status: 'pending', ended: false })
+      }
+    })
+
+    it('does not send again in compatibility mode an invitation that has ended for good', async () => {
+      const userId = await accountOf(fx.orgs.a)
+      const ended = await invited(userId, fx.orgs.a)
+      const live = await invited(userId, fx.orgs.a)
+      await query("UPDATE user_invites SET status = 'revoked', ended_by_move_at = now() WHERE id = $1", [ended.id])
+      const before = await inviteRow(ended.id)
+      mode.strict = false
+      try {
+        const refused = await fx.call('aAdmin', 'POST', `/api/admin/invites/${ended.id}/resend`)
+        expect([refused.status, refused.code], refused.text).toEqual([409, 'INVITE_ENDED_BY_MOVE'])
+        expect(await inviteRow(ended.id)).toEqual(before)
+        // Without the mark it is sent again, as before.
+        expect((await fx.call('aAdmin', 'POST', `/api/admin/invites/${live.id}/revoke`)).status).toBe(200)
+        expect((await fx.call('aAdmin', 'POST', `/api/admin/invites/${live.id}/resend`)).status).toBe(200)
+      } finally {
+        mode.strict = true
+      }
+    })
+
+    it('refuses to send again or move where the schema names the sender and cannot say that an invitation ended', async () => {
+      const { a, b } = fx.orgs
+      const { setHomeOrg } = await import('../../src/org/home-org')
+      const userId = await accountOf(b)
+      // One of `a` for an account of `b`, and one of its own organization.
+      const [foreign] = await query(`INSERT INTO user_invites (user_id, email, invite_token, invited_by, org_id)
+        VALUES ($1, $1 || '@s2a.test', $2, $3, $4) RETURNING id`, [userId, randomUUID(), fx.users.aAdmin, a])
+      const own = await invited(userId, b)
+      const mover = await accountOf(a)
+      const held = await invited(mover, a)
+      await query('ALTER TABLE user_invites DROP COLUMN ended_by_move_at')
+      try {
+        const before = await query('SELECT * FROM user_invites WHERE user_id = ANY($1) ORDER BY id', [[userId, mover]])
+        for (const id of [foreign.id, own.id]) {
+          const reply = await fx.call('bAdmin', 'POST', `/api/admin/invites/${id}/resend`)
+          expect([reply.status, reply.code], reply.text).toEqual([503, 'INVITE_LEDGER_UNAVAILABLE'])
+        }
+        await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [mover])
+        await expect(setHomeOrg({ userId: mover, orgId: b, actorId: fx.users.bAdmin }))
+          .rejects.toMatchObject({ code: 'INVITE_LEDGER_UNAVAILABLE' })
+        expect(await query('SELECT * FROM user_invites WHERE user_id = ANY($1) ORDER BY id', [[userId, mover]])).toEqual(before)
+        expect((await inviteRow(held.id)).status).toBe('pending')
+      } finally {
+        await query('ALTER TABLE user_invites ADD COLUMN ended_by_move_at timestamptz')
+      }
+    })
+
+    it('holds the storage that the plugin host hands out to the same rule', async () => {
+      const { a, b } = fx.orgs
+      const { withTaskOrg } = await import('../../src/org/row-org')
+      const { storage } = fx.pluginContext(PLUGIN)
+      const noSession = <T>(work: () => Promise<T>) => inSession(undefined, work)
+      await noSession(() => storage.set('host-key', { tenantId: a, n: 1 }))
+      await expect(noSession(() => storage.set('host-key', { tenantId: a, n: 2 }))).rejects.toMatchObject(notOurs)
+      await expect(noSession(() => withTaskOrg(b, () => storage.set('host-key', { tenantId: a, n: 2 }))))
+        .rejects.toMatchObject(notOurs)
+      expect((await recordRow('host-key')).value).toEqual({ tenantId: a, n: 1 })
+      await noSession(() => withTaskOrg(a, () => storage.set('host-key', { tenantId: a, n: 3 })))
+      expect((await recordRow('host-key')).value).toEqual({ tenantId: a, n: 3 })
     })
 
     it('delivers an event only while its organization and everything it names still agree', async () => {

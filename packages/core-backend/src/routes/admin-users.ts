@@ -4,7 +4,7 @@ import { orgRoleCondition, type RoleAccess } from '../org/role-home-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgGroupCondition, orgPeopleCondition, orgRosterCondition } from '../org/org-directory-search'
 import { writeNamingRowOrg } from '../org/row-org'
-import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
+import { activeMemberInOrgSql, isActiveMember, readSessionOrgState } from '../org/org-membership'
 import { directoryDepartmentInOrgSql, fenceOrgOf, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
 import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
@@ -41,9 +41,11 @@ import {
   INVITE_ACCOUNT_ALREADY_ONBOARDED,
   INVITE_ENDED_BY_MOVE,
   INVITE_RESEND_CONFLICT,
+  InviteLedgerIncomplete,
   accountOfOrgSql,
   accountOnboardedSql,
   inviteAccountOnboardedSql,
+  namesInviteEndWithin,
   recordInvite,
   type InviteLedgerEntry,
 } from '../auth/invite-ledger'
@@ -1113,6 +1115,9 @@ const INVITE_SEND_REFUSALS = {
   otherOrg: [409, 'INVITE_ACCOUNT_OF_OTHER_ORG', 'This account belongs to another organization'],
   onboarded: [409, INVITE_ACCOUNT_ALREADY_ONBOARDED, 'This account has already been set up; an invite cannot be sent'],
   noEmail: [400, 'INVITE_EMAIL_REQUIRED', 'An invitation requires an email address'],
+  sender: [403, 'FORBIDDEN', 'Admin access required'],
+  recycled: [409, 'USER_IN_RECYCLE_BIN', 'This account is in the recycle bin; restore it first'],
+  inactive: [409, 'INVITE_ACCOUNT_NOT_ACTIVE', 'This account is not active; activate or enable it first'],
 } as const
 
 type InviteSent =
@@ -4962,6 +4967,7 @@ export function adminUsersRouter(): Router {
       const inviteId = String(req.params.inviteId || '').trim()
       if (!inviteId) return jsonError(res, 400, 'INVITE_ID_REQUIRED', 'inviteId is required')
 
+      await namesInviteEndWithin((sql, params) => query(sql, params))
       const currentResult = await writeNamingRowOrg((owned) => {
         const readParams: unknown[] = [inviteId]
         return query<AdminInviteLedgerRow & { ended_by_move_at?: string | null }>(
@@ -4983,7 +4989,8 @@ export function adminUsersRouter(): Router {
             u.name AS user_name,
             inviter.email AS invited_by_email,
             inviter.name AS invited_by_name,
-            ${inviteAccountOnboardedSql('inv')} AS account_onboarded${owned ? ', inv.ended_by_move_at' : ''}
+            ${inviteAccountOnboardedSql('inv')} AS account_onboarded,
+            to_jsonb(inv) ->> 'ended_by_move_at' AS ended_by_move_at
          FROM user_invites inv
          LEFT JOIN users u ON u.id = inv.user_id
          LEFT JOIN users inviter ON inviter.id = inv.invited_by
@@ -5022,7 +5029,8 @@ export function adminUsersRouter(): Router {
       })
 
       // The write states its own conditions rather than relying on the read above: the row is not
-      // accepted, its account has not completed its first sign-in and is on the page's roster.
+      // accepted and has not ended for good (in either mode, and on a schema without the mark too), its account has not
+      // completed its first sign-in and is on the page's roster.
       const updateResult = await writeNamingRowOrg((owned) => {
         const writeParams: unknown[] = [inviteId, inviteToken, adminUserId]
         return query<AdminInviteLedgerRow>(
@@ -5035,7 +5043,8 @@ export function adminUsersRouter(): Router {
              last_sent_at = NOW(),
              updated_at = NOW()
          WHERE id = $1
-           AND status <> 'accepted'${owned ? ' AND ended_by_move_at IS NULL' : ''}
+           AND status <> 'accepted'
+           AND to_jsonb(user_invites) ->> 'ended_by_move_at' IS NULL
            AND NOT ${inviteAccountOnboardedSql('user_invites')}${owned ? orgGroupCondition(req, 'org_id', writeParams) : ''}${orgRosterCondition(req, 'user_id', writeParams)}
          RETURNING id, user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at,
                    NULL::text AS user_name,
@@ -5094,6 +5103,9 @@ export function adminUsersRouter(): Router {
       if (isDatabaseSchemaError(error)) {
         return jsonError(res, 503, 'INVITE_LEDGER_UNAVAILABLE', 'Invite ledger is not available until migrations are applied')
       }
+      if (error instanceof InviteLedgerIncomplete) {
+        return jsonError(res, 503, 'INVITE_LEDGER_UNAVAILABLE', 'Invite ledger is not available until migrations are applied')
+      }
       return sendAdminUsersServerFailure(req, res, 'INVITE_RESEND_FAILED', 'Failed to resend invite', error)
     }
   })
@@ -5115,14 +5127,19 @@ export function adminUsersRouter(): Router {
       if (presetId && !preset) return jsonError(res, 400, 'PRESET_NOT_FOUND', 'Access preset not found')
       const deadlineAt = requestWriteDeadlineAt()
 
-      // One transaction: the roster, the account and the invitations are read under the lock of the account, which an
-      // acceptance takes too, and the earlier invitation ends only if the new one is written.
+      // One transaction: the sender, the roster, the account and the invitations are read under the locks of both
+      // accounts (an acceptance takes the same one), and the earlier invitation ends only if the new one is written.
       const sent = await transaction(async (client): Promise<InviteSent> => {
-        await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
-        // Lock only: no fact of the account is written.
-        const locked = await lockUsersForAccessGraphWrite(client, [userId], { lockOnly: true })
+        await declareUsersForAccessGraphWrite(client, [userId], { shared: [adminUserId], deadlineAt })
+        // Lock only: no fact of either account is written.
+        const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId], { lockOnly: true })
+        // The sender is asked again: the role and the membership may have gone while the locks were waited for.
+        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
+        const runQuery = (sql: string, params?: unknown[]) => client.query(sql, params)
+        if (orgId === null || await readSessionOrgState(runQuery, adminUserId, orgId) !== 'active') return { refused: 'sender' }
+        const target = subjects.get(userId)
         const params: unknown[] = [userId, orgId]
-        const found = locked.has(userId)
+        const found = target
           ? await client.query(
             `SELECT u.email, ${accountOfOrgSql('u.id', '$2::text')} AS of_org, ${accountOnboardedSql('u.id')} AS onboarded
                FROM users u
@@ -5133,6 +5150,9 @@ export function adminUsersRouter(): Router {
         const account = found.rows[0] as { email: string | null; of_org: boolean; onboarded: boolean } | undefined
         if (!account) return { refused: 'unknown' }
         if (!account.of_org) return { refused: 'otherOrg' }
+        // After the roster, so that nothing is said about an account of another organization.
+        if (target?.deletedAt || target?.purgedAt) return { refused: 'recycled' }
+        if (target?.activationStatus !== 'activated' || !target.isActive) return { refused: 'inactive' }
         if (account.onboarded) return { refused: 'onboarded' }
         if (!account.email) return { refused: 'noEmail' }
 

@@ -285,6 +285,11 @@ const DOWN: readonly string[] = [
        RAISE EXCEPTION 'Remaining organization columns down refused: isolation has left shadow' USING ERRCODE = '55000';
      END IF;
      LOCK TABLE meta_automation_outbox, plugin_kv, user_invites, org_backfill_evidence IN SHARE ROW EXCLUSIVE MODE;
+     -- Nothing else says that an invitation has ended for good: a revoked row reads like any other.
+     IF EXISTS (SELECT 1 FROM user_invites WHERE ended_by_move_at IS NOT NULL) THEN
+       RAISE EXCEPTION 'Remaining organization columns down refused: an invitation has ended for good'
+         USING ERRCODE = '55000';
+     END IF;
      IF EXISTS (SELECT 1 FROM org_backfill_evidence WHERE table_name IN ${TABLES}
                   AND (level = 'disposition' OR noted_by <> 'migration:remaining')) THEN
        RAISE EXCEPTION 'Remaining organization columns down refused: ownership evidence has been recorded'

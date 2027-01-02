@@ -89,6 +89,48 @@ function mapInviteLedgerRow(row: InviteLedgerRow): InviteLedgerEntry {
   }
 }
 
+/**
+ * Strict mode on a schema that names the organization of an invitation and cannot say that one has ended. What would end
+ * one or send one again is refused; the condition on the organization is never dropped to get around the missing column.
+ */
+export class InviteLedgerIncomplete extends Error {
+  readonly code = 'INVITE_LEDGER_UNAVAILABLE'
+  constructor() {
+    super('Invite ledger is not available until migrations are applied')
+    this.name = 'InviteLedgerIncomplete'
+  }
+}
+
+/** Whether invitations can be marked as ended here: strict mode, on a schema that has the organization and the mark. */
+export async function namesInviteEndWithin(run: InviteLedgerRun): Promise<boolean> {
+  if (!await namesRowOrgWithin(run, 'user_invites')) return false
+  const found = await run(
+    `SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('user_invites') AND attname = 'ended_by_move_at' AND NOT attisdropped`,
+  )
+  if (!found.rows?.length) throw new InviteLedgerIncomplete()
+  return true
+}
+
+/**
+ * Strict mode: the invitations of every organization but the account's home end for good, whether pending or taken back
+ * before. They are marked, and the scan reads a marked row as history; one that was only revoked carries no mark and can
+ * be sent again. Called inside the transaction that names the home, with the user row locked. With `firstMembership`
+ * only where this very transaction made the home, which the database does at a first membership.
+ */
+export async function endInvitesAwayFromHome(
+  run: InviteLedgerRun, userId: string, options: { firstMembership?: boolean } = {},
+): Promise<void> {
+  if (!await namesInviteEndWithin(run)) return
+  await run(
+    `UPDATE user_invites SET status = 'revoked', ended_by_move_at = NOW(), updated_at = NOW()
+      WHERE user_id = $1::text AND status <> 'accepted' AND ended_by_move_at IS NULL
+        AND org_id <> (SELECT h.org_id FROM user_home_org h WHERE h.user_id = $1::text${options.firstMembership
+    ? ` AND h.set_by = 'system:first-membership' AND h.set_at = transaction_timestamp()`
+    : ''})`,
+    [userId],
+  )
+}
+
 export async function recordInvite(options: {
   userId: string
   email: string
