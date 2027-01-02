@@ -102,6 +102,28 @@ function createCustomerPackOrgs({ config, packCatalog, sheetAuthority, extFieldM
     return new Set([...foreign].filter((objectId) => !own.has(objectId)))
   }
 
+  /**
+   * The sandbox table ids the packs of this organization declare, or null where nothing narrows. Where organizations are
+   * separate, an id no pack of this one declares may name anybody's table.
+   */
+  function ownTargetObjectIds(orgId) {
+    if (!required()) return null
+    return new Set(packCatalog.packIds
+      .filter((packId) => allows(orgId, packId))
+      .map((packId) => packCatalog.get(packId).targetObjectId)
+      .filter((objectId) => typeof objectId === 'string'))
+  }
+
+  /** The `ext_` column ids only packs of other organizations declare. */
+  function foreignExtensionFieldIds(orgId) {
+    const own = new Set()
+    const foreign = new Set()
+    for (const packId of packCatalog.packIds) {
+      for (const field of packCatalog.get(packId).extensionFields) (allows(orgId, packId) ? own : foreign).add(field.id)
+    }
+    return new Set([...foreign].filter((fieldId) => !own.has(fieldId)))
+  }
+
   // THE FIELD MAPPING. There is one per deployment and it names one pack, so it is that pack's organization's: any other
   // one is refused where it would read through it. Dropping it instead would refresh with `ext_` columns left unwritten,
   // which reads like success.
@@ -144,6 +166,8 @@ function createCustomerPackOrgs({ config, packCatalog, sheetAuthority, extFieldM
     assertBoundOrganizationsExist,
     catalogFor,
     foreignTargetObjectIds,
+    ownTargetObjectIds,
+    foreignExtensionFieldIds,
     mayUseExtFieldMapping,
     extFieldMappingFor,
     guardRefreshHandle,

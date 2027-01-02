@@ -3023,6 +3023,25 @@ jobs:
             tests/integration/org-grant-writers.db.test.ts \
             tests/integration/org-role-owners.db.test.ts \
             tests/integration/org-remaining-columns.db.test.ts \
+            tests/integration/org-object-cases-h10p-actions-extra.db.test.ts \
+            tests/integration/org-object-cases-h10p-actions-handoffs.db.test.ts \
+            tests/integration/org-object-cases-h10p-actions.db.test.ts \
+            tests/integration/org-object-cases-h10p-aftersales-extra.db.test.ts \
+            tests/integration/org-object-cases-h10p-aftersales-recipients.db.test.ts \
+            tests/integration/org-object-cases-h10p-aftersales.db.test.ts \
+            tests/integration/org-object-cases-h10p-core-extra.db.test.ts \
+            tests/integration/org-object-cases-h10p-core-plugin.db.test.ts \
+            tests/integration/org-object-cases-h10p-core.db.test.ts \
+            tests/integration/org-object-cases-h10p-customer-packs.db.test.ts \
+            tests/integration/org-object-cases-h10p-fill-history.db.test.ts \
+            tests/integration/org-object-cases-h10p-prep-extra.db.test.ts \
+            tests/integration/org-object-cases-h10p-prep-provision.db.test.ts \
+            tests/integration/org-object-cases-h10p-prep-sheets.db.test.ts \
+            tests/integration/org-object-cases-h10p-prep.db.test.ts \
+            tests/integration/org-object-cases-h10p-projects-dispatch.db.test.ts \
+            tests/integration/org-object-cases-h10p-projects-extra.db.test.ts \
+            tests/integration/org-object-cases-h10p-projects-refresh.db.test.ts \
+            tests/integration/org-object-cases-h10p-projects.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \
@@ -3070,7 +3089,7 @@ jobs:
             tests/integration/approval-template-groups-backfill-down-guard.db.test.ts \
             tests/integration/dingtalk-openid-review.db.test.ts \
             --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json
-          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 222
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 241
           node scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json
 
       - name: Upload approval-db test results

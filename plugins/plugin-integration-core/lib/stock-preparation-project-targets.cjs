@@ -602,6 +602,7 @@ async function planProjectSheetCustomerPacks({
   extensionFieldIds,
   packCatalog,
   packInstallStore,
+  withheldFieldIds = new Set(),
 } = {}) {
   const declared = extensionFieldIdList(extensionFieldIds)
   const deploymentObject = optionalString(deploymentObjectId)
@@ -633,7 +634,8 @@ async function planProjectSheetCustomerPacks({
       'STOCK_PREPARATION_PROJECT_TARGET_PACK_INCOMPLETE',
       'this deployment declares extension columns that no installed customer pack can re-create on a project sheet; install the customer pack on the deployment target first',
       {
-        missingExtensionFields: missing,
+        // Columns only another organization's pack declares are counted above and not named.
+        missingExtensionFields: missing.filter((id) => !withheldFieldIds.has(id)),
         declaredExtensionFieldCount: declared.length,
         ledgerPackCount: ledgerPackIds.length,
         notInCatalogPackCount: notInCatalog.length,

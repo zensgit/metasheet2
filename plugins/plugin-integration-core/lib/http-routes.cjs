@@ -12687,6 +12687,7 @@ function requireStockPreparationAudit() {
         extFieldMapping: extFieldMappingWithheld ? null : stockPreparationExtFieldMapping,
         extFieldMappingWithheld,
         withheldTargetObjectIds: customerPackOrgs.foreignTargetObjectIds(tenantId),
+        ownTargetObjectIds: customerPackOrgs.ownTargetObjectIds(tenantId),
         config: context && context.config,
         b2aTrialRegistry,
         // The SAME registry the carry/apply/dry-run routes resolve their bound target through, so
@@ -14506,6 +14507,7 @@ function requireStockPreparationAudit() {
           extensionFieldIds: deploymentAction ? deploymentAction.extensionFieldIds : undefined,
           packCatalog: await customerPackOrgs.catalogFor(tenantId),
           packInstallStore: stockPreparationPackInstalls,
+          withheldFieldIds: customerPackOrgs.foreignExtensionFieldIds(tenantId),
         })
       }
       const installPacks = (plan, objectId) => installProjectSheetCustomerPacks({

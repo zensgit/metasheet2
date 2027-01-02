@@ -479,6 +479,8 @@ async function computeStockPreparationPreflight({
   // and the sandbox table ids only other organizations' packs declare. Neither is named in the answer.
   extFieldMappingWithheld = false,
   withheldTargetObjectIds = new Set(),
+  // Where organizations are separate, the sandbox table ids of this organization's own packs; null reports all.
+  ownTargetObjectIds = null,
   config,
   b2aTrialRegistry,
   // The SAME registry the routes resolve their bound target through, so what this reports and what
@@ -684,7 +686,14 @@ async function computeStockPreparationPreflight({
   const droppedNonNamespaceEntries = configuredAllowlist.length - conforming.length
   // Another organization's pack tables are not reported. The suggested line below then cannot be the whole value.
   const allowlist = conforming.filter((entry) => !withheldTargetObjectIds.has(entry))
-  const entriesWithheld = allowlist.length !== conforming.length
+  const boundTarget = await resolveBoundActionTarget({ tableActions, tenantId, actionId })
+  const boundObjectId = boundTarget && boundTarget.objectId
+  const boundWithheld = withheldTargetObjectIds.has(boundObjectId)
+  // What is reported. The checks below still decide on every entry that is not another organization's pack table.
+  const reported = ownTargetObjectIds
+    ? allowlist.filter((entry) => ownTargetObjectIds.has(entry) || entry === boundObjectId)
+    : allowlist
+  const entriesWithheld = reported.length !== conforming.length
   // The canonical production target is NEVER appliable on the sandbox path regardless of allowlist
   // membership (the apply gate refuses it structurally, and production Apply is a separate owner
   // gate reported under `posture`). Listing it would be advice that cannot work, so a
@@ -693,8 +702,8 @@ async function computeStockPreparationPreflight({
   const unlistedTargets = sandboxDeclaredTargets.filter((target) => !allowlist.includes(target.objectId))
   checks.sandboxWriteAuthorization = Object.freeze({
     modeEnabled: sandboxEnabled,
-    allowlist: Object.freeze([...allowlist]),
-    allowlistedCount: allowlist.length,
+    allowlist: Object.freeze([...reported]),
+    allowlistedCount: reported.length,
     declaredSandboxTargetObjectIds: Object.freeze(sandboxDeclaredTargets.map((target) => target.objectId)),
     unlistedDeclaredTargetObjectIds: Object.freeze(unlistedTargets.map((target) => target.objectId)),
     objectIdNamespacePrefix: SANDBOX_OBJECT_ID_NAMESPACE_PREFIX,
@@ -712,7 +721,7 @@ async function computeStockPreparationPreflight({
   if (unlistedTargets.length > 0) {
     // The value is COMPUTED: the entries already allowlisted, plus every declared target that is
     // not. The operator pastes one line and cannot drop an existing entry or mistype a new one.
-    const merged = [...allowlist]
+    const merged = [...reported]
     for (const target of unlistedTargets) {
       if (!merged.includes(target.objectId)) merged.push(target.objectId)
     }
@@ -727,14 +736,13 @@ async function computeStockPreparationPreflight({
         missingFromAllowlist: unlistedTargets.map((target) => target.objectId),
         // The NAMESPACE-CONFORMING members only (see the filter above). A non-conforming entry is
         // counted, never carried.
-        currentAllowlist: [...allowlist],
+        currentAllowlist: [...reported],
         droppedNonNamespaceEntries,
       },
     }))
   }
 
   // ---- 6. THE CARRY TARGET BINDING ----------------------------------------------------------
-  const boundTarget = await resolveBoundActionTarget({ tableActions, tenantId, actionId })
   const carryBinding = await inspectCarryTargetBinding({ context, projectId, target: boundTarget })
   // With one sheet per project, carry, export and handoff all resolve the project's own sheet and
   // never the bound one, so a fault in this binding refuses nothing. A new project sheet does take
@@ -742,9 +750,11 @@ async function computeStockPreparationPreflight({
   // the binding must name one of its objects (check 5 covers their permission), and without one the
   // object itself must be allowed. Without the registry the routes get no project resolver and still
   // use the bound sheet, whatever the switch says.
-  const boundObjectId = boundTarget && boundTarget.objectId
+  // A bound table that only another organization's pack declares is that organization's: it is not named here.
+  const shownObjectId = (!boundWithheld && boundObjectId) || '<target objectId>'
   const boundTargetUnused = stockPreparationProjectSheetsEnabled(env) && Boolean(projectTargetStore)
-    && (targets.length > 0 ? targets.some((target) => target.objectId === boundObjectId) : sandboxEnabled && allowlist.includes(boundObjectId))
+    && (boundWithheld
+      || (targets.length > 0 ? targets.some((target) => target.objectId === boundObjectId) : sandboxEnabled && allowlist.includes(boundObjectId)))
   checks.carryTargetBinding = Object.freeze({
     configured: carryBinding.configured === true,
     fieldMapMode: carryBinding.fieldMapMode,
@@ -771,7 +781,7 @@ async function computeStockPreparationPreflight({
       fix: httpFix({
         method: 'POST',
         path: '/api/integration/stock-preparation/sandbox-target/ensure',
-        body: { objectId: (boundTarget && boundTarget.objectId) || '<target objectId>' },
+        body: { objectId: shownObjectId },
       }),
       detail: {
         ownershipState: carryBinding.ownership.state,
@@ -787,7 +797,7 @@ async function computeStockPreparationPreflight({
     blockers.push(blocker({
       code: PREFLIGHT_BLOCKER_CODES.CARRY_TARGET_HUMAN_FIELDS_UNBOUND,
       what: `the bound table action target does not bind ${carryBinding.missingHumanFields.length} human_preserved column(s): ${carryBinding.missingHumanFields.join(', ')}. Apply, dry-run and the export never touch those columns, so all of them work - but the K2 carry confirm writes them through this same fieldIdMap, so the first operator to carry a re-keyed row is refused per request. Bind the whole template, not only the columns the schema gate asks for`,
-      fix: shellFix(`node scripts/ops/stock-preparation-derive-target-binding.mjs --tenant-id <tenantId> --object-id ${(boundTarget && boundTarget.objectId) || '<target objectId>'} --action-fragment`),
+      fix: shellFix(`node scripts/ops/stock-preparation-derive-target-binding.mjs --tenant-id <tenantId> --object-id ${shownObjectId} --action-fragment`),
       detail: { missingHumanFields: [...carryBinding.missingHumanFields] },
     }))
   }

@@ -325,6 +325,26 @@ export default defineConfig({
       'tests/integration/org-role-owners.db.test.ts',
       // MO-H10c organization columns of events, plugin storage and invitations (own scratch databases).
       'tests/integration/org-remaining-columns.db.test.ts',
+      // MO-H10-P object cases of the integration, stock-preparation and after-sales rows (real database).
+      'tests/integration/org-object-cases-h10p-actions-extra.db.test.ts',
+      'tests/integration/org-object-cases-h10p-actions-handoffs.db.test.ts',
+      'tests/integration/org-object-cases-h10p-actions.db.test.ts',
+      'tests/integration/org-object-cases-h10p-aftersales-extra.db.test.ts',
+      'tests/integration/org-object-cases-h10p-aftersales-recipients.db.test.ts',
+      'tests/integration/org-object-cases-h10p-aftersales.db.test.ts',
+      'tests/integration/org-object-cases-h10p-core-extra.db.test.ts',
+      'tests/integration/org-object-cases-h10p-core-plugin.db.test.ts',
+      'tests/integration/org-object-cases-h10p-core.db.test.ts',
+      'tests/integration/org-object-cases-h10p-customer-packs.db.test.ts',
+      'tests/integration/org-object-cases-h10p-fill-history.db.test.ts',
+      'tests/integration/org-object-cases-h10p-prep-extra.db.test.ts',
+      'tests/integration/org-object-cases-h10p-prep-provision.db.test.ts',
+      'tests/integration/org-object-cases-h10p-prep-sheets.db.test.ts',
+      'tests/integration/org-object-cases-h10p-prep.db.test.ts',
+      'tests/integration/org-object-cases-h10p-projects-dispatch.db.test.ts',
+      'tests/integration/org-object-cases-h10p-projects-extra.db.test.ts',
+      'tests/integration/org-object-cases-h10p-projects-refresh.db.test.ts',
+      'tests/integration/org-object-cases-h10p-projects.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.

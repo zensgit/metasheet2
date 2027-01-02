@@ -2,7 +2,8 @@
  * MO-H10-P: whose customer pack it is. A pack carries one customer's columns and option dictionaries, and installing it
  * writes the options into the caller's own table. The deployment binds packs to organizations; a pack without a binding
  * is `default`'s. Here `a` is `default`, and each organization has one pack for the main table and one for a sandbox
- * table of its own.
+ * table of its own. The deployment's one table action is bound to `a`'s sandbox table, and the allowlist also holds a
+ * table no pack declares.
  *
  * The cases run in the order written.
  */
@@ -27,6 +28,7 @@ const url = process.env.DATABASE_URL
 if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
 
 const SANDBOX = 'plm_stock_preparation_sandbox_h10p'
+const UNCLAIMED = `${SANDBOX}_unclaimed`
 const pack = (packId: string, field: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
   packId, packVersion: 1,
   extensionFields: [{ id: field, label: `${packId} column`, type: 'select', ownership: 'plm_system' }],
@@ -56,7 +58,15 @@ describe.skipIf(!url)('MO-H10-P: a customer pack is its organization\'s', () => 
     vi.stubEnv('INTEGRATION_CORE_STOCK_PREPARATION_CUSTOMER_PACKS_PATH', packs)
     vi.stubEnv('INTEGRATION_CORE_STOCK_PREPARATION_CUSTOMER_PACK_ORGS_PATH', bindings)
     vi.stubEnv('STOCK_PREP_SANDBOX_MODE', 'true')
-    vi.stubEnv('STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS', OWN.a.boxObject)
+    vi.stubEnv('STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS', `${OWN.a.boxObject},${UNCLAIMED}`)
+    vi.stubEnv('INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON', JSON.stringify([{
+      actionId: 'plm.stock-preparation.pull-bom.v1', source: { externalSystemId: 'plm', kind: 'data-source:sql-readonly' },
+      target: {
+        sheetId: 'sheet_h10p_alpha_box', objectId: OWN.a.boxObject,
+        fieldIdMap: { projectNo: 'fld_h10p_no', idempotencyKey: 'fld_h10p_key' },
+      },
+      extensionFieldIds: ['ext_alphaBox'],
+    }]))
     vi.stubEnv('MULTITABLE_MANAGED_TABLE_RELABEL_ENABLED', 'true')
     fx = await createMultiOrgFixture(url!, {
       // `a`'s main pack is left unbound; `a`'s box pack is bound to it by name.
@@ -105,6 +115,36 @@ describe.skipIf(!url)('MO-H10-P: a customer pack is its organization\'s', () => 
       expect(reply.text, actor).not.toMatch(OWN[other].mark)
       expect(reply.text, actor).toMatch(OWN[own].mark)
     }
+  })
+
+  it('names no table of another organization in the preflight, whether project sheets are on or off', async () => {
+    for (const projectSheets of ['false', 'true']) {
+      vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', projectSheets)
+      const reply = await get('bAdmin', '/preflight')
+      const { checks } = ok(reply)
+      expect(reply.text, projectSheets).not.toMatch(OWN.a.mark)
+      expect(reply.text, projectSheets).not.toContain(UNCLAIMED)
+      expect(checks.sandboxWriteAuthorization.allowlist, projectSheets).toEqual([])
+      // Its own table is still asked for, beside whatever the value holds now.
+      expect(reply.text, projectSheets).toContain(OWN.b.boxObject)
+      const own = ok(await get('aAdmin', '/preflight'))
+      expect(own.checks.sandboxWriteAuthorization.allowlist, projectSheets).toEqual([OWN.a.boxObject])
+    }
+    delete process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
+  })
+
+  it('names no column of another organization\'s pack where a project sheet cannot be made', async () => {
+    vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
+    const REFUSED = [409, 'STOCK_PREPARATION_PROJECT_TARGET_PACK_INCOMPLETE']
+    const theirs = await post('bAdmin', '/project-targets', { projectNo: 'H10P-PACK-NEW' })
+    expect([theirs.status, theirs.data?.error?.code], theirs.text).toEqual(REFUSED)
+    expect(theirs.text).not.toMatch(OWN.a.mark)
+    expect(theirs.data.error.details.missingExtensionFields).toEqual([])
+    // The column's own organization is told which one it is.
+    const own = await post('aAdmin', '/project-targets', { projectNo: 'H10P-PACK-NEW' })
+    expect([own.status, own.data?.error?.code], own.text).toEqual(REFUSED)
+    expect(own.data.error.details.missingExtensionFields).toEqual(['ext_alphaBox'])
+    delete process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
   })
 
   it('answers another organization\'s pack as it answers a pack nobody configured, and writes nothing', async () => {

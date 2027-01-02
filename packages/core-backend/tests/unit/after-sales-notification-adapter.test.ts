@@ -5,7 +5,9 @@ const adapter = require('../../../../plugins/plugin-after-sales/lib/notification
   CHANNEL_TO_RECIPIENT_TYPE: Record<string, string>
   getNotificationTopicSpecs: () => Array<Record<string, unknown>>
   buildNotificationsForTopic: (input: Record<string, unknown>) => Array<Record<string, unknown>>
-  sendTopicNotification: (context: Record<string, unknown>, input: Record<string, unknown>) => Promise<Array<Record<string, unknown>>>
+  sendTopicNotification: (
+    context: Record<string, unknown>, input: Record<string, unknown>, options?: Record<string, unknown>,
+  ) => Promise<Array<Record<string, unknown>>>
 }
 
 describe('after-sales notification adapter', () => {
@@ -131,5 +133,32 @@ describe('after-sales notification adapter', () => {
     expect(requests.find((entry) => entry.channel === 'email')?.notification.recipients).toEqual([
       { id: 'lead@example.com', type: 'email' },
     ])
+  })
+
+  // Where the deployment holds several organizations: the host answers for the project, and nothing goes out without one.
+  it('sends nothing without the project in a strict deployment, and tells no user the host does not keep', async () => {
+    const send = vi.fn(async () => ({ id: 'sent' }))
+    const keepOrgMembers = vi.fn(async (): Promise<string[] | null> => ['lead_1'])
+    const context = { api: { tenant: { isMultiOrgStrict: () => true } }, services: { notification: { send }, keepOrgMembers } }
+    const message = {
+      topic: 'after-sales.service.recorded',
+      payload: { ticketNo: 'TK-3003' },
+      roleRecipients: { supervisor: [{ id: 'lead_1', type: 'user' }, { id: 'lead_2', type: 'user' }] },
+    }
+    const told = () => send.mock.calls.flatMap(([n]: any[]) => n.recipients.map((one: any) => one.id))
+
+    await expect(adapter.sendTopicNotification(context, message))
+      .rejects.toMatchObject({ code: 'AFTER_SALES_NOTIFICATION_SCOPE_REQUIRED' })
+    expect(send).not.toHaveBeenCalled()
+
+    const recipientScope = { tenantId: 'org-1', projectId: 'org-1:after-sales' }
+    await adapter.sendTopicNotification(context, message, { recipientScope })
+    expect(keepOrgMembers).toHaveBeenCalledWith('org-1:after-sales', 'org-1', ['lead_1', 'lead_2'])
+    expect(told()).toEqual(['lead_1'])
+
+    send.mockClear()
+    keepOrgMembers.mockResolvedValueOnce(null)
+    await adapter.sendTopicNotification(context, message, { recipientScope })
+    expect(told()).toEqual([])
   })
 })

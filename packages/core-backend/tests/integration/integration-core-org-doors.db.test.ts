@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
@@ -652,8 +653,14 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
       .toEqual([{ org_id: b }])
     expect([await projectsOfA(), await recordsOfA()]).toEqual(before)
     // A row is claimed when its owner is answered otherwise once the project is there, and it names nothing below the project:
-    // the routes of a continuation, an execution and a hold have no real one of A here, so they stay pending.
-    const found = reads.filter(row => ownerBefore[row.key] !== ownerAfter[row.key] && !/:(?!projectNo\b)\w+/.test(row.path!))
+    // the routes of a continuation, an execution and a hold have no real one of A here (their cases are in
+    // org-object-cases-h10p-projects*.db.test.ts). An owner who is refused or failed has not reached the project, and an
+    // administrator of B who is refused up front is answered the same whatever A has: neither claims the row.
+    const status = (answer: string) => Number(answer.split(' ')[0])
+    const reached = (key: string) => status(ownerAfter[key]!) < 500 && ![401, 403].includes(status(ownerAfter[key]!))
+      && ![401, 403].includes(status(nobody.admin[key]!))
+    const found = reads.filter(row => ownerBefore[row.key] !== ownerAfter[row.key] && reached(row.key)
+      && !/:(?!projectNo\b)\w+/.test(row.path!))
     expect([...found.map(row => row.key), create.key].sort()).toEqual([...BY_PROJECT_NO].sort())
   }, 1_200_000)
 
@@ -953,5 +960,71 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     const { rows: [right] } = await fx.db.query("SELECT sheet_id FROM integration_stock_prep_project_target WHERE id = 'right'")
     expect(await rules('RIGHT', right.sheet_id)).toBeTruthy()
     await expect(rules('WRONG', wrong.row.sheet_id)).rejects.toMatchObject({ code: 'STOCK_PREPARATION_PROJECT_ABSENT' })
+  })
+
+  // The routes of these ask for the project first, which hides such a row already. Each read under a lock hides it by
+  // itself too: the store is called as a route calls it.
+  it('neither hands out nor writes a registration that does not count', async () => {
+    const { a } = fx.orgs
+    const require = createRequire(import.meta.url)
+    const lib = '../../../../plugins/plugin-integration-core/lib/'
+    const { createStockPreparationProjectTargetStore } = require(lib + 'stock-preparation-project-target-store.cjs')
+    const store = createStockPreparationProjectTargetStore({
+      db: require(lib + 'db.cjs').createDb({ database: plugin.api.database }), sheetAuthority: plugin.services.multitableSheetOrgAuthority,
+    })
+    const stored = async (id: string) => (await fx.db.query(
+      'SELECT to_jsonb(t) AS row FROM integration_stock_prep_project_target t WHERE id = $1', [id])).rows[0].row
+    const registered = async (id: string) => {
+      const row = await stored(id)
+      return { tenantId: a, projectNo: row.project_no as string, sheetId: row.sheet_id as string }
+    }
+    const absent = { code: 'STOCK_PREPARATION_PROJECT_ABSENT' }
+    const access = async () => true
+    const audited = async () => undefined
+
+    /** Every call on one registration, in an order that leaves it active. */
+    const calls = async (id: 'right' | 'wrong') => {
+      const key = await registered(id)
+      const who = { tenantId: a, projectNo: key.projectNo, actorId: fx.users.aAdmin, expectedTargetId: id }
+      const rules = async () => {
+        const own = await store.getMaterialChangeRules({ tenantId: a, projectNo: 'RIGHT', sheetId: (await registered('right')).sheetId })
+        return store.updateMaterialChangeRules({
+          ...who, expectedVersion: own.version, rules: own.rules, editorVersion: 2, recheckAccess: access, onUpdated: audited,
+        })
+      }
+      const fields = async () => {
+        const row = await stored(id)
+        return store.updateProjectFields({
+          ...who, fields: { note: 'written' }, expected: { note: row.note },
+          expectedRegistrationVersion: createHash('sha256').update('project-fields:').update(id).digest('hex'),
+        })
+      }
+      return {
+        'the registration row': () => store.getActiveRegistrationId(key),
+        'the rules binding': () => store.getMaterialRulesBinding(key),
+        'the material rules': rules,
+        'the project fields': fields,
+        'the pilot mark': () => store.markPilotEnabled({ ...who, readinessVersion: 1 }),
+        'the archive': () => store.archive(who),
+        'the restore': () => store.restore(who),
+      }
+    }
+
+    const before = await stored('wrong')
+    const theirs = await calls('wrong')
+    expect.soft(await theirs['the registration row']()).toBeNull()
+    expect.soft(await theirs['the rules binding']()).toBeNull()
+    for (const name of ['the material rules', 'the project fields', 'the pilot mark', 'the archive', 'the restore'] as const) {
+      await expect.soft(theirs[name](), name).rejects.toMatchObject(absent)
+    }
+    expect(await stored('wrong')).toEqual(before)
+
+    const own = await calls('right')
+    expect(await own['the registration row']()).toBe('right')
+    expect(await own['the rules binding']()).toMatchObject({ targetId: 'right' })
+    for (const name of ['the material rules', 'the project fields', 'the pilot mark', 'the archive', 'the restore'] as const) {
+      await expect(own[name](), name).resolves.toBeTruthy()
+    }
+    expect((await stored('right')).note).toBe('written')
   })
 })
