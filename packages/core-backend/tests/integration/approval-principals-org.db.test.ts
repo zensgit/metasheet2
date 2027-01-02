@@ -651,6 +651,39 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       expect(await seats(id)).toEqual([own.role])
     })
 
+    it('gives no seat to a role whose only holder has another home organization by now', async () => {
+      const queued = await started(await published({ config: {
+        approvalMode: 'sequential',
+        assigneeSources: [{ kind: 'static_user', userIds: [fx.users.aAdmin] }, { kind: 'static_role', roleIds: [own.role] }],
+      } }))
+      const byRole = await published({ config: { ...source('static_role', { roleIds: [own.role] }), emptyAssigneePolicy: 'auto-approve' } })
+      // The membership is still there, as one that was restored around the triggers.
+      const home = async (rule: 'shadow' | 'enforcing', org: string) => {
+        const client = await fx.db.connect()
+        try {
+          await client.query('BEGIN')
+          await client.query('SET LOCAL session_replication_role = replica')
+          await client.query(`UPDATE org_isolation_rules SET mode = $1, changed_by = 'test' WHERE rule = 'single_home'`, [rule])
+          await client.query('UPDATE user_home_org SET org_id = $2 WHERE user_id = $1', [boss, org])
+          await client.query('COMMIT')
+        } finally { client.release(true) }
+      }
+      await home('enforcing', fx.orgs.b)
+      try {
+        const before = await picture()
+        const refused = await act(queued, 'aAdmin', { action: 'approve' })
+        expect.soft([refused.status, refused.code]).toEqual([409, 'APPROVAL_SEQUENTIAL_QUEUE_INVALID'])
+        expect.soft(await picture()).toEqual(before)
+        const id = await started(byRole, { formData: { reason: 'x', person: fx.users.aMember } })
+        expect.soft([await seats(id), (await approval(id)).status]).toEqual([[], 'approved'])
+      } finally {
+        await home('shadow', fx.orgs.a)
+      }
+      expect(await seats(await started(byRole))).toEqual([own.role])
+      await done(queued, 'aAdmin', { action: 'approve' })
+      expect(await seats(queued)).toEqual([own.role])
+    })
+
     it('does not advance to a manager in place of a requester who has since left', async () => {
       await whileHere(async () => {
         const id = await started(await published({ config: {
@@ -728,6 +761,23 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       expect(reply.status, reply.text).toBeGreaterThanOrEqual(400)
       await expect((await service()).applyNodeTimeoutEffect(id, 'jump')).rejects.toMatchObject({ code: 'APPROVAL_ORG_UNRESOLVED' })
       expect(await approval(id)).toMatchObject({ status: 'pending', version })
+    })
+
+    it('activates no queued seat of an approval that belongs to no organization', async () => {
+      const id = await started(await published({ config: { ...people(fx.users.aAdmin, boss), approvalMode: 'sequential' } }))
+      await q('UPDATE approval_instances SET org_id = NULL WHERE id = $1', [id])
+      const before = await picture()
+      const refused = await act(id, 'aAdmin', { action: 'approve' })
+      expect(refused.status, refused.text).toBeGreaterThanOrEqual(400)
+      expect(await picture()).toEqual(before)
+      expect(await seats(id)).toEqual([fx.users.aAdmin])
+      // A decision is refused before it comes to the queue. The seat asks as well, whoever activates it.
+      const { queuedApprovalSeatCondition } = await import('../../src/services/approval-org-principals')
+      for (const type of ['user', 'role'] as const) {
+        for (const org of [null, undefined, '']) {
+          expect(() => queuedApprovalSeatCondition(type, org, [])).toThrow(expect.objectContaining({ statusCode: 422, code: 'APPROVAL_ORG_UNRESOLVED' }))
+        }
+      }
     })
   })
 
@@ -974,6 +1024,15 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     const privateReply = await handle(privateId, field(left))
     expect([privateReply.status, privateReply.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
     await done(privateId, 'aAdmin', { action: 'handle', fieldWrites: field(boss) })
+
+    // Somebody who never was a member is no earlier contact, although a form from before the organizations were separated names them.
+    const older = await started(together, { formData: { ...formData, ...field(boss) } })
+    await q(`UPDATE approval_instances SET form_snapshot = jsonb_set(form_snapshot, '{contact}', to_jsonb($2::text)) WHERE id = $1`, [older, foreign.person])
+    const before = await picture()
+    const again = await handle(older, field(foreign.person))
+    expect([again.status, again.code], again.text).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
+    expect(await picture()).toEqual(before)
+    await done(older, 'aAdmin', { action: 'handle', fieldWrites: field(boss) })
 
     const id = await whileHere(() => started(together, { formData: { ...formData, ...column(left) } }))
     const written = { contact: boss, rows: [{ contact: left }, { contact: boss }] }
