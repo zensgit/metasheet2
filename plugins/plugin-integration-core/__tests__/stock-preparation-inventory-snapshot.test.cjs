@@ -75,8 +75,9 @@ function loadExecutor() {
 }
 const createExecutor = loadExecutor()
 
-async function scanLots(first, later) {
+async function scanLots(first, later, detailMode) {
   const { input } = fixture()
+  if (detailMode) input.system.config.objects.inventory.detailMode = detailMode
   const queries = []
   class ConnectionPool {
     async connect() { return this }
@@ -87,8 +88,8 @@ async function scanLots(first, later) {
         async query(sql) {
           queries.push({ sql, params })
           const lots = queries.length === 1 ? first : later
-          const rows = lots.map(([RecordKey, OnHand], i) => ({
-            ...base, RowNo: i + 1, TotalRows: lots.length, RecordKey, OnHand, Reserved: '0',
+          const rows = lots.map(([RecordKey, OnHand, detail], i) => ({
+            ...base, RowNo: i + 1, TotalRows: lots.length, RecordKey, OnHand, Reserved: '0', ...detail,
           }))
           return { recordset: rows.filter(r => r.RowNo > params.watermark_0).slice(0, 2) }
         },
@@ -103,8 +104,30 @@ async function scanLots(first, later) {
     assert.match(sql, /^SELECT TOP 2 .* FROM \[InventoryView\] WHERE \[TenantKey\] = @filter_0 AND \[LedgerKey\] = @filter_1 AND \[RowNo\] > @watermark_0 ORDER BY \[RowNo\]$/)
     assert.deepEqual([params.filter_0, params.filter_1], [tenant, ledger])
   }
-  return { snapshot, offsets: queries.map(q => q.params.watermark_0) }
+  return {
+    snapshot, offsets: queries.map(q => q.params.watermark_0),
+    projections: queries.map(q => q.sql.split(' FROM ')[0].slice('SELECT TOP 2 '.length)),
+  }
 }
+
+test('the built-in read-only executor selects the agreed columns on both passes, including lots only on opt-in', async () => {
+  const common = 'TenantKey LedgerKey DataAsOf RowNo TotalRows RecordKey FItemID MaterialCode Warehouse InventoryUnit'
+    + ' OnHand Reserved ReservedStatus InTransit InTransitStatus'
+  const extra = 'BatchManaged BatchNo LocationCode AuxiliaryKey ReservedScope ReservationKey'
+  const projection = columns => columns.split(' ').map(column => '[' + column + ']').join(', ')
+  const plain = [['R1', '4']]
+  const legacy = await scanLots(plain, plain)
+  assert.deepEqual(legacy.projections, [projection(common), projection(common)])
+  assert.equal(legacy.snapshot.inventory[0].batchCount, undefined)
+  const lots = [['R1', '4', {
+    MaterialCode: '0007', BatchManaged: 'yes', BatchNo: '001', LocationCode: 'L1', AuxiliaryKey: null,
+    ReservedScope: 'detail', ReservationKey: 'A1', Reserved: '1.25',
+  }]]
+  const detailed = await scanLots(lots, lots, 'batch_location')
+  const columns = projection(common + ' ' + extra)
+  assert.deepEqual(detailed.projections, [columns, columns])
+  assert.equal(detailed.snapshot.inventory[0].batches[0].netAvailable, '2.75')
+})
 
 test('page reordering repeats B and hides negative lot D', async () => {
   const lots = [['A', '5'], ['B', '5'], ['C', '5'], ['D', '-3']]
