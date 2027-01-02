@@ -1,10 +1,11 @@
 /**
  * Whom and what an approval may name: people, roles, member groups, departments and sheets of its own organization.
  *
- * A template is checked where it takes effect, and where an older version or a copy of it is made. What one of its
- * published versions named before may stay there when the person has left or the thing is gone. A seat is given when a
- * step is reached. It goes to active members of the approval's organization only, and to a role one of them holds; when
- * that leaves nobody, the step is one nobody was found for, and the template says what happens.
+ * A template is checked when a version of it is stored, be it a draft, a copy or an older one again, and when it is
+ * published. Who has left and what is gone may stay when the template named it before: for a draft in any version of it,
+ * otherwise in a published one. A seat is given when a step is reached. It goes to active members of the approval's
+ * organization only, and to a role one of them holds; when that leaves nobody, the step is one nobody was found for, and
+ * the template says what happens.
  *
  * In compatibility mode nothing here issues a statement and nothing is refused.
  */
@@ -13,15 +14,15 @@ import { fenceOrgOf, type ObjectOrgQuery, type OrgBoundAccess } from '../org/obj
 import { ACTIVE_ORG_MEMBERS, activeMemberInOrgSql, filterActiveMembers } from '../org/org-membership'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { judgePrincipals, keepPrincipals, PRINCIPAL_NOT_IN_ORG, PrincipalNotInOrgError, refusedRoles } from '../org/principal-wall'
-import { CROSS_ORG_REFERENCE, refusedSheets } from '../org/reference-wall'
+import { CROSS_ORG_REFERENCE, refusedBases, refusedSheets } from '../org/reference-wall'
 import { MADE_ROLE_ID, roleOfOrgSql } from '../org/role-home-org'
 import type { ApprovalGraph, ApprovalNode, ApprovalTemplateVisibilityScope, FormField, FormSchema } from '../types/approval-product'
 import { resolveFormUserValues as idsIn } from './ApprovalAssigneeResolver'
 import { ServiceError } from './ApprovalBridgeService'
 
-interface Names { userIds: string[]; roleIds: string[]; groupIds: string[]; departmentIds: string[]; sheetIds: string[] }
+interface Names { userIds: string[]; roleIds: string[]; groupIds: string[]; departmentIds: string[]; sheetIds: string[]; baseIds: string[] }
 
-const noNames = (): Names => ({ userIds: [], roleIds: [], groupIds: [], departmentIds: [], sheetIds: [] })
+const noNames = (): Names => ({ userIds: [], roleIds: [], groupIds: [], departmentIds: [], sheetIds: [], baseIds: [] })
 const objectOf = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? value as Record<string, unknown> : {})
 const sourcesOf = (node: ApprovalNode): Array<Record<string, unknown>> => {
   const { assigneeSources } = objectOf(node.config)
@@ -49,7 +50,10 @@ function namesInField(field: FormField): Names {
   const props = objectOf(field.props)
   if (field.type === 'user') names.userIds.push(...idsIn(props.defaultUserIds), ...idsIn(field.defaultValue))
   if (field.type === 'department') names.departmentIds.push(...idsIn(props.defaultDepartmentIds), ...idsIn(field.defaultValue))
-  if (field.type === 'record-link') names.sheetIds.push(...idsIn(props.sheetId))
+  if (field.type === 'record-link') {
+    names.sheetIds.push(...idsIn(props.sheetId))
+    names.baseIds.push(...idsIn(props.baseId))
+  }
   return names
 }
 
@@ -108,6 +112,7 @@ async function assertPlaces(query: ObjectOrgQuery, orgId: string, places: readon
       ...await refusedDepartments(query, orgId, every('departmentIds', others), stored.departmentIds),
     ], CROSS_ORG_REFERENCE],
     ['sheet', 'sheetIds', await refusedSheets(query, owner, every('sheetIds'), stored.sheetIds), CROSS_ORG_REFERENCE],
+    ['base', 'baseIds', await refusedBases(query, owner, every('baseIds'), stored.baseIds), CROSS_ORG_REFERENCE],
   ]
   const sets = refused.map(([kind, of, ids, code]) => ({ kind, of, code, ids: new Set(ids) }))
   for (const { says, at, names } of places) {
@@ -118,17 +123,17 @@ async function assertPlaces(query: ObjectOrgQuery, orgId: string, places: readon
 
 /**
  * Refuses unless everybody and everything these parts of a template name belongs to the organization. Who has left and what
- * is gone may stay when `kept` named it before: a published version of that template, or a scope.
+ * is gone may stay when `kept` named it before: a published version of that template, with `drafts` any version, or a scope.
  */
 export async function assertApprovalTemplateNames(
   query: ObjectOrgQuery, orgId: string | null | undefined, parts: ApprovalTemplateParts,
-  kept: { templateId?: string; visibility?: ApprovalTemplateVisibilityScope } = {},
+  kept: { templateId?: string; drafts?: boolean; visibility?: ApprovalTemplateVisibilityScope } = {},
 ): Promise<void> {
   if (!isMultiOrgStrict()) return
   const before: ApprovalTemplateParts[] = [{ visibility: kept.visibility }]
   if (kept.templateId) {
     const { rows } = await query(`SELECT v.approval_graph AS graph, v.form_schema AS form FROM approval_template_versions v
-      WHERE v.template_id = $1 AND EXISTS (SELECT 1 FROM approval_published_definitions d WHERE d.template_version_id = v.id)`, [kept.templateId])
+      WHERE v.template_id = $1${kept.drafts ? '' : ' AND EXISTS (SELECT 1 FROM approval_published_definitions d WHERE d.template_version_id = v.id)'}`, [kept.templateId])
     before.push(...rows as ApprovalTemplateParts[])
   }
   const stored = noNames()

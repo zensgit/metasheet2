@@ -210,19 +210,20 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     ['the default value of a department field', 'Form field unit', 'department', id => ({ fields: [{ id: 'unit', type: 'department', label: 'unit', props: { selection: 'single', display: 'leaf_only' }, defaultValue: id }] })],
     ['the sheet of a record field', 'Form field linked', 'sheet', id => ({ fields: [{ id: 'linked', type: 'record-link', label: 'linked', props: { baseId: fx.objects[id === foreign.sheet ? 'b' : 'a'].ids.base, sheetId: id } }] })],
   ]
+  /** Names something else in every stored version of a template, as one from the time before the organizations were separated may. */
+  const rename = (id: string, from: string, to: string) => q(`UPDATE approval_template_versions SET approval_graph = replace(approval_graph::text, $2, $3)::jsonb,
+    form_schema = replace(form_schema::text, $2, $3)::jsonb WHERE template_id = $1`, [id, from, to])
   /** Two versions of a template that name something of the own organization, and a way to name something else in both. */
   async function versions(kind: Kind, parts: (id: string) => Parts) {
     const id = await make(parts(own[kind]))
     const [{ id: first }] = await q('SELECT id FROM approval_template_versions WHERE template_id = $1', [id])
     await ok('aMember', 'PATCH', `${root}/${id}`, { approvalGraph: template(parts(own[kind])).approvalGraph })
     const naming = async (named: string, run: () => Promise<Reply>) => {
-      const replace = (from: string, to: string) => q(`UPDATE approval_template_versions SET approval_graph = replace(approval_graph::text, $2, $3)::jsonb,
-        form_schema = replace(form_schema::text, $2, $3)::jsonb WHERE template_id = $1`, [id, from, to])
-      await replace(own[kind], named)
+      await rename(id, own[kind], named)
       const before = await picture()
       const reply = await run()
       expect.soft(await picture()).toEqual(before)
-      await replace(named, own[kind])
+      await rename(id, named, own[kind])
       return plain(reply, named)
     }
     const restore = async (actor: ActorKey) => {
@@ -235,7 +236,99 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     return { naming, ways }
   }
 
+  /** What the readiness scan counts of what the stored versions of all templates name. Without JIT, as it runs itself. */
+  const scanned = async () => {
+    const { HARD_RULE_SPEC, readScanCatalog, runHardRuleCheck } = await import('../../src/org/hard-rule-scanner')
+    const client = await fx.db.connect()
+    try {
+      await client.query('SET jit = off')
+      const query = client.query.bind(client) as typeof fx.db.query
+      const catalog = await readScanCatalog(query)
+      const counts: Record<string, unknown> = {}
+      for (const column of ['approval_graph', 'form_schema']) {
+        const check = HARD_RULE_SPEC.checks.find(({ id }) => id === `json:approval_template_versions.${column}`)!
+        const run = await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)
+        counts[column] = run.state === 'ran' ? run.counts : run
+      }
+      return counts
+    } finally { client.release(true) }
+  }
+  /** The two requests that store a draft. */
+  const drafting = (actor: ActorKey, id: string): Record<string, (parts: Parts) => Promise<Reply>> => ({
+    create: parts => fx.call(actor, 'POST', root, { body: template(parts) }),
+    change: (parts) => {
+      const { formSchema, approvalGraph } = template(parts)
+      return fx.call(actor, 'PATCH', `${root}/${id}`, { body: { formSchema, approvalGraph } })
+    },
+  })
+
   describe('a template', () => {
+    it.each(references)('is not drafted with %s of the other organization, and the readiness scan finds none', async (_what, place, kind, parts) => {
+      const id = await make({})
+      const before = await scanned()
+      for (const actor of ['aMember', 'aAdmin'] as const) {
+        for (const [way, ask] of Object.entries(drafting(actor, id))) {
+          const answer = await refusal(`${actor} ${way}`, foreign[kind], nothing[kind], named => ask(parts(named)))
+          expect.soft([answer.status, answer.code], `${actor} ${way}`).toEqual([422, CODES[kind]])
+          expect.soft(answer.text, `${actor} ${way}`).toContain(`${place} names a ${kind} that does not belong to this organization`)
+        }
+      }
+      expect(await scanned()).toEqual(before)
+      for (const ask of Object.values(drafting('aMember', id))) {
+        const reply = await ask(parts(own[kind]))
+        expect(reply.status, reply.text).toBeLessThan(300)
+      }
+    })
+
+    it('is not drafted with a base of the other organization beside a sheet of its own', async () => {
+      const id = await make({})
+      const linked = (baseId: string): Parts => ({ fields: [{ id: 'linked', type: 'record-link', label: 'linked', props: { baseId, sheetId: own.sheet } }] })
+      const before = await scanned()
+      for (const [way, ask] of Object.entries(drafting('aMember', id))) {
+        const answer = await refusal(way, fx.objects.b.ids.base!, `base_${randomUUID()}`, named => ask(linked(named)))
+        expect.soft([answer.status, answer.code], way).toEqual([422, 'CROSS_ORG_REFERENCE'])
+      }
+      expect(await scanned()).toEqual(before)
+      for (const ask of Object.values(drafting('aMember', id))) expect((await ask(linked(fx.objects.a.ids.base!))).status).toBeLessThan(300)
+    })
+
+    it('goes on naming in its draft who has left and what is gone, and is the only one that does', async () => {
+      const sheet = `sheet_${randomUUID()}`
+      await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheet, fx.objects.a.ids.base])
+      const parts: Parts = {
+        config: people(boss, left),
+        fields: [{ id: 'linked', type: 'record-link', label: 'linked', props: { baseId: fx.objects.a.ids.base, sheetId: sheet } }],
+      }
+      const [id, unnamed] = [await whileHere(() => make(parts)), await make({})]
+      await q('DELETE FROM meta_sheets WHERE id = $1', [sheet])
+      const { formSchema, approvalGraph } = template(parts)
+      for (const body of [{ formSchema, approvalGraph }, { formSchema }, { approvalGraph }]) await ok('aMember', 'PATCH', `${root}/${id}`, body)
+      for (const named of [{ config: parts.config }, { fields: parts.fields }]) {
+        for (const [way, ask] of Object.entries(drafting('aMember', unnamed))) {
+          const before = await picture()
+          const reply = await ask(named)
+          expect.soft([reply.status, reply.code], way).toEqual([422, named.config ? 'PRINCIPAL_NOT_IN_ORG' : 'CROSS_ORG_REFERENCE'])
+          expect.soft(await picture(), way).toEqual(before)
+        }
+      }
+      // A draft does not vouch for anybody when it is published.
+      await ok('aMember', 'PATCH', `${root}/${id}`, { formSchema: template({}).formSchema })
+      const reply = await publish('aMember', id)
+      expect([reply.status, reply.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
+    })
+
+    it('does not repeat in a new version what an older draft names of the other organization', async () => {
+      const id = await make({})
+      await rename(id, boss, foreign.person)
+      const { formSchema, approvalGraph } = template({})
+      const before = await picture()
+      const reply = await fx.call('aMember', 'PATCH', `${root}/${id}`, { body: { formSchema } })
+      expect([reply.status, reply.code], reply.text).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
+      expect(await picture()).toEqual(before)
+      await ok('aMember', 'PATCH', `${root}/${id}`, { name: 'renamed' })
+      await ok('aMember', 'PATCH', `${root}/${id}`, { formSchema, approvalGraph })
+    })
+
     it.each(references)('is not published, restored or copied with %s of the other organization', async (_what, place, kind, parts) => {
       const { naming, ways } = await versions(kind, parts)
       const message = `${place} names a ${kind} that does not belong to this organization`
@@ -279,16 +372,16 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
         ['an approving member group', 'member group', randomUUID()], ['the sheet of a record field', 'sheet', `sheet_${randomUUID()}`],
       ] as const) {
         const [, , , parts] = references.find(row => row[0] === what)!
-        // A draft may say anything; what it names is asked about when it is published.
-        const draft = await make(parts(id))
-        const answer = async () => {
-          const { status, text } = await publish('aMember', draft)
-          return { status, text }
+        const draft = await make(parts(own[kind]))
+        await rename(draft, own[kind], id)
+        const answers = async () => {
+          const replies = [await publish('aMember', draft), await fx.call('aMember', 'POST', root, { body: template(parts(id)) })]
+          return replies.map(({ status, text }) => ({ status, text }))
         }
-        const nobodys = await answer()
-        expect.soft(nobodys.status, what).toBe(kind === 'member group' ? 400 : 422)
+        const nobodys = await answers()
+        expect.soft(nobodys.map(({ status }) => status), what).toEqual([kind === 'member group' ? 400 : 422, 422])
         await bring[kind]!(id)
-        expect.soft(await answer(), what).toEqual(nobodys)
+        expect.soft(await answers(), what).toEqual(nobodys)
       }
     })
 
@@ -328,7 +421,8 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     it('does not take a member group for its own because an old entry lets the organization use it', async () => {
       await usable(fx.orgs.a, foreign['member group'])
       try {
-        const id = await make({ config: source('user_group', { groupIds: [foreign['member group']] }) })
+        const id = await make({ config: source('user_group', { groupIds: [own['member group']] }) })
+        await rename(id, own['member group'], foreign['member group'])
         const reply = await publish('aMember', id)
         expect([reply.status, reply.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
       } finally {
@@ -380,8 +474,8 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       await ok('aMember', 'POST', `${root}/${id}/versions/${first}/restore`, { expectedLatestVersionId: latest })
       await ok('aMember', 'POST', `${root}/${id}/clone`)
 
-      const other = await make({ config: parts.config })
-      const reply = parts.config ? await publish('aMember', other) : await fx.call('aMember', 'PATCH', `${root}/${other}`, { body: parts })
+      const other = await make({})
+      const reply = parts.config ? await drafting('aMember', other).change!(parts) : await fx.call('aMember', 'PATCH', `${root}/${other}`, { body: parts })
       expect(reply.code).toBe('PRINCIPAL_NOT_IN_ORG')
     })
 

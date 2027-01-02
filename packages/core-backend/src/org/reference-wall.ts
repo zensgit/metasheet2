@@ -66,6 +66,13 @@ export async function assertSheetReferences(
   if ((await refusedSheets(query, owner, sheetIds, stored)).length > 0) throw new CrossOrgReferenceError()
 }
 
+/** The bases {@link assertBaseReferences} refuses, for an organization as well. */
+export function refusedBases(
+  query: ObjectOrgQuery, owner: ReferenceOwner | { readonly orgId: string }, baseIds: readonly string[], stored: readonly string[] = [],
+): Promise<string[]> {
+  return notBeside(query, BASES_BESIDE, 'meta_bases', owner, baseIds, stored)
+}
+
 /** Refuses unless every base (deleted ones included) belongs to the organization of the owner, or is gone and was in `stored`. */
 export async function assertBaseReferences(
   query: ObjectOrgQuery, owner: ReferenceOwner, baseIds: readonly string[], stored: readonly string[] = [],

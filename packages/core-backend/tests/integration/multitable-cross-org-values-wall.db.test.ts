@@ -944,7 +944,9 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       const post = (path: string, body: unknown) => fx.call('aAdmin', 'POST', path, { body })
       const props = { baseId: target.base, sheetId: target.sheet }
       const made = await post('/api/approval-templates', {
-        key: randomUUID(), name: 'Linked', formSchema: { fields: [{ id: 'linked', type: 'record-link', label: 'Linked', required: true, props }] },
+        key: randomUUID(), name: 'Linked', formSchema: { fields: [{
+          id: 'linked', type: 'record-link', label: 'Linked', required: true, props: refused ? { baseId: owner.base, sheetId: owner.sheet } : props,
+        }] },
         approvalGraph: {
           nodes: [
             { key: 'start', type: 'start', config: {} },
@@ -956,17 +958,19 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       })
       expect(made.status, made.text).toBe(201)
       const templateId = made.data.id
+      const link = (stored: object) => fx.db.query(`UPDATE approval_template_versions SET form_schema = jsonb_set(form_schema, '{fields,0,props}', $2::jsonb) WHERE template_id = $1`,
+        [templateId, JSON.stringify(stored)])
+      // No draft names it any more, so this one was stored before the switch.
+      if (refused) await link(props)
       const publish = () => post(`/api/approval-templates/${templateId}/publish`, { policy: { allowRevoke: true } })
       const published = await publish()
       expect(published.status, published.text).toBe(refused ? 422 : 200)
       if (refused) {
         // The same words for a sheet nobody has.
-        await fx.db.query(`UPDATE approval_template_versions SET form_schema = jsonb_set(form_schema, '{fields,0,props}', $2::jsonb) WHERE template_id = $1`,
-          [templateId, JSON.stringify({ baseId: owner.base, sheetId: randomUUID() })])
+        await link({ baseId: owner.base, sheetId: randomUUID() })
         const absent = await publish()
         expect.soft([absent.status, absent.code, absent.text]).toEqual([422, 'CROSS_ORG_REFERENCE', published.text])
-        await fx.db.query(`UPDATE approval_template_versions SET form_schema = jsonb_set(form_schema, '{fields,0,props}', $2::jsonb) WHERE template_id = $1`,
-          [templateId, JSON.stringify(props)])
+        await link(props)
         expect((await fx.db.query('SELECT active_version_id FROM approval_templates WHERE id = $1', [templateId])).rows).toEqual([{ active_version_id: null }])
         // Published before the switch: the submission is asked again.
         mode.strict = false
