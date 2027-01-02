@@ -173,19 +173,16 @@ describe.skipIf(!url)('MO-H10-P object cases: stock-preparation projects, under 
   it('refreshes the overview of b from b\'s own projects and leaves a\'s as it was', async () => {
     const { a, b } = made
     for (const actor of ['aMember', 'bMember'] as const) await done(actor, 'POST', '/project-overview/ensure', {})
-    expect((await done('aMember', 'POST', '/project-overview/refresh', {})).fresh).toBe(true)
-    expect(await listed(a.org)).toEqual([N.shared, N.aOnly])
-    // Changed since a looked, so that a refresh that reached a's overview would write it: unchanged rows are not written.
-    const note = (text: string | null): Promise<any[]> => rows(`UPDATE integration_stock_prep_project_target t SET note = $3
-      FROM (SELECT id, note AS before FROM integration_stock_prep_project_target WHERE tenant_id = $1 AND project_no = $2) o
-      WHERE t.id = o.id RETURNING o.before`, a.org, N.aOnly, text)
-    const [{ before }] = await note('h10p-changed-since-a-looked')
-    const theirs = await records(overviewOf(a.org))
+    // `b` first: a refresh within the window of another does no work, so one that reached a's would not show after a's own.
+    const untouched = await records(overviewOf(a.org))
     const refreshed = await done('bMember', 'POST', '/project-overview/refresh', {})
-    expect(await records(overviewOf(a.org)), 'b\'s refresh wrote a\'s overview').toEqual(theirs)
+    expect(await records(overviewOf(a.org)), 'b\'s refresh wrote a\'s overview').toEqual(untouched)
     expect(refreshed.fresh).toBe(true)
     expect(await listed(b.org)).toEqual([N.shared, N.bOnly])
-    await note(before)
+    const ofB = await records(overviewOf(b.org))
+    expect((await done('aMember', 'POST', '/project-overview/refresh', {})).fresh).toBe(true)
+    expect(await listed(a.org)).toEqual([N.shared, N.aOnly])
+    expect(await records(overviewOf(b.org))).toEqual(ofB)
   }, 300_000)
 
   // GET /project-delete/access: the caller's own right, read from their membership of the session's organization.
