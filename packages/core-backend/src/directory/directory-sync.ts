@@ -14,7 +14,7 @@ import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
 import { buildOnboardingPacket } from '../auth/access-presets'
 import { AccountLinkRefusedError, accountsGivenNewSignIn, type StoredSignInIdentity } from '../auth/account-link-refusal'
-import { recordInvite } from '../auth/invite-ledger'
+import { endInvitesAwayFromHome, recordInvite } from '../auth/invite-ledger'
 import { issueInviteToken } from '../auth/invite-tokens'
 import { LoginNameRuleError, assertLoginName } from '../auth/login-name-rule'
 import { validatePassword } from '../auth/password-policy'
@@ -5422,6 +5422,7 @@ export async function syncDirectoryIntegration(
           roleId: null,
           invitedBy: triggeredBy,
           inviteToken: invite.inviteToken,
+          orgId: integration.org_id,
         })
       } catch (_error) {
         logger.warn(
@@ -6630,6 +6631,10 @@ export async function upsertActiveUserOrgMembership(
      RETURNING user_id`,
     [options.userId, options.orgId],
   )
+  // A first membership names the home, as the command that sets one does.
+  if (result.rows.length > 0) {
+    await endInvitesAwayFromHome((sql, params) => client.query(sql, params), options.userId, { firstMembership: true })
+  }
   return result.rows.length > 0
 }
 

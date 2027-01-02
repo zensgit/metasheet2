@@ -18,6 +18,7 @@ const INSTANCE_DIGEST_KEY = crypto.randomBytes(32)
 const { hasUnresolvedRedaction, projectPublicConfig, restoreRedactedConfig } = require('./external-system-config-projection.cjs')
 const { REBIND_REQUIRED_CODE, connectionOwner, movesOrigin, unstatedAuthMaterial } = require('./external-system-rebind.cjs')
 const { pinLockProtocolIsolation } = require('./external-system-pointer-lock.cjs')
+const { assertSheetsOfTenant, configuredSheetIds } = require('./multitable-sheet-org.cjs')
 
 const TABLE = 'integration_external_systems'
 const SQL_READONLY_SOURCE_KIND = 'data-source:sql-readonly'
@@ -491,6 +492,7 @@ function createExternalSystemRegistry({
   idGenerator = crypto.randomUUID,
   dataSourceBinder,
   connectionResolver,
+  sheetAuthority,
 } = {}) {
   if (
     !db ||
@@ -555,6 +557,8 @@ function createExternalSystemRegistry({
     try {
       await dataSourceBinder.assertReferenceable(dataSourceId, principal, rawInput.tenantId)
     } catch (err) {
+      // The host's refusal of a reference across organizations keeps its own code and status.
+      if (err && err.code === 'CROSS_ORG_REFERENCE') throw err
       // Re-raise the facade's uniform wording verbatim (deleted vs not-yours
       // indistinguishable — no existence leak), as a validation error the
       // routes map to a clean 4xx.
@@ -567,6 +571,20 @@ function createExternalSystemRegistry({
     // The core delete guard counts ONLY rows carrying this stamp
     // (DataSourceManager.countExternalSystemReferences — owner-attributed).
     return { ...config, dataSourceOwnerId: principal }
+  }
+
+  // A configuration that is stored again keeps its data source only when that is the tenant's, whoever bound it first.
+  async function assertKeptSourceOfTenant(config, tenantId) {
+    if (!sheetAuthority || !sheetAuthority.requiresOrganization) return
+    const dataSourceId = isPlainObject(config) && typeof config.dataSourceId === 'string' ? config.dataSourceId.trim() : ''
+    if (!dataSourceId) return
+    if (!dataSourceBinder || typeof dataSourceBinder.assertInOrganization !== 'function') {
+      throw new ExternalSystemValidationError(
+        'config.dataSourceId binding requires the host data-source binder (context.api.dataSources); it is not wired',
+        { field: 'config.dataSourceId' },
+      )
+    }
+    await dataSourceBinder.assertInOrganization(dataSourceId, tenantId)
   }
 
   function assertNoUnresolvedRedaction(nextConfig, storedConfig) {
@@ -1057,6 +1075,10 @@ function createExternalSystemRegistry({
       if (input.config === undefined && JSON.stringify(updateRow.config) === JSON.stringify(existing.config)) {
         delete updateRow.config
       }
+      if (updateRow.config !== undefined) {
+        await assertSheetsOfTenant(sheetAuthority, normalized.tenantId, configuredSheetIds(updateRow), configuredSheetIds(existing))
+        await assertKeptSourceOfTenant(updateRow.config, normalized.tenantId)
+      }
       const rows = await db.updateRow(TABLE, updateRow, {
         ...scopeWhere(normalized),
         id: existing.id,
@@ -1108,6 +1130,7 @@ function createExternalSystemRegistry({
       config: insertConfig,
       credentials_encrypted: credentialsEncrypted === undefined ? null : credentialsEncrypted,
     }
+    await assertSheetsOfTenant(sheetAuthority, normalized.tenantId, configuredSheetIds(insertRow))
     // Same FK participation as the update branch: a bind racing a delete waits on the source's
     // row lock, then fails its FK re-check against data_sources(live_id) and surfaces as a 409.
     const rows = await db.insertOne(TABLE, insertRow)

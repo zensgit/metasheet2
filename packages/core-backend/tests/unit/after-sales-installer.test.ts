@@ -506,6 +506,38 @@ describe('plugin-after-sales installer: runInstall enable mode', () => {
     })
   })
 
+  it('names the stored fields in the views of the default template where several organizations exist', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { buildDefaultBlueprint } = require('../../../../plugins/plugin-after-sales/lib/blueprint.cjs')
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const blueprint = buildDefaultBlueprint(require('../../../../plugins/plugin-after-sales/app.manifest.json'))
+    const install = async (strict: boolean) => {
+      const ensureView = vi.fn(async (_input: { descriptor: Record<string, unknown> }) => ({ id: 'view' }))
+      const resolveFieldIds = vi.fn(async ({ objectId, fieldIds }: { objectId: string; fieldIds: string[] }) => (
+        Object.fromEntries(fieldIds.map(id => [id, `${objectId}/${id}`]))))
+      const api = {
+        database: createFakeDatabase(),
+        tenant: { isMultiOrgStrict: () => strict },
+        multitable: { provisioning: { ensureObject: async () => ({ sheet: { id: 'sheet' } }), ensureView, resolveFieldIds } },
+      }
+      await installer.runInstall(buildRunInput({ blueprint, context: { api } }))
+      return { asked: resolveFieldIds.mock.calls.length, views: ensureView.mock.calls.map(([input]) => input.descriptor) }
+    }
+    expect(await install(false)).toEqual({ asked: 0, views: blueprint.views })
+
+    expect((await install(true)).views).toEqual(blueprint.views.map((view: { id: string }) => ({
+      ...view,
+      ...(view.id === 'ticket-board' ? {
+        config: {
+          groupFieldId: 'serviceTicket/status',
+          cardFieldIds: ['ticketNo', 'title', 'priority', 'slaDueAt'].map(id => `serviceTicket/${id}`),
+        },
+        groupInfo: { fieldId: 'serviceTicket/status' },
+      } : {}),
+      ...(view.id === 'serviceRecord-calendar' ? { config: { dateFieldId: 'serviceRecord/scheduledAt' } } : {}),
+    })))
+  })
+
   it('records createdViews from blueprint.views', async () => {
     const result = await installer.runInstall(buildRunInput({ mode: 'enable' }, db))
     expect(result.createdViews).toEqual(['ticket-board'])

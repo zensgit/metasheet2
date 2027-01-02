@@ -34,6 +34,7 @@
  * until the S2-b loop is wired behind the flag.
  */
 import type { OutboxConsumerStatus } from './automation-durable-delivery'
+import { eventOrgHoldsSql, namesRowOrgWithin } from '../org/row-org'
 
 /** Minimal query surface — a pg Pool wrapper or a checked-out client both satisfy it (keeps the engine testable). */
 export interface Queryable {
@@ -58,6 +59,7 @@ export type DeliveryFailureReason =
   | 'adapter_timeout'
   | 'permanent_rejection'
   | 'max_attempts_exhausted'
+  | 'org_unverified'
   | 'unknown'
 
 const ALLOWED_FAILURE_REASONS: ReadonlySet<string> = new Set<DeliveryFailureReason>([
@@ -65,6 +67,7 @@ const ALLOWED_FAILURE_REASONS: ReadonlySet<string> = new Set<DeliveryFailureReas
   'adapter_timeout',
   'permanent_rejection',
   'max_attempts_exhausted',
+  'org_unverified',
   'unknown',
 ])
 
@@ -89,6 +92,14 @@ function requireKnownKeys(consumerKeys: string[] | undefined): string[] {
 }
 
 /** A row claimed for dispatch — carries the claim `fence` (the CAS token) and the joined outbox event. */
+/** A row terminated at claim. `reason` is set where it is not the attempt ceiling. */
+export interface ClaimTimePoison {
+  outboxId: string
+  consumerKey: string
+  attempts: number
+  reason?: 'org_unverified'
+}
+
 export interface ClaimedConsumer {
   outboxId: string
   consumerKey: string
@@ -119,7 +130,7 @@ export interface ClaimOptions {
    * be behind them) and the terminal transition must reach telemetry (#4334 review: claim-time poison
    * head-of-line block). Best-effort — a throwing callback never fails the claim.
    */
-  onClaimTimePoison?: (info: { outboxId: string; consumerKey: string; attempts: number }) => void
+  onClaimTimePoison?: (info: ClaimTimePoison) => void
   /**
    * (outbox_id, consumer_key) pairs THIS caller has already claimed in the current dispatch pass — they are
    * excluded from the claim so a caller can never re-claim a row it is already handling (#4497 P1). Without
@@ -168,9 +179,15 @@ export async function claimDueConsumers(db: Queryable, opts: ClaimOptions): Prom
     excludeOutboxIds.push(pair.outboxId)
     excludeConsumerKeys.push(pair.consumerKey)
   }
+  // Strict mode: an event is delivered only while its organization and everything it names still agree; one that does
+  // not, or that has no organization, ends here as a counted dead letter and is never handed to a consumer.
+  const judged = await namesRowOrgWithin((text, params) => db.query(text, params), 'meta_automation_outbox')
+  const refused = judged ? 'claim.org_holds IS NOT TRUE' : null
+  const dead = refused ? `c.attempts >= $5::int OR ${refused}` : 'c.attempts >= $5::int'
   const { rows } = await db.query(
     `WITH claim AS (
-       SELECT c.outbox_id, c.consumer_key
+       SELECT c.outbox_id, c.consumer_key${judged ? `,
+              (SELECT ${eventOrgHoldsSql('ev')} FROM meta_automation_outbox ev WHERE ev.id = c.outbox_id) AS org_holds` : ''}
          FROM meta_automation_outbox_consumer c
         WHERE (
                 c.status = 'pending'
@@ -191,22 +208,23 @@ export async function claimDueConsumers(db: Queryable, opts: ClaimOptions): Prom
      resolved AS (
        UPDATE meta_automation_outbox_consumer c
           -- attempts >= ceiling → poison to dead_letter (crash-safe, no worker needed); else claim.
-          SET status = CASE WHEN c.attempts >= $5::int THEN 'dead_letter' ELSE 'in_progress' END,
-              lease_expires_at = CASE WHEN c.attempts >= $5::int THEN NULL
+          SET status = CASE WHEN ${dead} THEN 'dead_letter' ELSE 'in_progress' END,
+              lease_expires_at = CASE WHEN ${dead} THEN NULL
                                       ELSE $1::timestamptz + ($3::int * interval '1 millisecond') END,
-              fence = CASE WHEN c.attempts >= $5::int THEN c.fence ELSE c.fence + 1 END,
-              attempts = CASE WHEN c.attempts >= $5::int THEN c.attempts ELSE c.attempts + 1 END,
-              last_error = CASE WHEN c.attempts >= $5::int THEN 'max_attempts_exhausted' ELSE c.last_error END,
+              fence = CASE WHEN ${dead} THEN c.fence ELSE c.fence + 1 END,
+              attempts = CASE WHEN ${dead} THEN c.attempts ELSE c.attempts + 1 END,
+              last_error = CASE WHEN c.attempts >= $5::int THEN 'max_attempts_exhausted'${refused ? ` WHEN ${refused} THEN 'org_unverified'` : ''} ELSE c.last_error END,
               updated_at = $1::timestamptz
          FROM claim
         WHERE c.outbox_id = claim.outbox_id AND c.consumer_key = claim.consumer_key
-       RETURNING c.outbox_id, c.consumer_key, c.fence::text AS fence, c.attempts, c.status
+       RETURNING c.outbox_id, c.consumer_key, c.fence::text AS fence, c.attempts, c.status${judged ? ', c.last_error' : ''}
      )
      SELECT r.outbox_id       AS outbox_id,
             r.consumer_key    AS consumer_key,
             r.fence           AS fence,
             r.attempts        AS attempts,
-            r.status          AS status,
+            r.status          AS status,${judged ? `
+            r.last_error      AS last_error,` : ''}
             o.event_type      AS event_type,
             o.event_id        AS event_id,
             o.payload         AS payload,
@@ -224,7 +242,10 @@ export async function claimDueConsumers(db: Queryable, opts: ClaimOptions): Prom
       // Poisoned at claim (attempts already >= ceiling). Not dispatchable — report it so the caller keeps
       // scanning past it and the terminal transition is observable. Best-effort: never let it fail the claim.
       try {
-        opts.onClaimTimePoison?.({ outboxId: String(r.outbox_id), consumerKey: String(r.consumer_key), attempts: Number(r.attempts) })
+        opts.onClaimTimePoison?.({
+          outboxId: String(r.outbox_id), consumerKey: String(r.consumer_key), attempts: Number(r.attempts),
+          ...(r.last_error === 'org_unverified' ? { reason: 'org_unverified' as const } : {}),
+        })
       } catch {
         /* best-effort telemetry */
       }

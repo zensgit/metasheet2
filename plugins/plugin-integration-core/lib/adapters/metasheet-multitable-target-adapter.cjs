@@ -29,6 +29,7 @@ const {
   isStockPreparationNamespaceObjectId,
   refuseIfGoverned,
 } = require('../stock-preparation-governed-sheet-probe.cjs')
+const { assertSystemSheetsOfTenant } = require('../multitable-sheet-org.cjs')
 const { authorizeTargetLookup, createTargetLookupCheck, sheetReadRefusal } = require('../multitable-sheet-read-authority.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('../stock-preparation-templates.cjs')
 const {
@@ -594,6 +595,7 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
   // PR-6: per object, the governed-sheet probe's answer (once per run; failures never cached).
   const caches = { systemSheet: new Map(), governedSheet: new Map() }
   const governance = { probe: governedSheetProbe === undefined ? null : governedSheetProbe, tenantId: normalizedSystem.tenantId }
+  const assertOwnSheets = () => assertSystemSheetsOfTenant(context, normalizedSystem)
   // One guard per adapter instance = one per run, the same scope fieldMapCache already uses.
   const ownershipGuard = createMultitableOwnershipGuard({ context })
 
@@ -613,6 +615,7 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
 
   return {
     async testConnection() {
+      await assertOwnSheets()
       const recordsApi = getRecordsApi(context)
       const objectCount = Object.keys(objects).length
       const supportsPatch = typeof recordsApi.patchRecord === 'function'
@@ -633,6 +636,7 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
     },
 
     async listObjects() {
+      await assertOwnSheets()
       return Object.values(objects).map((objectConfig) => ({
         name: objectConfig.objectId,
         label: objectConfig.label,
@@ -644,6 +648,7 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
     },
 
     async getSchema(input = {}) {
+      await assertOwnSheets()
       const object = requiredString(input.object, 'object')
       const objectConfig = getObjectConfig(objects, object)
       return {
@@ -677,6 +682,7 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
     // Preview books no run counters (project, not strip) so a dry run cannot inflate the
     // apply summary when both run on one adapter instance.
     async previewUpsert(input = {}) {
+      await assertOwnSheets()
       const request = normalizeUpsertRequest(input)
       const objectConfig = getObjectConfig(objects, request.object)
       const keyFields = resolvedKeyFields(request, objectConfig)
@@ -733,6 +739,7 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
       const request = normalizeUpsertRequest(input)
       const objectConfig = getObjectConfig(objects, request.object)
       const recordsApi = getRecordsApi(context)
+      await assertOwnSheets()
       const keyFields = resolvedKeyFields(request, objectConfig)
       const checkLookup = objectConfig.mode !== 'append' && keyFields.length > 0
         ? createTargetLookupCheck({ context, operatorId, sheetId: objectConfig.sheetId })
@@ -909,6 +916,14 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
   // probes each object once (failures never cached).
   const caches = { systemSheet: new Map(), governedSheet: new Map() }
   const governance = { probe: governedSheetProbe === undefined ? null : governedSheetProbe, tenantId: normalizedSystem.tenantId }
+  // One write source serves one request, and the planner hands it one row at a time: the question whose sheets these are
+  // is asked once before the first read and once more before the first write, not once a row. A refusal is not kept.
+  const confirmed = { read: false, write: false }
+  const assertOwnSheets = async (use) => {
+    if (confirmed[use]) return
+    await assertSystemSheetsOfTenant(context, normalizedSystem)
+    confirmed[use] = true
+  }
   // The C6 planner drives insertRows/updateRows one row at a time, so the guard's per-object
   // cache is what keeps the ownership read to ONE call for the whole apply.
   const ownershipGuard = createMultitableOwnershipGuard({ context })
@@ -978,6 +993,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       planChecks.set(policy, { compare: createTargetLookupCheck(input), update: createTargetLookupCheck(input) })
     },
     async test() {
+      await assertOwnSheets('read')
       const recordsApi = context && context.api && context.api.multitable && context.api.multitable.records
       const ready = Boolean(
         recordsApi &&
@@ -1016,6 +1032,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       }
     },
     async lookupByKey(dataSourceId, object, key, policy, principal) {
+      await assertOwnSheets('read')
       if (object !== targetObject) throw sheetReadRefusal()
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
@@ -1043,6 +1060,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       return { data: list.map((record) => mapRecordFieldsToLogical(shown(record.data), physicalToLogical)), metadata: {} }
     },
     async insertRows(dataSourceId, object, rows, policy, principal) {
+      await assertOwnSheets('write')
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
       await assertTargetSheetWritable({ recordsApi, objectConfig, caches, governance, surface: 'c6_insert_rows' })
@@ -1066,6 +1084,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       return { data: created, metadata: {}, ...(machineColumnsOnlySkipped > 0 ? { machineColumnsOnlySkipped } : {}) }
     },
     async updateRows(dataSourceId, object, rows, policy, principal) {
+      await assertOwnSheets('write')
       if (object !== targetObject) throw sheetReadRefusal()
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)

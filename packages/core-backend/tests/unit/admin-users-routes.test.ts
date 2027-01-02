@@ -6621,7 +6621,7 @@ describe('admin-users routes', () => {
     expect(readSql).toContain(`( ${signedIn('inv')} OR ${acceptedBefore('inv')} ) AS account_onboarded`)
     expect(writeSql).toContain('UPDATE user_invites')
     expect(writeSql).toContain(
-      `WHERE id = $1 AND status <> 'accepted' AND NOT ( ${signedIn('user_invites')} OR ${acceptedBefore('user_invites')} ) RETURNING`,
+      `WHERE id = $1 AND status <> 'accepted' AND to_jsonb(user_invites) ->> 'ended_by_move_at' IS NULL AND NOT ( ${signedIn('user_invites')} OR ${acceptedBefore('user_invites')} ) RETURNING`,
     )
     expect(pgMocks.query.mock.calls[1]?.[1]).toEqual(['invite-1', 'invite-token-fixed', 'admin-1'])
   })

@@ -29,6 +29,7 @@ import {
   type ConnectionCallPort,
   type ConnectionCallReadInput,
 } from '../core/connection-call-port'
+import { withTaskOrg } from '../org/row-org'
 import { buildIntegrationRunPrincipalContext } from '../integration/automation-run-authority'
 import type { CallConnectionReadDeps } from './automation-call-connection-save'
 import {
@@ -314,12 +315,12 @@ async function admitRead(input: CallConnectionRunInput, deps: CallConnectionRunD
 
   const context = buildIntegrationRunPrincipalContext(authority.user, {})
   const { pageIndex } = config.inputs
-  const described = sanitizeConnectionCallDescription(await untilStopped(() => port.describeRead({
+  const described = sanitizeConnectionCallDescription(await untilStopped(() => withTaskOrg(context.authenticatedTenantId, () => port.describeRead({
     context,
     acceptShared: true,
     operation: { ...config.operation },
     ...(pageIndex !== undefined ? { inputs: { pageIndex } } : {}),
-  })))
+  }))))
   if (described.ok === false) throw new Stop(described.reason)
   if (
     described.contentKey !== config.operation.contentKey || described.workspaceId !== config.operation.workspaceId
@@ -369,7 +370,7 @@ async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectio
   const { config, position, port, context, store, published } = await admitRead(input, deps, limit)
   const inputs = resolveInputs(config, position, input.executionId, store, published)
   const largeRead = largeRuns.has(input.executionId)
-  const result = sanitizeConnectionCallResult(await untilStopped(() => port.callRead({
+  const result = sanitizeConnectionCallResult(await untilStopped(() => withTaskOrg(context.authenticatedTenantId, () => port.callRead({
     context,
     acceptShared: true,
     ...(largeRead ? { largeRead: true as const } : {}),
@@ -380,7 +381,7 @@ async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectio
     signal,
     checkpoint: async () => throwIfStopped(),
     automation: { executionId: input.executionId, stepPath: input.stepPath as string, origin: input.origin ?? 'schedule' },
-  })))
+  }))))
   if (result.reason !== 'ok' || !result.data) {
     throw new Stop(result.reason === 'ok' ? 'source_error' : result.reason, {
       capReached: result.capReached,

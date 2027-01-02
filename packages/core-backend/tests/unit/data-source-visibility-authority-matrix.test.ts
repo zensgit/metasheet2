@@ -1155,7 +1155,8 @@ describe('strict data source organization', () => {
       const writes = createDataSourceWritePluginFacade(() => manager)
       for (const org of ['second', undefined]) {
         await expect(facade.describe(id, owner, org)).rejects.toMatchObject({ code: 'DATA_SOURCE_NOT_FOUND' })
-        await expect(facade.assertReferenceable(id, owner, org)).rejects.toMatchObject({ code: 'DATA_SOURCE_NOT_FOUND' })
+        // A binding is a reference between objects: with several organizations its refusal is rule X's.
+        await expect(facade.assertReferenceable(id, owner, org)).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
         await expect(facade.select(id, 'items', {}, owner, false, org)).rejects.toMatchObject({ code: 'DATA_SOURCE_NOT_FOUND' })
         await expect(writes.test(id, owner, org)).rejects.toMatchObject({ code: 'DATA_SOURCE_NOT_FOUND' })
         expect(() => manager.getDataSource(id, org)).toThrow('not found')

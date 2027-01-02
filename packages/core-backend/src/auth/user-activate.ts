@@ -19,6 +19,7 @@
  */
 
 import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgElsewhere, isHomeOrgRefusal } from '../org/home-org'
+import { endInvitesAwayFromHome } from './invite-ledger'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { keepOwnAccounts } from '../org/grant-target'
 import { AccountLinkRefusedError, accountsGivenNewSignIn } from './account-link-refusal'
@@ -341,6 +342,8 @@ export async function activatePendingUser(
         if (isHomeOrgRefusal(error)) throwCoded(HOME_ORG_ELSEWHERE_MESSAGE, 'ACTIVATE_HOME_ORG_ELSEWHERE')
         throw error
       }
+      // A first membership names the home, as the command that sets one does.
+      await endInvitesAwayFromHome((sql, params) => client.query(sql, params), userId, { firstMembership: true })
     }
 
     if (input.enableDingTalkGrant === true && !skipLegacyDingTalkGrant) {

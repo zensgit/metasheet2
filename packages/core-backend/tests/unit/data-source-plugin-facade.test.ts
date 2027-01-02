@@ -125,7 +125,7 @@ describe('createDataSourcePluginFacade', () => {
     // both joined this list. Both belong to the read-only class: no mutation, no credentials,
     // principal-gated — see their own describe blocks below.
     expect(Object.keys(facade).sort()).toEqual([
-      'assertReferenceable', 'describe', 'getSchema', 'getTableInfo', 'resolveConnectionRegistration', 'select', 'test',
+      'assertInOrganization', 'assertReferenceable', 'describe', 'getSchema', 'getTableInfo', 'resolveConnectionRegistration', 'select', 'test',
     ])
     const surface = facade as unknown as Record<string, unknown>
     for (const forbidden of [

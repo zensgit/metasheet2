@@ -8,6 +8,7 @@
  * Refusals are values: the service turns them into its own error or its 409.
  */
 import { isDeepStrictEqual } from 'node:util'
+import { withTaskOrg } from '../org/row-org'
 import { buildIntegrationRunPrincipalContext, type IntegrationRunPrincipalResolution } from '../integration/automation-run-authority'
 import { sanitizeConnectionCallDescription, type ConnectionCallDescription, type ConnectionCallPort } from '../core/connection-call-port'
 import type { AutomationAction } from './automation-actions'
@@ -199,13 +200,14 @@ async function describeAs(principal: CallConnectionBinding, deps: CallConnection
   const { user } = resolution
   return async ({ operation, inputs }) => {
     try {
-      const described = sanitizeConnectionCallDescription(await port.describeRead({
-        context: buildIntegrationRunPrincipalContext(user, {}),
+      const context = buildIntegrationRunPrincipalContext(user, {})
+      const described = sanitizeConnectionCallDescription(await withTaskOrg(context.authenticatedTenantId, () => port.describeRead({
+        context,
         acceptShared: true,
         // The content key is an answer here, not a claim: only a run compares it.
         operation: { ...operation, contentKey: '' },
         ...(inputs.pageIndex !== undefined ? { inputs: { pageIndex: inputs.pageIndex } } : {}),
-      }))
+      })))
       if (described.ok && described.share) {
         const reason = await deps.checkOwner({ principalId: described.share.ownerId, tenantId: principal.tenantId })
         if (reason) return { ok: false, reason }

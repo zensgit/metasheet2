@@ -3013,7 +3013,7 @@
       "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "49b43920e351c3773f246a98126fda5b2107c93e04db07e71a3d26f4f6302341",
+      "sha256": "735e169f2c75226f1c6b49c392d7f1b0ad5f0afde3f0dd48fa8e9b06c5e71bdd",
       "coverage": "pending_other_source"
     },
     {
@@ -6852,7 +6852,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 12,
-      "sha256": "d82c73d4240648f0d4b5dd2c540628abd09dd5dd85979a3646ac7c17bf2fc1bc",
+      "sha256": "ef48bafb18f4bf0314e7faebe3bbe5a4d4a0ae40a3beb0c94fdd39557c6c5af9",
       "coverage": "pending_other_source"
     },
     {
@@ -6860,7 +6860,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 13,
-      "sha256": "10e374ec317bf282e6582d491eb64520a4cd8b31a33d0769dc8c19280863a145",
+      "sha256": "708d7b71ff858b4767c37f18bdda3e2b746b398bc221a38eb5923dcfe9498f2e",
       "coverage": "pending_other_source"
     },
     {
@@ -6868,7 +6868,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 14,
-      "sha256": "2eda16034f6ab31d5faf89796ef83e200a5ef56999de6bf53d82ed4f0bdf180d",
+      "sha256": "10e374ec317bf282e6582d491eb64520a4cd8b31a33d0769dc8c19280863a145",
       "coverage": "pending_other_source"
     },
     {
@@ -6876,7 +6876,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 15,
-      "sha256": "db3f906d208f86f690cd6207a9b9bcd11a32fd6d9d672f203cc52b6067cc71c8",
+      "sha256": "2eda16034f6ab31d5faf89796ef83e200a5ef56999de6bf53d82ed4f0bdf180d",
       "coverage": "pending_other_source"
     },
     {
@@ -6884,7 +6884,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 16,
-      "sha256": "f87d88d9f6f922a51222b3308ec00a45f19ca9715949a7d53b57d08a5fd94020",
+      "sha256": "db3f906d208f86f690cd6207a9b9bcd11a32fd6d9d672f203cc52b6067cc71c8",
       "coverage": "pending_other_source"
     },
     {
@@ -6892,7 +6892,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 17,
-      "sha256": "c973889fbedb16e57404455192f2148c76ded799cd804e3c01bf9fa0b085b46e",
+      "sha256": "f87d88d9f6f922a51222b3308ec00a45f19ca9715949a7d53b57d08a5fd94020",
       "coverage": "pending_other_source"
     },
     {
@@ -6900,7 +6900,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 18,
-      "sha256": "7006e97f6e208740fa47b4aa8877fa5f0287e53b2ab2b510ce736997b3b0eb0d",
+      "sha256": "c973889fbedb16e57404455192f2148c76ded799cd804e3c01bf9fa0b085b46e",
       "coverage": "pending_other_source"
     },
     {
@@ -6908,7 +6908,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 19,
-      "sha256": "5b91af6ba79ed1fa49b7fc8a1527d4fe33d9523735d9c422ffdc45035cfdb609",
+      "sha256": "7006e97f6e208740fa47b4aa8877fa5f0287e53b2ab2b510ce736997b3b0eb0d",
       "coverage": "pending_other_source"
     },
     {
@@ -6916,7 +6916,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 20,
-      "sha256": "09305967cddf2558cd1d34df9e328bdd1674e42afef130aacf53eef63512546c",
+      "sha256": "5b91af6ba79ed1fa49b7fc8a1527d4fe33d9523735d9c422ffdc45035cfdb609",
       "coverage": "pending_other_source"
     },
     {
@@ -6924,7 +6924,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 21,
-      "sha256": "191bcfa21e6f9b9706d088c98e0d120c99cba0f3d87e2ec9fb01f4375027b101",
+      "sha256": "09305967cddf2558cd1d34df9e328bdd1674e42afef130aacf53eef63512546c",
       "coverage": "pending_other_source"
     },
     {
@@ -6932,7 +6932,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 22,
-      "sha256": "9e598c8369ee9c886e95069761e8b1686d5b40bfd30bcd6c8c94426b2b9cbf2e",
+      "sha256": "191bcfa21e6f9b9706d088c98e0d120c99cba0f3d87e2ec9fb01f4375027b101",
       "coverage": "pending_other_source"
     },
     {
@@ -6940,7 +6940,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 23,
-      "sha256": "8c7dfd0d68e57c48f9232179160c4838c7f2daf4b44dae6db28d8e5b0b0782c9",
+      "sha256": "9e598c8369ee9c886e95069761e8b1686d5b40bfd30bcd6c8c94426b2b9cbf2e",
       "coverage": "pending_other_source"
     },
     {
@@ -6948,7 +6948,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 24,
-      "sha256": "1493f33177865565dd91b4bd5abcebe6a50d224842ba024979617834b920c597",
+      "sha256": "8c7dfd0d68e57c48f9232179160c4838c7f2daf4b44dae6db28d8e5b0b0782c9",
       "coverage": "pending_other_source"
     },
     {
@@ -6956,7 +6956,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 25,
-      "sha256": "f4b764f9f82cf50273b8a8953563e27e6c73b29708b28eb6b76887f357936aba",
+      "sha256": "1493f33177865565dd91b4bd5abcebe6a50d224842ba024979617834b920c597",
       "coverage": "pending_other_source"
     },
     {
@@ -6964,6 +6964,14 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 26,
+      "sha256": "f4b764f9f82cf50273b8a8953563e27e6c73b29708b28eb6b76887f357936aba",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-users.ts",
+      "symbol": "adminUsersRouter",
+      "category": "audit-call",
+      "ordinal": 27,
       "sha256": "32f21b909e103ec1d77ab3aca1c4b83daaa5dddf265e16627dc423d9cd19e946",
       "coverage": "pending_other_source"
     },

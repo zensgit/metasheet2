@@ -19,6 +19,7 @@
 
 const crypto = require('node:crypto')
 // S3-2: reuse the single tx-aware pipeline write path + input normalizer (no row-builder drift).
+const { crossOrgReference, requiresOrganization } = require('./multitable-sheet-org.cjs')
 const { writePipelineRow, normalizePipelineInput } = require('./pipelines.cjs')
 const { pinLockProtocolIsolation } = require('./external-system-pointer-lock.cjs')
 
@@ -242,7 +243,7 @@ function rowToTemplate(row) {
   }
 }
 
-function createIntegrationTemplateRegistry({ db, idGenerator = crypto.randomUUID, now = () => new Date().toISOString(), externalSystemRegistry = null } = {}) {
+function createIntegrationTemplateRegistry({ db, idGenerator = crypto.randomUUID, now = () => new Date().toISOString(), externalSystemRegistry = null, sheetAuthority } = {}) {
   if (
     !db ||
     typeof db.selectOne !== 'function' ||
@@ -349,6 +350,8 @@ function createIntegrationTemplateRegistry({ db, idGenerator = crypto.randomUUID
   // BIND error (422), never a 404 on the template and never a 500. We surface only the error
   // class/code (no message/values) so this stays values-free. NEVER auto-creates a system.
   async function loadBoundSystem(scope, systemId, field) {
+    // Neither another tenant's system nor one that nobody has is bound where the host requires an organization.
+    const absent = (error) => requiresOrganization(sheetAuthority) && (!error || error.name === 'ExternalSystemNotFoundError')
     let system
     try {
       system = await externalSystemRegistry.getExternalSystem({
@@ -357,6 +360,7 @@ function createIntegrationTemplateRegistry({ db, idGenerator = crypto.randomUUID
         id: systemId,
       })
     } catch (error) {
+      if (absent(error)) throw crossOrgReference()
       throw new TemplateValidationError(`${field} could not be resolved to a visible external system`, {
         field,
         systemId,
@@ -364,6 +368,7 @@ function createIntegrationTemplateRegistry({ db, idGenerator = crypto.randomUUID
       })
     }
     if (!system) {
+      if (absent()) throw crossOrgReference()
       throw new TemplateValidationError(`${field} does not resolve to an external system`, { field, systemId })
     }
     return system
@@ -486,7 +491,7 @@ function createIntegrationTemplateRegistry({ db, idGenerator = crypto.randomUUID
           { name: resolvedName, pipelineId: clash.id, templateId },
         )
       }
-      return writePipelineRow(scopedDb, normalized, idGenerator)
+      return writePipelineRow(scopedDb, normalized, idGenerator, sheetAuthority)
     })
   }
 

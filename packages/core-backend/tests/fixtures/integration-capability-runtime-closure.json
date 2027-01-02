@@ -893,8 +893,8 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "5457baf13cab106367523ccb51d4bbd40eb217266e63b5ea1f35f4fd01080137",
-      "review": "Re-reviewed the R87 native-flow additions: deploymentHandoffConfig still loads only the constant plugins/plugin-integration-core/lib/stock-preparation-handoff.cjs validator from the source or compiled layout selected by existsSync. The new flow imports are type-only, and release/CC changes add no dynamic module target. Re-reviewed the material version stored with each step result: it adds one numeric field and changes no load. Request and deployment data cannot select a module path."
+      "sourceHash": "8fd9d233e61fdb5125702d965038c3b17fb94162e673c9a4d5ca726a8e501fef",
+      "review": "Re-reviewed the R87 native-flow additions: deploymentHandoffConfig still loads only the constant plugins/plugin-integration-core/lib/stock-preparation-handoff.cjs validator from the source or compiled layout selected by existsSync. The new flow imports are type-only, and release/CC changes add no dynamic module target. Re-reviewed the material version stored with each step result: it adds one numeric field and changes no load. Request and deployment data cannot select a module path. MO-H10 adds organization checks before a notice is claimed and in the recovery query; the loader is unchanged."
     },
     {
       "from": "packages/core-backend/src/util/resolve-plugin-attendance-lib.ts",

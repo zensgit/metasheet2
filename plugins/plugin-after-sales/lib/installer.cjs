@@ -47,6 +47,9 @@
  *    evaluation happens later in workflow runtime.
  */
 
+const { isMultiOrgStrict } = require('./host-tenant.cjs')
+const { resolvePhysicalFieldIds } = require('./multitable-helpers.cjs')
+
 const LEDGER_TABLE = 'plugin_after_sales_template_installs'
 
 const ERROR_CODES = Object.freeze({
@@ -392,6 +395,24 @@ async function writeInstallLedger(database, row) {
 }
 
 /**
+ * A view of the blueprint names fields the way the blueprint does. Whoever creates a field may choose its id, so such a
+ * name can be a field of another organization, and the host stores no view with one. Where the deployment holds several
+ * organizations the view therefore names the ids under which its own fields are stored.
+ */
+async function withStoredFieldIds(provisioning, projectId, blueprint, view) {
+  const { fields = [] } = blueprint.objects.find((object) => object.id === view.objectId)
+  const stored = await resolvePhysicalFieldIds(provisioning, projectId, view.objectId, fields.map((field) => field.id))
+  const rename = (node, key) => {
+    if (Array.isArray(node)) return node.map((item) => rename(item, key))
+    if (node && typeof node === 'object') {
+      return Object.fromEntries(Object.entries(node).map(([name, value]) => [name, rename(value, name)]))
+    }
+    return /fieldIds?$/i.test(key) && typeof stored[node] === 'string' ? stored[node] : node
+  }
+  return rename(view, '')
+}
+
+/**
  * Main orchestrator entry point.
  *
  * Expected input:
@@ -488,7 +509,7 @@ async function runInstall(input) {
           await provisioning.ensureView({
             projectId,
             sheetId,
-            descriptor: view,
+            descriptor: isMultiOrgStrict(context) ? await withStoredFieldIds(provisioning, projectId, blueprint, view) : view,
           })
         }
       }

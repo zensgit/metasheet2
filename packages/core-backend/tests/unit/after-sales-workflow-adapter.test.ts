@@ -162,6 +162,68 @@ describe('after-sales workflow adapter', () => {
     )
   })
 
+  it.each([
+    { tenantId: 'tenant_24' },
+    { tenantId: 'tenant_42', ticket: { tenantId: 'tenant_24' } },
+    { tenantId: 'tenant_42', approval: { tenantId: 'tenant_24' } },
+    { projectId: 'tenant_24:after-sales' },
+  ])('strict workflow rejects a foreign payload before the install lookup (%j)', async payload => {
+    const context = createContext()
+    Object.assign(context.api.tenant, {
+      isMultiOrgStrict: () => true, getTenantId: () => 'tenant_42', isOrgActive: async () => true,
+    })
+    const loadCurrent = vi.fn()
+    const sendTopicNotification = vi.fn()
+    const runtime = adapter.createWorkflowRuntime(context, { loadCurrent, sendTopicNotification })
+    for (const handler of Object.values(runtime)) {
+      await expect(handler(payload)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    }
+    expect(loadCurrent).not.toHaveBeenCalled()
+    expect(context.api.database.query).not.toHaveBeenCalled()
+    expect(sendTopicNotification).not.toHaveBeenCalled()
+    expect(context.api.events.emit).not.toHaveBeenCalled()
+  })
+
+  it('strict workflow requires an active host tenant and a matching installed project', async () => {
+    const context = createContext()
+    let tenantId: string | undefined
+    let active = false
+    Object.assign(context.api.tenant, {
+      isMultiOrgStrict: () => true, getTenantId: () => tenantId, isOrgActive: async () => active,
+    })
+    const loadCurrent = vi.fn().mockResolvedValueOnce({ status: 'installed', projectId: 'tenant_24:after-sales' })
+    const runtime = adapter.createWorkflowRuntime(context, { loadCurrent })
+    const payload = { tenantId: 'tenant_42', ticket: { assignedTo: 'tech_1' } }
+    await expect(runtime.onTicketCreated(payload)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    tenantId = 'tenant_42'
+    await expect(runtime.onTicketCreated(payload)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    expect(loadCurrent).not.toHaveBeenCalled()
+    active = true
+    await expect(runtime.onTicketCreated(payload)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    expect(context.api.events.emit).not.toHaveBeenCalled()
+    await expect(runtime.onTicketCreated({ ticket: payload.ticket })).resolves.toMatchObject({
+      payload: { tenantId, projectId: 'tenant_42:after-sales' },
+    })
+    expect(loadCurrent).toHaveBeenCalledWith(context, tenantId, 'after-sales')
+  })
+
+  it('ends a refused event at its subscription in a strict deployment', async () => {
+    const context = createContext()
+    Object.assign(context.api.tenant, {
+      isMultiOrgStrict: () => true, getTenantId: () => 'tenant_42', isOrgActive: async () => true,
+    })
+    const loadCurrent = vi.fn()
+    adapter.registerAfterSalesWorkflowHandlers(context, { loadCurrent })
+    const heard = context.api.events.on.mock.calls as unknown as [string, (payload: unknown) => Promise<unknown>][]
+    expect(heard.map(([event]) => event).sort()).toEqual([
+      'approval.pending', 'followup.due', 'service.recorded', 'ticket.assigned', 'ticket.created', 'ticket.overdue', 'ticket.refundRequested',
+    ])
+    for (const [, handler] of heard) await expect(handler({ tenantId: 'tenant_24' })).resolves.toBeUndefined()
+    expect(context.logger.warn).toHaveBeenCalledTimes(heard.length)
+    expect(loadCurrent).not.toHaveBeenCalled()
+    expect(context.api.events.emit).not.toHaveBeenCalled()
+  })
+
   it('resolves tenantId from projectId when the payload omits an explicit tenant claim', async () => {
     const context = createContext()
     const loadCurrent = vi.fn(async () => ({

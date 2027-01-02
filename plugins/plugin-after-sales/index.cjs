@@ -16,6 +16,7 @@ const {
 const {
   registerAfterSalesWorkflowHandlers,
 } = require('./lib/workflow-adapter.cjs')
+const { forHostTenant, isMultiOrgStrict } = require('./lib/host-tenant.cjs')
 const {
   resolveFieldPoliciesForUser,
   resolveFieldPolicyRoleSlugs,
@@ -136,6 +137,8 @@ let workflowSubscriptionIds = []
 // --------------------------------------------------------------------------
 
 function getTenantId(context, req, res) {
+  if (isMultiOrgStrict(context)) return context.api.tenant.requireActingOrg(req, res)
+
   const contextTenantId = context
     && context.api
     && context.api.tenant
@@ -789,7 +792,7 @@ async function handleRefundApprovalDecisionCallback(context, input) {
       comment: typeof input?.comment === 'string' ? input.comment : undefined,
     },
   }, {
-    tenantId: resolveTenantIdFromProject(projectId),
+    tenantId: isMultiOrgStrict(context) ? context.api.tenant.getTenantId() : resolveTenantIdFromProject(projectId),
     projectId,
   })
   context.api.events.emit(
@@ -4446,7 +4449,7 @@ module.exports = {
     )
 
     // Communication / events (unchanged from skeleton)
-    context.communication.register('after-sales', {
+    context.communication.register('after-sales', forHostTenant(context, {
       async getManifest() {
         return appManifest
       },
@@ -4704,7 +4707,7 @@ module.exports = {
           deleted: true,
         }
       },
-    })
+    }))
 
     const workflowRuntime = registerAfterSalesWorkflowHandlers(context, {
       appId: appManifest.id,
