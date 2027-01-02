@@ -281,6 +281,7 @@ describe('plugin-elearning runtime state while the master switch is off', () => 
     pinned.setApp((server as unknown as { app: Parameters<typeof pinned.setApp>[0] }).app)
     const response = await request(pinned.url()).get('/api/plugins')
     expect(response.status).toBe(200)
+    expect(response.text).not.toMatch(/reasonCode|switchName|FEATURE_SWITCH_OFF|ELEARNING_ENABLED/)
     const list = (response.body as { list: Array<{ name: string; status: string }> }).list
     return {
       returned: returned.status,
