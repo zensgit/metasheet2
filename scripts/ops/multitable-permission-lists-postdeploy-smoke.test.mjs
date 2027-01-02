@@ -76,10 +76,8 @@ function happyApi({ failPath = '', cleanupStatus = 200, sheetResponseId = 'reque
     }
     if (request.method === 'POST' && request.url === '/api/multitable/sheets') {
       createdSheetId = request.parsedBody?.id || IDS.sheet
-      sendJson(response, 201, {
-        ok: true,
-        data: { sheet: { id: sheetResponseId === 'requested' ? createdSheetId : sheetResponseId } },
-      })
+      if (sheetResponseId && sheetResponseId !== 'requested') createdSheetId = sheetResponseId
+      sendJson(response, 201, { ok: true, data: { sheet: { id: sheetResponseId && createdSheetId } } })
       return
     }
     if (request.method === 'POST' && request.url === '/api/multitable/fields') {
@@ -147,6 +145,19 @@ test('happy path probes all three list contracts and deletes the temporary sheet
     for (const sentinel of [TOKEN, BASE_ID, requests[1].body.id, ...Object.values(IDS)]) {
       assert.equal(evidence.includes(sentinel), false)
     }
+  })
+})
+
+test('a server that names the sheet itself is asked for it by the id of its answer, to the cleanup', async () => {
+  await withApi(happyApi({ sheetResponseId: IDS.sheet }), async (baseUrl, requests) => {
+    const result = await runSmoke(smokeOptions(baseUrl))
+    assert.equal(result.exitCode, 0, JSON.stringify(result.report.summary))
+    assert.notEqual(requests[1].body.id, IDS.sheet)
+    const later = requests.slice(2)
+    for (const { method, body } of later) if (method === 'POST') assert.equal(body.sheetId, IDS.sheet)
+    assert.equal(later.some(request => JSON.stringify(request).includes(requests[1].body.id)), false)
+    assert.deepEqual([requests.at(-1).method, requests.at(-1).path], ['DELETE', `/api/multitable/sheets/${IDS.sheet}`])
+    assert.equal(JSON.stringify(result.report).includes(IDS.sheet), false)
   })
 })
 

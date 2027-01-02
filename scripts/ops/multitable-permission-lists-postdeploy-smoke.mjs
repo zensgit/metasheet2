@@ -250,12 +250,12 @@ export async function runSmoke({
         }
         throw new SetupFailure('sheet', sheet)
       }
+      // The id asked for is what cleanup has if the answer names none. A server in strict organization mode names the
+      // sheet itself: what follows uses the id of its answer.
       sheetId = requestedSheetId
       summary.cleanupRequired = true
-      const returnedSheetId = requireCreatedId('sheet', sheet, sheet.body?.data?.sheet?.id)
-      if (returnedSheetId !== requestedSheetId) {
-        throw new SetupFailure('sheet', sheet, 'UNEXPECTED_RESPONSE_ID')
-      }
+      sheetId = requireCreatedId('sheet', sheet, sheet.body?.data?.sheet?.id)
+      sentinels.push(sheetId)
       break
     }
     if (!sheetId) {

@@ -27,6 +27,22 @@ suite('Multitable bases in strict mode', () => {
   const call = (actor: ActorKey, method: string, path: string, body?: unknown) =>
     fx.call(actor, method, '/api/multitable' + path, { body, headers: { 'x-tenant-id': fx.orgs.a } })
 
+  /** What a request can say about the id of something new: nothing, no id at all, one nobody has, and two that are taken. */
+  const asked: ReadonlyArray<readonly [string, (kind: 'base' | 'sheet' | 'dataSource') => unknown]> = [
+    ['no id', () => undefined], ['an empty one', () => ''], ['a number', () => 7], ['one that is too long', () => 'x'.repeat(51)],
+    ['a free one', kind => `free-${kind}`], ['one the other organization has', kind => fx.objects.a.ids[kind]], ['one its own organization has', kind => fx.objects.b.ids[kind]],
+  ]
+  const source = { name: 'Made by b', type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: 'nowhere' } }
+  const newBase = { kind: 'base', status: 201, body: () => ({ name: 'Made by b' }), pick: (data: any) => data.base.id, table: 'meta_bases', org: 'org_id' } as const
+  const newSheet = {
+    kind: 'sheet', status: 200, body: () => ({ name: 'Made by b', baseId: fx.objects.b.ids.base }), pick: (data: any) => data.sheet.id,
+    table: 'meta_sheets', org: '(SELECT org_id FROM meta_bases WHERE id = base_id)',
+  } as const
+  const creations = {
+    '/api/multitable/bases': newBase, '/api/univer-meta/bases': newBase, '/api/multitable/sheets': newSheet, '/api/univer-meta/sheets': newSheet,
+    '/api/data-sources': { kind: 'dataSource', status: 201, body: () => source, pick: (data: any) => data.id, table: 'data_sources', org: 'tenant_id' },
+  } as const
+
   beforeAll(async () => {
     fx = await createMultiOrgFixture(url!)
     await fx.db.query(`INSERT INTO platform_app_instances
@@ -188,9 +204,11 @@ suite('Multitable bases in strict mode', () => {
     await fx.db.query(`INSERT INTO meta_fields (id, name, type, sheet_id, property) VALUES
       ('old-dangling-link', 'Forward', 'link', $1, '{"foreignSheetId":"future-target"}')`, [sheet])
     try {
+      // The server names the sheet, so nobody makes the one another organization's link points at.
       const created = await call('bAdmin', 'POST', '/sheets', { id: 'future-target', name: 'Target', baseId: fx.objects.b.ids.base })
       expect(created.status, created.text).toBe(200)
-      expect(created.data.data.sheet.id).toBe('future-target')
+      expect(created.data.data.sheet.id).not.toBe('future-target')
+      expect((await fx.db.query("SELECT id FROM meta_sheets WHERE id = 'future-target'")).rows).toEqual([])
     } finally {
       await fx.db.query("DELETE FROM meta_fields WHERE id = 'old-dangling-link'")
     }
@@ -374,29 +392,10 @@ suite('Multitable bases in strict mode', () => {
     }
   })
 
-  it('takes the organization from the verified session on creation, and names the base itself whatever id is asked for', async () => {
-    const [own, theirs] = [fx.objects.b.ids.base!, fx.objects.a.ids.base!]
-    const stored = async (ids: string[]) => (await fx.db.query('SELECT to_jsonb(b) AS row FROM meta_bases b WHERE id = ANY($1) ORDER BY id', [ids])).rows
-    const before = await stored([own, theirs])
-    const made: string[] = []
-    // One nobody has, one the other organization has, one the own organization has: the answers do not tell them apart.
-    for (const id of ['from-b', theirs, own]) {
-      const created = await call('bMember', 'POST', '/bases?orgId=default', { id, name: 'B', orgId: fx.orgs.a })
-      expect(created.status, created.text).toBe(201)
-      made.push(created.data.data.base.id)
-    }
-    expect(new Set([...made, 'from-b', theirs, own]).size).toBe(6)
-    expect((await fx.db.query("SELECT name, org_id FROM meta_bases WHERE id = ANY($1) OR id = 'from-b'", [made])).rows)
-      .toEqual(made.map(() => ({ name: 'B', org_id: fx.orgs.b })))
-    // A template never takes an id from a request. Nor does the code that installs it.
-    const { installMultitableTemplate } = await import('../../src/multitable/template-library')
-    const installed = await installMultitableTemplate({
-      query: (statement, params) => fx.db.query(statement, params), access: { authenticatedTenantId: fx.orgs.b }, templateId: 'project-tracker',
-      baseId: theirs, baseName: 'Installed',
-    }).then(({ base }) => base.id, (error: Error) => error.message)
-    expect((await fx.db.query('SELECT name, org_id FROM meta_bases WHERE id = $1', [installed])).rows, installed).toEqual([{ name: 'Installed', org_id: fx.orgs.b }])
-    expect([theirs, own, ...made]).not.toContain(installed)
-    expect(await stored([own, theirs])).toEqual(before)
+  it('takes the organization from the verified session on creation', async () => {
+    const created = await call('bMember', 'POST', '/bases?orgId=default', { name: 'B', orgId: fx.orgs.a })
+    expect(created.status, created.text).toBe(201)
+    expect((await fx.db.query('SELECT name, org_id FROM meta_bases WHERE id = $1', [created.data.data.base.id])).rows).toEqual([{ name: 'B', org_id: fx.orgs.b }])
     expect((await call('noOrg', 'POST', '/bases', { name: 'unbound' })).code).toBe('SESSION_ORG_REQUIRED')
     const assigned = await call('aAdmin', 'POST', '/bases', { name: 'Assigned', ownerId: fx.users.aMember })
     expect(assigned.status).toBe(201)
@@ -404,39 +403,65 @@ suite('Multitable bases in strict mode', () => {
     expect(foreign.status).toBe(404)
   })
 
-  it('names a new data source itself, and tries one that is not saved without asking for an id', async () => {
-    const [own, theirs] = [fx.objects.b.ids.dataSource!, fx.objects.a.ids.dataSource!]
-    const stored = async () => (await fx.db.query('SELECT to_jsonb(d) AS row FROM data_sources d WHERE id = ANY($1) ORDER BY id', [[own, theirs]])).rows
-    const source = { name: 'Made by b', type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: 'nowhere' } }
-    const make = (id?: unknown) => fx.call('bMember', 'POST', '/api/data-sources', { body: { ...(id === undefined ? {} : { id }), ...source } })
-    const before = await stored()
-    const made: string[] = []
-    for (const id of [undefined, '', 7, 'from-b', theirs, own]) {
-      const reply = await make(id)
-      expect(reply.status, `${id} ${reply.text}`).toBe(201)
-      made.push(reply.data.data.id)
-      expect((await fx.call('bMember', 'GET', `/api/data-sources/${reply.data.data.id}`)).data.data).toMatchObject({ id: reply.data.data.id, name: source.name })
-    }
-    expect(new Set([...made, 'from-b', theirs, own]).size).toBe(9)
-    expect((await fx.db.query("SELECT tenant_id FROM data_sources WHERE id = ANY($1) OR id = 'from-b'", [made])).rows)
-      .toEqual(made.map(() => ({ tenant_id: fx.orgs.b })))
-    expect(await stored()).toEqual(before)
-    expect((await fx.call('bMember', 'POST', '/api/data-sources/test', { body: source })).data.data.success).toBe(false)
+  // One case for each, so that what one of them answers does not hide what the next one does.
+  describe.each(Object.entries(creations))('POST %s in strict mode', (route, { kind, status, body, pick, table, org }) => {
+    const make = (id: unknown) => fx.call('bMember', 'POST', route, { body: { ...(id === undefined ? {} : { id }), ...body() } })
+    it.each(asked)('names what it makes itself when it is asked for %s', async (_what, idFor) => {
+      const taken = [fx.objects.a.ids[kind]!, fx.objects.b.ids[kind]!]
+      const stored = async () => (await fx.db.query(`SELECT to_jsonb(t) AS row FROM ${table} t WHERE id = ANY($1) ORDER BY id`, [taken])).rows
+      const before = await stored()
+      const reply = await make(idFor(kind))
+      expect([reply.status, reply.code], reply.text).toEqual([status, undefined])
+      const id = pick(reply.data.data)
+      expect([...taken, `free-${kind}`, '', '7', 'x'.repeat(51)]).not.toContain(id)
+      expect((await fx.db.query(`SELECT ${org} AS org FROM ${table} WHERE id = ANY($1)`, [[id, `free-${kind}`]])).rows).toEqual([{ org: fx.orgs.b }])
+      expect(await stored()).toEqual(before)
+      // But for the id the server gave, the answer is that to a request that asked for none.
+      const unasked = await make(undefined)
+      expect(reply.text.replaceAll(id, '<id>')).toBe(unasked.text.replaceAll(pick(unasked.data.data), '<id>'))
+    })
   })
 
-  it('keeps the id a request asks for in compatibility mode, and says when it is taken', async () => {
-    const source = { name: 'Asked', type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: 'nowhere' } }
+  it.each(asked)('tries a data source that is not saved without a word about its id when it is asked for %s', async (_what, idFor) => {
+    const id = idFor('dataSource')
+    const reply = await fx.call('bMember', 'POST', '/api/data-sources/test', { body: { ...(id === undefined ? {} : { id }), ...source } })
+    expect([reply.status, reply.data?.data?.success], reply.text).toEqual([200, false])
+  })
+
+  it('installs a template under an id of its own, whatever id the code that installs it is given', async () => {
+    const theirs = fx.objects.a.ids.base!
+    const stored = async () => (await fx.db.query('SELECT to_jsonb(b) AS row FROM meta_bases b WHERE id = $1', [theirs])).rows
+    const before = await stored()
+    const { installMultitableTemplate } = await import('../../src/multitable/template-library')
+    const installed = await installMultitableTemplate({
+      query: (statement, params) => fx.db.query(statement, params), access: { authenticatedTenantId: fx.orgs.b }, templateId: 'project-tracker',
+      baseId: theirs, baseName: 'Installed',
+    }).then(({ base }) => base.id, (error: Error) => error.message)
+    expect((await fx.db.query('SELECT name, org_id FROM meta_bases WHERE id = $1', [installed])).rows, installed).toEqual([{ name: 'Installed', org_id: fx.orgs.b }])
+    expect(installed).not.toBe(theirs)
+    expect(await stored()).toEqual(before)
+  })
+
+  it.each(Object.entries(creations))('keeps the id a request asks for in compatibility mode, and says when it is taken: POST %s', async (route, { status, body, pick }) => {
+    const make = (id: unknown) => fx.call('bMember', 'POST', route, { body: { id, ...body() } })
     const id = `asked-${randomUUID()}`
     mode.strict = false
     try {
-      for (const [path, body] of [['/api/multitable/bases', { name: 'Asked' }], ['/api/data-sources', source]] as const) {
-        const made = await fx.call('bMember', 'POST', path, { body: { id, ...body } })
-        expect([made.status, made.data.data.base?.id ?? made.data.data.id], path).toEqual([201, id])
-        const again = await fx.call('bMember', 'POST', path, { body: { id, ...body } })
-        expect([again.status, again.code], path).toEqual([409, 'CONFLICT'])
-      }
-      expect((await fx.call('bMember', 'POST', '/api/data-sources', { body: source })).status).toBe(400)
-      expect((await fx.call('bMember', 'POST', '/api/data-sources/test', { body: source })).status).toBe(400)
+      const made = await make(id)
+      expect([made.status, made.status === status ? pick(made.data.data) : made.text]).toEqual([status, id])
+      const again = await make(id)
+      expect([again.status, again.code]).toEqual([409, 'CONFLICT'])
+      const malformed = await make('')
+      expect([malformed.status, malformed.code]).toEqual([400, 'VALIDATION_ERROR'])
+    } finally {
+      mode.strict = true
+    }
+  })
+
+  it('needs an id for a data source in compatibility mode, saved or not', async () => {
+    mode.strict = false
+    try {
+      for (const route of ['/api/data-sources', '/api/data-sources/test']) expect((await fx.call('bMember', 'POST', route, { body: source })).status, route).toBe(400)
     } finally {
       mode.strict = true
     }
