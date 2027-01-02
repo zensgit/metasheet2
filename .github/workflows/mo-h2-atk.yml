@@ -1,0 +1,73 @@
+name: Probe MO-H2 attack (e96da0df24)
+
+on:
+  push:
+    branches: [probe/mo-h2-e96da0df24-atk-1]
+
+concurrency:
+  group: probe-mo-h2-e96da0df24-atk-1
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  probe-mo-h2-db:
+    name: MO-H2 references attack
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Start Postgres
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 14
+          user: postgres
+
+      - name: Create test database
+        run: |
+          dropdb -U postgres --if-exists metasheet_test
+          createdb -U postgres metasheet_test
+
+      - name: Run MO-H2 attack suite
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+          ATTENDANCE_SCHEDULER_ENABLED: 'false'
+        run: |
+          set -o pipefail
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/org-h2-attack.db.test.ts --reporter=verbose
