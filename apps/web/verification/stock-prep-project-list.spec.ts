@@ -21,7 +21,7 @@ const samples = [
 ]
 const cardFor = (page: Page, index: number) => page.locator(`[data-testid="${home}-card"][data-project-no="${samples[index].projectNo}"]`)
 
-async function openRegisteredProjects(page: Page, options: { archived?: number; unlisted?: number; overview?: 'ready' | 'absent' } = {}) {
+async function openRegisteredProjects(page: Page, options: { archived?: number; unlisted?: number; overview?: 'ready' | 'absent'; exports?: URL[] } = {}) {
   const log = await installStockPrepRoutes(page, 'ready')
   const reads: string[] = []
   const state: { failure?: 'rebound' | 'forbidden' | 'todo' | 'missing' } = {}
@@ -43,6 +43,16 @@ async function openRegisteredProjects(page: Page, options: { archived?: number; 
   await page.route(url => url.pathname.startsWith('/api/integration/stock-preparation/'), route => {
     const url = new URL(route.request().url())
     const path = url.pathname
+    if (path === base + '/prep-lines/export' && options.exports) {
+      expect(route.request().method()).toBe('GET')
+      options.exports.push(url)
+      return route.fulfill({
+        status: 200,
+        headers: { 'Content-Disposition': 'attachment; filename="bom-reconciliation-synthetic.xlsx"' },
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        body: 'synthetic workbook',
+      })
+    }
     const index = items.findIndex(item => path === base + '/projects/' + item.projectNo + '/target')
     if (path !== base + '/operator/projects' && path !== base + '/project-targets' && index < 0) return route.fallback()
     expect(route.request().method()).toBe('GET')
@@ -177,18 +187,8 @@ test('按登记表核对项目状态、有效明细、更新日期及导出前�
 })
 
 test('在导出预览中选 BOM 对账，下载后重新打开仍默认物料清单', async ({ page }, testInfo) => {
-  await openRegisteredProjects(page)
   const requests: URL[] = []
-  await page.route(url => url.pathname.endsWith('/stock-preparation/prep-lines/export'), route => {
-    expect(route.request().method()).toBe('GET')
-    requests.push(new URL(route.request().url()))
-    return route.fulfill({
-      status: 200,
-      headers: { 'Content-Disposition': 'attachment; filename="bom-reconciliation-synthetic.xlsx"' },
-      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      body: 'synthetic workbook',
-    })
-  })
+  const { log } = await openRegisteredProjects(page, { exports: requests })
   const open = cardFor(page, 2).getByTestId(home + '-card-action')
   await open.click()
   const dialog = page.getByRole('dialog', { name: '导出预览' })
@@ -208,12 +208,14 @@ test('在导出预览中选 BOM 对账，下载后重新打开仍默认物料清
   await page.getByTestId('stock-prep-export-confirm').click()
   expect((await download).suggestedFilename()).toBe('bom-reconciliation-synthetic.xlsx')
   expect(requests).toHaveLength(1)
+  expect(requests[0].pathname).toBe('/api/integration/stock-preparation/prep-lines/export')
   expect(requests[0].searchParams.get('projectNo')).toBe(samples[2].projectNo)
   expect(requests[0].searchParams.get('layout')).toBe('reconciliation')
   await open.click()
   await expect(material).toBeChecked()
   await page.keyboard.press('Escape')
   expect(requests).toHaveLength(1)
+  expectNoUnmockedRoutes(log)
 })
 
 async function expectProjectSheet(page: Page, index: number) {
