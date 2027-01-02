@@ -177,6 +177,26 @@ jobs:
                 plugins/plugin-integration-core/lib/yida-rule-template.mjs|\
                 plugins/plugin-integration-core/lib/yida-static-plan.mjs|\
                 plugins/plugin-integration-core/lib/yida-material-code.mjs|\
+                scripts/ops/stock-prep-joint-reconciliation.mjs|\
+                scripts/ops/fixtures/stock-prep-joint.cjs|\
+                scripts/ops/fixtures/stock-prep-joint-report.html|\
+                scripts/ops/fixtures/stock-prep-position-register.json|\
+                plugins/plugin-integration-core/lib/stock-preparation-joint-reconciliation.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-position-map.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-reservation-reconciliation.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-inventory-basis.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-inventory-snapshot.cjs|\
+                plugins/plugin-integration-core/lib/adapters/k3-wise-sqlserver-channel.cjs|\
+                plugins/plugin-integration-core/lib/contracts.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-common.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-project-targets.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-unit-context.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-manual-rows.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-org-shortage.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-bom-reconciliation.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-bom-expansion.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-quantity.cjs|\
+                plugins/plugin-integration-core/lib/stock-preparation-shortage.cjs|\
                 scripts/ops/stock-prep-browser-ci-wiring.test.mjs|\
                 .github/workflows/stock-prep-browser-verify.yml)
                   relevant=true

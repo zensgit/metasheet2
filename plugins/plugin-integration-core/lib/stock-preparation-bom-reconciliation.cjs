@@ -26,8 +26,8 @@ function invalid() {
 
 // A position in the project, never a claim to know the native PLM relationship id.
 // The entire chain distinguishes children of two otherwise identical assemblies.
-function position(row) {
-  if (row.source !== ROW_SOURCES.PLM || !valid(row.path) || typeof row.idempotencyKey !== 'string') return null
+function bomPosition(row) {
+  if (!valid(row.path) || typeof row.idempotencyKey !== 'string') return null
   let path
   let configs
   try {
@@ -75,8 +75,14 @@ function disputedKey(key) {
   } catch { return key }
 }
 
+function bomPositionId(tenantId, key) {
+  return 'bom-v1-' + createHash('sha256').update(JSON.stringify([tenantId, key])).digest('hex')
+}
+
 function projectLines(tenantId, rows, notes) {
-  const lines = rows.map(row => ({ row, pos: position(row), continued: notes?.has(row.recordId) }))
+  const lines = rows.map(row => ({
+    row, pos: row.source === ROW_SOURCES.PLM ? bomPosition(row) : null, continued: notes?.has(row.recordId),
+  }))
   const seen = new Set()
   const duplicates = new Set()
   const legacy = new Set()
@@ -117,7 +123,7 @@ function projectLines(tenantId, rows, notes) {
     else if (disputed.has(pos.key) || duplicates.has(pos.slot)) issues.push('安装位置重复')
     else if (pos.parent && !ids.has(pos.parent)) issues.push('上级未定位')
     else {
-      id = 'bom-v1-' + createHash('sha256').update(JSON.stringify([tenantId, pos.key])).digest('hex')
+      id = bomPositionId(tenantId, pos.key)
       parentId = ids.get(pos.parent) || ''
       ids.set(pos.key, id)
     }
@@ -165,4 +171,4 @@ function createBomReconciliation({ context, operatorId, tenantId, projectNo, tar
   return { authorize, project, build: (rows, notes) => projectLines(tenantId, rows, notes) }
 }
 
-module.exports = { createBomReconciliation }
+module.exports = { createBomReconciliation, bomPosition, bomPositionId }

@@ -244,4 +244,7 @@ async function readStockPreparationInventory({ now = () => new Date(), ttlMs, ..
   }, { now: finishedAt, ttlMs })
 }
 
-module.exports = { readStockPreparationInventory, isInventorySnapshotFresh, inventorySnapshotAt, inventorySnapshotRemainingMs }
+module.exports = {
+  readStockPreparationInventory, isInventorySnapshotFresh, inventorySnapshotAt, inventorySnapshotRemainingMs,
+  inventoryTimestamp: timestamp,
+}

@@ -91,4 +91,4 @@ function inventoryBasis(row, netAvailable) {
   return basis
 }
 
-module.exports = { BATCH_LIMIT, BATCH_COLUMNS, inventoryMode, createDetailIndex, inventoryBasis }
+module.exports = { BATCH_LIMIT, BATCH_COLUMNS, inventoryMode, createDetailIndex, inventoryBasis, inventoryKey: key }

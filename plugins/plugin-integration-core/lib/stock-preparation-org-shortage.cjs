@@ -371,8 +371,10 @@ function materialResult(material, inventory, scope, warehouse, warehouseInStock)
   }
 }
 
-function summarize(materials, snapshot, warehouseCode, projects) {
-  const { tenant, ledger, inventorySnapshot, dataAsOf } = snapshot
+// Both the live shortage page and a frozen read-only reconciliation share the same
+// code, unit, warehouse and single-deduction rules. Only the live page adds cache metadata.
+function matchInventory(materials, snapshot, warehouseCode) {
+  const { tenant, ledger, inventorySnapshot } = snapshot
   const stock = new Map()
   let warehouseInStock = false
   for (const row of snapshot.inventory) {
@@ -401,6 +403,23 @@ function summarize(materials, snapshot, warehouseCode, projects) {
     } else if ((a.demand === null) !== (b.demand === null)) return a.demand === null ? 1 : -1
     return compare(a.componentCode === null, b.componentCode === null) || compare(a.componentCode, b.componentCode)
   })
+  return { items, reviewCount, warehouseInStock, codeMatch }
+}
+
+function matchBomPositions(positions, snapshot, warehouseCode) {
+  const materials = new Map()
+  for (const row of positions) {
+    const project = {
+      projectNo: row.projectNo, hasUnit: true, targetId: row.projectNo, sheetId: snapshot.inventorySnapshot,
+    }
+    addDemand(materials, project, row, row.positionId, row.componentCode)
+  }
+  return matchInventory(materials, snapshot, warehouseCode)
+}
+
+function summarize(materials, snapshot, warehouseCode, projects) {
+  const { inventorySnapshot, dataAsOf } = snapshot
+  const { items, reviewCount, warehouseInStock, codeMatch } = matchInventory(materials, snapshot, warehouseCode)
   const incomplete = projects.filter(p => p.sample.reason).map(p => ({ projectNo: p.projectNo, reason: p.sample.reason }))
   const summary = {
     inventorySnapshot, dataAsOf, warehouseCode,
@@ -522,4 +541,4 @@ async function readOrgShortage(deps, { page, pageSize }) {
   }
 }
 
-module.exports = { readOrgShortage }
+module.exports = { readOrgShortage, matchBomPositions }

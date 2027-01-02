@@ -21,7 +21,7 @@ const { createStockPreparationProjectTargetStore } = plugin(lib + 'stock-prepara
 const { createStockPreparationPackInstallStore } = plugin(lib + 'stock-preparation-pack-install-store.cjs')
 const { createStockPreparationContinuationStore } = plugin(lib + 'stock-preparation-continuation-store.cjs')
 const { createStockPreparationRefreshGovernance } = plugin(lib + 'stock-preparation-refresh-governance.cjs')
-const { PLM_STOCK_PREPARATION_BOM_READ_PLAN: plan } = plugin(lib + 'stock-preparation-bom-expansion.cjs')
+const { expandPlmProjectBom, PLM_STOCK_PREPARATION_BOM_READ_PLAN: plan } = plugin(lib + 'stock-preparation-bom-expansion.cjs')
 const { PLM_STOCK_PREPARATION_ACTION_ID: actionId } = plugin(lib + 'stock-preparation-table-actions.cjs')
 const support = lib + '../__tests__/support/'
 const { part, project } = plugin(support + 'stock-preparation-continuation-fixtures.cjs')
@@ -90,12 +90,14 @@ export async function createShortageDemo(context: PluginContext) {
     ...plan, part: { ...plan.part, designUnitField: 'Unit' },
     bomDetail: { ...plan.bomDetail, designUnitField: 'UsageUnit', relationshipIdField: 'LineId', relationshipConfigField: 'Position' },
   }
+  const expand = (projectNo: string) => expandPlmProjectBom({ projectNo, readPlan, sourceAdapter: plm() })
   const admin = { id: 'synthetic-admin', tenantId, permissions: ['integration:admin'] }
   const actor = { id: 'synthetic-puller', tenantId, permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'] }
   const sheets = new Set<string>()
   const asOf = new Date().toISOString()
   const input = stock(tenantId, asOf)
-  const state = { reads: 0, now: Date.parse(asOf), input, drift: false, failOnRead: 0 }
+  const captures: (typeof input)[] = []
+  const state = { reads: 0, captures, now: Date.parse(asOf), input, drift: false, failOnRead: 0 }
   const system = {
     id: 'stock-' + tenantId, name: 'Synthetic stock',
     kind: 'erp:k3-wise-sqlserver',
@@ -119,6 +121,7 @@ export async function createShortageDemo(context: PluginContext) {
       if (state.reads === state.failOnRead) throw new Error('Synthetic inventory query failed')
       const records = structuredClone(input)
       if (state.drift && state.reads % 2 === 0) records[0].OnHand = '7'
+      captures.push(structuredClone(records))
       return { records }
     } },
   })
@@ -252,5 +255,5 @@ export async function createShortageDemo(context: PluginContext) {
     await q('DELETE FROM meta_sheets WHERE base_id = $1', [baseId])
     await q('DELETE FROM meta_bases WHERE id = $1', [baseId])
   }
-  return { tenantId, state, pull, apply, fillNote, invoke, actor, warehouse, checkDeliveryHistory, dispose }
+  return { tenantId, state, expand, pull, apply, fillNote, invoke, actor, warehouse, ledger, asOf, checkDeliveryHistory, dispose }
 }

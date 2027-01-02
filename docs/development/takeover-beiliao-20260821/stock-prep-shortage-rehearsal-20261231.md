@@ -2,6 +2,36 @@
 
 本轮只向一次性测试库写入两组合成项目。PLM 使用合成 BOM，K3 使用合成库存查询结果。真实数据读取、部署、对外写入均未开启。演示账号只代表合成身份，不能作为客户权限验证的证据。
 
+## 同一截止时间的离线联合对账
+
+在仓库根目录用 Node 20 运行。以下命令只认内置合成场景，不接收文件路径、连接参数或客户导出。生成的页面可独立打开，不需要后台或数据库。
+
+```sh
+mkdir -p artifacts
+node scripts/ops/stock-prep-joint-reconciliation.mjs --html > artifacts/stock-prep-joint.html
+node scripts/ops/stock-prep-joint-reconciliation.mjs --scenario baseline --json
+node scripts/ops/stock-prep-joint-reconciliation.mjs --scenario aligned --strict
+node plugins/plugin-integration-core/__tests__/stock-preparation-joint-reconciliation.test.cjs
+```
+
+1. 打开[物料与缺口](../../pr/stock-prep-joint-materials.png)。统一业务截止时间为北京时间 2027 年 1 月 2 日 08 时，对应 `2027-01-02T00:00:00.000Z`。两个项目共 5 个非空需求编码，4 个在库存中命中，3 个编码和单位都可比。钢料缺 5.25 kg，垫圈缺 4 件。新件无匹配编码，线缆为米与卷，两项待核都不出缺口。
+2. 看[预留与库位](../../pr/stock-prep-joint-reservations.png)。钢料默认仓的独立控制额、分摊合计、库存已扣预留均为 1.25 kg。批次 001 在 L1、L2 分别预留 0.75、0.25 kg，批次 002 在 L1 预留 0.25 kg。只从现存 6.25 kg 扣一次。垫圈仅他仓有货，默认仓已核实，且控制表明确为零行、零预留，方可按本仓零可用核算。
+3. 看[安装位置](../../pr/stock-prep-joint-positions.png)。4 条根件不编造明细 ID。项目一的左、右子件分别保留原生文本 `001`、`002`。展开标识可核查父位置。先对照来源和独立登记册，再比较工作簿路径、编码、单位、单层用量和总数量。位置稳定仍需核对用量。
+4. 切换到 `aligned`。合成 K3 将线缆按米计量，并为新件提供明确的零库存行和零预留。此时 5 个编码和单位均可比，新件缺 5 件。未在程序内换算米和卷。全部可比仍可有备料缺口。
+5. 切到 [同料多单位](../../pr/stock-prep-joint-mixed.png)（`mixed`）。两个库位合计预留 1 kg，另一个库位预留 250 g。在「预留与库位」按编码和单位切换，两组分别核平。钢料缺口待核，其余 4 种物料继续计算。禁止跨单位汇总，禁止用不同单位重复登记同一物理位置。
+6. 依次切换异常场景。替换原生 ID、改变位置用量、修改控制总额、同批错分预留、[等量错配位置](../../pr/stock-prep-joint-blocked.png)、偏移 1 毫秒、两遍库存变化、默认仓未核实，均须阻断整次核算，不保留上一场景的数字。`allocation` 中，批次 001 的 L1 库存预留为 0.75 kg，分摊为 0.25 kg。`misplaced` 中两笔均为 0.25 kg，报告分别列出库存与分摊的批号、库位和辅助属性。
+
+不加 `--strict` 时，退出成功表示演练已执行。加上该参数后，选择的场景全部可比返回 0，有待核项返回 1，整批阻断返回 2。参数错误返回 64。JSON 中 `matchedCodes` 仅计编码命中，可比数为 `items.length - reviewCount`。仅 K3 存在的编码单列在 `inventoryOnly`，不并入需求分母。
+
+### 合成来源与复核约束
+
+- [合成输入](../../../scripts/ops/fixtures/stock-prep-joint.cjs)通过内存读取器展开两份 PLM BOM，并回放两次 K3 明细。组织、账套、项目、默认仓都要核实。PLM 每个项目、[独立位置登记册](../../../scripts/ops/fixtures/stock-prep-position-register.json)、默认仓设置、控制表、分摊明细及两遍库存的每行均须命中同一业务时点。只接受 UTC 秒或三位毫秒的 Z 格式。不得拿导出时间、最早一行或缓存有效期代替。
+- 登记册来自两份已核对的合成工作簿和来源明细。位置 ID 与「项目、父位置、原生明细 ID」双向唯一。复用组件可以在不同父位置重复原生明细 ID。发现缺行、换号、换位或用量变化必须复查，不能按本次输入自动重建登记册。图号或单位列存在但双方均为空时，仅该物料待核。登记册缺列或与来源不一致时仍阻断。
+- 合成读取器在展开前复核根订单数量和单层用量的十进制文本。尾随零不影响结果。若转成表内数值会丢失有效数字，则停止本次核对。展开总量沿用备料表的精度。
+- 默认仓设置、控制行和分摊行都带 `TenantKey`、`LedgerKey`、`Warehouse`、`DataAsOf`。每个本仓物料及仅在他仓命中的需求物料，按 `FItemID`、`MaterialCode`、`InventoryUnit` 核对一条独立控制记录。`DetailCount` 包括零预留库存行，`ReservedTotal` 是该仓该料该单位的十进制文本，不跨单位加总。
+- 分摊沿用同一物料维度，另带 `ReservationKey`、`BatchNo`、`LocationCode`、`AuxiliaryKey`、`Allocated`。由来源预先按位置归集，每条正预留只对应一个分摊键。核对位置、分摊数量、总额和条数，拒绝重复、遗漏、孤立分摊及单位置超额。零预留不配分摊。这里不推算项目配额或出库顺序。
+- [数据库集成回归](../../../packages/core-backend/tests/integration/stock-preparation-shortage-realdb.cases.ts)另在隔离测试库中读取实际合成导出和库存两遍记录，对比既有缺口接口。离线命令不会调用刷新或写入接口。以上为合成协议，未验证客户字段、来源能否提供冻结视图或是否有独立控制表。
+
 ## 离线复验
 
 使用 Node 20、仓库依赖和一次性 PostgreSQL 16 测试库。数据库必须专供测试，使用与 `.github/workflows/plugin-tests.yml` 中多维表集成任务相同的迁移基线。回归会在测试库写入合成数据，审计记录只追加，结束后销毁临时库。不要指向已有实例。
@@ -13,7 +43,7 @@ pnpm --filter @metasheet/web exec vitest run tests/StockPreparationShortageView.
 pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep-verification.config.ts stock-prep-shortage.spec.ts
 ```
 
-第二条使用 CI 测试库环境，须看到 8 项 `synthetic-shortage` 用例实际通过。后台测试通过插件路由建表、试算、确认写入、导出和汇总。浏览器回归使用合成响应，单独核对页面行为。最后一条命令可去掉文件名，运行整组备料浏览器回归。
+第二条使用 CI 测试库环境，须看到 9 项 `synthetic-shortage` 用例实际通过。后台测试通过插件路由建表、试算、确认写入、导出和汇总。浏览器回归使用合成响应，单独核对页面行为。最后一条命令可去掉文件名，运行整组备料浏览器回归。
 
 另用专属空库复验 [PLM 归档测试](../../../packages/core-backend/tests/integration/stock-preparation-selected-append-realdb.test.ts) 中的 `archives a paired name and model write` 两项。测试文件的 `isolatedDatabase` 约束了本机测试实例和端口，未设置 `ISOLATED_PORT` 时整组跳过。名称和规格一起变化时，人工确认仍只包含这两项。核对来料批次与主表的单位，并检查恢复用的执行记录同时覆盖名称、规格和单位。
 
@@ -61,7 +91,7 @@ pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep
 | SYN-W01 | 002 | L1 | 0.75 | 0.25 | 0.5 | 是 |
 | SYN-W02 | 001 | L1 | 100 | 0 | 100 | 否 |
 
-- 默认仓代码须与完整快照中的仓库匹配。整份快照没有该仓时保留可核实的需求，所有缺口待核。默认仓存在且同一物料仅在别仓出现，编码、内部标识和单位均无冲突时，本仓按零计算。全表查无此料、单位不符、预留不明或单条净库存为负时待核。
+- 默认仓代码须与完整快照中的仓库匹配。整份快照没有该仓时保留可核实的需求，所有缺口待核。默认仓存在且同一物料仅在别仓出现，编码、内部标识和单位均无冲突时，本仓按零计算。全表查无此料、单位不符、默认仓预留不明或默认仓单条净库存为负时待核。他仓只参与物料身份与单位核对，不据此确认他仓可用量。
 - 汇总前逐行从现存中扣除已分摊预留。默认仓 3 条明细归为 2 批，批 001 可用 4.5 kg，批 002 可用 0.5 kg。两个项目只共用这 5 kg 一次。需求 10.25 kg，缺口 5.25 kg。在途 12 kg 不参与抵扣。
 - 更换默认仓后按同一有效快照重新计算。超过 20 批时只列完整总量、明细数和批数，避免把截断的清单当作全部。旧视图不能验证批数，页面单独说明。批次汇总不分配出库批次。
 - 合成回归还会复制库位、重复预留分摊键、改为整仓预留。每次均须拒绝整次刷新。只可继续使用仍有效、来源一致的上一份已验证快照。
@@ -74,7 +104,7 @@ pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep
 | --- | --- | --- |
 | 业务负责人和信息部 | 分别批准 PLM 和 K3 的时间窗、组织、项目范围、账套、默认仓、只读对象和操作次数。确认执行人、复核人、撤销和留存方式 | 范围不明、未获批、授权过期或已用尽 |
 | PLM | 确认项目匹配字段、根订单数量、BOM 父子关系、用量、物料编码、明细行和物料单位。明细有单位时优先，空时回退到物料。逐项核实 `readPlan.part.codeField` 与 K3 物料编码是否使用同一业务键 | 同名异义、用图号代替物料编码未经确认、单位缺失或项目未拉全 |
-| K3 | 使用获批的唯一只读库存视图。确认组织与账套过滤，`MaterialCode` 和 `FItemID` 一一对应，`RecordKey` 能区分批次和库位，单位与 PLM 数量同口径 | 跨范围、重复键、默认仓不在库存中、负库存、预留来源不明 |
+| K3 | 使用获批的唯一只读库存视图。确认组织与账套过滤，`MaterialCode` 和 `FItemID` 一一对应，`RecordKey` 能区分批次和库位，单位与 PLM 数量同口径 | 跨范围、重复键、默认仓不在库存中、默认仓负库存或预留来源不明 |
 | 双方复核 | 按同一截止时间对照。核对项目数、各项目行数、非空去重编码、未填编码行、跨仓匹配、单位冲突、待核原因、可用量与缺口。保留十进制精度，不同单位分开核对 | 任一页缺失、重复、快照或计算时间变化、人工抽核差异未解释 |
 
 ### 字段对照
@@ -102,7 +132,7 @@ pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep
 | `LocationCode`, `AuxiliaryKey` | 无库位或辅助属性时填 NULL。物料内部 ID、仓库、批号、库位与辅助属性组合唯一。不得过滤有预留的零现存记录 |
 | `ReservedScope`, `ReservationKey` | 预留状态为 `ok` 时必须为 `detail`。正预留提供账套内唯一的明细分摊键，零预留键为 NULL。无法分摊时提供对应的不可用状态，预留量和这两列均为 NULL |
 
-[库存明细核对逻辑](../../../plugins/plugin-integration-core/lib/stock-preparation-inventory-basis.cjs)要求标识为无首尾空白、无控制字符的文本，最多 128 个 UTF-16 代码单元。两遍读取逐键比对所有明细列。预留应由来源先分摊并逐位置汇总，不能给每条明细另造一个键再重复整仓预留。唯一性检查不能替代与来源的预留控制总额对账。未来窗口还须核实单位、冻结库存处理和在途归属，由数据负责人确认视图口径。
+[库存明细核对逻辑](../../../plugins/plugin-integration-core/lib/stock-preparation-inventory-basis.cjs)要求标识为无首尾空白、无控制字符的文本，最多 128 个 UTF-16 代码单元。两遍读取逐键比对所有明细列。预留应由来源先分摊并逐位置汇总，不能给每条明细另造一个键再重复整仓预留。还须按上文的独立控制表与分摊明细交叉核对。未来窗口还须核实单位、冻结库存处理和在途归属，由数据负责人确认视图口径。
 
 ### 演练与真实窗口的边界
 
