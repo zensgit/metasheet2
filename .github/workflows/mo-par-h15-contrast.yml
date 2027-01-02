@@ -1,0 +1,112 @@
+name: MO-par scratch H15 contrast
+on: [push]
+concurrency: { group: "mo-par-scratch-contrast-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  contrast:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - name: Types of the changed test file
+        working-directory: packages/core-backend
+        run: |
+          echo '{"extends":"./tsconfig.json","compilerOptions":{"noEmit":true,"incremental":false,"skipLibCheck":true},"include":["src/types/**/*.d.ts","types/**/*"],"exclude":["node_modules"],"files":["tests/integration/sessionless-entry-org.db.test.ts","tests/integration/sessionless-entry-closed-org.db.test.ts","tests/org-isolation/entry-points/credentials.ts"]}' > tsconfig.__local.json
+          NODE_OPTIONS=--max-old-space-size=6000 npx tsc -p tsconfig.__local.json > /tmp/tsct.log 2>&1 || true
+          grep 'error TS' /tmp/tsct.log | cut -c1-200 | head; echo "test tsc errors $(grep -c 'error TS' /tmp/tsct.log)"; rm tsconfig.__local.json
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - name: Record on the base, compare, then the source before and one weakening at a time
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        run: |
+          cat > /tmp/contrast.mjs <<'SCRIPT'
+          import { execFileSync } from 'node:child_process'
+          import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs'
+          const weak = [{"id": "closed-org-passes", "file": "packages/core-backend/src/org/org-membership.ts", "old": "SELECT 1 FROM orgs WHERE org_id = $1 AND status = 'active'", "new": "SELECT 1 FROM orgs WHERE org_id = $1 AND status <> 'suspended'"}, {"id": "compat-form-takes-strict-path", "file": "packages/core-backend/src/routes/univer-meta.ts", "old": "  if (!isMultiOrgStrict()) return { effectiveAccess: anonymous, sheetLiveness: requestLiveness }\n", "new": ""}, {"id": "compat-comment-scope-asked", "file": "packages/core-backend/src/routes/comments.ts", "old": "  if (isMultiOrgStrict() && req.apiTokenId && !await allowOapiTarget(req, res, spreadsheetId)) return null\n", "new": "  if (req.apiTokenId && !await allowOapiTarget(req, res, spreadsheetId)) return null\n"}]
+          const BASE = '0a723bd801d3b1afed72251e1d585bd0561f18d2', BEFORE = '6399c4173e9d5ca988ab209bae9da618d0e6cddd'
+          const back = 'packages/core-backend'
+          const main = 'tests/integration/sessionless-entry-org.db.test.ts'
+          const bases = 'tests/integration/multitable-org-fence-bases.db.test.ts'
+          const closed = 'tests/integration/sessionless-entry-closed-org.db.test.ts'
+          const golden = back + '/tests/fixtures/sessionless-entry-compatibility-answers.json'
+          const git = (...a) => execFileSync('git', a, { stdio: 'inherit' })
+          const source = rev => git('checkout', '-q', rev, '--', back + '/src')
+          const COMPAT = 'answers the same requests in compatibility mode'
+          function run(label, files, only) {
+            mkdirSync(back + '/artifacts', { recursive: true })
+            const out = back + '/artifacts/' + label + '.json'
+            try {
+              execFileSync('pnpm', ['--filter', '@metasheet/core-backend', 'exec', 'vitest', 'run', '--config', 'vitest.integration.config.ts', ...files,
+                ...(only ? ['-t', only] : []), '--reporter=dot', '--reporter=json', '--outputFile.json=artifacts/' + label + '.json'], { stdio: 'inherit' })
+            } catch {}
+            if (!existsSync(out)) return { passed: 0, names: ['no report'] }
+            let passed = 0; const names = []
+            for (const suite of JSON.parse(readFileSync(out, 'utf8')).testResults) {
+              if (suite.status === 'failed' && !suite.assertionResults.some(t => t.status === 'failed')) names.push('suite :: ' + String(suite.message).slice(0, 300))
+              for (const t of suite.assertionResults) {
+                if (t.status === 'passed') passed += 1
+                else if (t.status === 'failed') names.push(t.title + ' :: ' + t.failureMessages.map(m => String(m).split('\n')[0].replace(/\x1b\[[0-9;]*m/g, '').slice(0, 170)).join(' || '))
+              }
+            }
+            return { passed, names }
+          }
+          const lines = []; let bad = false
+          const report = (label, r, wanted) => {
+            const ok = wanted.length === 0 ? r.names.length === 0 && r.passed > 0
+              : wanted.every(w => r.names.some(n => n.startsWith(w))) && r.names.length === wanted.length
+            bad ||= !ok
+            lines.push('RESULT ' + label + ' passed=' + r.passed + ' failed=' + r.names.length + (ok ? '' : ' UNEXPECTED'))
+            for (const n of r.names) lines.push('RED ' + label + ' | ' + n)
+          }
+          // 1. The answers of the base, from the base's own source, with the same requests.
+          const text = readFileSync(back + '/' + main, 'utf8')
+          const from = text.indexOf("    const expected = JSON.parse(readFileSync(")
+          const to = text.indexOf('expected[name])\n', from) + 'expected[name])\n'.length
+          if (from < 0 || to < from) throw new Error('compare block not found')
+          writeFileSync(back + '/' + main, text.slice(0, from) + "    ;(await import('node:fs')).writeFileSync('/tmp/golden.json', JSON.stringify(answers, null, 1) + '\\n')\n" + text.slice(to))
+          source(BASE); report('record-on-base', run('record', [main], COMPAT), [])
+          writeFileSync(back + '/' + main, text)
+          const same = readFileSync('/tmp/golden.json', 'utf8') === readFileSync(golden, 'utf8')
+          bad ||= !same
+          lines.push('RESULT committed-answers-are-the-recorded-ones ' + (same ? 'yes' : 'NO UNEXPECTED'))
+          report('base', run('base', [main], COMPAT), [])
+          // 2. The change as it is, and the source before this commit.
+          source('HEAD'); report('as-is', run('as-is', [main, bases, closed]), [])
+          source(BEFORE); report('source-before', run('before', [main, bases, closed]), ['counts a token as usable only'])
+          source('HEAD')
+          // 3. One weakening at a time.
+          const wanted = { 'closed-org-passes': ['takes none of a form link'], 'compat-form-takes-strict-path': [COMPAT.slice(0, 20)], 'compat-comment-scope-asked': [COMPAT.slice(0, 20)] }
+          for (const m of weak) {
+            const original = readFileSync(m.file, 'utf8')
+            if (original.split(m.old).length !== 2) { lines.push('RESULT ' + m.id + ' NOMATCH'); bad = true; continue }
+            writeFileSync(m.file, original.replace(m.old, () => m.new))
+            try {
+              const shut = m.id === 'closed-org-passes'
+              report(m.id, run(m.id, [shut ? closed : main], shut ? undefined : COMPAT), wanted[m.id])
+            } finally { writeFileSync(m.file, original) }
+          }
+          console.log(lines.join('\n'))
+          process.exit(bad ? 1 : 0)
+          SCRIPT
+          node /tmp/contrast.mjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: golden, path: /tmp/golden.json, if-no-files-found: ignore }
