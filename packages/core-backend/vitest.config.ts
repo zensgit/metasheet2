@@ -316,6 +316,7 @@ export default defineConfig({
       'tests/integration/org-grant-writers.db.test.ts',
       'tests/integration/org-role-owners.db.test.ts',
       'tests/integration/sessionless-entry-org.db.test.ts',
+      'tests/integration/sessionless-entry-closed-org.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.

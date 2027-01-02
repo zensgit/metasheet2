@@ -1,1 +1,158 @@
-{}
+{
+ "form submitted without a session": {
+  "status": 200,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "541",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":true,\"data\":{\"mode\":\"create\",\"record\":{\"id\":\"rec_<uuid>\",\"version\":1,\"data\":{\"<field>\":\"one\"}},\"commentsScope\":{\"targetType\":\"meta_record\",\"targetId\":\"rec_<uuid>\",\"baseId\":\"<base>\",\"sheetId\":\"<sheet>\",\"viewId\":\"<form>\",\"recordId\":\"rec_<uuid>\",\"containerType\":\"meta_sheet\",\"containerId\":\"<sheet>\"}}}"
+ },
+ "form submitted by an account of another organization": {
+  "status": 200,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "541",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":true,\"data\":{\"mode\":\"create\",\"record\":{\"id\":\"rec_<uuid>\",\"version\":1,\"data\":{\"<field>\":\"two\"}},\"commentsScope\":{\"targetType\":\"meta_record\",\"targetId\":\"rec_<uuid>\",\"baseId\":\"<base>\",\"sheetId\":\"<sheet>\",\"viewId\":\"<form>\",\"recordId\":\"rec_<uuid>\",\"containerType\":\"meta_sheet\",\"containerId\":\"<sheet>\"}}}"
+ },
+ "form submitted with an unknown field": {
+  "status": 400,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "120",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":false,\"error\":{\"code\":\"VALIDATION_ERROR\",\"message\":\"Validation failed\",\"fieldErrors\":{\"nothing\":\"Unknown field\"}}}"
+ },
+ "protected form opened without a session": {
+  "status": 401,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "109",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":false,\"error\":{\"code\":\"DINGTALK_AUTH_REQUIRED\",\"message\":\"DingTalk sign-in is required for this form\"}}"
+ },
+ "protected form without a session": {
+  "status": 401,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "109",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":false,\"error\":{\"code\":\"DINGTALK_AUTH_REQUIRED\",\"message\":\"DingTalk sign-in is required for this form\"}}"
+ },
+ "protected form by a listed account": {
+  "status": 200,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "542",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":true,\"data\":{\"mode\":\"create\",\"record\":{\"id\":\"rec_<uuid>\",\"version\":1,\"data\":{\"<field>\":\"five\"}},\"commentsScope\":{\"targetType\":\"meta_record\",\"targetId\":\"rec_<uuid>\",\"baseId\":\"<base>\",\"sheetId\":\"<sheet>\",\"viewId\":\"<protected form>\",\"recordId\":\"rec_<uuid>\",\"containerType\":\"meta_sheet\",\"containerId\":\"<sheet>\"}}}"
+ },
+ "protected form by an unlisted account": {
+  "status": 403,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "134",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":false,\"error\":{\"code\":\"DINGTALK_FORM_NOT_ALLOWED\",\"message\":\"Only selected system users or member groups can access this form\"}}"
+ },
+ "protected form by an account without a binding": {
+  "status": 403,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "117",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":false,\"error\":{\"code\":\"DINGTALK_BIND_REQUIRED\",\"message\":\"A bound DingTalk account is required for this form\"}}"
+ },
+ "comment by a token": {
+  "status": 201,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "499",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":true,\"data\":{\"comment\":{\"id\":\"cmt_<uuid>\",\"spreadsheetId\":\"<sheet>\",\"rowId\":\"rec_<uuid>\",\"containerId\":\"<sheet>\",\"targetId\":\"rec_<uuid>\",\"targetFieldId\":null,\"content\":\"left-by-token\",\"authorId\":\"<user aMember>\",\"resolved\":false,\"createdAt\":\"<time>\",\"updatedAt\":\"<time>\",\"mentions\":[]}}}"
+ },
+ "comments read by a token": {
+  "status": 200,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "546",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":true,\"data\":{\"items\":[{\"id\":\"cmt_<uuid>\",\"spreadsheetId\":\"<sheet>\",\"rowId\":\"rec_<uuid>\",\"containerId\":\"<sheet>\",\"targetId\":\"rec_<uuid>\",\"targetFieldId\":null,\"content\":\"left-by-token\",\"authorId\":\"<user aMember>\",\"resolved\":false,\"createdAt\":\"<time>\",\"updatedAt\":\"<time>\",\"mentions\":[],\"reactions\":[]}],\"total\":1,\"limit\":50,\"offset\":0}}"
+ },
+ "comment by a token on a record nobody has": {
+  "status": 201,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "447",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":true,\"data\":{\"comment\":{\"id\":\"cmt_<uuid>\",\"spreadsheetId\":\"<sheet>\",\"rowId\":\"no-such-record\",\"containerId\":\"<sheet>\",\"targetId\":\"no-such-record\",\"targetFieldId\":null,\"content\":\"left-by-token\",\"authorId\":\"<user aMember>\",\"resolved\":false,\"createdAt\":\"<time>\",\"updatedAt\":\"<time>\",\"mentions\":[]}}}"
+ },
+ "comment by a token outside the sheets it lists": {
+  "status": 201,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "499",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":true,\"data\":{\"comment\":{\"id\":\"cmt_<uuid>\",\"spreadsheetId\":\"<sheet>\",\"rowId\":\"rec_<uuid>\",\"containerId\":\"<sheet>\",\"targetId\":\"rec_<uuid>\",\"targetFieldId\":null,\"content\":\"left-by-token\",\"authorId\":\"<user aMember>\",\"resolved\":false,\"createdAt\":\"<time>\",\"updatedAt\":\"<time>\",\"mentions\":[]}}}"
+ },
+ "token whose creator is not there": {
+  "status": 401,
+  "headers": {
+   "access-control-allow-origin": "*",
+   "access-control-expose-headers": "X-Correlation-ID,X-Method-Overridden,Retry-After,X-Request-ID,X-Stock-Prep-Board-Assistant,X-Yida-Setting-Reason,X-Stock-Prep-Export-Row-Count,Content-Disposition",
+   "content-length": "85",
+   "content-type": "application/json; charset=utf-8",
+   "x-content-type-options": "nosniff",
+   "x-powered-by": "Express"
+  },
+  "body": "{\"ok\":false,\"error\":{\"code\":\"INVALID_API_TOKEN\",\"message\":\"Token creator not found\"}}"
+ }
+}
