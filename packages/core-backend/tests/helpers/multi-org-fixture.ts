@@ -121,7 +121,10 @@ function pluginDirectories(): string[] {
 /** What the process that starts the server hands it besides, and the database some suites need. */
 export async function createMultiOrgFixture(
   baseUrl: string,
-  { authorizationOperations, ...options }: ScratchDatabaseOptions & Pick<MetaSheetServerOptions, 'createRecoveryArchiveComposition'> = {},
+  { authorizationOperations, beforeStart, ...options }: ScratchDatabaseOptions
+    & Pick<MetaSheetServerOptions, 'createRecoveryArchiveComposition'>
+    // For a deployment file that names an organization: the ids are made here and the server reads its files on start.
+    & { beforeStart?: (orgs: MultiOrgFixture['orgs']) => Promise<void> } = {},
 ): Promise<MultiOrgFixture> {
   const scratchName = `ms2_s2a_${randomUUID().replace(/-/g, '').slice(0, 12)}`
   const suffix = randomUUID().slice(0, 8)
@@ -169,6 +172,7 @@ export async function createMultiOrgFixture(
     // Those who make the objects have an id as the server gives one: who asked for an archive is stored as a uuid.
     const users = { ...named, aMember: randomUUID(), bMember: randomUUID(), moved: randomUUID() }
     await seedPeople(db, orgs, users)
+    await beforeStart?.(orgs)
 
     vi.resetModules()
     const { MetaSheetServer } = await import('../../src/index')

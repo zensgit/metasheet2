@@ -66,6 +66,7 @@ const kit = require('./support/stock-preparation-sheet-repair-kit.cjs')
 const pbKit = require('./support/stock-preparation-pull-batch-kit.cjs')
 const lockKit = require('./support/stock-preparation-project-write-lock-kit.cjs')
 const F = require('./support/stock-preparation-continuation-fixtures.cjs')
+const orgKit = require('./support/stock-preparation-customer-pack-org-kit.cjs')
 
 const tests = []
 const test = (name, fn) => tests.push([name, fn])
@@ -156,7 +157,7 @@ function makeRecords() {
  * Mount the route stack over a D1 sheet. `repair` / `pullBatch` are the two env switches' values; `ledger: 'untouchable'`
  * hands the routes a batch ledger that throws on any call.
  */
-async function mount({ switchOn = true, seed = switchOn, ledger = 'real', source = F.secondPullSource({ sLine: false }), serviceOverrides = {} } = {}) {
+async function mount({ switchOn = true, seed = switchOn, ledger = 'real', source = F.secondPullSource({ sLine: false }), serviceOverrides = {}, harnessExtras = {} } = {}) {
   const clock = kit.createClock()
   const db = kit.createFakeRepairDb({ clock, pullBatch: true })
   const repairStore = createStockPreparationSheetRepairStore({ db, now: clock.now })
@@ -193,6 +194,7 @@ async function mount({ switchOn = true, seed = switchOn, ledger = 'real', source
     },
   }
   const h = harness.mountProjectSheetRoutes({
+    ...harnessExtras,
     tenantId: TENANT,
     projectNo: PROJECT,
     switchOn,
@@ -295,7 +297,7 @@ async function mount({ switchOn = true, seed = switchOn, ledger = 'real', source
 }
 
 const call = (st, method, routePath, { user = ADMIN, body, query = {}, projectNo = PROJECT } = {}) =>
-  harness.call(st.h.routes, method, routePath, { user, body, query, params: { projectNo } })
+  harness.call(st.h.routes, method, routePath, { user, body, query, params: { projectNo }, authenticatedTenantId: st.claim })
 const repair = (st, body, options = {}) => call(st, 'POST', PATHS.repair, { body: { confirmProjectNo: PROJECT, ...body }, ...options })
 const preview = (st, extra = {}, options = {}) => repair(st, { mode: 'preview', recipe: RETIRE, componentHandle: HANDLE, ...extra }, options)
 const execute = (st, planDigest, extra = {}, options = {}) => repair(st, { mode: 'execute', recipe: RETIRE, componentHandle: HANDLE, planDigest, approvalRef: 'R-91:syn-window-1', ...extra }, options)
@@ -1142,5 +1144,26 @@ test('RR-14 what a backup may hold, through the route: an old row whose stamp ce
     for (const planted of ['S-001', F.RUN_ID, 'D100-01-03', 'zhang.san', 'synthetic note']) assert.equal(JSON.stringify(st.runs()[0].backup).includes(planted), false, `${planted} is not in the backup`)
   } finally { st.h.restore() }
 })
+
+// ── where the host requires an organization: the deployment's one field mapping is its pack's organization's ──
+
+test('RR-ORG a retire preview of an organization whose the mapping is not is refused before the source is read', async () => {
+  for (const [owner, refused] of [['another-organization', true], [TENANT, false]]) {
+    const st = await mount({ harnessExtras: orgKit.mappingOwnedBy(owner) })
+    st.claim = TENANT
+    try {
+      const reads = st.sourceState.reads
+      const res = await withEnv(ON, () => preview(st))
+      const code = res.body && res.body.error && res.body.error.code
+      if (refused) {
+        assert.deepEqual([res.statusCode, code], [403, 'CUSTOMER_PACK_NOT_ALLOWED'], JSON.stringify(res.body))
+        assert.equal(st.sourceState.reads, reads, 'nothing of the source was read')
+      } else {
+        assert.notEqual(code, 'CUSTOMER_PACK_NOT_ALLOWED', JSON.stringify(res.body))
+      }
+    } finally { st.h.restore() }
+  }
+})
+
 
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-sheet-repair-routes.test.cjs', tests)

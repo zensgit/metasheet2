@@ -612,6 +612,24 @@ for (const [scenario, status, code] of [
   })
 }
 
+test('First pull: another organization\'s field mapping is refused before PLM is read', async () => {
+  const orgKit = require('./support/stock-preparation-customer-pack-org-kit.cjs')
+  for (const [owner, refused] of [['another-organization', true], [TENANT, false]]) {
+    const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT, ...orgKit.mappingOwnedBy(owner) })
+    try {
+      const res = await call(h.routes, 'POST', '/api/integration/stock-preparation/projects/:projectNo/target', { user: PULLER, params: { projectNo: PROJECT }, body: { purpose: 'pull' }, authenticatedTenantId: TENANT })
+      const code = res.body && res.body.error && res.body.error.code
+      if (refused) {
+        assert.deepEqual([res.statusCode, code], [403, 'CUSTOMER_PACK_NOT_ALLOWED'], JSON.stringify(res.body))
+        assert.deepEqual(h.source.calls, [])
+        assert.deepEqual(h.registryRows(), [])
+      } else {
+        assert.notEqual(code, 'CUSTOMER_PACK_NOT_ALLOWED', JSON.stringify(res.body))
+      }
+    } finally { h.restore() }
+  }
+})
+
 test('First pull: only a puller may read PLM, then create a project with matching material', async () => {
   const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
   const read = h.source.adapter.read.bind(h.source.adapter)

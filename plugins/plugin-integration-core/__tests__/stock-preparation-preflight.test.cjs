@@ -251,7 +251,7 @@ function baseServices() {
  * the duration of the call (the route reads the sandbox gate from the live environment, exactly as
  * the apply gate does).
  */
-function mount({ packs, extFieldMapping, objects, config = {}, ownedSheetIds, services: serviceExtras = {} } = {}) {
+function mount({ packs, extFieldMapping, objects, config = {}, ownedSheetIds, services: serviceExtras = {}, hostServices } = {}) {
   const routes = new Map()
   const provisioning = createFakeProvisioning({ objects, ownedSheetIds })
   const records = createFakeRecordsApi()
@@ -265,6 +265,7 @@ function mount({ packs, extFieldMapping, objects, config = {}, ownedSheetIds, se
       multitable: { provisioning, records },
     },
     storage: new Map(),
+    ...(hostServices ? { services: hostServices } : {}),
     config: {
       ...config,
       ...(packs === undefined ? {} : { stockPreparationCustomerPacks: packs }),
@@ -292,7 +293,7 @@ async function call(routes, method, routePath, req = {}) {
   const handler = routes.get(`${method.toUpperCase()} ${routePath}`)
   assert.ok(handler, `route ${method} ${routePath} is registered`)
   const res = createResponse()
-  await handler({ user: req.user, body: req.body || {}, query: req.query || {}, params: req.params || {} }, res)
+  await handler({ user: req.user, authenticatedTenantId: req.user && req.user.tenantId, body: req.body || {}, query: req.query || {}, params: req.params || {} }, res)
   assert.notEqual(res.body, undefined, `${method} ${routePath} produced a body`)
   return res
 }
@@ -978,6 +979,7 @@ async function pollutedAllowlistEnvIsWithheldNotEchoed() {
 const APPROVED_WHAT_INTERPOLATIONS = Object.freeze([
   // Deployment-authored constants: env KEY names and the namespace prefix.
   'CUSTOMER_PACKS_PATH_ENV',
+  'CUSTOMER_PACK_ORGS_PATH_ENV',
   'EXT_FIELD_MAPPING_PATH_ENV',
   'SANDBOX_OBJECT_ID_NAMESPACE_PREFIX',
   // Managed object ids and logical field ids — the shared vocabulary remote support uses.
@@ -1058,7 +1060,7 @@ function whatTemplatesCarryIdentifiersOnly() {
   const { sites, leaves } = whatInterpolationLeaves(source)
 
   // Anti-vacuity: the scanner really walked every blocker's message.
-  assert.equal(sites, 9, 'P-16: the scanner found every `what:` site (update this count when a blocker is added)')
+  assert.equal(sites, 10, 'P-16: the scanner found every `what:` site (update this count when a blocker is added)')
   assert.ok(leaves.length > 0, 'P-16: ...and really extracted interpolations from them')
 
   assert.deepEqual(
@@ -1381,7 +1383,56 @@ async function main() {
   await carryBindingReportsWhatTheWallWillDo()
   await nonDerivedBindingIsPostureNeverABlocker()
   whatTemplatesCarryIdentifiersOnly()
+  await anotherOrganizationsPackIsNotReported()
   console.log('stock-preparation-preflight: OK')
+}
+
+// ---------------------------------------------------------------------------
+// Where the host requires an organization: another organization's pack is not in the report
+// ---------------------------------------------------------------------------
+
+async function anotherOrganizationsPackIsNotReported() {
+  const foreignPackId = 'zulu-pack'
+  const foreignObjectId = 'plm_stock_preparation_sandbox_zulu'
+  const foreignFieldId = 'ext_zuluOnly'
+  const foreignPack = {
+    ...packDeclaring(foreignObjectId),
+    packId: foreignPackId,
+    extensionFields: [{ id: foreignFieldId, label: 'zulu column', type: 'string', ownership: 'plm_system' }],
+  }
+  const deployment = (mappingPackId) => mount({
+    packs: { [PACK_ID]: packDeclaring(DECLARED_SANDBOX_OBJECT_ID), [foreignPackId]: foreignPack },
+    extFieldMapping: mappingPackId === PACK_ID
+      ? EXT_FIELD_MAPPING_CONFIG
+      : { ...EXT_FIELD_MAPPING_CONFIG, packId: foreignPackId, mappings: [{ sourceColumn: 'LegacyRowId', target: foreignFieldId }] },
+    objects: readyObjects(DECLARED_SANDBOX_OBJECT_ID),
+    config: {
+      stockPreparationCustomerPackOrgs: { bindings: [{ packId: PACK_ID, orgId: TENANT_ID }, { packId: foreignPackId, orgId: 'tenant-z' }] },
+    },
+    hostServices: { multitableSheetOrgAuthority: { requiresOrganization: true, missingOrganizations: async () => [] } },
+  })
+  const namesForeign = (body) => collectStrings(body).filter((text) => /zulu/i.test(text))
+  // The allowlist holds the other organization's table and not yet this one's.
+  const env = sandboxEnv([foreignObjectId])
+
+  const res = await preflight(deployment(PACK_ID), { env })
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body))
+  assert.deepEqual(namesForeign(res.body), [], 'neither the pack, its table nor its columns are named')
+  assert.deepEqual(res.body.data.checks.customerPacks.packIds, [PACK_ID])
+  assert.deepEqual(res.body.data.checks.sandboxWriteAuthorization.allowlist, [])
+  assert.equal(res.body.data.checks.sandboxWriteAuthorization.droppedNonNamespaceEntries, 0)
+  const found = blockerByCode(res.body, PREFLIGHT_BLOCKER_CODES.SANDBOX_ALLOWLIST_MISSING_TARGET)
+  assert.equal(found.fix.placeholder, true, 'pasting the line alone would drop the withheld entry')
+  assert.equal(found.fix.value, `<keep the present entries>,${DECLARED_SANDBOX_OBJECT_ID}`)
+  assert.equal(res.body.data.checks.extFieldMapping.configured, true)
+
+  const withheld = await preflight(deployment(foreignPackId), { env })
+  assert.equal(withheld.statusCode, 200, JSON.stringify(withheld.body))
+  assert.deepEqual(namesForeign(withheld.body), [])
+  assert.deepEqual(withheld.body.data.checks.extFieldMapping, { configured: true, availableToOrganization: false })
+  const mapping = blockerByCode(withheld.body, PREFLIGHT_BLOCKER_CODES.EXT_FIELD_MAPPING_NOT_CONFIGURED)
+  assert.equal(mapping.fix.name, 'INTEGRATION_CORE_STOCK_PREPARATION_CUSTOMER_PACK_ORGS_PATH')
+  assert.equal(withheld.body.data.ready, false)
 }
 
 // S3 follow-ups 2 (item 5): the fail-closed runner (support/fail-closed-suite-runner.cjs) — `main` runs as one test

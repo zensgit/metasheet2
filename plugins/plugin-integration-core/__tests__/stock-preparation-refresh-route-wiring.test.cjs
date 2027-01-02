@@ -27,6 +27,7 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 
 const LIB = path.join(__dirname, '..', 'lib')
+const orgKit = require(path.join(__dirname, 'support', 'stock-preparation-customer-pack-org-kit.cjs'))
 const harness = require('./support/stock-preparation-project-sheet-harness.cjs')
 const kit = require('./support/stock-preparation-project-write-lock-kit.cjs')
 const refreshKit = require('./support/stock-preparation-refresh-store-kit.cjs')
@@ -67,9 +68,10 @@ function errorOf(res) {
 // carry's tenant wall admits with the switch off. Without it the env sheet is a bare id no tenant owns.
 const ENV_OBJECT = 'plm_stock_preparation_sandbox_synthetic_env'
 const TENANT_ENV_SHEET = `sheet_${TENANT}:integration-core_${ENV_OBJECT}`.replace(/[^A-Za-z0-9_]/g, '_')
-function mount({ switchOn = true, unwired = false, sourceBindingStore = null, tenantEnv = false, refreshOptions = null } = {}) {
+function mount({ switchOn = true, unwired = false, sourceBindingStore = null, tenantEnv = false, refreshOptions = null, harnessExtras = {} } = {}) {
   const lockEnv = kit.createInMemoryProjectWriteLock({ timers: 'real' })
   const h = harness.mountProjectSheetRoutes({
+    ...harnessExtras,
     tenantId: TENANT,
     projectNo: PROJECT,
     switchOn,
@@ -97,7 +99,7 @@ function mount({ switchOn = true, unwired = false, sourceBindingStore = null, te
 }
 
 const call = (h, method, routePath, { body, user = PULLER, query = { tenantId: TENANT } } = {}) =>
-  harness.call(h.routes, method, routePath, { user, params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID }, body, query })
+  harness.call(h.routes, method, routePath, { user, params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID }, body, query, authenticatedTenantId: h.claim })
 const dryRun = (h, options = {}) => call(h, 'POST', DRY_RUN_PATH, { body: { parameters: { projectNo: PROJECT } }, ...options })
 const startJob = (h) => call(h, 'POST', JOBS_PATH, { body: { parameters: { projectNo: PROJECT } } })
 const apply = (h, token) => call(h, 'POST', APPLY_PATH, { body: { parameters: { projectNo: PROJECT }, confirm: { dryRunToken: token } } })
@@ -151,6 +153,27 @@ function contentChangeHold() {
 }
 
 const consultCount = (h) => h.refresh.db.log.filter(([method]) => method === 'trx.setTransactionIsolationLevel').length
+
+// ── where the host requires an organization ─────────────────────────────────────────────────────
+
+// The archive lane passes no mapping of its own: a governed project takes it from the refresh handle.
+test('RW-ORG the archive of a governed project is refused where the mapping is another organization\'s, before any source read', async () => {
+  for (const [owner, refused] of [['another-organization', true], [TENANT, false]]) {
+    const h = mount({ harnessExtras: orgKit.mappingOwnedBy(owner) })
+    h.claim = TENANT
+    try {
+      h.seedRegistryRow(PROJECT)
+      markPilot(h)
+      const res = await mvpPersist(h)
+      if (refused) {
+        assert.deepEqual([res.statusCode, errorOf(res).code], [403, 'CUSTOMER_PACK_NOT_ALLOWED'], JSON.stringify(res.body))
+        assert.deepEqual(h.source.calls, [])
+      } else {
+        assert.notEqual(errorOf(res).code, 'CUSTOMER_PACK_NOT_ALLOWED', JSON.stringify(res.body))
+      }
+    } finally { h.restore() }
+  }
+})
 
 // ── RW-G2 ────────────────────────────────────────────────────────────────────────────────────────
 

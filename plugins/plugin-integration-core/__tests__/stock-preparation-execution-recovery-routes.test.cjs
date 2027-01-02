@@ -26,6 +26,7 @@ const harness = require('./support/stock-preparation-project-sheet-harness.cjs')
 const { createSourceBindingStoreFake } = require('./support/stock-preparation-refresh-governance-wiring.cjs')
 const lockKit = require('./support/stock-preparation-project-write-lock-kit.cjs')
 const F = require('./support/stock-preparation-continuation-fixtures.cjs')
+const orgKit = require('./support/stock-preparation-customer-pack-org-kit.cjs')
 const tableActions = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
 const storeModule = require(path.join(LIB, 'stock-preparation-continuation-store.cjs'))
 const batchKit = require('./support/stock-preparation-pull-batch-kit.cjs')
@@ -109,7 +110,7 @@ function installSheet(h) {
   return sheet
 }
 
-function mount(serviceExtras = {}) {
+function mount(serviceExtras = {}, harnessExtras = {}) {
   const source = { data: F.firstPullSource(), reads: 0 }
   const adapter = {
     async read(input = {}) {
@@ -120,6 +121,7 @@ function mount(serviceExtras = {}) {
     },
   }
   const h = harness.mountProjectSheetRoutes({
+    ...harnessExtras,
     tenantId: TENANT,
     projectNo: PROJECT,
     switchOn: true,
@@ -158,7 +160,7 @@ function mount(serviceExtras = {}) {
 }
 
 const call = (st, method, routePath, { user = PULLER, body, query = {}, executionId } = {}) =>
-  harness.call(st.h.routes, method, routePath, { user, body, query, params: { projectNo: PROJECT, ...(executionId ? { executionId } : {}) } })
+  harness.call(st.h.routes, method, routePath, { user, body, query, params: { projectNo: PROJECT, ...(executionId ? { executionId } : {}) }, authenticatedTenantId: st.claim })
 const list = (st, options = {}) => call(st, 'GET', PATHS.list, options)
 const recover = (st, executionId, body, options = {}) => call(st, 'POST', PATHS.recover, { executionId, body: { confirmProjectNo: PROJECT, ...body }, ...options })
 const closeUnverified = (st, executionId, body, options = {}) => call(st, 'POST', PATHS.closeUnverified, { user: ADMIN, executionId, body: { confirmProjectNo: PROJECT, ...body }, ...options })
@@ -510,5 +512,20 @@ test('RR-05 close-unverified (ADMIN): inspect reads the sheet only (no source re
     st.h.restore()
   }
 })
+
+// ── where the host requires an organization: the deployment's one field mapping is its pack's organization's ──
+
+test('RR-ORG a recovery verify of an organization whose the mapping is not is refused before the execution is read', async () => {
+  for (const [owner, expected] of [['another-organization', [403, 'CUSTOMER_PACK_NOT_ALLOWED']], [TENANT, [404, 'STOCK_PREP_REFRESH_EXECUTION_NOT_FOUND']]]) {
+    const st = mount({}, orgKit.mappingOwnedBy(owner))
+    st.claim = TENANT
+    try {
+      const res = await recover(st, '00000000-0000-4000-8000-000000000000', { mode: 'verify' })
+      assert.deepEqual([res.statusCode, res.body && res.body.error && res.body.error.code], expected, JSON.stringify(res.body))
+      assert.equal(st.source.reads, 0)
+    } finally { st.h.restore() }
+  }
+})
+
 
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-execution-recovery-routes.test.cjs', tests)

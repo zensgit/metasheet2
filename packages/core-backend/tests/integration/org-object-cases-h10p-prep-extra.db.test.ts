@@ -59,7 +59,8 @@ describe.skipIf(!url)('MO-H10-P: stock preparation customer pack rehearsal', () 
     expect(await plan('aAdmin'), 'the owner sees what is installed on their sheet').toEqual({
       projectId: `${fx.orgs.a}:integration-core`, willCreateFieldIds: [], alreadyStampedFieldIds: ['ext_h10pNote'],
     })
-    // The same request from `b` rehearses `b`'s sheet, on which nothing is installed.
-    expect(await plan('bAdmin')).toEqual({ projectId: `${fx.orgs.b}:integration-core`, ...fresh })
+    // The pack is bound to no organization, so it is `default`'s: the same request from `b` is refused.
+    const theirs = await pack('bAdmin', 'dry-run', {})
+    expect([theirs.status, theirs.data?.error?.code], theirs.text.slice(0, 400)).toEqual([403, 'CUSTOMER_PACK_NOT_ALLOWED'])
   })
 })

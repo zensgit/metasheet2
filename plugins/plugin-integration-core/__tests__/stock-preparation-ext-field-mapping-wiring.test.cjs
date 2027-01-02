@@ -310,7 +310,7 @@ function actionConfig({ extensionFieldIds, explicitFieldMap = false } = {}) {
   }
 }
 
-function mount({ config = {}, sourceAdapter, records, provisioning } = {}) {
+function mount({ config = {}, sourceAdapter, records, provisioning, hostServices, serviceExtras = {} } = {}) {
   const routes = new Map()
   const context = {
     api: {
@@ -327,11 +327,12 @@ function mount({ config = {}, sourceAdapter, records, provisioning } = {}) {
     // `durable: true` is what the large-BOM job store demands before it accepts a job; the
     // small-BOM token/policy store ignores the flag entirely.
     storage: consumableMap(),
+    ...(hostServices ? { services: hostServices } : {}),
     config,
   }
   httpRoutes.registerIntegrationRoutes({
     context,
-    services: withRefreshGovernance(baseServices(sourceAdapter || createSourceAdapter())),
+    services: withRefreshGovernance({ ...baseServices(sourceAdapter || createSourceAdapter()), ...serviceExtras }),
     logger: { info() {}, warn() {}, error() {} },
   })
   return { routes, context }
@@ -350,7 +351,7 @@ async function call(routes, method, routePath, req = {}) {
   const handler = routes.get(`${method.toUpperCase()} ${routePath}`)
   assert.ok(handler, `route ${method} ${routePath} is registered`)
   const res = createResponse()
-  await handler({ user: req.user, body: req.body || {}, query: req.query || {}, params: req.params || {} }, res)
+  await handler({ user: req.user, authenticatedTenantId: req.user && req.user.tenantId, body: req.body || {}, query: req.query || {}, params: req.params || {} }, res)
   assert.notEqual(res.body, undefined, `${method} ${routePath} produced a body`)
   return res
 }
@@ -766,6 +767,97 @@ async function falseIsAnOffSwitchAndNotAFatalValue() {
   }
 }
 
+// ── 9. where the host requires an organization, the mapping is its pack's ─────
+//
+// One mapping per deployment. Another organization is refused before its source is read; skipping the mapping instead
+// would refresh with the `ext_` columns left unwritten.
+
+const RECONCILE_ROUTE = '/api/integration/table-actions/:actionId/confirmation-decisions/reconcile'
+
+function orgMount(ownerOrgId) {
+  let reads = 0
+  const records = createRecordsApi()
+  const mounted = mount({
+    // The reconcile lane asks for the audit trail and its lease before anything else.
+    serviceExtras: {
+      stockPreparationConfirmationDecisionLease: {
+        async acquire() { return { leaseId: 'lease' } },
+        async release() { return true },
+        async renew() { return true },
+      },
+      stockPreparationAuditStore: {
+        async append() { return { ok: true } },
+        async appendWithin() { return { ok: true } },
+        async supportsAction() { return { supported: true, reason: 'check_constraint_accepts' } },
+        async list() { return { rowCount: 0, entries: [] } },
+      },
+    },
+    config: {
+      stockPreparationTableActions: [actionConfig({ extensionFieldIds: [MAPPED_STRING, MAPPED_NUMBER], explicitFieldMap: true })],
+      stockPreparationCustomerPacks: { [PACK_ID]: PACK },
+      stockPreparationCustomerPackOrgs: { bindings: [{ packId: PACK_ID, orgId: ownerOrgId }] },
+      [EXT_FIELD_MAPPING_CONFIG_KEY]: MAPPING_CONFIG,
+      stockPrepApplySandbox: { enabled: true, allowedTargetObjectIds: [OBJECT_ID] },
+    },
+    records,
+    sourceAdapter: {
+      async read(input = {}) {
+        reads += 1
+        return createSourceAdapter().read(input)
+      },
+    },
+    hostServices: {
+      multitableSheetOrgAuthority: {
+        requiresOrganization: true,
+        async missingOrganizations() { return [] },
+        async assertSheetsInOrganization() {},
+        async sheetsInOrganization({ sheetIds }) { return [...sheetIds] },
+      },
+    },
+  })
+  return { ...mounted, records, reads: () => reads }
+}
+
+async function anotherOrganizationIsRefusedNotSkipped() {
+  const parameters = { projectNo: 'P-001' }
+  const apply = (routes, dryRunToken) => call(routes, 'POST', APPLY_ROUTE, {
+    user: ADMIN_USER, params: ACTION_PARAMS, body: { parameters, confirm: { dryRunToken } },
+  })
+  const reconcile = (routes) => call(routes, 'POST', RECONCILE_ROUTE, { user: ADMIN_USER, params: ACTION_PARAMS, body: { parameters } })
+  const start = (routes) => call(routes, 'POST', LARGE_BOM_START_ROUTE, { user: ADMIN_USER, params: ACTION_PARAMS, body: { parameters } })
+
+  const other = orgMount('another-organization')
+  for (const [label, answer] of [
+    ['dry-run', () => routeDryRun(other.routes, ADMIN_USER)],
+    ['apply', () => apply(other.routes, 'never-issued')],
+    ['reconcile', () => reconcile(other.routes)],
+  ]) {
+    const res = await answer()
+    assert.equal(res.statusCode, 403, `${label}: ${JSON.stringify(res.body)}`)
+    assert.equal(res.body.error.code, 'CUSTOMER_PACK_NOT_ALLOWED', label)
+    assert.equal(JSON.stringify(res.body).includes(PACK_ID), false, `${label} names no pack of another organization`)
+    assert.equal(other.reads(), 0, `${label}: refused before the source is read`)
+  }
+  assert.equal(other.records.calls.some(([name]) => name !== 'queryRecords'), false, 'nothing was written')
+  const unnamed = await start(other.routes)
+  assert.equal(unnamed.statusCode, 202, JSON.stringify(unnamed.body))
+  assert.equal(DIVERGENCE_KEY in unnamed.body.data, false, 'another organization\'s mapping is not named')
+
+  const own = orgMount(TENANT_ID)
+  const dry = await routeDryRun(own.routes, ADMIN_USER)
+  assert.equal(dry.statusCode, 200, JSON.stringify(dry.body))
+  assert.equal(dry.body.data.evidence.extFieldMapping.mappingId, MAPPING_CONFIG.mappingId)
+  const applied = await apply(own.routes, dry.body.data.dryRunToken)
+  assert.equal(applied.statusCode, 200, JSON.stringify(applied.body))
+  const readsBefore = own.reads()
+  const reconciled = await reconcile(own.routes)
+  assert.notEqual(reconciled.body.error && reconciled.body.error.code, 'CUSTOMER_PACK_NOT_ALLOWED')
+  assert.ok(own.reads() > readsBefore, `the owner's reconcile reads the source: ${JSON.stringify(reconciled.body)}`)
+  const named = await start(own.routes)
+  assert.equal(named.statusCode, 202, JSON.stringify(named.body))
+  assert.equal(named.body.data[DIVERGENCE_KEY].mappingId, MAPPING_CONFIG.mappingId)
+}
+
 async function main() {
   await absentConfigIsInertAndUnchanged()
   await configuredMappingReachesTheWrittenRecord()
@@ -774,6 +866,7 @@ async function main() {
   await undeclaredExtensionColumnIsRefusedBeforeAnySourceRead()
   await oneUnparseableCellDoesNotCostTheRow()
   await largeBomPathAnnouncesTheDivergence()
+  await anotherOrganizationIsRefusedNotSkipped()
   await falseIsAnOffSwitchAndNotAFatalValue()
 }
 

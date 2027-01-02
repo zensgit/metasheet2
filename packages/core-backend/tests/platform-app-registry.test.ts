@@ -398,7 +398,7 @@ describe('collectPlatformApps — install-page manifest sections', () => {
     // (通知下一步) is deployment data of exactly this class: an uncommitted JSON file on the deploy
     // host, named to the page by env var, never a field the installer types into.
     expect((app.configSurfaces ?? []).map((surface) => surface.id).sort())
-      .toEqual(['customerPack', 'extFieldMapping', 'sandboxWriteAuthorization', 'stockPrepHandoff'])
+      .toEqual(['customerPack', 'customerPackOrgs', 'extFieldMapping', 'sandboxWriteAuthorization', 'stockPrepHandoff'])
     for (const surface of app.configSurfaces ?? []) {
       expect(surface.committed).toBe(false)
     }
@@ -412,7 +412,7 @@ describe('collectPlatformApps — install-page manifest sections', () => {
       (surface) => surface.kind === 'deployment-data-file',
     )
     expect(deploymentDataSurfaces.map((surface) => surface.id).sort())
-      .toEqual(['customerPack', 'extFieldMapping', 'stockPrepHandoff'])
+      .toEqual(['customerPack', 'customerPackOrgs', 'extFieldMapping', 'stockPrepHandoff'])
     const spelled = ['zero', 'one', 'two', 'three', 'four', 'five', 'six'][deploymentDataSurfaces.length]
     expect(app.boundedContext?.description ?? '')
       .toContain(`${spelled} deployment-data config surfaces`)

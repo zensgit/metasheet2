@@ -32,6 +32,9 @@ const LIB = path.join(__dirname, '..', 'lib')
 const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
 const { createStockPreparationPackInstallStore } = require(path.join(LIB, 'stock-preparation-pack-install-store.cjs'))
 const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
+const { createCustomerPackCatalog } = require(path.join(LIB, 'stock-preparation-customer-pack-catalog.cjs'))
+const { createCustomerPackOrgs } = require(path.join(LIB, 'stock-preparation-customer-pack-orgs.cjs'))
+const { planningInputsOrRefuse } = require(path.join(LIB, 'stock-preparation-refresh-lanes.cjs'))
 
 const TENANT_ID = 'tenant-a'
 const PROJECT_ID = `${TENANT_ID}:integration-core`
@@ -803,7 +806,147 @@ async function aDeclaredPolicyWithNoHostPortIsACoded503() {
   assert.equal(dry.body.data.canInstall, false)
 }
 
+// ---------------------------------------------------------------------------
+// 7. whose pack it is, where the host requires an organization
+// ---------------------------------------------------------------------------
+
+const ORG_PACK_ID = 'bravo-pack'
+const ORG_B = 'org-b'
+const ORG_PACKS = Object.freeze({ [PACK_ID]: SUITE_PACK, [ORG_PACK_ID]: { ...SUITE_PACK, packId: ORG_PACK_ID } })
+const ORG_BINDINGS = Object.freeze({ bindings: [{ packId: ORG_PACK_ID, orgId: ORG_B }] })
+const DEFAULT_ADMIN = Object.freeze({ id: 'u_default', roles: ['admin'], tenantId: 'default' })
+const B_ADMIN = Object.freeze({ id: 'u_b', roles: ['admin'], tenantId: ORG_B })
+const LIST = '/api/integration/stock-preparation/customer-packs'
+const DRY_RUN = '/api/integration/stock-preparation/customer-packs/:packId/dry-run'
+const INSTALL = '/api/integration/stock-preparation/customer-packs/:packId/install'
+
+function mountOrgs({ packs = ORG_PACKS, bindings = ORG_BINDINGS, orgs = ['default', ORG_B], required = true, provisioning = createFakeProvisioning() } = {}) {
+  const routes = new Map()
+  const context = {
+    api: {
+      http: { addRoute(method, routePath, handler) { routes.set(`${method.toUpperCase()} ${routePath}`, handler) } },
+      multitable: { provisioning, records: { async queryRecords() { return [] } } },
+    },
+    storage: new Map(),
+    config: { stockPreparationCustomerPacks: packs, ...(bindings === undefined ? {} : { stockPreparationCustomerPackOrgs: bindings }) },
+    services: {
+      multitableSheetOrgAuthority: {
+        requiresOrganization: required,
+        async missingOrganizations(ids) { return ids.filter((id) => !orgs.includes(id)) },
+      },
+    },
+  }
+  const services = baseServices()
+  services.stockPreparationPackInstallStore = createStockPreparationPackInstallStore({ db: createFakeDb(), idGenerator: () => 'ledger_1' })
+  httpRoutes.registerIntegrationRoutes({ context, services, logger: { info() {}, warn() {}, error() {} } })
+  return { routes, provisioning }
+}
+
+const listedIds = async (routes, user) => {
+  const res = await call(routes, 'GET', LIST, { user })
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body))
+  assert.equal(res.body.data.packCount, res.body.data.packs.length)
+  return res.body.data.packs.map((pack) => pack.packId)
+}
+
+async function anotherOrganizationsPackIsAnsweredAsOneNobodyConfigured() {
+  const { routes, provisioning } = mountOrgs()
+  assert.deepEqual(await listedIds(routes, DEFAULT_ADMIN), [PACK_ID], 'an unbound pack is the default organization\'s')
+  assert.deepEqual(await listedIds(routes, B_ADMIN), [ORG_PACK_ID])
+
+  for (const [user, theirs] of [[B_ADMIN, PACK_ID], [DEFAULT_ADMIN, ORG_PACK_ID]]) {
+    for (const routePath of [DRY_RUN, INSTALL]) {
+      const foreign = await call(routes, 'POST', routePath, { user, params: { packId: theirs } })
+      const nobody = await call(routes, 'POST', routePath, { user, params: { packId: 'nobody-pack' } })
+      assert.equal(foreign.statusCode, 403)
+      assert.equal(foreign.body.error.code, 'CUSTOMER_PACK_NOT_ALLOWED')
+      assert.equal(nobody.statusCode, 403)
+      assert.equal(JSON.stringify(foreign.body).split(theirs).join('nobody-pack'), JSON.stringify(nobody.body))
+    }
+  }
+  assert.deepEqual(provisioning.calls, [], 'a refused pack reaches no host call')
+
+  const own = await call(routes, 'POST', INSTALL, { user: B_ADMIN, params: { packId: ORG_PACK_ID } })
+  assert.equal(own.statusCode, 201, JSON.stringify(own.body))
+}
+
+async function compatibilityModeNarrowsNothing() {
+  const { routes } = mountOrgs({ required: false, orgs: [] })
+  assert.deepEqual(await listedIds(routes, B_ADMIN), [ORG_PACK_ID, PACK_ID])
+  // A platform administrator without a tenant lists as before: no tenant is asked for where none narrows.
+  assert.deepEqual(await listedIds(routes, { id: 'u_platform', roles: ['admin'] }), [ORG_PACK_ID, PACK_ID])
+  const dry = await call(routes, 'POST', DRY_RUN, { user: B_ADMIN, params: { packId: PACK_ID } })
+  assert.equal(dry.statusCode, 200, JSON.stringify(dry.body))
+}
+
+async function aWrongBindingNeverReadsAsUnbound() {
+  const bound = (...bindings) => ({ bindings })
+  const entry = { packId: ORG_PACK_ID, orgId: ORG_B }
+  for (const [bindings, reason] of [
+    [[entry], 'shape'],
+    ['on', 'shape'],
+    [{ [ORG_PACK_ID]: ORG_B }, 'shape'],
+    [{ bindings: [entry], extra: 1 }, 'shape'],
+    [bound({ packId: ORG_PACK_ID }), 'entry'],
+    [bound({ packId: ORG_PACK_ID, orgId: ' org-b' }), 'entry'],
+    [bound({ ...entry, extra: 1 }), 'entry'],
+    [bound(entry, { packId: ORG_PACK_ID, orgId: 'default' }), 'duplicate_pack'],
+    [bound({ packId: 'nobody-pack', orgId: ORG_B }), 'unknown_pack'],
+  ]) {
+    for (const required of [true, false]) {
+      assert.throws(() => mountOrgs({ bindings, required }), (error) => (
+        error.code === 'CUSTOMER_PACK_ORG_BINDING_INVALID' && error.details.reason === reason
+      ), `${JSON.stringify(bindings)} is refused at registration as ${reason}`)
+    }
+  }
+
+  // An organization nobody has: refused on the request, for every organization, naming neither it nor the pack.
+  const { routes, provisioning } = mountOrgs({ orgs: ['default'] })
+  for (const user of [DEFAULT_ADMIN, B_ADMIN]) {
+    for (const [method, routePath, extra] of [['GET', LIST, {}], ['POST', INSTALL, { params: { packId: PACK_ID } }]]) {
+      const res = await call(routes, method, routePath, { ...extra, user })
+      assert.equal(res.statusCode, 500, JSON.stringify(res.body))
+      assert.equal(res.body.error.code, 'CUSTOMER_PACK_ORG_BINDING_INVALID')
+      assert.equal(JSON.stringify(res.body).includes(ORG_PACK_ID) || JSON.stringify(res.body).includes(ORG_B), false)
+    }
+  }
+  assert.deepEqual(provisioning.calls, [])
+}
+
+// A governed computation reads its mapping off the refresh handle, not off its route.
+async function theRefreshHandleKeepsTheMappingWithItsPack() {
+  const mapping = Object.freeze({ mappingId: 'only-one' })
+  const handle = Object.freeze({
+    consult: async () => 'consulted',
+    planningInputs: async () => Object.freeze({ pack: { state: 'no_pack' }, extFieldMapping: mapping }),
+  })
+  const orgs = createCustomerPackOrgs({
+    config: {},
+    packCatalog: createCustomerPackCatalog({ packs: ORG_PACKS }),
+    sheetAuthority: { requiresOrganization: true, missingOrganizations: async () => [] },
+    extFieldMapping: mapping,
+    extFieldMappingPackId: PACK_ID,
+  })
+  const own = await orgs.guardRefreshHandle('default', handle).planningInputs({})
+  assert.equal(own.extFieldMapping, mapping)
+  const guarded = orgs.guardRefreshHandle(ORG_B, handle)
+  assert.equal(await guarded.consult(), 'consulted')
+  const other = await guarded.planningInputs({})
+  assert.deepEqual(other.pack, { state: 'no_pack' }, 'the sheet\'s own pack facts still read')
+  assert.throws(() => other.extFieldMapping, (error) => error.status === 403 && error.code === 'CUSTOMER_PACK_NOT_ALLOWED')
+  // A governed computation is refused where it reads the mapping; a lane that takes the band alone is not.
+  const planned = planningInputsOrRefuse(other)
+  assert.equal(planned.installedFieldProperties, undefined)
+  assert.throws(() => planned.extFieldMapping, { code: 'CUSTOMER_PACK_NOT_ALLOWED' })
+  assert.equal(await orgs.extFieldMappingFor('default'), mapping)
+  await assert.rejects(orgs.extFieldMappingFor(ORG_B), { code: 'CUSTOMER_PACK_NOT_ALLOWED' })
+}
+
 async function main() {
+  await anotherOrganizationsPackIsAnsweredAsOneNobodyConfigured()
+  await compatibilityModeNarrowsNothing()
+  await aWrongBindingNeverReadsAsUnbound()
+  await theRefreshHandleKeepsTheMappingWithItsPack()
   await everyRouteIsAdminGated()
   await unlistedPackIdIsRefusedBeforeAnyHostCall()
   await requestCannotSupplyAPackOrSteerTheTarget()

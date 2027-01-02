@@ -274,6 +274,26 @@ describe('plugin runtime config resolution', () => {
   // Before this key existed, the plugin's mapper had NO producer: `computeDryRun` took an
   // `extFieldMapping` parameter that nothing on any route ever passed, so no production path could
   // produce an `ext_` value at all.
+  describe('stock preparation customer pack organizations', () => {
+    const ENV_KEY = 'INTEGRATION_CORE_STOCK_PREPARATION_CUSTOMER_PACK_ORGS_PATH'
+
+    it('reads the named file, omits the key when unset, and refuses a file that is not an object', () => {
+      const directory = mkdtempSync(join(tmpdir(), 'customer-pack-orgs-'))
+      try {
+        const file = join(directory, 'customer-pack-orgs.json')
+        const bindings = { bindings: [{ packId: 'factory-a', orgId: 'org-a' }] }
+        writeFileSync(file, JSON.stringify(bindings), 'utf8')
+        expect(resolvePluginRuntimeConfig('plugin-integration-core', { [ENV_KEY]: file }).stockPreparationCustomerPackOrgs)
+          .toEqual(bindings)
+        expect(resolvePluginRuntimeConfig('plugin-integration-core', {})).not.toHaveProperty('stockPreparationCustomerPackOrgs')
+        writeFileSync(file, '[]', 'utf8')
+        expect(() => resolvePluginRuntimeConfig('plugin-integration-core', { [ENV_KEY]: file })).toThrow(ENV_KEY)
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    })
+  })
+
   describe('stock preparation ext field mapping', () => {
     const ENV_KEY = 'INTEGRATION_CORE_STOCK_PREPARATION_EXT_FIELD_MAPPING_PATH'
     let tmpDir: string

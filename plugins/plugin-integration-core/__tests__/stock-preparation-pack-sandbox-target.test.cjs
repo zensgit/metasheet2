@@ -406,9 +406,15 @@ function targetIsServerHeldOnly() {
 
   // And the route resolves the pack from the catalog by packId — it never
   // constructs one from the request.
+  // The catalog of a request is that server-held one, narrowed to the caller's organization where the host
+  // requires one.
   assert.ok(
-    /customerPackCatalog\.get\(firstString\(requestParams\(req\)\.packId\)\)/.test(routesSource),
+    /\(await customerPackCatalogForRequest\(req\)\)\.get\(firstString\(requestParams\(req\)\.packId\)\)/.test(routesSource),
     'install must resolve the pack from the server-held catalog by packId',
+  )
+  assert.ok(
+    /\? customerPackOrgs\.catalogFor\(resolveVerifiedClaimTenantId\(req\)\)\s*: customerPackCatalog\n/.test(routesSource),
+    'and that catalog is the server-held one, for the tenant of the verified claim',
   )
 }
 

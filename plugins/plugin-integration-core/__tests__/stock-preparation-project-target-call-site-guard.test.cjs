@@ -436,7 +436,7 @@ check('C-09 (S2) create: plan + pre-flight before provisioning, install before r
   assert.ok(replayGrantAt !== -1 && replayPlanAt !== -1 && replayGrantAt < replayPlanAt, 'replay: the G1 grant heal precedes the pack plan')
   assert.ok(healAt !== -1 && replayPlanAt < healAt, 'replay: the pack heal runs through the same install')
   assert.match(body, /getTableAction\(\{\s*actionId: PLM_STOCK_PREPARATION_ACTION_ID,\s*tenantId,\s*targetPurpose: 'readiness',\s*\}\)/, 'the env binding probe is a tenant-scoped readiness lookup')
-  assert.match(body, /packCatalog: customerPackCatalog,\s*packInstallStore: stockPreparationPackInstalls,/, 'packs come from the server-held catalog and the install ledger, never the request')
+  assert.match(body, /packCatalog: await customerPackOrgs\.catalogFor\(tenantId\),\s*packInstallStore: stockPreparationPackInstalls,/, 'packs come from the server-held catalog and the install ledger, never the request')
   assert.match(body, /tenantClaimVerified: scope\.tenantClaimVerified === true,/, 'the claim door reads the host-vouched scope, never the request')
 })
 

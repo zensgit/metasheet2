@@ -43,6 +43,7 @@
 //   PK-15 A DEPLOYMENT LOOKUP THAT FAILS for a non-config reason → 5xx, zero provisioning.
 //   PK-16 THE INSTALLER'S BINDING: asked to install onto an objectId not derived for this
 //         (tenant, project), it refuses before any host call.
+//   PK-17 WHERE THE HOST REQUIRES AN ORGANIZATION: a pack bound to another one is not carried over.
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -527,6 +528,26 @@ test('PK-16 the installer refuses an objectId not derived for this (tenant, proj
   }
   assert.deepEqual(provisioning.calls, [], 'no host call')
 })
+
+test('PK-17 another organization\'s pack is not carried onto a project sheet', async () => {
+  const requiresOrganization = require('./support/stock-preparation-customer-pack-org-kit.cjs').hostServices
+  for (const [owner, status] of [['tenant-s2-owner', 409], [TENANT, 201]]) {
+    const h = mount({
+      hostServices: requiresOrganization,
+      configExtras: { stockPreparationCustomerPackOrgs: { bindings: [{ packId: PACK_ID, orgId: owner }] } },
+    })
+    try {
+      const res = await call(h.routes, 'POST', CREATE_PATH, { user: PULLER, params: { projectNo: PROJECT }, authenticatedTenantId: TENANT })
+      assert.equal(res.statusCode, status, JSON.stringify(res.body))
+      if (status === 409) {
+        assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_TARGET_PACK_INCOMPLETE')
+        assert.equal(h.registryRows().length, 0, 'no sheet was registered')
+        assert.ok(!h.provisioning.calls.some(([method]) => method.startsWith('ensure')), 'nothing was provisioned or installed')
+      }
+    } finally { h.restore() }
+  }
+})
+
 
 // S3 follow-ups 2 (item 5): the fail-closed runner (support/fail-closed-suite-runner.cjs) — the same per-test loop
 // and output lines, plus the exit sentinel and the per-test timeout: a hung test can never end this suite with exit 0.

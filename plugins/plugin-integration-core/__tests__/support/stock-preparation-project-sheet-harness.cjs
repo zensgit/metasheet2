@@ -551,6 +551,8 @@ function mountProjectSheetRoutes({
   configExtras = {},
   serviceExtras = {},
   writerActivity,
+  // Further host ports on `context.services` (the organization port of a deployment with several).
+  hostServices = {},
   // PR-4: options for the refresh governance wiring (e.g. `{ lockOnRefreshDb: true }`: one fake db for the store
   // and the REAL lock, so the decision routes' in-transaction bump runs on the store's handle).
   refreshOptions = {},
@@ -565,7 +567,7 @@ function mountProjectSheetRoutes({
   const { db: lockDb, lock } = freshProjectWriteLock()
   const db = makeMemoryDb(lockDb)
   const context = {
-    services: { stockPreparationProjectWriterActivity: writerActivity },
+    services: { stockPreparationProjectWriterActivity: writerActivity, ...hostServices },
     api: {
       http: { addRoute(method, routePath, handler) { routes.set(`${method.toUpperCase()} ${routePath}`, handler) } },
       // P1-a: the fake host declares + enforces the write fence, as the real host does.
