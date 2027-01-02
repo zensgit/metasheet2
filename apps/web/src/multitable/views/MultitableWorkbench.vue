@@ -346,7 +346,7 @@
           v-if="showYidaTargets"
           ref="yidaTargets"
           class="meta-toolbar__view-action"
-          :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+          :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, currentUserId])"
           :sheet-id="workbench.activeSheetId.value" :fields="workbench.fields.value" :views="visibleWorkbenchViews"
           :open-settings-on-entry="yidaSettingsRequested" @settings-entry="consumeYidaSettingsEntry"
           :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels" :read-cell="readYidaCell"
@@ -358,7 +358,7 @@
           <MetaBatchPush
             :project-no-field-id="bomRelationsBlock?.projectNoFieldId"
             :link-revision="workflowLinkRevision"
-            :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+            :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, currentUserId])"
             :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :sheet-fields="workbench.fields.value" :selected-ids="handoffSelection" :client="workbench.client"
           >
             <MetaLinkedWorkflowStart :project-no-field-id="bomRelationsBlock?.projectNoFieldId" :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" :fields="twoLayerVisibleFields" :rows="grid.rows.value" />
@@ -425,7 +425,7 @@
         <template v-if="workbench.activeSheetId.value && !showDashboardView && !assistantFollowUpActive && !recordViewDenied && !capabilitiesStale">
           <MetaWorkflowLinks
             v-if="canConfigureWorkflowLinks && showWorkflowLinks"
-            :key="JSON.stringify(['links', workbench.activeSheetId.value, gridPageSizeUserId])"
+            :key="JSON.stringify(['links', workbench.activeSheetId.value, currentUserId])"
             :client="workbench.client" :sheet-id="workbench.activeSheetId.value" :sheet-name="activeSheetName"
             :fields="twoLayerVisibleFields.filter(field => !effectiveFieldPermissions[field.id]?.readOnly)"
             @close="showWorkflowLinks = false"
@@ -1507,11 +1507,8 @@ const canOpenWorkflowDesigner = computed(
 // its `isPersonalMode` getter can be threaded into useMultitableGrid's write-routing switch (G-FE-2).
 const personalViewsEnabled = computed(() => capabilitySource.value?.personalViewsEnabled === true)
 const personalView = usePersonalViewToggle({ client: workbench.client, enabled: () => personalViewsEnabled.value })
-// Rows-per-page is a per-viewer choice kept in localStorage per user + sheet (客户反馈 2026-10-21). Its own ref,
-// declared before the grid: the grid's first load runs during useMultitableGrid() itself and reads it through
-// resolvePageSize, before `currentUserId` further down exists. Null until the user id resolves (onMounted) =>
-// the default size; the resolve then applies the stored size (see onGridPageSizeOwnerResolved).
-const gridPageSizeUserId = ref<string | null>(null)
+// The grid reads the active user's page size during setup, before the first identity lookup settles.
+const currentUserId = ref<string | null>(null)
 // An attachment upload or delete is a write the grid's history does not hold yet: the drawer, and a grid upload,
 // patch the field once it is done (the grid's cell editor patches a remove or clear when it closes; the form view
 // keeps it in its draft). The grid's undo and redo wait for it as they do for a cell patch (`holdsHistory`).
@@ -1545,7 +1542,7 @@ const grid = useMultitableGrid({
   sessionEpoch: demandDateSessionEpoch,
   isPersonalMode: personalView.isPersonalMode,
   isSharedViewConfigLocked: (viewId) => isSharedViewSettingsLocked(viewId),
-  resolvePageSize: (sheetId) => readGridPageSize(gridPageSizeUserId.value, sheetId),
+  resolvePageSize: (sheetId) => readGridPageSize(currentUserId.value, sheetId),
   // #6075 round 3 (S2): a rejected sort/filter write (403 for a viewer without canManageViews, 400 hidden-filter
   // mismatch, network) — the reload after it shows the view's stored rules again, so the edit would otherwise just
   // vanish. Shown with the toast the other grid write failures use; values-free copy (no rules, no server prose).
@@ -2316,7 +2313,6 @@ const toastRef = ref<InstanceType<typeof MetaToast> | null>(null)
 // rendered, inspector closed or showing another record). Same idiom as `toastRef.showError` above.
 const recordInspectorRef = ref<InstanceType<typeof MetaRecordInspector> | null>(null)
 const commentDraft = ref('')
-const currentUserId = ref<string | null>(null)
 // #5795: NOT a roster any more. The mention-candidate endpoint is search-required and capped, so this
 // only remembers people the mention editors' searches returned on the active sheet (newest first,
 // capped) — a secondary label source for buildEditingMentionSuggestions (the list response's own
@@ -2967,16 +2963,15 @@ const gridCanLoadMore = computed(() => gridUsesInfiniteScroll.value && grid.canL
 function onSetGridPageSize(size: number) {
   if (grid.filterInvalid?.value && !toolbarViewSettingsLockedHint.value) return
   const next = clampGridPageSize(size)
-  writeGridPageSize(gridPageSizeUserId.value, workbench.activeSheetId.value, next)
+  writeGridPageSize(currentUserId.value, workbench.activeSheetId.value, next)
   void grid.setPageSize(next)
 }
-// The user id arrives after the first load (which ran at the default size): apply this sheet's stored size now.
-function onGridPageSizeOwnerResolved(userId: string | null) {
-  gridPageSizeUserId.value = userId
+// The first accepted identity can come from either the initial lookup or a renewed session.
+watch(currentUserId, (userId) => {
   const sheetId = workbench.activeSheetId.value
   if (!userId || !sheetId) return
   void grid.setPageSize?.(readGridPageSize(userId, sheetId) ?? DEFAULT_GRID_PAGE_SIZE)
-}
+}, { flush: 'sync' })
 const selectedRecordLinkSummaries = computed<Record<string, LinkedRecordSummary[]>>(() => {
   const recordId = selectedRecordId.value
   if (!recordId) return {}
@@ -7655,7 +7650,7 @@ const exportInitialFormat = ref<'csv' | 'xlsx'>('xlsx')
 // Selected row ids surfaced from the grid's existing multi-select (selection-change).
 const exportSelectedRecordIds = ref<Set<string>>(new Set())
 const handoffSelection = ref<string[]>([])
-watch([workbench.activeSheetId, workbench.activeViewId, gridPageSizeUserId, canConfigureWorkflowLinks], () => { showWorkflowLinks.value = false })
+watch([workbench.activeSheetId, workbench.activeViewId, currentUserId, canConfigureWorkflowLinks], () => { showWorkflowLinks.value = false })
 // Use only loaded, displayed records and fresh visible labels for both projections.
 // The off-page title cache used by batch restore can outlive the current permission scope.
 const visiblePageFields = computed(() => filterPropertyVisibleFields(scopedGridFields.value)
@@ -9025,10 +9020,7 @@ onMounted(async () => {
   // effect machinery not used in this app — accepted as a known cosmetic limit (P2-2c gate NIT-2).
   window.addEventListener('resize', syncRailViewportState)
   const publishCalendarUser = claimCalendarUser()
-  void auth.getCurrentUserId().then((userId) => {
-    if (!publishCalendarUser(userId)) return
-    onGridPageSizeOwnerResolved(userId)
-  }).catch(() => undefined)
+  void auth.getCurrentUserId().then(publishCalendarUser).catch(() => undefined)
   // A11: one values-free availability read per mount (one retry on network/5xx), off the critical
   // path (never awaited). Any throw — including a client without the method — settles on 'unknown'.
   void resolveAiAvailability(() => workbench.client.aiAvailability()).then((state) => {

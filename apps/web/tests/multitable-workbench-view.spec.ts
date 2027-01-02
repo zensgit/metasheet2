@@ -5,6 +5,7 @@ import { computed, createApp, defineComponent, h, nextTick, reactive, ref, type 
 // P3-2 (2026-09-05): pure-function coverage for the mentionDisplayFieldId unification lives here,
 // beside the WB `mentionDisplayFieldId` computed it replaces — see that describe block below.
 import { resolveMentionDisplayField, resolvePrimaryField } from '../src/multitable/utils/recordDisplay'
+import { gridPageSizeStorageKey, readGridPageSize, writeGridPageSize } from '../src/multitable/utils/grid-page-size'
 import { businessTodayKey } from '../src/multitable/utils/business-timezone'
 import * as calendarApi from '../src/services/attendance/effectiveCalendar'
 import type { CalendarEffectiveResponse } from '../src/services/attendance/effectiveCalendar'
@@ -479,7 +480,7 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
     // `select-record` alone is now a plain cursor move (W2 lock §3.1 erratum) and no longer opens
     // the inspector; tests that need the panel OPEN click the new `data-expand-record` button
     // (mirrors the real grid's row-number icon → `expand-record`).
-    emits: ['patch-cell', 'go-to-page', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
+    emits: ['patch-cell', 'go-to-page', 'set-page-size', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
     render() {
       gridStubSeen.fetchRecord = this.$props.fetchRecord as typeof gridStubSeen.fetchRecord
       gridStubSeen.mentionSearch = this.$props.mentionSearch as typeof gridStubSeen.mentionSearch
@@ -492,6 +493,10 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
           'data-test': 'grid-page',
           onClick: () => this.$emit('go-to-page', 2),
         }, 'go-to-page'),
+        h('button', {
+          'data-test': 'grid-page-size',
+          onClick: () => this.$emit('set-page-size', 500),
+        }, 'set-page-size'),
         h(
           'button',
           {
@@ -2433,6 +2438,72 @@ describe('MultitableWorkbench view wiring', () => {
     await flushUi()
     expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
     expect(gridMock.patchCell).toHaveBeenCalledWith('rec_1', 'fld_start', month + '-20', 7, { writeIdentity: nextOwner })
+  })
+
+  describe('grid page size across identity changes', () => {
+    const sheet = 'sheet_orders'
+    const pickSize = () => container!.querySelector<HTMLButtonElement>('[data-test="grid-page-size"]')!.click()
+
+    beforeEach(() => {
+      signInRecentBases('user_1')
+      gridMock.setPageSize = vi.fn()
+      writeGridPageSize('user_1', sheet, 200)
+      writeGridPageSize('user_2', sheet, 100)
+    })
+
+    afterEach(() => {
+      localStorage.removeItem(gridPageSizeStorageKey('user_1', sheet))
+      localStorage.removeItem(gridPageSizeStorageKey('user_2', sheet))
+    })
+
+    it('restores and saves the size when renewal overtakes the initial user lookup', async () => {
+      const initial = createDeferred<string>()
+      workbenchUserId.current = initial.promise
+      mountWorkbench()
+      await flushUi()
+      expect(gridOptions.resolvePageSize(sheet)).toBeNull()
+
+      workbenchUserId.current = 'user_1'
+      signInRecentBases('user_1', 4102444801)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(workbenchUserId.reads).toBe(2)
+      expect(gridMock.setPageSize.mock.calls).toEqual([[200]])
+      expect(gridOptions.resolvePageSize(sheet)).toBe(200)
+      pickSize()
+      expect(readGridPageSize('user_1', sheet)).toBe(500)
+
+      initial.resolve('user_1')
+      await flushUi()
+      signInRecentBases('user_1', 4102444802)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(gridMock.setPageSize.mock.calls).toEqual([[200], [500]])
+    })
+
+    it('stops writing to the previous user while the next account is being resolved', async () => {
+      mountWorkbench()
+      await flushUi()
+      expect(gridOptions.resolvePageSize(sheet)).toBe(200)
+
+      const next = createDeferred<string>()
+      workbenchUserId.current = next.promise
+      signInRecentBases('user_2')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(gridOptions.resolvePageSize(sheet)).toBeNull()
+      pickSize()
+      expect(readGridPageSize('user_1', sheet)).toBe(200)
+      expect(readGridPageSize('user_2', sheet)).toBe(100)
+
+      next.resolve('user_2')
+      await flushUi()
+      expect(gridOptions.resolvePageSize(sheet)).toBe(100)
+      expect(gridMock.setPageSize.mock.calls).toEqual([[200], [500], [100]])
+      pickSize()
+      expect(readGridPageSize('user_1', sheet)).toBe(200)
+      expect(readGridPageSize('user_2', sheet)).toBe(500)
+    })
   })
 
   describe('calendar holiday chips and day marks', () => {
