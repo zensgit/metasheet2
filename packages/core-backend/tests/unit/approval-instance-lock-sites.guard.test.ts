@@ -81,7 +81,7 @@ const WRITTEN_ELSEWHERE: Readonly<Record<string, string>> = {
     'the approval of the request it has locked and authorized, locked after it',
   'packages/core-backend/scripts/copy-shared-approval-templates.ts | copyFor': 'an operator hands the approvals of one organization over to its copy of a template',
   'packages/core-backend/scripts/copy-shared-approval-templates.ts | zzzz20261229238000_org_approvals.ts':
-    'the backfill of the migration once more: gives an organization to approvals without one; refused by the database once isolation is enforced',
+    'the backfill of the migration once more: gives an organization to approvals without one, and corrects one that came from a template or a document that has another by now; refused by the database once isolation is enforced',
   'packages/core-backend/scripts/test-approvals-contract.mjs | setupTestInstance': 'a check against a test database, the rows it makes',
   'packages/core-backend/scripts/test-approvals-contract.mjs | cleanup': 'a check against a test database, every id that begins with `test-`',
   'scripts/ops/staging-attendance-dispatch-d5-smoke.mjs | cleanup': 'removes the rows of its own run',
