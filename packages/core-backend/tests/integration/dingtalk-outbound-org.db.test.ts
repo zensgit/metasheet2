@@ -798,12 +798,16 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     expect(requests).toEqual(['token-b', 'notice-b'])
   })
 
+  /** While this says so, the process that sends merged messages is gone: it reaches the database in no further transaction. */
+  let gone: (() => boolean) | undefined
+
   /** One merged message of a rule on a sheet, collected from one record and sent: what left, and what is kept of it. */
   async function merged(sheetId: string, type: typeof person | typeof alert, sources: Record<string, unknown>, data: Record<string, unknown> = {}, then?: (again: (attempts?: number) => Promise<void>, outcome: () => Promise<object>) => Promise<void>) {
     const [ruleId, viewId, recordId] = [randomUUID(), randomUUID(), randomUUID()]
     const deps: AutomationDeps = {
       eventBus: new EventBus(), queryFn, fetchFn,
       transaction: async work => {
+        if (gone?.()) throw new Error('the process is gone')
         const client = await db.connect()
         try {
           await client.query('BEGIN')
@@ -834,8 +838,8 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     await worker.scan()
     const outcome = async () => (await query('SELECT status, reason, sent_count, failed_count, skipped_count FROM meta_automation_batches WHERE rule_id = $1', [ruleId])).rows[0]
     await then?.(async (attempts) => {
-      await query(`UPDATE meta_automation_batches SET next_attempt_at = now() - interval '1 second', attempt_count = coalesce($2, attempt_count)
-        WHERE rule_id = $1`, [ruleId, attempts ?? null])
+      await query(`UPDATE meta_automation_batches SET next_attempt_at = now() - interval '1 second', attempt_count = coalesce($2, attempt_count),
+        lease_until = CASE WHEN status = 'sending' THEN now() - interval '1 second' END WHERE rule_id = $1`, [ruleId, attempts ?? null])
       await worker.scan()
     }, outcome)
     const batch = await outcome()
@@ -949,6 +953,34 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
       await gone(...ids)
     }
   })
+
+  // The last attempt is interrupted after it was claimed, or after one chat got the message. Nobody sends again; the counts are settled.
+  it.each([
+    ['before anything left', () => () => true, { sent: [], sent_count: 0, failed_count: 2, deliveries: [] }],
+    ['after one chat was written to', () => { const before = requests.length; return () => requests.length > before },
+      { sent: ['group'], sent_count: 1, failed_count: 1, deliveries: [{ target: 'chat-last', status: 'sent' }] }],
+  ] as Array<[string, () => () => boolean, { sent: string[]; sent_count: number; failed_count: number; deliveries: object[] }]>)(
+    'counts the chats of a merged message that were not reached, also when its last attempt is interrupted %s', async (_, interrupted, left) => {
+      const { sent, deliveries, ...counts } = left
+      await query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, org_id, owner_org_id)
+        VALUES ('chat-last', 'last', 'later-group', $1, $2, $2)`, [user, orgB])
+      silent.add('later-group')
+      try {
+        expect(await merged('sheet-b', alert, { destinationIds: ['chat-last', 'group-nobody'], titleTemplate: 'T', bodyTemplate: 'B' }, {}, async (again, outcome) => {
+          expect(await outcome()).toMatchObject({ status: 'sealed', sent_count: 0, failed_count: 2 })
+          silent.clear()
+          gone = interrupted()
+          await again(5)
+          expect(await outcome()).toMatchObject({ status: 'sending' })
+          gone = undefined
+          await again()
+        })).toEqual({ sent, deliveries, batch: { status: 'failed', reason: 'internal_error', skipped_count: 0, ...counts } })
+      } finally {
+        gone = undefined
+        silent.clear()
+        await query("DELETE FROM dingtalk_group_destinations WHERE id = 'chat-last'")
+      }
+    })
 
   it('fetches the token of a learning notice for the connection of its organization', async () => {
     vi.stubGlobal('fetch', fetchFn)

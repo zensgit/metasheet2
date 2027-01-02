@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Logger } from '../core/logger'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet } from '../org/object-org'
 import { holdActiveMembers } from '../org/org-membership'
 import type { AutomationAction } from './automation-actions'
@@ -45,9 +46,9 @@ function logFailure(message: string, batch: Claim, error: unknown) {
 }
 
 async function lockBatch(query: Query, batch: Claim, unsentId?: string) {
-  const owned = (await query(`SELECT reason FROM meta_automation_batches
+  const owned = (await query(`SELECT reason,failed_count FROM meta_automation_batches
     WHERE id=$1 AND lease_token=$2 AND lease_until>clock_timestamp() FOR UPDATE`,
-  [batch.id, batch.lease_token])).rows[0] as { reason: string | null } | undefined
+  [batch.id, batch.lease_token])).rows[0] as { reason: string | null; failed_count: number } | undefined
   // An orphaned intent may have reached DingTalk. Only the same lease holder can
   // identify a pre-send failure whose initial receipt update failed.
   if (owned) await query(`UPDATE meta_automation_batch_deliveries
@@ -87,6 +88,9 @@ async function finish(
   return { done: true }
 }
 
+/** While a batch is being sent in strict mode its `failed_count` is this number, for whoever settles it after an interruption. */
+const unreachedOnRecord = (owned: { failed_count: number }): number => (isMultiOrgStrict() ? owned.failed_count : 0)
+
 const PURGE_CHECK_MS = 10 * 60 * 1000
 
 export class AutomationBatchWorker {
@@ -106,6 +110,8 @@ export class AutomationBatchWorker {
     // Ready work precedes expired leases. Only a proven pre-send failure can lose its
     // receipt and old row membership, once per claim, never in the per-recipient loop.
     // After the last attempt a reclaim can only settle receipts, never send again.
+    // In strict mode `failed_count` turns into the number of those who have no receipt, the ones removed here included.
+    const strict = isMultiOrgStrict()
     const result = await this.deps.queryFn(`WITH ready AS (
       SELECT id,attempt_count >= $2 AS exhausted FROM meta_automation_batches
       WHERE (status='sealed' AND (next_attempt_at IS NULL OR next_attempt_at<=statement_timestamp()))
@@ -113,10 +119,12 @@ export class AutomationBatchWorker {
       ORDER BY (status='sending'),coalesce(lease_until,next_attempt_at,due_at),id LIMIT 1 FOR UPDATE SKIP LOCKED
     ), retryable AS (
       DELETE FROM meta_automation_batch_deliveries d USING ready
-      WHERE d.batch_id=ready.id AND NOT ready.exhausted AND d.status='failed' AND d.reason='dingtalk_unavailable'
+      WHERE d.batch_id=ready.id AND NOT ready.exhausted AND d.status='failed' AND d.reason='dingtalk_unavailable'${strict ? ' RETURNING d.id' : ''}
     ) UPDATE meta_automation_batches b SET status='sending',lease_token=$1,
       attempt_count=b.attempt_count+CASE WHEN ready.exhausted THEN 0 ELSE 1 END,next_attempt_at=NULL,
-      reason=CASE WHEN b.reason='sheet_deleted' THEN b.reason END,
+      reason=CASE WHEN b.reason='sheet_deleted' THEN b.reason END,${strict ? `
+      failed_count=b.failed_count+(SELECT count(*) FROM retryable)-CASE WHEN b.status='sealed' THEN (
+        SELECT count(*) FROM meta_automation_batch_deliveries d WHERE d.batch_id=b.id AND d.status='failed') ELSE 0 END,` : ''}
       lease_until=statement_timestamp()+interval '90 seconds'
       FROM ready WHERE b.id=ready.id
       RETURNING b.id,b.sheet_id,b.rule_id,b.action_key,b.action_type,b.lease_token,b.attempt_count,ready.exhausted`,
@@ -132,7 +140,7 @@ export class AutomationBatchWorker {
     const sheet = await query('SELECT id FROM meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR SHARE', [sheetId])
     const owned = await lockBatch(query, batch)
     if (!owned) return { done: true }
-    if (batch.exhausted) return finish(query, id, 'exhausted', 'internal_error')
+    if (batch.exhausted) return finish(query, id, 'exhausted', 'internal_error', undefined, unreachedOnRecord(owned))
     if (owned.reason === 'sheet_deleted' || !sheet.rows.length) return finish(query, id, 'cancelled', 'sheet_deleted')
     const rule = (await query(`SELECT enabled,name,created_by,actions,action_type,action_config
       FROM automation_rules WHERE id=$1 AND sheet_id=$2 FOR SHARE`, [ruleId, sheetId])).rows[0] as CurrentRule | undefined
@@ -201,8 +209,11 @@ export class AutomationBatchWorker {
       if (inbox) {
         publish.push(await insertBatchNotification(query, { batchId: id, userId, sheetId, createdBy, message }))
       } else if (binding || group) {
-        await query(`UPDATE meta_automation_batches SET lease_until=clock_timestamp()+interval '90 seconds'
-          WHERE id=$1`, [id])
+        await (acting.actingOrgId
+          ? query(`UPDATE meta_automation_batches SET lease_until=clock_timestamp()+interval '90 seconds',failed_count=$2
+            WHERE id=$1`, [id, unreached])
+          : query(`UPDATE meta_automation_batches SET lease_until=clock_timestamp()+interval '90 seconds'
+            WHERE id=$1`, [id]))
         // The snapshot above is over by then. What a send cannot be made for any more is tried again with the batch,
         // which then reads who is left.
         const sender = { sheetId, ownerId: createdBy }
@@ -299,7 +310,7 @@ export class AutomationBatchWorker {
           const owned = await lockBatch(query, batch, failure.unsentId)
           if (!owned) return
           if (owned.reason === 'sheet_deleted') return finish(query, batch.id, 'cancelled', 'sheet_deleted')
-          return finish(query, batch.id, 'failed', failure.reason, RETRY_SECONDS[batch.attempt_count - 1], failure.unreached)
+          return finish(query, batch.id, 'failed', failure.reason, RETRY_SECONDS[batch.attempt_count - 1], failure.unreached ?? unreachedOnRecord(owned))
         })
       } catch (error) {
         logFailure('Could not record automation batch failure, leaving lease to expire', batch, error)
