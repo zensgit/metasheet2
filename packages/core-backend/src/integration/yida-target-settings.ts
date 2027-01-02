@@ -1,4 +1,6 @@
 import { readYidaOwnerActivity } from './yida-owner-activity'
+import { consumeYidaTargetEdit, editYidaTargetDraft, type captureYidaEditAction } from './yida-target-edit-draft-runtime'
+import type { YidaSetupDraftSecurity } from './yida-setup-draft-runtime'
 import { appendYidaConfigAction } from './yida-config-actions'
 import { types } from 'node:util'
 import type { Request } from 'express'
@@ -19,6 +21,8 @@ import {
 type Row = Record<string, unknown>
 type Dependencies = HistoryDependencies & {
   database: YidaInitializationDatabase
+  security: YidaSetupDraftSecurity
+  readSetupDraftsEnablement?: () => unknown
   enabled(): boolean
   resolveSavedConnection: YidaSavedConnectionResolver
   verifyTargetConnection(operator: Actor, input: { targetRef: string; connectionId: string; config: unknown },
@@ -201,11 +205,15 @@ async function access(req: Request, operator: Actor, sheet: YidaSheetSourceDepen
   return rights
 }
 
+export { access as assertYidaTargetSheetAccess }
+
 type Action = HistoryAction | { kind: 'list'; sheetId: string; withColumns?: true }
-  | { kind: 'save'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean; definition: unknown; reread?: Reread }
+  | { kind: 'edit-drafts'; sheetId: string; task: ReturnType<typeof captureYidaEditAction> }
+  | { kind: 'save'; sheetId: string; targetRef: string; expectedVersion: number; registrationId?: string; expectedDraftVersion?: number; enabled: boolean; definition: unknown; reread?: Reread }
   | { kind: 'state'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean }
   | { kind: 'draft'; sheetId: string; targetRef: string; version: number; recordId: string }
 export function createYidaTargetSettings(deps: Dependencies) {
+  const readSetupDrafts = deps.readSetupDraftsEnablement ?? (() => process.env.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED)
   // Only the two known missing bindings can be stored without a comparison. Authority,
   // malformed input, cancellation and unexpected runtime failures must still abort.
   async function verify(operator: Actor, target: YidaTargetSummary, next: Definition, signal: AbortSignal) {
@@ -297,6 +305,20 @@ export function createYidaTargetSettings(deps: Dependencies) {
       action: Action, signal: AbortSignal, prepare: (input: { targetRef: string; config: unknown; rowsText: string;
         allocation: { mode: 'original' }; sourceBinding: unknown }) => Promise<{ operationId: string }>) {
       const sheetId = text(action.sheetId)
+      if (action.kind === 'edit-drafts') {
+        if (readSetupDrafts() !== 'true' || !deps.enabled()) fail('DISABLED')
+        await access(req, operator, sheet, sheetId)
+        return transaction(operator, signal, async (trx, identity, command) => {
+          if (readSetupDrafts() !== 'true') fail('DISABLED')
+          const initialized = await trx.query(`SELECT 1 FROM public.integration_yida_initializations
+            WHERE slot=1 AND command_id=$1 AND tenant_id=$2 AND owner_id=$3 AND workspace_id IS NULL FOR SHARE`,
+          [command, identity.tenantId, identity.fixedOwnerId])
+          if (initialized.rows.length !== 1) fail('DENIED')
+          const result = await editYidaTargetDraft(trx, deps.security, identity, sheetId, targets, action.task)
+          if (readSetupDrafts() !== 'true') fail('DISABLED')
+          return result
+        })
+      }
       const target = action.kind !== 'list' ? targets.find(t => t.targetRef === action.targetRef) : undefined
       if (action.kind !== 'list' && !target) fail('CONFLICT')
       if (target?.credentialUnavailable && (action.kind === 'state' || action.kind === 'draft')) fail('UNAVAILABLE')
@@ -325,6 +347,13 @@ export function createYidaTargetSettings(deps: Dependencies) {
         }
         if (!existing && (!next || action.expectedVersion !== 0)) fail('CONFLICT')
         if (action.kind === 'state' && action.enabled && existing?.closedReason) fail('CONFLICT')
+        if (action.kind === 'save') {
+          if (readSetupDrafts() === 'true') {
+            if (!action.registrationId || action.expectedDraftVersion === undefined) fail('DRAFT_CHANGED')
+            await consumeYidaTargetEdit(trx, deps.security, identity, sheetId, action.registrationId, action.targetRef,
+              action.expectedVersion, action.expectedDraftVersion)
+          } else if (action.registrationId !== undefined || action.expectedDraftVersion !== undefined) fail('DRAFT_CHANGED')
+        }
         const closedReason = action.kind === 'save'
           ? await checkSave(trx, identity, operator, command, target!, next!, verified!, action.reread)
           : existing?.closedReason ?? null
@@ -345,6 +374,7 @@ export function createYidaTargetSettings(deps: Dependencies) {
           action: next ? 'save_setting' : result.enabled ? 'enable_setting' : 'disable_setting',
           targetRef: result.targetRef, resultVersion: result.version,
         })
+        if (action.kind === 'save' && (readSetupDrafts() === 'true') !== (action.expectedDraftVersion !== undefined)) fail('DRAFT_CHANGED')
         return [result]
       })
       if (action.kind === 'list') {

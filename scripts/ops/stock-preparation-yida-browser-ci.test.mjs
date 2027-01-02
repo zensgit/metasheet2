@@ -212,6 +212,9 @@ test('implicit Vite env files are refused by filename without reading their valu
 test('whole-seven-file receipt preserves 99 business tests plus seven sentinels', () => {
   assert.ok(TEST_FILES.includes('tests/integration/yida-effective-binding-realdb.test.ts'))
   assert.equal(validateTaskReceipt(validReceipt()), true)
+  const previous = validReceipt()
+  previous.counts.tests = previous.counts.passed = 105
+  assert.throws(() => validateTaskReceipt(previous))
   for (const key of ['files', 'tests', 'passed', 'sentinels']) {
     const receipt = validReceipt(); receipt.counts[key]--
     assert.throws(() => validateTaskReceipt(receipt))

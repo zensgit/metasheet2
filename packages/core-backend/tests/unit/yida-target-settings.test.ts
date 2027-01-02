@@ -42,6 +42,7 @@ function product(control: string, extra: Row = {}, slot = 1) {
 
 // Exercise the actual save/read projections against JSON storage. No network, external store or send port.
 function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
+  const drafts = { flag: 'false', multi: true, active: true, initialized: true, registration: 'reg', history: 0, rows: new Map<string, Row>() }
   let operation: Row | undefined
   let delivery: Row = { status: 'prepared' }
   let receipt: unknown[] | undefined
@@ -61,7 +62,31 @@ function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
     else if (/FROM user_orgs\b/u.test(sql)) rows = [{ user_id: operator.actorId, org_id: actor.tenantId, is_active: true }]
     else if (sql.includes('integration_yida_initialization_anchor')) rows = [{ command_id: 'synthetic-command',
       owner_id: actor.actorId, tenant_id: actor.tenantId }]
-    else if (sql.startsWith('INSERT INTO integration_yida_config_actions')) return { rows, rowCount: 1 }
+    else if (sql.includes('FROM public.integration_yida_initializations')) rows = drafts.initialized ? [{}] : []
+    else if (sql.includes('FROM public.integration_stock_prep_project_target')) {
+      expect(sql).toContain("WHERE tenant_id=$1 AND sheet_id=$2 AND status='active' FOR SHARE")
+      expect(params[0]).toBe(actor.tenantId)
+      rows = drafts.registration ? [{ id: drafts.registration }] : []
+    }
+    else if (sql.includes('FROM public.integration_yida_saved_connections')) rows = drafts.active ? [{ connection_id: connectionId }] : []
+    else if (sql.includes('MAX(result_version)')) rows = [{ last_version: drafts.history }]
+    else if (sql.includes('public.integration_yida_target_edit_drafts')) {
+      const key = JSON.stringify(params.slice(0, 4))
+      const current = drafts.rows.get(key)
+      if (sql.startsWith('DELETE') && sql.includes('updated_at <')) return { rows, rowCount: 0 }
+      if (sql.includes('ORDER BY')) rows = [...drafts.rows.values()].filter(row => row.sheet_id === params[2])
+      else if (sql.startsWith('SELECT')) rows = current ? [current] : []
+      else if (sql.startsWith('DELETE')) {
+        if (current?.version === params[4] && current) { rows = [current]; drafts.rows.delete(key) }
+      } else if (sql.startsWith('INSERT') ? !current : current?.version === params[6]) {
+        rows = [{ sheet_id: params[2], target_ref: params[3], version: params[4], payload_encrypted: params[5] }]
+        drafts.rows.set(key, rows[0])
+      }
+    }
+    else if (sql.startsWith('INSERT INTO integration_yida_config_actions')) {
+      if (params[4] === 'save_setup_draft') drafts.history = Math.max(drafts.history, Number(params[7]))
+      return { rows, rowCount: 1 }
+    }
     else if (sql.includes('JOIN public.integration_yida_credential_materials')) {
       expect(params).toEqual([scope.targetRef, slot, actor.tenantId, actor.actorId])
       rows = [{ generation }]
@@ -91,10 +116,10 @@ function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
   const recorded = vi.fn(query)
   const reauthorizeSourceBinding = vi.fn(async () => Object.freeze({ authorized: true }))
   const settings = createYidaTargetSettings({
-    enabled: () => true, database: { transaction: work => work({ query: recorded }) }, verifyTargetConnection, hasVerifiedFormRead,
+    enabled: () => drafts.multi, readSetupDraftsEnablement: () => drafts.flag, database: { transaction: work => work({ query: recorded }) }, verifyTargetConnection, hasVerifiedFormRead,
     resolveSavedConnection: async () => ({ connectionId, appType: target.appType, version: 1,
       material: { appKey: 'synthetic', appSecret: 'synthetic', systemToken: 'synthetic', userId: 'synthetic' } }),
-    security: { decrypt: async value => value.slice(4) },
+    security: { encrypt: async value => 'enc:' + value, decrypt: async value => value.slice(4) },
     reauthorizeSourceBinding,
   })
   type Prepare = Parameters<typeof settings.execute>[6]
@@ -121,18 +146,19 @@ function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
   const execute = (action: Parameters<typeof settings.execute>[4]) => settings.execute({} as Request, operator, sheet,
     [{ slot, targetRef: scope.targetRef, ...target, credentialGeneration: generation }], action, new AbortController().signal, prepare)
   // The production router over the same settings and storage. Only the ports around it are synthetic.
-  const post = async (path: 'list' | 'save' | 'state' | 'draft', body: Row) => {
+  const post = async (path: 'list' | 'save' | 'state' | 'draft' | 'edit-drafts', body: Row) => {
     const req = Object.assign(new EventEmitter(), { method: 'POST', url: '/target-settings/' + path, headers: {}, query: {}, body,
       user: { id: operator.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
     const headers: Row = {}
     let status = 0
     const router = createIntegrationYidaOwnerRouter(
-      { sendEnabled: () => true, multiTargetEnabled: () => true } as unknown as YidaOwnerHttpPort,
+      { sendEnabled: () => true, multiTargetEnabled: () => drafts.multi } as unknown as YidaOwnerHttpPort,
       { targets: async () => ({ targets: [{ slot: 1, targetRef: connectionId, appType: target.appType, formUuid: 'FORM-ONE', credentialGeneration: 1 },
         { slot: 2, targetRef: scope.targetRef, ...target, credentialGeneration: generation }], registered: null, canSend: false, tokenIssued: false,
       externalWriteAttempted: false }) } as unknown as YidaInitializationHttpPort,
       { connectionTestEnabled: () => true, formFieldsReadEnabled: () => true, savedConnectionsEnabled: () => true } as unknown as YidaConnectionTestHttpPort, sheet, undefined,
-      { enabled: () => true } as unknown as YidaSavedConnectionHttpPort, undefined, settings)
+      { enabled: () => true } as unknown as YidaSavedConnectionHttpPort,
+      { enabled: () => drafts.flag === 'true', read: vi.fn(), write: vi.fn(), discard: vi.fn() }, settings)
     const result = await new Promise<unknown>((resolve, reject) => {
       const res = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false, headersSent: false,
         setHeader(key: string, value: unknown) { headers[key.toLowerCase()] = value },
@@ -141,11 +167,122 @@ function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
     })
     return { status, result, reason: headers['x-yida-setting-reason'] }
   }
-  return { execute, post, prepare, verifyTargetConnection, hasVerifiedFormRead, recorded, sheet, reauthorizeSourceBinding, acknowledge,
+  return { drafts, execute, post, prepare, verifyTargetConnection, hasVerifiedFormRead, recorded, sheet, reauthorizeSourceBinding, acknowledge,
     changeStatus(status: string) { data.column = status; recordVersion++ },
     changeCredentials() { generation++ },
     save: (input: unknown) => execute({ kind: 'save', ...scope, expectedVersion: 0, enabled: true, definition: input }) }
 }
+
+describe('YiDa target edit drafts', () => {
+  const { sheetId, targetRef } = scope
+  const row = { fieldId: 'column', target: 'choice', control: 'select', source: 'status', yidaRequired: true, optionsText: '', selection: raw }
+  const draft = { ...target, connectionId, name: '合成名称', enabled: true, viewId: '', reviewRef: '', baseVersion: 0, rows: [row] }
+  const registrationId = 'reg'
+  const write = { kind: 'save', sheetId, registrationId, targetRef, draft, expectedVersion: 0 }
+  const save = { ...definition('select'), ...scope, expectedVersion: 0, enabled: true, confirmRequired: true }
+  const list = { kind: 'list', sheetId }
+  const refresh = { status: 409, result: { error: { message: '请刷新页面后重试。' } } }
+
+  it('keeps the previous HTTP contract and SQL when disabled and requires both switches for discovery', async () => {
+    const f = fixture()
+    for (const flag of ['false', 'TRUE', ' true', '1', 'true']) {
+      f.drafts.flag = flag
+      f.drafts.multi = flag !== 'true'
+      for (const body of [list, write]) expect(await f.post('edit-drafts', body)).toMatchObject({ status: 404 })
+    }
+    f.drafts.flag = 'false'; f.drafts.multi = true
+    expect(await f.post('save', { ...save, expectedDraftVersion: 0 })).toMatchObject(refresh)
+    expect(await f.post('save', save)).toMatchObject({ status: 200 })
+    expect(f.recorded.mock.calls.some(([sql]) => /target_edit_drafts|stock_prep_project_target/u.test(sql))).toBe(false)
+  })
+
+  it('requires an observation including zero on every save and re-read, also inside the slot lock', async () => {
+    const f = fixture()
+    f.drafts.flag = 'true'
+    for (const body of [save, { ...save, reread: 'retry' }, { ...save, reread: 'failed' }, { ...save, reread: 'changed' }]) {
+      expect(await f.post('save', body)).toMatchObject(refresh)
+    }
+    for (const kind of ['save', 'discard']) expect(await f.post('edit-drafts', { ...scope, kind })).toMatchObject(refresh)
+    expect(await f.post('edit-drafts', { ...write, draft: { ...draft, baseVersion: undefined } })).toMatchObject(refresh)
+    expect(await f.post('edit-drafts', { ...write, draft: { ...draft, registeredTargetRef: '' } })).toMatchObject(refresh)
+    await expect(f.save(definition('select'))).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_DRAFT_CHANGED' })
+    expect(await f.post('save', { ...save, expectedDraftVersion: 0 })).toMatchObject(refresh)
+    expect(await f.post('save', { ...save, registrationId, expectedDraftVersion: 1 })).toMatchObject(refresh)
+    expect(await f.post('save', { ...save, registrationId, expectedDraftVersion: 0 })).toMatchObject({ status: 200 })
+    const calls = f.recorded.mock.calls.map(([sql]) => sql)
+    const lock = calls.map(sql => sql.includes('pg_advisory_xact_lock')).lastIndexOf(true)
+    expect(lock).toBeGreaterThan(-1)
+    expect(calls.slice(lock).some(sql => sql.includes('stock_prep_project_target'))).toBe(true)
+    expect(calls.slice(lock).some(sql => sql.includes('target_edit_drafts') && sql.includes('FOR UPDATE'))).toBe(true)
+  })
+
+  it('pins even an empty list and rejects a missing, replaced or archived registration before mutation', async () => {
+    const f = fixture()
+    f.drafts.flag = 'true'
+    const edit = (body: Row) => f.post('edit-drafts', body)
+    expect(await edit(list)).toMatchObject({ result: { data: { registrationId, drafts: [] } } })
+    const discard = { ...scope, registrationId, kind: 'discard', expectedVersion: 1 }
+    for (const body of [write, discard]) expect(await edit({ ...body, registrationId: undefined })).toMatchObject(refresh)
+    for (const current of ['replacement', '']) {
+      f.drafts.registration = current
+      for (const body of [write, { ...write, targetRef: '' }, discard]) expect(await edit(body)).toMatchObject(refresh)
+      expect(await f.post('save', { ...save, registrationId, expectedDraftVersion: 0 })).toMatchObject(refresh)
+    }
+    expect(f.drafts.rows.size).toBe(0)
+    expect(f.drafts.history).toBe(0)
+  })
+
+  it('restores only the closed mapping, clears inactive connections and verifies every envelope binding', async () => {
+    const f = fixture()
+    f.drafts.flag = 'true'
+    const edit = (body: Row) => f.post('edit-drafts', body)
+    const content = { ...draft, rows: [{ ...row, optionsEdited: true }, { ...row, target: 'mapped', selection: mapped }, { ...row, target: 'fixed',
+      selection: { mode: 'fixed', values: [] } }] }
+    for (const extra of [{ token: 'synthetic' }, { confirmed: true }, { fields: [] }, { rows: [{ ...row, label: 'field' }] },
+      { rows: [{ ...row, optionsEdited: 'yes' }] },
+      { rows: [{ ...row, selection: { ...raw, values: [] } }] }, { rows: Array(65).fill(row) },
+      { rows: [{ ...row, optionsText: 'x'.repeat(56 * 1024) }] }]) {
+      expect(await edit({ ...write, draft: { ...draft, ...extra } })).toMatchObject({ status: 400 })
+    }
+    expect(await edit({ ...write, draft: content })).toMatchObject({ status: 200 })
+    const version = f.drafts.history
+    expect(await edit(list)).toMatchObject({ result: { data: { drafts: [{ targetRef, version, draft: content }] } } })
+    expect(await edit({ ...list, sheetId: 'other' })).toMatchObject({ result: { data: { drafts: [] } } })
+    f.drafts.active = false
+    expect(await edit(list)).toMatchObject({ result: { data: { drafts: [{ connectionRevoked: true, draft: { ...content, connectionId: '' } }] } } })
+    const [stored] = f.drafts.rows.values()
+    const envelope = JSON.parse(String(stored.payload_encrypted).slice(4))
+    expect(envelope.registrationId).toBe(registrationId)
+    for (const key of ['purpose', 'schemaVersion', 'tenantId', 'ownerId', 'sheetId', 'registrationId', 'targetRef', 'version', 'extra']) {
+      stored.payload_encrypted = 'enc:' + JSON.stringify({ ...envelope, [key]: 'other' })
+      expect(await edit(list)).toMatchObject({ status: 503 })
+    }
+    f.drafts.initialized = false
+    expect(await edit(list)).toMatchObject({ status: 403 })
+  })
+
+  it('compares the version for write, discard and save across recreation and keeps the slots independent', async () => {
+    const f = fixture()
+    f.drafts.flag = 'true'
+    const edit = (body: Row) => f.post('edit-drafts', body)
+    expect(await edit(write)).toMatchObject({ status: 200 })
+    const first = f.drafts.history
+    expect(await edit({ ...write, expectedVersion: first })).toMatchObject({ result: { data: { version: first + 1 } } })
+    const discard = { ...scope, registrationId, kind: 'discard', expectedVersion: first + 1 }
+    expect(await edit(discard)).toMatchObject({ status: 200 })
+    expect(await edit(write)).toMatchObject({ status: 200 })
+    const current = f.drafts.history
+    expect(current).toBeGreaterThan(first + 1)
+    expect(await edit(discard)).toMatchObject({ status: 409 })
+    expect(await edit({ ...write, expectedVersion: first })).toMatchObject({ status: 409 })
+    for (const expectedDraftVersion of [0, first, first + 1]) {
+      expect(await f.post('save', { ...save, registrationId, expectedDraftVersion })).toMatchObject(refresh)
+    }
+    expect(await edit({ ...write, targetRef: '' })).toMatchObject({ status: 200 })
+    expect(await f.post('save', { ...save, registrationId, expectedDraftVersion: current })).toMatchObject({ status: 200 })
+    expect(await edit(list)).toMatchObject({ result: { data: { drafts: [{ targetRef: '' }] } } })
+  })
+})
 
 describe('YiDa target settings v2 choice catalogue', () => {
   it('keeps settings, selected drafts and delivery history under the fixed owner while checking the signed-in operator', async () => {

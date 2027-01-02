@@ -368,6 +368,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "integration_yida_send_revocations": {"class":"O-parent","owner":"MO-H10","parent":"grant_id -> integration_yida_send_approvals","note":"child row via grant_id -> integration_yida_send_approvals"},
   "integration_yida_setting_operations": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"Source record and draft binding keyed to the same tenant as its target settings."},
   "integration_yida_setup_drafts": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
+  "integration_yida_target_edit_drafts": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"Unfinished mapping of a source sheet to a YiDa form."},
   "integration_yida_target_reanchors": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"Immutable credential generation changes for an approved target in the same tenant."},
   "integration_yida_target_registrations": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_yida_target_settings": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"Owner-managed mapping of an approved target on a registered source sheet."},

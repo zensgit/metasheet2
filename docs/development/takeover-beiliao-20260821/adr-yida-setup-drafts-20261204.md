@@ -22,11 +22,11 @@
 | # | 决策 |
 |---|---|
 | D1 | 新表 `integration_yida_setup_drafts`（迁移 `zzzz20261204180000_create_integration_yida_setup_drafts.ts`）：主键 `(tenant_id, owner_id, command_id)`，`command_id` = 槽位的初始化命令（面板当前目标表单）。只有 `version` 与 `payload_encrypted`（`enc:` 信封）两列存内容；CHECK 钉住形状，PUBLIC 无表权限，不新增 public 函数。草稿可删（丢弃、保存启用后、30 天未动）。 |
-| D2 | 内容是封闭结构 `YidaSetupDraftContent`：appType、formUuid、organizationId、connectionId、mappingRows（source/target/control/optionsText/yidaRequired）、rowsText、allocationMode、allocationProjectsText、reviewRef。**没有任何能装 appKey/appSecret/systemToken/userId 或令牌的键**；多一个键即 400。测试结果、字段列表、预演结果、确认勾选都不存。 |
+| D2 | 内容是封闭结构 `YidaSetupDraftContent`，包含 appType、formUuid、organizationId、connectionId、mappingRows（source/target/control/optionsText/yidaRequired，可选 selection）、rowsText、allocationMode、allocationProjectsText、reviewRef。首张表沿用原格式，`optionsText` 为空串时跟随表单选项，单个换行表示手动清空。**没有任何能装 appKey/appSecret/systemToken/userId 或令牌的键**，多一个键即 400。测试结果、字段列表、预演结果、确认勾选都不存。 |
 | D3 | 加密：宿主 `security.encrypt`，信封绑定 tenantId/ownerId/commandId/version，解密时逐项比对，不符即 UNAVAILABLE。加入加密存储探针目录（`encrypted-store-probe.ts`）与清点守卫。 |
 | D4 | 新运行时 `yida-setup-draft-runtime.ts`：`read / write / discard`，本地表读写，**无网络**。每次调用在自己的事务里重证与测试连接同样的授权（实时集成管理员 + 槽 1 锚点 owner/tenant），所以别的账号、别的租户、失去权限的管理员都是 DENIED。 |
 | D5 | `read`：槽已保存启用 ⇒ 删掉并返回 null；只返回当前 command 的草稿；草稿里的 connectionId 若不是本租户的活跃连接 ⇒ 清空并标 `connectionDropped`。顺带删除本人旧 command 的草稿和本租户 30 天未动的草稿。 |
-| D6 | `write`：`expectedVersion`（0 = 新建）乐观并发，另一窗口先存 ⇒ CONFLICT；command 不是槽的当前命令或槽已保存启用 ⇒ CONFLICT。 |
+| D6 | 首张表的草稿保存和丢弃请求带 `X-MetaSheet-Yida-Setup-Draft-Version: 2` 和已读的 `expectedVersion`。新建传 0，丢弃传正版本。开启草稿时，「保存启用」须带 `expectedDraftVersion`，确认读到空草稿也须传 0。在槽锁内核对版本，成功启用时在同一事务删除匹配的草稿。旧页面缺少版本须刷新。 |
 | D7 | 开关 `INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED`：只认原文 `true`、默认关、`danger: 'high'`、`dependsOn: []`。关时三个路由落回统一 404，初始化回包没有 `setupDraftsEnabled` 键（旧前端包不受影响）。 |
 | D8 | 路由（owner 子树）：`GET /initialization/draft`、`POST /initialization/draft`、`POST /initialization/draft/discard`；请求体与回包都是闭合键集，回包内容再按 D2 校验一遍。 |
 | D9 | 面板：读到状态后（有连接开关时先读连接列表）读草稿；有则自动填回并显示「继续填写 / 丢弃草稿」与「需重新测试、预演；恢复不占槽、不确认、不授权、不写宜搭」；按连接情况提示「已选回连接，请重新测试」或「请重新填写凭据」。之后每次修改 1.5 秒防抖自动保存，状态行显示「尚未同步」「草稿已保存（时间）」或冲突时「用本页内容覆盖草稿」。保存启用成功后删除草稿。浏览器不写 localStorage/sessionStorage/URL。 |
@@ -35,7 +35,7 @@
 
 ## 3. 不变的
 
-- 测试连接、读字段、初始化、发送、连接保存/更换/撤销的请求体、授权与回包都不变（开关关时逐键相同）。
+- 关闭草稿开关时，初始化、目标登记和配置保存沿用原请求格式。测试连接、读字段、发送和连接管理的请求与回包不变。
 - 初始化仍是一次性、不可逆的第 1 代封存；本切片不改初始化/目标/发送/连接表。
 - 回包与日志 values-free；草稿内容不进日志，也不进规则存档下载。
 
@@ -43,12 +43,12 @@
 
 | 情况 | 结果 |
 |---|---|
-| 另一窗口已更新草稿 | 409 CONFLICT，本页显示「尚未同步」+「用本页内容覆盖草稿」 |
+| 另一窗口已更新首张表草稿 | 停止自动保存和「保存启用」。可刷新核对，或点「用本页内容覆盖草稿」重新读取版本后提交。写入结果未确认时，后续修改仍按上次确认的版本重试。 |
 | 槽已保存启用 / 槽换了命令 | 写入 409；读取返回 null 并删除旧草稿 |
 | 非锚点 owner、非管理员、别的租户 | 403 DENIED，页面结束会话并清空 |
 | 草稿里的连接被撤销 | 恢复其余内容，连接置空，提示重选连接或重填凭据 |
 | 信封与行不符 / 解密失败 | 503 UNAVAILABLE，绝不返回别人的内容 |
-| 草稿服务读不到 | 页面照旧可用，提示「这次不会自动保存」 |
+| 首张表草稿读取失败 | 暂停自动保存，禁用「保存启用」。先保留本页修改，刷新页面并核对草稿后再继续。 |
 
 ## 5. 上线阶梯（每级 owner 逐项另批）
 
@@ -58,3 +58,15 @@
 | L1 | 随下一条维护线出包并跑迁移（`docker/app.env` 不打开开关） |
 | L2 | 测试机打开开关，用合成值走「部分填写 → F5 → 恢复 → 丢弃 / 保存启用」 |
 | L3 | 现场打开前，owner 确认草稿里会存预演数据（可能是真实物料行），并确认 30 天保留期 |
+
+## 6. 首张表启用后的目标编辑（2026-12-26，#7066，12-30 修订）
+
+两个配置入口共用目标编辑器。初始化完成后，面板通过 `POST /target-settings/edit-drafts` 按备料表列出、保存或丢弃编辑草稿。沿用 `INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED`，与多目标开关同时开启才开放，关闭时走统一 404。首张表接入遵循 D6，`/target-settings/draft` 发送草稿保持原行为。编辑草稿读取失败时，须刷新列表成功后再编辑。
+
+- 新表 `integration_yida_target_edit_drafts` 按租户、槽 1 固定负责人、备料表和目标隔离。每次操作检查当前操作人和备料表的读取、导出权限，事务内重证操作人、已初始化的槽 1 和归属。宿主加密信封还绑定项目登记 ID 和草稿版本，按租户清理 30 天未动的草稿。
+- 列表即使为空也返回 `registrationId`。草稿写入、丢弃、目标登记和正式保存都须携带这次读到的登记 ID，在槽锁内锁定有效的项目登记并比对。项目归档后暂停编辑，删除登记时级联删除本表草稿。重建同号项目后，原窗口须刷新。
+- 编辑后防抖 1.5 秒，逐次等待写入确认。只保存配置输入、已保存连接 ID、应用和表单标识、映射与选项、配置基础版本，最多 64 行、56 KiB。跳过未动的选填项，保留手动清空的对应和选项。凭据、测试结果、字段目录、确认勾选均不保存。继续填写时清空失效连接，用有效连接重新读字段。暂时找不到来源列时保留原对应，须核对后再提交。恢复过程不登记、不提交配置、不发送。
+- 新增草稿的目标键在请求中为空串，库中为 NULL。登记时在同一事务里把草稿移至新目标，重新加密并保留已确认的版本。即使登记回执丢失或进程重启，刷新后也能直接继续关联。
+- 在槽锁内按已读版本保存、丢弃、登记和提交配置。明确传 0 表示读时没有草稿，丢弃须传正版本。首次保存从已有草稿操作记录的最高版本继续分配，起点至少为 1000000，此后每次加一。丢弃或过期后重建不复用旧版本。缺少版本的旧请求须刷新，冲突或写入结果未确认时停止自动保存，刷新核对后再操作。
+- 配置基础版本随草稿保留。配置已改变时须核对最新配置。正式保存及重读重试均校验同一草稿版本，保存事务同时删除该版本的草稿，失败一起回滚。每次实际写入只记一条操作人记录，沿用接入草稿的保存和丢弃类型，登记和正式保存各自记录，不另记丢弃。
+- 升级只新增表，无需回填。开关默认关闭，原请求格式不变。回退应用时保留草稿表，旧版仍可编辑正式配置。再次开启后校验原基础版本。仅空表允许执行降级迁移。

@@ -87,17 +87,17 @@ import { resolveYidaSelection } from '../../../../../../plugins/plugin-integrati
 import { rawYidaChoiceIssue } from '../../../services/integration/yidaSetupMapping'
 import { isYidaChoice, yidaChoiceIssue, yidaOptionDifference, yidaTargetOptions, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
-const props = defineProps<{ row: YidaSheetMapping; disabled: boolean; sourceLabel: string; identity?: boolean }>()
+const props = defineProps<{ row: YidaSheetMapping; disabled: boolean; sourceLabel: string; identity?: boolean; trackEdits?: boolean }>()
 const emit = defineEmits<{
-  change: [patch: Partial<Pick<YidaSheetMapping, 'optionsText' | 'selection'>>]
+  change: [patch: Partial<Pick<YidaSheetMapping, 'optionsText' | 'optionsEdited' | 'selection'>>]
 }>()
 const optionsText = computed({
   get: () => props.row.optionsText,
-  set: (value: string) => emit('change', { optionsText: value }),
+  set: (value: string) => emit('change', { optionsText: value, ...(props.trackEdits ? { optionsEdited: true as const } : {}) }),
 })
 const optionsBox = ref<HTMLTextAreaElement>()
 async function useFormOptions(form: readonly string[]) {
-  optionsText.value = form.join('\n')
+  emit('change', { optionsText: form.join('\n'), ...(props.trackEdits ? { optionsEdited: undefined } : {}) })
   // The button goes away once the lists agree; keep the keyboard on this row.
   await nextTick()
   optionsBox.value?.focus()

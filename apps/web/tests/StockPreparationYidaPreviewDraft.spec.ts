@@ -291,10 +291,10 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(absent('draft-restored')).toBe(false)
   })
 
-  async function previewNewDraft() {
+  async function previewNewDraft(draftRead = json(draftView(null))) {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:synthetic'), revokeObjectURL: vi.fn() }))
-    await mount(json(ready()), json(draftView(null)))
+    await mount(json(ready()), draftRead)
     await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01'); await type('organization', 'SYN-ORG')
     for (const [key, value] of Object.entries(secrets)) await type(key, value)
     fetchSpy.mockResolvedValueOnce(json({ commandId: command, mode: 'candidate', outcome: 'ok', tokenIssued: true, tokenRetained: false,
@@ -305,8 +305,17 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     await type('review', 'SYN-REVIEW')
     // Every key field matches its usual YiDa title, so no hand confirmation is asked for (#7092).
     expect(absent('key-check-ack')).toBe(true)
-    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(!draftRead.ok)
   }
+
+  it('requires a refresh before activation when the initial draft read failed', async () => {
+    await previewNewDraft(failure('YIDA_SETUP_DRAFT_UNAVAILABLE', 503))
+    expect(q('draft-status').textContent).toContain('刷新')
+    expect(q('save-blocked').textContent).toContain('请刷新页面后核对草稿')
+    await click('save-submit')
+    vi.advanceTimersByTime(1600); await flush()
+    expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /connection-test'])
+  })
 
   it('blocks finalization during an unresolved autosave conflict', async () => {
     await previewNewDraft()
@@ -440,7 +449,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     await choose('map-mode-8', 'original')
     expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('合成甲\n合成乙')
   })
-  it('reloads untouched options from the form after F5 and clears them on a target change', async () => {
+  it.each([false, true])('reloads only untouched options from the form after F5 (cleared=%s)', async cleared => {
     async function readForm(first = false) {
       for (const [key, value] of Object.entries(secrets)) await type(key, value)
       const fields = [
@@ -451,16 +460,21 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
         tokenRetained: false, externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok', fields } }))
       await click('connection-test')
       if (first) await choose('map-mode-8', 'original')
-      expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('normal\nrush')
+      expect(q<HTMLTextAreaElement>('map-options-8').value).toBe(!first && cleared ? '' : 'normal\nrush')
     }
     await mount(json(ready()), json(draftView(null)))
     await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01')
     await readForm(true)
+    if (cleared) await type('map-options-8', '')
     await autosave(json(savedReply(1)))
     const saved = body(3).content
     app?.unmount(); root?.remove()
     await mount(json(ready()), json(stored(saved)))
     await readForm()
+    if (cleared) {
+      expect(q<HTMLButtonElement>('run').disabled).toBe(true)
+      return
+    }
     const target = q<HTMLSelectElement>('map-target-8')
     target.value = 'radioField_other'; target.dispatchEvent(new Event('change')); await flush()
     expect(target.value).toBe('radioField_other')

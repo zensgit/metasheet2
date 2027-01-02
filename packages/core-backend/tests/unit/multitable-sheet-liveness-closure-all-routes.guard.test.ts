@@ -1180,6 +1180,8 @@ function guardedYidaSettings(): Exemption {
       const execute = functionCode(module, 'execute')
       const sheet = execute.indexOf('const sheetId = text(action.sheetId)')
       const check = execute.indexOf('await access(req, operator, sheet, sheetId, next)')
+      const draftCheck = execute.indexOf('await access(req, operator, sheet, sheetId)')
+      const draftWrite = execute.indexOf('await editYidaTargetDraft(')
       const wiring = readSource('index.ts')
       return h.code.includes('targetSettings.execute(req, operator, sheetSource, targets, input, signal,')
         && wiring.includes('this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(),')
@@ -1188,7 +1190,7 @@ function guardedYidaSettings(): Exemption {
         && host.includes("live: sheetLiveness === 'live'")
         && access.includes('const rights = await sheet.resolveAccess(req, sheetId); '
           + "if (rights.userId !== operator.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')")
-        && sheet >= 0 && check > sheet
+        && sheet >= 0 && check > sheet && draftCheck > sheet && draftWrite > draftCheck && draftWrite < check
         && execute.indexOf('await transaction(') > check
         && execute.indexOf('await readYidaSelectedRow(') > check
     },
@@ -1324,9 +1326,10 @@ const COVERED: Record<string, CoveredFile> = {
     },
   },
   'routes/integration-yida-owner.ts': {
-    minHandlers: 29,
-    minInScope: 4,
+    minHandlers: 34,
+    minInScope: 7,
     exempt: {
+      'POST /target-settings/edit-drafts': guardedYidaSettings(),
       'POST /target-settings/list': guardedYidaSettings(),
       'POST /target-settings/save': guardedYidaSettings(),
       'POST /target-settings/state': guardedYidaSettings(),

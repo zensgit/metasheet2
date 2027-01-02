@@ -123,6 +123,7 @@ import { useLocale } from '../../../composables/useLocale'
 import { validYidaConnectionName, YidaInitializationClientError, type YidaInitializationMaterial, type createYidaInitializationClient,
   type YidaFormFieldDefinition, type YidaInitializationState, type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
 import { defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS, yidaComponentLabel, yidaControlOf } from '../../../services/integration/yidaSetupMapping'
+import type { YidaEditDestination } from '../../../services/integration/yidaOwner'
 import type { YidaTargetCatalog as Catalog } from '../../../services/integration/yidaTargetSettings'
 import { useWorkbenchDraft } from './workbenchDrafts'
 
@@ -132,8 +133,12 @@ const props = defineProps<{
   locked?: boolean
   forTarget?: boolean
   preset?: { appType: string; formUuid: string; connectionId?: string }
+  restore?: YidaEditDestination
 }>()
-const emit = defineEmits<{ 'catalog-change': [catalog: Catalog | null] }>()
+const emit = defineEmits<{
+  'catalog-change': [catalog: Catalog | null]
+  'destination-change': [destination: YidaEditDestination, edited: boolean]
+}>()
 const { locale } = useLocale()
 const enabled = computed(() => props.state.status === 'initialized' && props.state.savedConnectionsEnabled)
 const canRead = computed(() => props.state.connectionTestEnabled && props.state.formFieldsReadEnabled)
@@ -157,6 +162,7 @@ const materialInputs = ref<HTMLElement>()
 const materialComplete = ref(false)
 const materialEntered = ref(false)
 const initialConnection = ref('')
+let preferred = props.restore
 const dirty = computed(() => Boolean(name.value || materialEntered.value || newName.value || newOrg.value
   || (!props.preset && (formUuid.value || newApp.value || newForm.value))
   || (props.forTarget && selectedId.value !== initialConnection.value)))
@@ -189,8 +195,9 @@ function clearNew() {
   candidateGeneration++
   clearMaterial()
   savingCandidate.value = false
-  newName.value = newApp.value = newForm.value = newOrg.value = ''
+  if (adding.value && preferred && !preferred.connectionId) selectedId.value = ''
   adding.value = false
+  newName.value = newApp.value = newForm.value = newOrg.value = ''
 }
 function cancelNew() {
   if (adding.value && pending.value === 'save') {
@@ -203,8 +210,8 @@ function beginNew() {
   if (!props.forTarget || !available.value || !listed.value || !canRead.value) return
   clearCatalog()
   confirmingRevoke.value = false
-  newApp.value = props.preset?.appType ?? ''
-  newForm.value = props.preset?.formUuid ?? ''
+  newApp.value = props.preset?.appType ?? preferred?.appType ?? ''
+  newForm.value = props.preset?.formUuid ?? preferred?.formUuid ?? ''
   adding.value = true
 }
 async function testAndSave() {
@@ -238,6 +245,8 @@ async function testAndSave() {
     connections.value = [saved, ...connections.value.filter(item => item.connectionId !== saved.connectionId)]
     selectedId.value = saved.connectionId
     formUuid.value = form
+    adding.value = false
+    destination(true)
     fields.value = catalog
     emit('catalog-change', { connectionId: saved.connectionId, appType, formUuid: form, fields: catalog })
     notice.value = `已选择连接「${saved.name}」。`
@@ -260,12 +269,17 @@ function clearCatalog() {
   emit('catalog-change', null)
 }
 function resetSelection() {
+  listed.value = false
   initialConnection.value = ''
   selectedId.value = ''; formUuid.value = ''; confirmed.value = false
   notice.value = ''; error.value = ''; clearCatalog()
 }
 watch(name, () => { confirmed.value = false }, { flush: 'sync' })
-watch(selectedId, () => { formUuid.value = props.preset?.formUuid ?? ''; confirmed.value = false; confirmingRevoke.value = false; notice.value = '' }, { flush: 'sync' })
+watch(selectedId, () => {
+  const restore = preferred
+  formUuid.value = props.preset?.formUuid ?? (restore && (!selectedId.value || selected.value?.appType === restore.appType) ? restore.formUuid : '')
+  confirmed.value = false; confirmingRevoke.value = false; notice.value = ''
+}, { flush: 'sync' })
 watch([() => props.preset?.appType, () => props.preset?.formUuid, () => props.preset?.connectionId, () => props.forTarget, () => props.locked], cancelNew, { flush: 'sync' })
 watch([selectedId, formUuid], () => {
   // Removing the revoked option clears the picker. The editor still has the
@@ -273,8 +287,24 @@ watch([selectedId, formUuid], () => {
   if (!(pending.value === 'revoke' && !selectedId.value && props.forTarget && props.preset)) clearCatalog()
   error.value = ''
 }, { flush: 'sync' })
+// The editor only receives destination identifiers. New connection material remains in the inputs.
+function destination(edited: boolean) {
+  if (!props.forTarget || !props.state.setupDraftsEnabled) return
+  preferred = adding.value
+    ? { connectionId: '', appType: newApp.value, formUuid: newForm.value }
+    : { connectionId: selectedId.value, appType: selected.value?.appType ?? props.preset?.appType ?? preferred?.appType ?? '',
+        formUuid: props.preset?.formUuid ?? formUuid.value }
+  emit('destination-change', preferred, edited)
+}
+watch([newApp, newForm], () => {
+  if (adding.value && !props.locked && listed.value) destination(true)
+}, { flush: 'sync' })
+watch([selectedId, formUuid], () => {
+  if (!adding.value && !props.locked && listed.value && pending.value !== 'list' && pending.value !== 'revoke') destination(true)
+}, { flush: 'sync' })
 watch(() => props.state, () => {
   clearNew()
+  preferred = props.restore
   controller?.abort()
   controller = null; pending.value = null
   connections.value = []; listed.value = false; name.value = ''
@@ -282,7 +312,13 @@ watch(() => props.state, () => {
   if (enabled.value) void reload()
 }, { deep: true, flush: 'sync' })
 onBeforeUnmount(() => { controller?.abort(); clearNew(); clearCatalog() })
-onMounted(reload)
+onMounted(async () => {
+  await reload()
+  if (!props.restore || !listed.value || !props.state.setupDraftsEnabled) return
+  if (props.restore.connectionId && !selected.value) notice.value = locale.value === 'zh-CN'
+    ? '原连接不可用，请重新选择。' : 'The original connection is unavailable. Choose another.'
+  if (selected.value && mayRead.value) await readForm()
+})
 
 async function perform<T>(kind: NonNullable<typeof pending.value>, request: (signal: AbortSignal) => Promise<T>, apply: (value: T) => void) {
   if (!available.value) return
@@ -310,7 +346,11 @@ async function perform<T>(kind: NonNullable<typeof pending.value>, request: (sig
     } else if (code.endsWith('_APP_MISMATCH')) {
       error.value = '应用不匹配，请选择新表单所属应用的连接。'
     } else if (code.endsWith('_CONNECTION_REVOKED') || code === 'YIDA_SAVED_CONNECTION_NOT_FOUND') {
-      resetSelection(); connections.value = []; listed.value = false
+      resetSelection(); connections.value = []
+      if (preferred && !adding.value) {
+        formUuid.value = preferred.formUuid
+        destination(false)
+      }
       error.value = '此连接已失效，请刷新连接列表。'
     } else if (code.endsWith('_DISABLED') || code === 'NOT_FOUND') {
       resetSelection(); connections.value = []; listed.value = false
@@ -327,14 +367,20 @@ async function perform<T>(kind: NonNullable<typeof pending.value>, request: (sig
 }
 async function reload() {
   if (!available.value) return
+  listed.value = false
   clearNew()
-  resetSelection(); connections.value = []; listed.value = false
+  resetSelection(); connections.value = []
   await perform('list', signal => props.sessionClient().listConnections(signal), list => {
     connections.value = list; listed.value = true
     const preset = props.preset
-    if (preset) selectedId.value = (preset.connectionId ? choices.value.find(item => item.connectionId === preset.connectionId)
+    const restore = preferred
+    if (restore) {
+      selectedId.value = choices.value.find(item => item.connectionId === restore.connectionId && item.appType === restore.appType)?.connectionId ?? ''
+      formUuid.value = preset?.formUuid ?? restore.formUuid
+    } else if (preset) selectedId.value = (preset.connectionId ? choices.value.find(item => item.connectionId === preset.connectionId)
       : choices.value.length === 1 ? choices.value[0] : undefined)?.connectionId ?? ''
     initialConnection.value = selectedId.value
+    destination(false)
   })
 }
 async function save() {
@@ -345,7 +391,7 @@ async function save() {
     connections.value = [item, ...connections.value.filter(existing => existing.connectionId !== item.connectionId)]
     name.value = ''
     if (!choices.value.includes(item)) { notice.value = '已创建连接，但与当前目标应用不符。'; return }
-    selectedId.value = item.connectionId; formUuid.value = props.preset?.formUuid ?? ''
+    selectedId.value = item.connectionId
     notice.value = props.preset ? `已选择连接「${item.name}」。` : `已选择连接「${item.name}」，可填写新表单 ID。`
   })
 }
@@ -356,6 +402,7 @@ async function revoke() {
   await perform('revoke', signal => props.sessionClient().revokeConnection(connection.connectionId, connection.version, signal), () => {
     connections.value = connections.value.filter(item => item.connectionId !== connection.connectionId)
     selectedId.value = ''
+    destination(false)
     notice.value = `已撤销连接「${connection.name}」，服务器不再保留这条连接的凭据。`
   })
   confirmingRevoke.value = false
