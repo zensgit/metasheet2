@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { query } from '../db/pg'
 import { auditLog } from '../audit/audit'
+import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
 import { guardAdminLegacyGrantSwitch } from '../auth/strict-credential-chain'
 import { currentStrictGrantUsable } from '../auth/strict-dingtalk-entry'
@@ -526,10 +527,13 @@ export async function applyDirectoryMemberBatch(integrationId: string, orgId: st
         message: action === 'grant' ? '已开通个人扫码权限' : '已创建并关联本地账号',
       })
     } catch (error) {
+      const unconfirmed = error instanceof AccountLinkRefusedError
       items.push({
         externalUserId: id,
-        status: error instanceof DirectoryConflictError ? 'skipped' : 'failed',
-        message: mirrorCreated ? '目录成员已接入，本地账号尚待核对；刷新后可继续' : '请刷新对照并核对成员状态后重试',
+        status: unconfirmed || error instanceof DirectoryConflictError ? 'skipped' : 'failed',
+        message: unconfirmed
+          ? '开通扫码登录需要本人确认，不能由管理员代为开通'
+          : mirrorCreated ? '目录成员已接入，本地账号尚待核对；刷新后可继续' : '请刷新对照并核对成员状态后重试',
       })
     }
   }

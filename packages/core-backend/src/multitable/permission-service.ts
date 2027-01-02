@@ -30,6 +30,7 @@ import type { Request } from 'express'
 import { visibleUserPredicate } from '../admin/user-visibility'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgGroupCondition, orgPeopleCondition } from '../org/org-directory-search'
+import { orgRoleCondition } from '../org/role-home-org'
 import { actingForSheet, isBaseInsideFence, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
 
 import {
@@ -479,6 +480,7 @@ async function readSheetPermissionCandidatePage(
   const users = orgPeopleCondition(access, 'u.id', params)
   const members = orgPeopleCondition(access, 'gm.user_id', params)
   const groups = orgGroupCondition(access, 'g.org_id', params)
+  const roles = orgRoleCondition(access, 'r.id', params)
   const result = await query(
     `WITH user_candidates AS (
         SELECT
@@ -552,7 +554,7 @@ async function readSheetPermissionCandidatePage(
           ON sp.sheet_id = $1
          AND sp.subject_type = 'role'
          AND sp.subject_id = r.id
-        WHERE ($2 = '' OR r.id ILIKE $3 OR COALESCE(r.name, '') ILIKE $3)
+        WHERE ($2 = '' OR r.id ILIKE $3 OR COALESCE(r.name, '') ILIKE $3)${roles}
         GROUP BY r.id, r.name
       )
       SELECT *

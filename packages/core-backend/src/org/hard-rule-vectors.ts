@@ -6,6 +6,7 @@
  */
 import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_KEY } from '../db/seeds/approval-cancel-round-published-definition'
 import type { ScanCheck } from './hard-rule-types'
+import { MADE_ROLE_ID } from './role-home-org'
 
 const counts = (select: { violations?: string; unresolved?: string; listed?: string }, from: string): string =>
   `SELECT ${select.violations ?? '0'} AS violations, 0 AS dangling, ${select.unresolved ?? '0'} AS unresolved, ${select.listed ?? '0'} AS listed FROM ${from}`
@@ -140,6 +141,12 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     sql: counts({ violations: 'count(*)' }, `(SELECT user_id FROM public.user_orgs WHERE is_active GROUP BY user_id HAVING count(*) > 1) p`),
   },
   {
+    id: 'v:V-36.made-role-without-organization', kind: 'sql', owner: 'MO-A3b', needs: ['role_home_org.role_id', 'roles.id'],
+    // A role the stock preparation made and nobody can tell whose (src/org/role-home-org.ts): it waits for a decision.
+    sql: counts({ unresolved: 'count(*) FILTER (WHERE h.role_id IS NULL)' },
+      `public.roles r LEFT JOIN public.role_home_org h ON h.role_id = r.id WHERE r.id ~ '${MADE_ROLE_ID.source}'`),
+  },
+  {
     id: 'v:V-36.active-person-without-organization', kind: 'sql', owner: 'MO-A3a', needs: ['users.is_active', 'user_orgs.is_active'],
     sql: counts({ listed: 'count(*)' }, `public.users u WHERE u.is_active
       AND NOT EXISTS (SELECT 1 FROM public.user_orgs m WHERE m.user_id = u.id AND m.is_active)`),
@@ -218,7 +225,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-33': of(groups, 'x:approval_template_group_links.template_id', 'x:approval_usable_member_groups.group_id'),
   'V-34': of('json:approval_template_versions.form_schema'),
   'V-35': of('x:approval_attachments.instance_id', 'x:multitable_attachments.storage_file_id', 'v:V-35.file-without-organization'),
-  'V-36': of('v:V-36.person-in-several-organizations', 'v:V-36.active-person-without-organization'),
+  'V-36': of('v:V-36.person-in-several-organizations', 'v:V-36.active-person-without-organization', 'v:V-36.made-role-without-organization'),
   'V-37': of('org:platform_member_groups.org_id', 'x:platform_member_group_members.group_id', 'p-live:platform_member_group_members.user_id', 'v:V-37.scope-template-spanning-organizations'),
   'V-38': of('p-live:directory_account_links.local_user_id', 'p-live:user_external_identities.local_user_id'),
   'V-39': of('x:integration_external_systems.connection_id', 'json:integration_external_systems.config', 'org:data_sources.tenant_id'),

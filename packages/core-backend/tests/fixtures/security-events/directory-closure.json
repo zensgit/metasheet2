@@ -2331,7 +2331,7 @@
       "symbol": "result",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "28dda271dd6ccf7edb447039d05dfdce4d217bf664960f286191a401c9260b26",
+      "sha256": "4ba488361f2bd9648dca74edc4c257a840dcde5c7b5916c1715bc517848f026a",
       "coverage": "pending_other_source"
     },
     {
@@ -3013,7 +3013,7 @@
       "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "9f7dfd0ceaba07e7e78c9383d958b2c80822949851f99b74ea205811ba1888e7",
+      "sha256": "6ec57ae32294dd9d4a68c708d54ffab7a28d4d3408782a329ccd4e37fa7cc806",
       "coverage": "pending_other_source"
     },
     {
@@ -3390,6 +3390,14 @@
       "category": "audit-sql-text",
       "ordinal": 2,
       "sha256": "b6e283b2a2314d31cbe45cba3723899071ecd5f94a1db1fb90983d839f389a65",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229236000_role_home_org.ts",
+      "symbol": "DERIVED",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "1464909fbb4566278e65574dbb3952631dbb0c065a6193d6fbf0cd70b2c370e9",
       "coverage": "pending_other_source"
     },
     {
@@ -6756,7 +6764,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "a324782d63fc34eb4283c2f2daee0f11dbe00aec4f8b6cf78debf8ab3c53371a",
+      "sha256": "4893367949d455d782460cfdb74975d18a96a4a4920b277ccf7c494111b8cf07",
       "coverage": "pending_other_source"
     },
     {
@@ -6764,7 +6772,7 @@
       "symbol": "updated",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "f8cb34cbde6b78b9093bb3db892518018ef0f32f8593f87f924821955a4120a0",
+      "sha256": "44ae3610138faac0be5145dddad9fcc03acb968575f1fd3fc05e07c5c1ee28ea",
       "coverage": "pending_other_source"
     },
     {
@@ -10460,7 +10468,7 @@
       "symbol": "result",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "04a979572d228c2a222495e42d4040d0c7596de1d462b65f0ee8b10cfee5df80",
+      "sha256": "e2914f7c45f5f7cc17e8a22590116a2331edbfb5a1b0b482e87092edba125a79",
       "coverage": "pending_other_source"
     },
     {
@@ -10468,7 +10476,7 @@
       "symbol": "result",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "3dd255435624ed4517a68126c62a13d9a3e26040d527a7e3d4e889a3015475a1",
+      "sha256": "b2ef9ae8ac9620410d6a85d76f9cdec1e885a39e9279d66b571860cbe3640834",
       "coverage": "pending_other_source"
     },
     {

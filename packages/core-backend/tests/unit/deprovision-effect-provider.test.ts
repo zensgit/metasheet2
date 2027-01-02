@@ -360,7 +360,9 @@ function recordedClient(answer: (shape: string, params: unknown[] | undefined) =
 function evidenceShape(sql: string): string {
   if (/^\s*INSERT INTO subject_authorization_versions\b/.test(sql)) return 'bump_subject_version'
   if (strictLoginUninstalledRows(sql) !== undefined) return 'read_installation'
-  if (/^\s*SELECT local_user_id\s+FROM directory_deprovision_events/.test(sql)) return 'event_owner'
+  // Inside the restore the same read also answers the organization and whether the departure ended a membership.
+  if (/^\s*SELECT local_user_id\b(?:(?!FOR UPDATE)[\s\S])+FROM directory_deprovision_events\s+WHERE id = \$1::uuid\s*$/.test(sql)) return 'event_owner'
+  if (/^SELECT 1 FROM orgs WHERE org_id = \$1 AND status = 'active' FOR SHARE$/.test(sql)) return 'hold_org'
   if (/FROM users\s+WHERE id = \$1::text\s+FOR UPDATE/.test(sql)) return 'lock_user'
   if (/FROM directory_deprovision_events\s+WHERE id = \$1::uuid\s+FOR UPDATE/.test(sql)) return 'read_event'
   if (/FROM directory_deprovision_effects effect\s+WHERE effect\.event_id = \$1::uuid/.test(sql)) return 'read_effects'
@@ -399,6 +401,8 @@ describe('restore acts on the provider the effect row witnesses', () => {
   async function restoreWith(effect: { provider: string | null; grantRowCreated: boolean }) {
     const client = recordedClient((shape, params) => {
       switch (shape) {
+        case 'hold_org':
+          return { rows: [{ '?column?': 1 }] }
         case 'scope_integration':
           return { rows: [{ id: 'int-1' }] }
         case 'event_owner':
@@ -454,6 +458,10 @@ describe('restore acts on the provider the effect row witnesses', () => {
     const shapes = recorded.map(({ sql }) => evidenceShape(sql))
     expect(shapes.indexOf('event_owner')).toBe(0)
     expect(shapes.indexOf('lock_user')).toBeGreaterThan(shapes.indexOf('event_owner'))
+    // The organization is held once, after the wait for the person and before anything is written.
+    expect(shapes.filter((shape) => shape === 'hold_org')).toHaveLength(1)
+    expect(shapes.indexOf('hold_org')).toBeGreaterThan(shapes.indexOf('lock_user'))
+    expect(shapes.indexOf('hold_org')).toBeLessThan(shapes.indexOf('upsert_grant'))
   })
 
   it('an event whose owner inside the transaction is not the declared one stops before any row lock', async () => {

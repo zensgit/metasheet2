@@ -191,6 +191,7 @@ import { tenantContext } from '../db/sharding/tenant-context'
 import { assertPluginOwnsSheet } from '../multitable/plugin-scope'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isSheetInsideFence } from '../org/object-org'
+import { orgRoleCondition, sheetRoleLookup } from '../org/role-home-org'
 import { poolManager } from '../integration/db/connection-pool'
 import { SheetNotLiveError, assertSheetLiveForUpdate } from '../multitable/sheet-liveness'
 
@@ -1057,7 +1058,7 @@ export class StockPreparationFieldPermissionsService {
       }
 
       const roleIds = [...new Set(entries.map((entry) => entry.roleId))]
-      const roleRes = await query('SELECT id FROM roles WHERE id = ANY($1::text[])', [roleIds])
+      const roleRes = await query(...sheetRoleLookup(sheetId, roleIds))
       const knownRoleIds = new Set(
         (roleRes.rows as Array<{ id?: unknown }>).map((row) => String(row.id)),
       )
@@ -1428,7 +1429,9 @@ export class StockPreparationFieldPermissionsService {
 
     const pool = this.injectedPool ?? (poolManager.get() as unknown as StockPreparationFieldPermissionsPool)
     return pool.transaction(async ({ query }) => {
-      const res = await query('SELECT id FROM roles WHERE id = ANY($1::text[])', [roleIds])
+      const params: unknown[] = [roleIds]
+      const org = orgRoleCondition({ authenticatedTenantId: tenantContext.getTenantId(), isAdminRole: true }, 'id', params)
+      const res = await query(`SELECT id FROM roles WHERE id = ANY($1::text[])${org}`, params)
       const known = new Set((res.rows as Array<{ id?: unknown }>).map((row) => String(row.id)))
       return { missing: roleIds.filter((roleId) => !known.has(roleId)).sort() }
     })

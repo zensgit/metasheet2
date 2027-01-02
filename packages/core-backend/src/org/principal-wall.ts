@@ -13,20 +13,11 @@
 import { isMultiOrgStrict } from './multi-org-mode'
 import type { ObjectOrgQuery } from './object-org'
 import { ACTIVE_ORG_MEMBERS } from './org-membership'
+import { PRINCIPAL_NOT_IN_ORG, PrincipalNotInOrgError } from './principal-refusal'
 import { ORG_OF_BASE, ORG_OF_SHEET, type ReferenceOwner } from './reference-wall'
+import { roleOfOrgSql } from './role-home-org'
 
-export const PRINCIPAL_NOT_IN_ORG = 'PRINCIPAL_NOT_IN_ORG'
-
-export class PrincipalNotInOrgError extends Error {
-  readonly code = PRINCIPAL_NOT_IN_ORG
-  readonly statusCode = 422
-  /** The error handlers of plugins read this name. */
-  readonly status = this.statusCode
-  constructor() {
-    super('A person or member group named here does not belong to this organization')
-    this.name = 'PrincipalNotInOrgError'
-  }
-}
+export { PRINCIPAL_NOT_IN_ORG, PrincipalNotInOrgError }
 
 /** The object that names the people: a sheet, a base, or an organization the caller has established itself. */
 export type PrincipalOwner = ReferenceOwner | { readonly orgId: string }
@@ -60,6 +51,21 @@ export async function keepPrincipals(query: ObjectOrgQuery, owner: PrincipalOwne
   const users = await idsBeside(query, USERS_BESIDE, owner, userIds)
   const groups = await idsBeside(query, GROUPS_BESIDE, owner, groupIds)
   return { userIds: userIds.filter(id => users.has(id)), groupIds: groupIds.filter(id => groups.has(id)) }
+}
+
+/**
+ * Refuses unless every role exists and none is another organization's; one without an organization needs a platform
+ * administrator. Of stored rows only a role that is there and not this organization's is refused.
+ */
+export async function assertRolePrincipals(
+  query: ObjectOrgQuery, owner: PrincipalOwner, roleIds: readonly string[], platformAdmin: boolean, stored = false,
+): Promise<void> {
+  if (!isMultiOrgStrict() || roleIds.length === 0) return
+  const [org, id] = orgOf(owner)
+  const wanted = [...new Set(roleIds)]
+  const own = roleOfOrgSql('r.id', org, platformAdmin)
+  const { rows } = await query(`SELECT r.id FROM roles r WHERE r.id = ANY($1::text[]) AND ${stored ? `NOT (${own})` : own}`, [wanted, id])
+  if (stored ? rows.length > 0 : rows.length !== wanted.length) throw new PrincipalNotInOrgError('role')
 }
 
 /** The named ids that are not here now. The write is refused when one of them was not stored before. */

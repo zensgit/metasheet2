@@ -36,6 +36,7 @@ import type { AliasQueryClient } from './login-alias-service'
 import { assignUserRoles } from '../rbac/role-assignment'
 import { lockNamespaceAdmissionWrites } from '../rbac/namespace-admission'
 import { evaluateUserAuthenticationGate } from './user-activation'
+import { mayHoldRights } from '../org/grant-target'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { readSessionOrgState } from '../org/org-membership'
 import { isRecoveryAuthorityBusyError } from '../multitable/recovery-authorization-stability'
@@ -598,8 +599,10 @@ export class AuthService {
 
       // 加密密码 — self-service register is always activated + local password set
       const passwordHash = await bcrypt.hash(password, this.config.saltRounds)
-      const enableAttendanceSelfService = supportsAttendanceSelfService(process.env.PRODUCT_MODE)
-      const registrationPermissions = [
+      // Rights count in the home organization. A new account has none yet, so in strict mode it starts without rights.
+      const strict = isMultiOrgStrict()
+      const enableAttendanceSelfService = !strict && supportsAttendanceSelfService(process.env.PRODUCT_MODE)
+      const registrationPermissions = strict ? [] : [
         'spreadsheet:read',
         'spreadsheet:write',
         'spreadsheets:read',
@@ -1054,6 +1057,7 @@ export class AuthService {
       try {
         const outcome = await pool.transaction(async (client) => {
           await lockNamespaceAdmissionWrites(client, userId)
+          if (!await mayHoldRights((sql, params) => client.query(sql, params), userId)) return { persisted: false, insertedRoles: 0 }
           const result = await client.query(
             `SELECT enabled, source
                FROM user_namespace_admissions

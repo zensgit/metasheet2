@@ -130,19 +130,23 @@ describe('callers of the helpers that lock a user row without declaring it', () 
     expect(elsewhere).toEqual([])
   })
 
-  it('the role routes reach that lock through two helpers of their own file; every transaction that ends there declares first', () => {
+  it('the role routes reach that lock through three helpers of their own file; every transaction that ends there declares first', () => {
     // One call of the lock, inside the authority helper.
     const inner = callers('routes/roles.ts', /await lockSharedAccessSubjects\(client, /g)
     expect(inner).toHaveLength(1)
     expect(inner[0].before).toMatch(/^async function lockRoleCatalogAuthority\(/)
     expect(read('routes/roles.ts').match(/\blockSharedAccessSubjects\(/g)).toHaveLength(1)
-    // The authority helper has two callers: the grant helper, and the delete, which declares
-    // every member of the role and the operator.
+    // The authority helper has three callers: the check of who may change the catalogue, the grant helper, and the
+    // delete, which declares every member of the role and the operator.
     const authority = callers('routes/roles.ts', /await lockRoleCatalogAuthority\(client, /g)
-    expect(authority).toHaveLength(2)
-    expect(authority[0].before).toMatch(/^async function assertRoleGrantAuthority\(/)
-    expect(check('routes/roles.ts', [{ ...authority[1], group: 'declares-before' }])).toEqual([])
-    expect(authority[1].before).toContain("await declareUsersForAccessGraphWrite(client, plannedMemberIds, { shared: actorId ? [actorId] : [], deadlineAt })")
+    expect(authority).toHaveLength(3)
+    expect(authority[0].before).toMatch(/^async function assertRoleCatalogAuthority\(/)
+    expect(authority[1].before).toMatch(/^async function assertRoleGrantAuthority\(/)
+    expect(check('routes/roles.ts', [{ ...authority[2], group: 'declares-before' }])).toEqual([])
+    expect(authority[2].before).toContain("await declareUsersForAccessGraphWrite(client, plannedMemberIds, { shared: actorId ? [actorId] : [], deadlineAt })")
+    // The catalogue check has three callers, create, update and delete: each declares the operator.
+    const catalogue = classify('routes/roles.ts', /await assertRoleCatalogAuthority\(client, /g, ['declares-before', 'declares-before', 'declares-before'])
+    expect(check('routes/roles.ts', catalogue)).toEqual([])
     // The grant helper has two callers, create and update: each declares the operator.
     const grants = classify('routes/roles.ts', /await assertRoleGrantAuthority\(\{ client, /g, ['declares-before', 'declares-before'])
     expect(check('routes/roles.ts', grants)).toEqual([])

@@ -1,3 +1,4 @@
+import { assertGrantTargets, hasGroupScope } from '../org/grant-target'
 import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
 import { isActiveMember } from '../org/org-membership'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
@@ -457,6 +458,7 @@ async function writeDelegatedAdminScopeOnTx(
 ): Promise<WriteDelegatedAdminScopeCommandResult> {
   const nested = [context.includeChildrenIntent]
   assertStructural(tx, context, nested)
+  await assertGrantTargets(tx.query, context.orgId, [context.userId])
   requireWritableTarget(tx, context.userId)
   await assertActorS0(tx, context.actorId)
   const adminNamespaces = await freshNamespaces(tx, context.userId)
@@ -519,8 +521,9 @@ async function writeDelegatedAdminMemberGroupsOnTx(
   if (context.orgId) {
     const group = await tx.query('SELECT id FROM platform_member_groups WHERE id = $1 AND org_id = $2', [context.groupId, context.orgId])
     if (!group.rows.length) return { refused: 'missing-group', adminNamespaces }
-    if (!await isActiveMember(tx.query, context.userId, context.orgId)) {
-      throw new AccessGraphUserUnavailableError('NOT_FOUND')
+    if (context.action === 'assign' || !await hasGroupScope(tx.query, context.orgId, context.userId, context.groupId, context.namespace)) {
+      if (!await isActiveMember(tx.query, context.userId, context.orgId)) throw new AccessGraphUserUnavailableError('NOT_FOUND')
+      await assertGrantTargets(tx.query, context.orgId, [context.userId])
     }
   }
   if (context.action === 'assign' && !adminNamespaces.includes(context.namespace)) {
@@ -570,6 +573,7 @@ async function applyDelegatedScopeTemplateOnTx(
     if (!local.rows.length) return { refused: 'missing-template', adminNamespaces }
     if (!await isActiveMember(tx.query, context.userId, context.orgId)) throw new AccessGraphUserUnavailableError('NOT_FOUND')
   }
+  await assertGrantTargets(tx.query, context.orgId, [context.userId])
   const departments = await readTemplateDepartments(tx, context.templateId)
   const memberGroups = await readTemplateMemberGroups(tx, context.templateId)
   if (context.expectedScopeVersion !== undefined

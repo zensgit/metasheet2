@@ -2,6 +2,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { dispatchApprovalDepartureTransfersForRun } from '../../src/approvals/approval-departure-transfer-dispatch'
 import type { ApprovalDepartureManagerContext } from '../../src/services/ApprovalDirectoryOrg'
 
+const mode = vi.hoisted(() => ({ strict: false }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => mode.strict,
+}))
+
 const CONTEXT: ApprovalDepartureManagerContext = {
   integrationId: 'integration-a',
   requesterExternalId: 'external-departed',
@@ -49,6 +55,41 @@ describe('dispatchApprovalDepartureTransfersForRun', () => {
       failedCount: 0,
       unresolvedContextCount: 0,
     })
+  })
+
+  it('strict mode: an ended membership is a signal too, and only approvals of the organization somebody left are handed over', async () => {
+    const query = vi.fn(async () => ({
+      rows: [
+        { directory_account_id: 'account-a', local_user_id: 'local-departed', left_org_id: 'org-left', account_off: false },
+        { directory_account_id: 'account-a', local_user_id: 'local-switched-off', left_org_id: 'org-left', account_off: true },
+      ],
+    }))
+    const applyApprovalDepartureTransfer = vi.fn(async () => ({
+      transferred: [],
+      noManagerResolved: [],
+      skipped: [],
+    }))
+    const dispatch = () => dispatchApprovalDepartureTransfersForRun({
+      runId: 'run-a',
+      integrationId: 'integration-a',
+      managerContexts: new Map([['account-a', CONTEXT]]),
+    }, {
+      query,
+      resolveManager: vi.fn(async () => 'local-manager'),
+      approvals: { applyApprovalDepartureTransfer },
+    })
+
+    mode.strict = true
+    const result = await dispatch().finally(() => { mode.strict = false })
+    expect(query.mock.calls[0][0]).toContain("effect.effect_type IN ('user_changed', 'membership_changed')")
+    const handedOver = { resolvedManagerId: 'local-manager', orgId: 'org-left' }
+    expect(applyApprovalDepartureTransfer.mock.calls).toEqual([['local-departed', handedOver], ['local-switched-off', handedOver]])
+    // The caller compares the signals with the accounts the run switched off: here one of the two.
+    expect(result).toMatchObject({ signalCount: 1, dispatchedCount: 2 })
+
+    // Without strict mode only a switched-off account is a signal.
+    await dispatch()
+    expect(query.mock.calls[1][0]).not.toContain('membership_changed')
   })
 
   it('applies the fail-closed no-manager outcome when the captured source context is missing', async () => {

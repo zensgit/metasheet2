@@ -18,6 +18,7 @@ import {
   globalVouchExists,
   noProspectiveDeactivation,
   orgVouchExists,
+  otherOrgMembershipExists,
 } from './departure-vouching'
 import { DEFAULT_LEGACY_LOGIN_GRANT_PROVIDER } from './login-grant-registry'
 import { requireDeclaredForWrite } from '../auth/user-access-lock'
@@ -83,6 +84,8 @@ export type DeprovisionSuppressedByLocal = { membership: boolean; global: boolea
  */
 export type DirectoryDeprovisionStatePlan = DirectoryDeprovisionPlan & {
   suppressedByLocal?: DeprovisionSuppressedByLocal
+  /** Set when the membership here ends and the person is still a member of another organization. */
+  memberElsewhere?: boolean
 }
 
 export type DirectoryDeprovisionCandidateSnapshot = {
@@ -139,6 +142,7 @@ type CandidateStateRow = {
   /** Same expressions with local accounts left out; observability only, never a decision input. */
   org_candidacy_clear_non_local?: boolean
   globally_clear_non_local?: boolean
+  member_of_other_org: boolean
   login_grant_provider: string | null
   login_grant_enabled: boolean
   login_grant_row_exists: boolean
@@ -152,11 +156,35 @@ function suppressedByLocalFrom(state: CandidateStateRow): DeprovisionSuppressedB
   }
 }
 
+/**
+ * Whether the departure reaches the account itself: no directory account vouches for the person
+ * anywhere, and they are not an active member of another organization. Otherwise it ends only what
+ * belongs to the organization they left. In every mode; where there is one organization, nobody is a
+ * member of another.
+ */
+function accountClear(state: CandidateStateRow): boolean {
+  return state.globally_clear && state.member_of_other_org !== true
+}
+
+/** The reason an event keeps when a membership elsewhere, and nothing else, kept the account. */
+const ACCOUNT_KEPT_NOTE = 'account kept: active member of another organization'
+
 function hasEffect(
   effects: PlannedEffect[],
   type: PlannedEffect['type'],
 ): boolean {
   return effects.some((effect) => effect.type === type)
+}
+
+/** The plan with what the state says about it; the preview and the departure report the same. */
+function withState(plan: DirectoryDeprovisionPlan, state: CandidateStateRow): DirectoryDeprovisionStatePlan {
+  return {
+    ...plan,
+    suppressedByLocal: suppressedByLocalFrom(state),
+    ...(state.member_of_other_org === true && hasEffect(plan.effects, 'membership_changed')
+      ? { memberElsewhere: true }
+      : {}),
+  }
 }
 
 /**
@@ -241,6 +269,7 @@ async function loadCandidateState(
        NOT ${globalVouchExists({ user: 'candidate_user.id', prospectiveParam: 5 })} AS globally_clear,
        NOT ${orgVouchExists({ user: 'candidate_user.id', prospectiveParam: 5, orgParam: 4, nonLocalOnly: true })} AS org_candidacy_clear_non_local,
        NOT ${globalVouchExists({ user: 'candidate_user.id', prospectiveParam: 5, nonLocalOnly: true })} AS globally_clear_non_local,
+       ${otherOrgMembershipExists({ user: 'candidate_user.id', orgParam: 4 })} AS member_of_other_org,
        source_integration_row.provider AS login_grant_provider,
        COALESCE((
          SELECT grant_row.enabled
@@ -300,30 +329,28 @@ export async function planDirectoryDeprovisionCandidate(
     linkedAtApply: state.linked_at_apply,
     orgMembershipActive: state.org_membership_active,
     orgCandidacyClear: state.org_candidacy_clear,
-    globallyClear: state.globally_clear,
+    globallyClear: accountClear(state),
     loginGrantProvider: requireLoginGrantProvider(state),
     loginGrantEnabled: state.login_grant_enabled,
     loginGrantRowExists: state.login_grant_row_exists,
   }
-  return {
-    snapshot,
-    plan: {
-      ...planDirectoryDeprovision({
-        localUserId: input.localUserId,
-        policy: input.policy,
-        activationStatus: snapshot.activationStatus,
-        isActive: snapshot.isActive,
-        orgId: input.orgId,
-        orgMembershipActive:
-          snapshot.orgMembershipActive && snapshot.orgCandidacyClear,
-        loginGrantProvider: snapshot.loginGrantProvider,
-        loginGrantEnabled: snapshot.loginGrantEnabled,
-        loginGrantRowExists: snapshot.loginGrantRowExists,
-        globallyClear: snapshot.globallyClear,
-      }),
-      suppressedByLocal: suppressedByLocalFrom(state),
-    },
-  }
+  const plan = withState(
+    planDirectoryDeprovision({
+      localUserId: input.localUserId,
+      policy: input.policy,
+      activationStatus: snapshot.activationStatus,
+      isActive: snapshot.isActive,
+      orgId: input.orgId,
+      orgMembershipActive:
+        snapshot.orgMembershipActive && snapshot.orgCandidacyClear,
+      loginGrantProvider: snapshot.loginGrantProvider,
+      loginGrantEnabled: snapshot.loginGrantEnabled,
+      loginGrantRowExists: snapshot.loginGrantRowExists,
+      globallyClear: snapshot.globallyClear,
+    }),
+    state,
+  )
+  return { snapshot, plan }
 }
 
 /**
@@ -498,8 +525,9 @@ async function applyDirectoryDeprovisionCandidateWrites(
     }
   }
   const loginGrantProvider = requireLoginGrantProvider(state)
-  const plan: DirectoryDeprovisionStatePlan = {
-    ...planDirectoryDeprovision({
+  const globallyClear = accountClear(state)
+  const plan = withState(
+    planDirectoryDeprovision({
       localUserId: input.localUserId,
       policy: input.policy,
       activationStatus: state.activation_status,
@@ -510,10 +538,10 @@ async function applyDirectoryDeprovisionCandidateWrites(
       loginGrantProvider,
       loginGrantEnabled: state.login_grant_enabled,
       loginGrantRowExists: state.login_grant_row_exists,
-      globallyClear: state.globally_clear,
+      globallyClear,
     }),
-    suppressedByLocal: suppressedByLocalFrom(state),
-  }
+    state,
+  )
   const currentGeneration = Number(state.access_generation)
   // Preview reports the legacy state plan without acquiring a write fence.
   const strictEligible = input.write && input.integrationId
@@ -525,7 +553,7 @@ async function applyDirectoryDeprovisionCandidateWrites(
       applied: false,
       eventId: null,
       accessGeneration: currentGeneration,
-      globallyClear: state.globally_clear,
+      globallyClear,
       skipReason: null,
       plan,
       strictDeprovision: {
@@ -642,23 +670,26 @@ async function applyDirectoryDeprovisionCandidateWrites(
         SET status = 'superseded',
             resolved_at = NOW(),
             resolved_by = $2::text,
-            resolve_note = 'superseded by a newer directory deprovision event',
+            resolve_note = concat_ws('; ', resolve_note, 'superseded by a newer directory deprovision event'),
             updated_at = NOW()
       WHERE local_user_id = $1::text
         AND status = 'applied'`,
     [input.localUserId, input.triggeredBy],
   )
 
+  // `resolve_note` is the one free text of an event. A new event says there why the account was kept, and
+  // whatever resolves an event adds its own reason.
+  const accountKept = state.globally_clear && !globallyClear
   const eventResult = await client.query(
     `INSERT INTO directory_deprovision_events (
        org_id, integration_id, directory_account_id, local_user_id,
        run_id, triggered_by, event_origin, link_witness_account_id,
        link_witness_local_user_id, policy, globally_clear,
-       access_generation_at_apply, status
+       access_generation_at_apply, status${accountKept ? ', resolve_note' : ''}
      ) VALUES (
        $1::text, $2::uuid, $3::uuid, $4::text,
        $5::uuid, $6::text, 'sync', $3::uuid,
-       $4::text, $7::text, $8::boolean, $9, 'applied'
+       $4::text, $7::text, $8::boolean, $9, 'applied'${accountKept ? ', $10::text' : ''}
      )
      RETURNING id`,
     [
@@ -669,8 +700,9 @@ async function applyDirectoryDeprovisionCandidateWrites(
       input.runId,
       input.triggeredBy,
       input.policy,
-      state.globally_clear,
+      globallyClear,
       generation,
+      ...(accountKept ? [ACCOUNT_KEPT_NOTE] : []),
     ],
   )
   eventId = (eventResult.rows[0] as { id?: string } | undefined)?.id ?? null
@@ -697,16 +729,17 @@ async function applyDirectoryDeprovisionCandidateWrites(
     accountId: input.directoryAccountId,
     orgId: input.orgId,
     user: hasEffect(plan.effects, 'user_changed'),
-    departAll: state.globally_clear && plan.effects.length > 0,
-    clear: state.globally_clear,
+    departAll: globallyClear && plan.effects.length > 0,
+    clear: globallyClear,
     grant: hasEffect(plan.effects, 'grant_changed'),
+    memberElsewhere: state.member_of_other_org === true,
   })
 
   return {
     applied: plan.effects.length > 0,
     eventId,
     accessGeneration: generation,
-    globallyClear: state.globally_clear,
+    globallyClear,
     skipReason: null,
     plan,
     strictDeprovision: {

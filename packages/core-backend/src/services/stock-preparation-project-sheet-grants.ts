@@ -50,6 +50,7 @@ import {
   StockPreparationProjectSheetGrantError,
   normalizeStockPreparationGrantRoleIds,
 } from '../multitable/stock-preparation-project-sheet-grant-contract'
+import { sheetRoleLookup } from '../org/role-home-org'
 
 /** The transaction-bound query function the host hands this service (same shape as provisioning). */
 export type StockPreparationProjectSheetGrantQueryFn = (
@@ -158,7 +159,7 @@ export async function grantStockPreparationProjectSheetRoleWrite(
   // EVERY ROLE MUST EXIST. The operator route answers 404 per role; this port refuses the whole call
   // (a configured role that does not exist is a deployment fault, and a partial grant would leave
   // the floor split between roles that can open the sheet and roles that cannot).
-  const existing = await query('SELECT id FROM roles WHERE id = ANY($1::text[])', [roleIds])
+  const existing = await query(...sheetRoleLookup(sheetId, roleIds))
   const found = new Set(
     (existing.rows as Array<{ id?: unknown }>).map((row) => (typeof row.id === 'string' ? row.id : '')).filter(Boolean),
   )

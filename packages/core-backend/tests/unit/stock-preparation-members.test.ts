@@ -280,6 +280,7 @@ function harness(options: HarnessOptions = {}): Harness {
       world.roles.set(id, { id, name })
       return { rows: [{ id }] }
     }
+    if (text.startsWith('INSERT INTO role_home_org')) return { rows: [{ role_id: params[0] }] }
     if (text.startsWith('INSERT INTO role_permissions')) {
       const [roleId, code] = params as [string, string]
       if (!world.rolePermissions.some((row) => row.role_id === roleId && row.permission_code === code)) {

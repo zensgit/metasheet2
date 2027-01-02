@@ -192,12 +192,13 @@ export async function supersedeDeprovisionEvidenceForAccessGraphWrite(
           AND status = 'applied'`,
       [userId],
     )
+    // An event may say already why the account was kept; the reason is added to that.
     await client.query(
       `UPDATE directory_deprovision_events
           SET status = 'superseded',
               resolved_at = NOW(),
               resolved_by = $2::text,
-              resolve_note = $3::text,
+              resolve_note = concat_ws('; ', resolve_note, $3::text),
               updated_at = NOW()
         WHERE local_user_id = $1::text
           AND status = 'applied'`,

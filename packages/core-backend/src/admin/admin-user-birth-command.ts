@@ -481,6 +481,7 @@ export async function createAdminUserBirthCommand(input: AdminUserBirthInput): P
         assignmentSource: 'creation',
         scope: { kind: 'platform-admin' },
         executor: tx,
+        homeOrgId: context.attendanceOrgId ?? undefined,
       })
     }
     recheck(tx, context, [context.userId])

@@ -27,7 +27,7 @@ type Literal = { path: string; line: number; text: string }
  * Statements that name `directory_account_links` and `NOT EXISTS` and are not vouching
  * decisions. `contains` is a fragment of the statement's own text.
  */
-const CLASSIFIED: ReadonlyArray<{ path: string; contains: string; category: 'display read' | 'member eligibility read' }> = [
+const CLASSIFIED: ReadonlyArray<{ path: string; contains: string; category: 'display read' | 'member eligibility read' | 'account owner read' }> = [
   {
     path: 'routes/admin-users.ts',
     contains: "l.local_user_id = users.id AND l.link_status = 'linked'",
@@ -62,11 +62,18 @@ const CLASSIFIED: ReadonlyArray<{ path: string; contains: string; category: 'dis
     contains: 'FROM members s',
     category: 'member eligibility read',
   },
+  // Which organization looks after an account that waits for activation. What must not exist is a home organization, not
+  // another link, and nobody is kept or let go by it.
+  {
+    path: 'org/grant-target.ts',
+    contains: 'NOT EXISTS (SELECT 1 FROM user_home_org decided WHERE decided.user_id = u.id)',
+    category: 'account owner read',
+  },
 ]
 
 /** Files whose statements route through the builders; each must interpolate these names. */
 const ROUTED: ReadonlyArray<{ path: string; builders: string[] }> = [
-  { path: 'directory/deprovision-ledger.ts', builders: ['orgVouchExists(', 'globalVouchExists('] },
+  { path: 'directory/deprovision-ledger.ts', builders: ['orgVouchExists(', 'globalVouchExists(', 'otherOrgMembershipExists('] },
   { path: 'directory/directory-sync.ts', builders: ['orgVouchExists('] },
 ]
 

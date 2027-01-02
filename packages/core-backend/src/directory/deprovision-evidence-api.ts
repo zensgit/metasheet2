@@ -2,10 +2,12 @@
  * D7 support — read models and restore execution for admin evidence UI.
  */
 
-import { refusingOutsideHome } from '../org/home-org'
+import { HomeOrgElsewhereError, isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
+import { isOrgActive } from '../org/org-membership'
 import { invalidateUserPerms } from '../rbac/service'
 import {
   resolveLeastDestructiveDirectoryDeprovisionPolicy,
@@ -16,7 +18,9 @@ import {
   type RestoreEffectView,
 } from './deprovision-restore'
 import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite } from './access-graph-mutex'
+import type { LocalIntegrationAnchorResult } from './directory-sync'
 import { effectGrantProvider } from './login-grant-registry'
+import { isDirectoryAdmitting } from './org-directory-sources'
 import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
 
 export function readDeprovisionRuntimeFlags() {
@@ -642,6 +646,62 @@ export async function compensateSupersededDenyGrant(options: {
   }
 }
 
+type RestoreClient = Parameters<Parameters<typeof transaction>[0]>[0]
+
+const orgNotActive = () => restoreError('SOURCE_INACTIVE', 'The organization is not active')
+
+/**
+ * The directory in which somebody becomes a manual member when `admin_force` gives back a membership that no directory
+ * account vouches for. It comes before the lock on the person, like everywhere a local account is written. An
+ * organization that is not active is refused here already, because it takes no new directory; what counts is
+ * `holdSourceInForce`.
+ */
+async function anchorManualMembers(client: RestoreClient, orgId: string): Promise<LocalIntegrationAnchorResult> {
+  if (!await isOrgActive((sql, params) => client.query(sql, params), orgId)) throw orgNotActive()
+  const { getOrCreateLocalIntegrationInTransaction } = await import('./directory-sync')
+  return getOrCreateLocalIntegrationInTransaction(client, orgId)
+}
+
+/**
+ * The organization of the event is active and stays so until the restore has committed. In strict mode the same holds, for
+ * `rehire`, for the enterprise of the connection being the organization's own. Read after the wait for the person: either
+ * may have changed in the meantime.
+ */
+async function holdSourceInForce(client: RestoreClient, event: RestoreEventRow, mode: 'rehire' | 'admin_force'): Promise<void> {
+  if (mode === 'rehire' && isMultiOrgStrict()) {
+    if (await isDirectoryAdmitting(client, event.org_id, [event.integration_id], true)) return
+    throw restoreError('SOURCE_INACTIVE', 'The organization is not active, or its directory source is not in force')
+  }
+  if (!await isOrgActive((sql, params) => client.query(sql, params), event.org_id, true)) throw orgNotActive()
+}
+
+const LOGIN_GRANT_KEPT_OFF_NOTE = 'sign-in permission kept off: the person has to confirm it'
+
+/**
+ * Strict mode: a restore switches the permission to sign in on again only when it was on at the departure and the
+ * identity it admits has not changed since then; every writer of an identity sets `updated_at`. In every other case
+ * it stays off until the person confirms it. Never given counts as off: a stored identity signs in where no row
+ * refuses it.
+ */
+async function loginGrantComesBack(
+  client: RestoreClient,
+  eventId: string,
+  effect: RestoreEffectRow,
+): Promise<boolean> {
+  if (!isMultiOrgStrict()) return true
+  if (!effect.before_active) return false
+  const identity = await client.query(
+    `SELECT bool_and(identity.updated_at <= event.created_at) AS unchanged
+       FROM directory_deprovision_events event
+       JOIN user_external_identities identity
+         ON identity.local_user_id = event.local_user_id
+        AND identity.provider = $2::text
+      WHERE event.id = $1::uuid`,
+    [eventId, effectGrantProvider(effect)],
+  )
+  return identity.rows[0]?.unchanged === true
+}
+
 /**
  * Restore open effects for an event (rehire or admin_force).
  */
@@ -674,8 +734,16 @@ export async function restoreDeprovisionEvent(options: {
     // access-graph writer.
     // The account is declared before any other lock of the transaction.
     if (declaredOwner) await declareUsersForAccessGraphWrite(client, [declaredOwner])
+    // The organization of an event and the kinds of its effects do not change either.
     const ownerResult = await client.query(
-      `SELECT local_user_id
+      `SELECT local_user_id,
+              org_id,
+              EXISTS (
+                SELECT 1
+                  FROM directory_deprovision_effects effect
+                 WHERE effect.event_id = directory_deprovision_events.id
+                   AND effect.effect_type = 'membership_changed'
+              ) AS ended_membership
          FROM directory_deprovision_events
         WHERE id = $1::uuid`,
       [options.eventId],
@@ -689,6 +757,9 @@ export async function restoreDeprovisionEvent(options: {
     if (eventOwner !== declaredOwner) {
       throw restoreError('DRIFT_CONFLICT', 'Deprovision event changed; retry')
     }
+    const localAnchor = options.mode === 'admin_force' && ownerResult.rows[0].ended_membership === true
+      ? await anchorManualMembers(client, String(ownerResult.rows[0].org_id))
+      : null
 
     // D21 (Y5a): the owner's subject authorization version row BEFORE the users-row lock (an
     // admission locks subject → users); this restore writes `users` / `user_orgs` authority columns
@@ -749,6 +820,10 @@ export async function restoreDeprovisionEvent(options: {
         'Deprovision event is no longer applied',
       )
     }
+    // Strict mode: nothing is given back here to somebody who belongs to another organization by now.
+    if (isMultiOrgStrict() && await isHomeOrgElsewhere(client, { userId: eventOwner, orgId: event.org_id })) {
+      throw new HomeOrgElsewhereError()
+    }
 
     const effectsResult = await client.query(
       `SELECT effect.id::text AS id,
@@ -808,6 +883,7 @@ export async function restoreDeprovisionEvent(options: {
         && String(source.integration_status).toLowerCase() === 'active'
         && source.link_matches === true
     }
+    await holdSourceInForce(client, event, options.mode)
 
     const currentMatchesAfter: Record<string, boolean> = {}
     for (const effect of applied) {
@@ -892,7 +968,20 @@ export async function restoreDeprovisionEvent(options: {
     if (applied.some((effect) => effect.effect_type === 'grant_changed' && effectGrantProvider(effect) === 'dingtalk')) {
       await checkLegacyRestoreSource(client, event)
     }
+    let keptOff: RestoreEffectRow | undefined
     for (const effect of applied) {
+      if (effect.effect_type === 'grant_changed' && !await loginGrantComesBack(client, options.eventId, effect)) {
+        await client.query(
+          `UPDATE directory_deprovision_effects
+              SET status = 'superseded', updated_at = NOW()
+            WHERE id = $1::uuid
+              AND event_id = $2::uuid
+              AND status = 'applied'`,
+          [effect.id, options.eventId],
+        )
+        keptOff = effect
+        continue
+      }
       if (effect.effect_type === 'user_changed') {
         const changed = await client.query(
           `UPDATE users
@@ -929,6 +1018,12 @@ export async function restoreDeprovisionEvent(options: {
             'DRIFT_CONFLICT',
             `membership row missing or changed for org ${effect.org_id}`,
           )
+        }
+        if (localAnchor) {
+          const { ensureLocalAccountInTransaction } = await import('./local-directory-org')
+          await ensureLocalAccountInTransaction(client, localAnchor.integration.id, {
+            orgId: event.org_id, localUserId: event.local_user_id,
+          })
         }
       } else if (
         effect.effect_type === 'grant_changed'
@@ -1026,7 +1121,7 @@ export async function restoreDeprovisionEvent(options: {
           SET status = 'fully_resolved',
               resolved_at = NOW(),
               resolved_by = $2::text,
-              resolve_note = $3::text,
+              resolve_note = concat_ws('; ', resolve_note, $3::text),
               restore_mode = $4::text,
               updated_at = NOW()
         WHERE id = $1::uuid
@@ -1036,9 +1131,10 @@ export async function restoreDeprovisionEvent(options: {
       [
         options.eventId,
         options.adminUserId,
-        options.mode === 'admin_force'
+        (options.mode === 'admin_force'
           ? options.note!.trim()
-          : 'rehire restore after the directory source became active',
+          : 'rehire restore after the directory source became active')
+          + (keptOff ? `; ${LOGIN_GRANT_KEPT_OFF_NOTE}` : ''),
         options.mode,
         eventGeneration,
       ],
@@ -1050,9 +1146,10 @@ export async function restoreDeprovisionEvent(options: {
       )
     }
 
+    const givenBack = applied.filter((effect) => effect !== keptOff)
     return {
       event,
-      effectsReversed: applied.map((effect) => effect.effect_type),
+      effectsReversed: givenBack.map((effect) => effect.effect_type),
       localUser: {
         id: user.id,
         email: user.email,
@@ -1063,10 +1160,16 @@ export async function restoreDeprovisionEvent(options: {
             ?.before_active ?? user.is_active,
         activationStatus: user.activation_status,
       },
-      restoredEffectCount: applied.length,
+      restoredEffectCount: givenBack.length,
+      loginGrantKeptOff: keptOff !== undefined,
+      localAnchor,
     }
   }))
   invalidateUserPerms(restored.event.local_user_id)
+  if (restored.localAnchor) {
+    const { emitLocalIntegrationAnchorAudit } = await import('./directory-sync')
+    await emitLocalIntegrationAnchorAudit(restored.localAnchor)
+  }
 
   return {
     eventId: options.eventId,
@@ -1075,6 +1178,7 @@ export async function restoreDeprovisionEvent(options: {
     localUserId: restored.event.local_user_id,
     localUser: restored.localUser,
     effectsReversed: restored.effectsReversed,
+    ...(restored.loginGrantKeptOff ? { loginGrantKeptOff: true } : {}),
     passwordUnchanged: true,
     passwordResetHint:
       'Use the existing administrator password-reset flow when local credentials need to change.',

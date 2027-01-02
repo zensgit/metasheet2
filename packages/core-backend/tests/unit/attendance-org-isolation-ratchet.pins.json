@@ -257,7 +257,7 @@
     "routes/admin-directory-routing-policy.ts": {},
     "routes/admin-users.ts": {
       "x-org-id": 1,
-      "authenticatedTenantId": 3,
+      "authenticatedTenantId": 6,
       "'default'": 1,
       "resolveAttendanceOnboardingOrgId": 2,
       "DEFAULT_ATTENDANCE_ORG_ID": 2,
@@ -294,7 +294,7 @@
       "'default'": 3
     },
     "services/stock-preparation-members.ts": {
-      "authenticatedTenantId": 12
+      "authenticatedTenantId": 36
     },
     "types/approval-product.ts": {},
     "types/plugin.ts": {
@@ -731,6 +731,28 @@
         "WHERE ur.role_id = ANY($2::text[])${orgRosterCondition({ authenticatedTenantId }, 'u.id', memberParams)}"
       ],
       "reason": "MO-H4 lists the members of stock preparation among the people of the verified session organization, the parameter the service already takes; no request is read here."
+    },
+    {
+      "cell": "core|routes/admin-users.ts|authenticatedTenantId",
+      "from": 3,
+      "to": 6,
+      "lines": [
+        "const catalogs = await fetchDelegatedRoleCatalogs(scopedNamespaces, { authenticatedTenantId: orgId, isAdminRole: delegation.isPlatformAdmin })",
+        "{ authenticatedTenantId: orgId, isAdminRole: delegation.isPlatformAdmin },",
+        "const roleOfOrg = orgRoleCondition({ authenticatedTenantId: orgId, isAdminRole: delegation.isPlatformAdmin }, 'id', roleParams)"
+      ],
+      "reason": "MO-A3b shows and gives only the roles that the acting organization made or that belong to nobody; it is the organization the route required before, no request is read here."
+    },
+    {
+      "cell": "core|services/stock-preparation-members.ts|authenticatedTenantId",
+      "from": 12,
+      "to": 36,
+      "lines": [
+        "createCustomRole(input: { actorId: unknown; authenticatedTenantId?: string; name: unknown; permissionCodes: unknown }): Promise<Record<string, unknown>>",
+        "const stored = await storeRoleHomeOrg(query, candidate, authenticatedTenantId ?? null, lockedCaller.actorId)",
+        "const current = await loadWritableCustomRole(query, id, caller, authenticatedTenantId)"
+      ],
+      "reason": "MO-A3b keeps the custom roles of stock preparation inside the organization that made them; every step takes the verified session organization the service is called with, no request is read here."
     }
   ],
   "sealWaivers": []

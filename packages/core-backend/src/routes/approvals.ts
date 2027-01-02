@@ -1721,9 +1721,9 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
     }
   })
 
-  r.get('/api/approval-templates/directory/roles', authenticate, approvalTemplateAdminGuard, async (_req: Request, res: Response) => {
+  r.get('/api/approval-templates/directory/roles', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
-      const roles = await listDirectoryRoles()
+      const roles = await listDirectoryRoles(approvalSessionOrg(req))
       res.json({ roles })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DIRECTORY_ROLES_FAILED', 'Failed to list directory roles')
@@ -1734,9 +1734,9 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   // approval_usable=true (the curated set the publish/dry-run HARD GATE enforces). Distinct from
   // /directory/roles, which is the shared author picker that ALSO serves static_role approver selection and
   // intentionally returns ALL roles. Curating only requester.role (NOT static_role) is the ratified scope.
-  r.get('/api/approval-templates/directory/formula-roles', authenticate, approvalTemplateAdminGuard, async (_req: Request, res: Response) => {
+  r.get('/api/approval-templates/directory/formula-roles', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
-      const roles = await listFormulaConditionRoles()
+      const roles = await listFormulaConditionRoles(approvalSessionOrg(req))
       res.json({ roles })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DIRECTORY_FORMULA_ROLES_FAILED', 'Failed to list formula-condition roles')

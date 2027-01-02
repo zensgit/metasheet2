@@ -1465,6 +1465,9 @@ const PLATFORM_ROLE_IMPORTS: Record<string, readonly string[]> = {
 const PLATFORM_ROLE_FUNCTION = "export async function assignPlatformUserRoleCommand(input: PlatformRoleAssignInput): Promise<RoleAssignmentResult> {\n  const { actorId, userId, roleId, expectedUpdatedAt } = input\n  const subjects = Object.freeze([...new Set([actorId, userId])].sort())\n  // The user whose membership is written is the target of the plan; the operator is named only as a\n  // witness: it is read as the basis of the decision. An operator acting on itself is a target.\n  const targets = Object.freeze([userId])\n  const plan: AuthorizationInputPlan = Object.freeze({\n    intent: 'GRANT_ROLE',\n    roleIds: Object.freeze([roleId]),\n    userIds: targets,\n    admissionUserIds: targets,\n    witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),\n  })\n  const context = Object.freeze({ actorId, userId, roleId, expectedUpdatedAt, action: 'platform-role-assign' as const, plan })\n  return withAuthorizationInputTransaction(context.plan, async (tx) => {\n    assertContext(tx, context)\n    const roleState = tx.roleRows.get(context.roleId)\n    if (roleState === 'missing') throw new RoleRowMissingError()\n    if (roleState !== 'held') invalidContext()\n    if (!await lockRoleRowForShare(tx, context.roleId, context.expectedUpdatedAt)) throw new RoleRowMissingError()\n    const target = tx.locked.get(context.userId)\n    if (!target) throw new AccessGraphUserUnavailableError('NOT_FOUND')\n    if (target.deletedAt || target.purgedAt) throw new AccessGraphUserUnavailableError('USER_IN_RECYCLE_BIN')\n    const actor = tx.locked.get(context.actorId)\n    await assertPlatformActorAuthority(tx, actor)\n    if (actor!.role !== 'admin') await stabilizeMembership(tx, context)\n    assertContext(tx, context)\n    if (tx.roleRows.get(context.roleId) !== 'held'\n      || !tx.locked.has(context.actorId) || !tx.locked.has(context.userId)\n      || !tx.witnessed.userIds.has(context.actorId) || !tx.witnessed.userIds.has(context.userId)) invalidContext()\n    // A written user must be a target of the plan: a user named only as a witness is never written.\n    tx.requireWriteTargets([context.userId])\n    const assigned = await assignUserRoles({\n      userIds: [context.userId],\n      roleId: context.roleId,\n      assignmentSource: 'manual',\n      scope: { kind: 'platform-admin' },\n      executor: tx,\n    })\n    if (context.roleId === 'admin') {\n      await syncLegacyAdminProfile(context.userId, true, (sql, params) => tx.query(sql, params))\n    }\n    return assigned\n  })\n}"
 const PLATFORM_ROLE_UNASSIGN_FUNCTION = "export async function unassignPlatformUserRoleCommand(input: PlatformRoleUnassignInput): Promise<PlatformRoleUnassignResult> {\n  const { actorId, userId, roleId } = input\n  const subjects = Object.freeze([...new Set([actorId, userId])].sort())\n  // The user whose membership is written is the target of the plan; the operator is named only as a\n  // witness: it is read as the basis of the decision. An operator acting on itself is a target.\n  const targets = Object.freeze([userId])\n  const plan: AuthorizationInputPlan = Object.freeze({\n    intent: 'REVOKE_ROLE',\n    roleIds: Object.freeze([roleId]),\n    userIds: targets,\n    admissionUserIds: targets,\n    witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),\n    ...(roleId === 'admin' ? { platformAdminInvariant: true } : {}),\n  })\n  const context = Object.freeze({ actorId, userId, roleId, action: 'platform-role-unassign' as const, plan })\n  return withAuthorizationInputTransaction(context.plan, async (tx) => {\n    assertContext(tx, context)\n    if (context.roleId === 'admin' && await isLastSignInPlatformAdmin(tx, context.userId)) return { blocked: true }\n    const target = tx.locked.get(context.userId)\n    if (!target) throw new AccessGraphUserUnavailableError('NOT_FOUND')\n    if (target.deletedAt || target.purgedAt) throw new AccessGraphUserUnavailableError('USER_IN_RECYCLE_BIN')\n    const actor = tx.locked.get(context.actorId)\n    await assertPlatformActorAuthority(tx, actor)\n    if (actor!.role !== 'admin') await stabilizeMembership(tx, context)\n    assertContext(tx, context)\n    if (!tx.locked.has(context.actorId) || !tx.locked.has(context.userId)\n      || !tx.witnessed.userIds.has(context.actorId) || !tx.witnessed.userIds.has(context.userId)) invalidContext()\n    // A written user must be a target of the plan: a user named only as a witness is never written.\n    tx.requireWriteTargets([context.userId])\n    const membership = await unassignUserRoles({\n      userIds: [context.userId],\n      roleId: context.roleId,\n      scope: { kind: 'platform-admin' },\n      executor: tx,\n    })\n    const disabledNamespaces = await disableNamespaceAdmissionsWithoutRoles({\n      userId: context.userId,\n      namespaces: await listRoleNamespaces(context.roleId, tx.query),\n      actorId: context.actorId,\n      source: 'role_unassigned',\n      revokedRoleId: context.roleId,\n    }, tx.query)\n    if (context.roleId === 'admin') {\n      await syncLegacyAdminProfile(context.userId, false, (sql, params) => tx.query(sql, params))\n    }\n    return { blocked: false, membership, disabledNamespaces }\n  })\n}"
 const PLATFORM_ROLE_MODULE = /platform-role-|role-row-contract|legacy-admin-profile/
+/** The shared writer refuses a role that may not be given here like a missing one. It takes the error and nothing else of these modules. */
+const SHARED_ROLE_WRITER = `${SRC}/rbac/role-assignment.ts`
+const SHARED_ROLE_WRITER_IMPORT = "import { RoleRowMissingError } from '../admin/role-row-contract'"
 
 function platformRoleAssignProblems(files: readonly string[], sourceOf: (file: string) => string): string[] {
   const problems: string[] = []
@@ -1515,7 +1518,8 @@ function platformRoleAssignProblems(files: readonly string[], sourceOf: (file: s
       ts.forEachChild(node, visit)
     }
     visit(tree)
-    if (JSON.stringify(imports.sort()) !== JSON.stringify([...(PLATFORM_ROLE_IMPORTS[file] ?? [])].sort())) problems.push(`platform role exact imports ${file}`)
+    const allowed = file === SHARED_ROLE_WRITER ? [SHARED_ROLE_WRITER_IMPORT] : PLATFORM_ROLE_IMPORTS[file] ?? []
+    if (JSON.stringify(imports.sort()) !== JSON.stringify([...allowed].sort())) problems.push(`platform role exact imports ${file}`)
   }
   if (commandDeclarations !== 1) problems.push('platform role declaration census')
   if (unassignDeclarations !== 1) problems.push('platform role unassign declaration census')
@@ -1567,7 +1571,8 @@ describe('single platform role assign producer boundary', () => {
 
   it('rejects altered producer shape, API, intent, plans, callback, receiver, imports or helper union', () => {
     const baseline = read(PLATFORM_ROLE_COMMAND)
-    const relevant = Object.keys(PLATFORM_ROLE_IMPORTS)
+    // With the direct confirmation, which writes the legacy profile too: the list as it is has no problem.
+    const relevant = [...Object.keys(PLATFORM_ROLE_IMPORTS), DIRECT_CONFIRM]
     const rogue = `${SRC}/admin/rogue-platform-role.ts`
     const mutations = [
       baseline.replace('input: PlatformRoleAssignInput', 'input: PlatformRoleAssignInput, runner: Function'),
@@ -1587,6 +1592,9 @@ describe('single platform role assign producer boundary', () => {
     const duplicate = baseline + '\n' + PLATFORM_ROLE_FUNCTION
     expect(platformRoleAssignProblems(relevant, file => file === PLATFORM_ROLE_COMMAND ? duplicate : read(file))).not.toEqual([])
     expect(platformRoleAssignProblems([...relevant, rogue], file => file === rogue ? "import { assignPlatformUserRoleCommand } from './platform-role-assign-command'" : read(file))).not.toEqual([])
+    const sharedWriter = read(SHARED_ROLE_WRITER).replace('import { RoleRowMissingError }', 'import { lockRoleRowForShare, RoleRowMissingError }')
+    expect(platformRoleAssignProblems([...relevant, SHARED_ROLE_WRITER], read)).toEqual([])
+    expect(platformRoleAssignProblems([...relevant, SHARED_ROLE_WRITER], file => file === SHARED_ROLE_WRITER ? sharedWriter : read(file))).not.toEqual([])
     const missingLegacy = read(PLATFORM_ROLE_ROUTE).replace('await syncLegacyAdminProfile(userId, false, runQuery)', 'await unrelated()')
     expect(platformRoleAssignProblems(relevant, file => file === PLATFORM_ROLE_ROUTE ? missingLegacy : read(file))).not.toEqual([])
   })
@@ -4152,12 +4160,15 @@ const ATTENDANCE_SPEC = '../admin/attendance-role-commands'
 const ASSIGN = 'assignAttendanceGlobalRolesCommand'
 const UNASSIGN = 'unassignAttendanceGlobalRolesCommand'
 const PLAN_KEYS = ['admissionUserIds', 'intent', 'roleIds', 'userIds', 'witness']
-const INPUT_KEYS = ['actorId', 'includeProfile', 'legacyAdminClaim', 'roleId', 'userIds']
+const INPUT_KEYS = ['actorId', 'includeProfile', 'legacyAdminClaim', 'orgId', 'roleId', 'userIds']
+/** The organization of a call comes from the verified session, the home check runs on the transaction for everybody who is written. */
+const ACTING_ORG = 'orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined'
+const HOME_CHECK = 'assertGrantTargets(tx.query, context.orgId, context.userIds)'
 const EXPECTED_CALLS = [
-  `${ASSIGN}|getAttendanceAdminRequestUserId(req)|userIds|finalRoleId|hasLegacyAdminClaim(req)|false`,
-  `${UNASSIGN}|getAttendanceAdminRequestUserId(req)|userIds|finalRoleId|hasLegacyAdminClaim(req)|false`,
-  `${ASSIGN}|getAttendanceAdminRequestUserId(req)|[userId]|finalRoleId|hasLegacyAdminClaim(req)|true`,
-  `${UNASSIGN}|getAttendanceAdminRequestUserId(req)|[userId]|finalRoleId|hasLegacyAdminClaim(req)|true`,
+  `${ASSIGN}|getAttendanceAdminRequestUserId(req)|userIds|finalRoleId|hasLegacyAdminClaim(req)|false|orgId`,
+  `${UNASSIGN}|getAttendanceAdminRequestUserId(req)|userIds|finalRoleId|hasLegacyAdminClaim(req)|false|orgId`,
+  `${ASSIGN}|getAttendanceAdminRequestUserId(req)|[userId]|finalRoleId|hasLegacyAdminClaim(req)|true|orgId`,
+  `${UNASSIGN}|getAttendanceAdminRequestUserId(req)|[userId]|finalRoleId|hasLegacyAdminClaim(req)|true|orgId`,
 ]
 const FORBIDDEN = ['requireRoleRows', 'lockRoleRowForShare', 'enterAuthorizationInputTransaction', 'MAINTENANCE', 'poolManager', 'pool.transaction']
 
@@ -4222,17 +4233,20 @@ function routeCallProblems(source: string): string[] {
       let body: ts.Node | undefined = node
       while (body && !ts.isFunctionLike(body)) body = body.parent
       let preflight = false
+      let actingOrg = false
       const seek = (child: ts.Node) => {
         if (child !== body && ts.isFunctionLike(child)) return
+        if (ts.isVariableDeclaration(child) && compact(child.getText(tree)) === ACTING_ORG) actingOrg = true
         if (ts.isCallExpression(child) && child.getStart(tree) < node.getStart(tree) && ts.isIdentifier(child.expression) && child.expression.text === 'preflightAttendanceGlobalRoleWrite' && ts.isAwaitExpression(child.parent)) preflight = true
         ts.forEachChild(child, seek)
       }
       if (body) seek(body)
       if (owner?.name !== 'callback:r.post' || !preflight) problems.push('attendance command preflight order')
+      if (!actingOrg) problems.push('attendance command organization')
       const argument = node.arguments[0]
       const fields = node.arguments.length === 1 && argument && ts.isObjectLiteralExpression(argument) ? fieldsOf(argument, tree) : undefined
       if (!fields || [...fields.keys()].sort().join() !== INPUT_KEYS.join()) problems.push('attendance command call shape')
-      else signatures.push(`${node.expression.text}|${fields.get('actorId')}|${fields.get('userIds')}|${fields.get('roleId')}|${fields.get('legacyAdminClaim')}|${fields.get('includeProfile')}`)
+      else signatures.push(`${node.expression.text}|${fields.get('actorId')}|${fields.get('userIds')}|${fields.get('roleId')}|${fields.get('legacyAdminClaim')}|${fields.get('includeProfile')}|${fields.get('orgId')}`)
     }
     ts.forEachChild(node, visit)
   }
@@ -4289,10 +4303,11 @@ function producerProblems(command: string, route: string): string[] {
         const calls = (child: ts.Node) => { if (ts.isCallExpression(child) && ts.isIdentifier(child.expression)) names.push(child.expression.text); ts.forEachChild(child, calls) }
         if (callback) calls(callback)
         const writer = ownerName(node)
-        const sequence = writer === ASSIGN ? ['assertContext', 'assertLockedActorScope', 'assertWitnessedSubjects', 'assertContext', 'assignUserRoles'] : writer === UNASSIGN ? ['assertContext', 'assertLockedActorScope', 'assertWitnessedSubjects', 'assertContext', 'unassignUserRoles'] : ['missing-owner']
+        const sequence = writer === ASSIGN ? ['assertContext', 'assertLockedActorScope', 'assertGrantTargets', 'assertWitnessedSubjects', 'assertContext', 'assignUserRoles'] : writer === UNASSIGN ? ['assertContext', 'assertLockedActorScope', 'assertGrantTargets', 'assertWitnessedSubjects', 'assertContext', 'unassignUserRoles'] : ['missing-owner']
         let from = 0
         if (sequence.some(step => { const at = names.indexOf(step, from); if (at < 0) return true; from = at + 1; return false })) problems.push('attendance command context')
       }
+      if (name === 'assertGrantTargets' && compact(node.getText(tree)) !== HOME_CHECK) problems.push('attendance command organization')
       if (name === 'deriveAttendanceRoleAssignmentScope') {
         counts.scopeCalls += 1
         if (node.arguments.length !== 1 || compact(node.arguments[0].getText(tree)) !== "{ kind: 'global' }") problems.push('attendance command writer')
@@ -4353,7 +4368,7 @@ describe('attendance global role command caller boundary', () => {
   it('rejects importer, shape, plan, parent, catalog, writer, context, and order edits', () => {
     const command = read(ATTENDANCE_COMMAND)
     const route = read(ATTENDANCE_ROUTE)
-    const swapped = route.replace('await preflightAttendanceGlobalRoleWrite(req, [userId])\n      const written = await assignAttendanceGlobalRolesCommand({', 'const written = await assignAttendanceGlobalRolesCommand({').replace('includeProfile: true,\n      })', 'includeProfile: true,\n      })\n      await preflightAttendanceGlobalRoleWrite(req, [userId])')
+    const swapped = route.replace('await preflightAttendanceGlobalRoleWrite(req, [userId], orgId)\n      const written = await assignAttendanceGlobalRolesCommand({', 'const written = await assignAttendanceGlobalRolesCommand({').replace('includeProfile: true,\n      })', 'includeProfile: true,\n      })\n      await preflightAttendanceGlobalRoleWrite(req, [userId], orgId)')
     const edits: Array<readonly [string, string]> = [
       [ATTENDANCE_ROUTE, route.replace('assignAttendanceGlobalRolesCommand,\n  unassignAttendanceGlobalRolesCommand,', 'assignAttendanceGlobalRolesCommand as assignRoles,\n  unassignAttendanceGlobalRolesCommand,')],
       [ATTENDANCE_ROUTE, route.replace(`import {\n  ${ASSIGN},\n  ${UNASSIGN},\n} from '${ATTENDANCE_SPEC}'`, `import '${ATTENDANCE_SPEC}'`)],
@@ -4368,6 +4383,9 @@ describe('attendance global role command caller boundary', () => {
       [ATTENDANCE_ROUTE, route.replace("roleId: 'attendance_employee'", "roleId: 'attendance_employee_x'")],
       [ATTENDANCE_COMMAND, command.replace('assertWitnessedSubjects(tx, context)\n', '')],
       [ATTENDANCE_COMMAND, command.replace('assertContext(tx, context)\n', '')],
+      [ATTENDANCE_COMMAND, command.replace(`await ${HOME_CHECK}\n`, '')],
+      [ATTENDANCE_COMMAND, command.replace(HOME_CHECK, HOME_CHECK.replace('tx.query', 'query'))],
+      [ATTENDANCE_ROUTE, route.replace(ACTING_ORG, 'orgId = req.body.orgId')],
       [ATTENDANCE_ROUTE, swapped],
       [ATTENDANCE_COMMAND, command.replace('input: AttendanceGlobalRoleCommandInput,\n): Promise<AttendanceGlobalRoleCommandResult>', 'input: AttendanceGlobalRoleCommandInput, runner?: unknown,\n): Promise<AttendanceGlobalRoleCommandResult>')],
       [ATTENDANCE_ROUTE, `${route}\nvoid import('${ATTENDANCE_SPEC}')\n`],
