@@ -1,0 +1,37 @@
+name: MO-pack6 gen
+on: [push]
+permissions: { contents: read }
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+concurrency: { group: "mo-pack6-gen-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  gen:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - name: Regenerate, then check types
+        run: |
+          set +e; cd packages/core-backend; export NODE_OPTIONS=--max-old-space-size=6000; fail=0
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --all | grep -i pinned
+          npx tsx tests/org-isolation/generate-hard-rule-spec.ts | grep checks
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --write | tail -3 || fail=1
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check | tail -1 || fail=1
+          npx tsc --noEmit -p tsconfig.json > /tmp/tsc.log 2>&1 || fail=1; head -30 /tmp/tsc.log; echo "tsc errors $(grep -c 'error TS' /tmp/tsc.log)"
+          cd ../..; git diff --binary > gen.patch; git status --short; exit $fail
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: gen, path: gen.patch, if-no-files-found: warn }
+
