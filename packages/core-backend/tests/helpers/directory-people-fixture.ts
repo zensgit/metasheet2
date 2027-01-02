@@ -4,7 +4,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import express, { type Router } from 'express'
-import { Client, Pool } from 'pg'
+import { Client, Pool, type PoolClient } from 'pg'
 import { vi } from 'vitest'
 import { seedDirectorySource, type SeedDirectorySourceOptions, type SeededDirectorySource } from './directory-source-fixtures'
 import { createMigratedScratchDatabase } from './migrated-scratch-database'
@@ -123,6 +123,35 @@ export async function createDirectoryPeople(baseUrl: string, label: string) {
   const linkOf = async (accountId: string): Promise<Row | undefined> =>
     (await q('SELECT local_user_id, link_status, match_strategy, review_note FROM directory_account_links WHERE directory_account_id = $1', [accountId]))[0]
 
+  /** Runs `work` while a transaction of its own holds the account; what that leaves uncommitted is undone. */
+  async function whileHeld<T>(userId: string, work: (holder: PoolClient) => Promise<T>): Promise<T> {
+    const holder = await pool.connect()
+    try {
+      await holder.query('BEGIN')
+      await holder.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [userId])
+      return await work(holder)
+    } finally {
+      await holder.query('ROLLBACK')
+      holder.release()
+    }
+  }
+
+  /** Returns once the request waits for a lock somebody else holds; one that is answered without does not do. */
+  async function untilItWaits(request: Promise<unknown>): Promise<void> {
+    let answered = false
+    const done = () => { answered = true }
+    void request.then(done, done)
+    for (let i = 0; i < 400 && !answered; i += 1) {
+      if ((await q(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).length > 0) return
+      await new Promise((next) => setTimeout(next, 10))
+    }
+    throw new Error('the request waits for no lock')
+  }
+
+  /** How often the rights of the person were noted as changed; a refusal leaves it as it is. */
+  const versionOf = async (userId: string): Promise<unknown> =>
+    (await q('SELECT version FROM subject_authorization_versions WHERE subject_id = $1', [userId]))[0]?.version
+
   /** The routers behind a session of the administrator in the organization that `x-org` names. */
   function app(mount: (use: (path: string, router: Router) => void) => void): express.Express {
     const server = express()
@@ -152,7 +181,7 @@ export async function createDirectoryPeople(baseUrl: string, label: string) {
   await q(`UPDATE users SET is_admin = true, role = 'admin' WHERE id = $1`, [DIRECTORY_ADMIN])
   await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [DIRECTORY_ADMIN])
 
-  return { q, org, person, connection, account, link, identity, grant, written, homeOf, orgsOf, linkOf, app, close }
+  return { q, org, person, connection, account, link, identity, grant, written, homeOf, orgsOf, linkOf, whileHeld, untilItWaits, versionOf, app, close }
 }
 
 export type DirectoryPeople = Awaited<ReturnType<typeof createDirectoryPeople>>

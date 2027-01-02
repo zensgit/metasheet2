@@ -20,10 +20,15 @@
     </template>
     <div
       class="meta-datetime-picker__panel"
+      :class="{ 'meta-datetime-picker__panel--grid': focusLeave }"
       data-meta-datetime-picker-panel=""
       @mousedown="onPanelMouseDown"
+      @keydown="onPanelKeydown"
+      @keyup="onPanelKeyup"
+      @focusout="onPanelFocusOut"
     >
       <MsCalendarPanel
+        ref="calendar"
         :selected="draftDate"
         :today="businessTodayKey(timezone)"
         @select="draftDate = $event"
@@ -43,7 +48,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { metaCoreLabel } from '../../utils/meta-core-labels'
 import { businessTodayKey, dateTimeValueToUtcMs, valueForPickerDate, wallClockInZone } from '../../utils/business-timezone'
@@ -58,11 +63,17 @@ const props = defineProps<{
   /** IANA zone the wall clock is picked in (resolveDateTimeTimezone(field.property)). */
   timezone: string
   disabled?: boolean
+  /** Grid opt-in. Off everywhere else, so a Tab out of this panel does nothing on its own. */
+  focusLeave?: boolean
 }>()
 
 const emit = defineEmits<{
   /** The picked wall clock as a UTC ISO instant (only on 确定 / OK — never while browsing the panel). */
   (e: 'update:modelValue', value: string): void
+  (e: 'open', value: boolean): void
+  (e: 'cancel'): void
+  /** Tab/Shift+Tab left the panel for another element, or for no element at all. */
+  (e: 'focusLeave', event: FocusEvent): void
 }>()
 
 const { isZh } = useLocale()
@@ -71,12 +82,15 @@ const okLabel = computed(() => (isZh.value ? '确定' : 'OK'))
 const cancelLabel = computed(() => (isZh.value ? '取消' : 'Cancel'))
 
 const open = ref(false)
+const calendar = ref<{ focus: () => void } | null>(null)
 const draftDate = ref('')
 const draftTime = ref('')
 const seededDate = ref('')
 const seededTime = ref('')
 const timeInvalid = ref(false)
 const confirmHeld = ref(false)
+let suppressCancel = false
+let pendingTab: KeyboardEvent | null = null
 
 function pad(value: number, width = 2): string {
   return String(value).padStart(width, '0')
@@ -115,7 +129,23 @@ watch([open, () => props.modelValue, () => props.timezone], ([isOpen, value, zon
   seedDraft()
 })
 
+watch(open, (isOpen, wasOpen) => {
+  if (!isOpen) pendingTab = null
+  emit('open', isOpen)
+  if (!wasOpen || isOpen) return
+  const suppress = suppressCancel
+  suppressCancel = false
+  if (!suppress) emit('cancel')
+})
+
+function openCalendar() {
+  if (props.disabled) return
+  open.value = true
+  void nextTick(() => calendar.value?.focus())
+}
+
 function close() {
+  pendingTab = null
   open.value = false
 }
 
@@ -131,6 +161,47 @@ function onPanelMouseDown(event: MouseEvent) {
   const target = event.target
   if (target instanceof Element && target.closest('input, textarea, select')) return
   event.preventDefault()
+}
+
+function atTabEdge(panel: HTMLElement, active: HTMLElement, shiftKey: boolean): boolean {
+  const stops = [...panel.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input')]
+    .filter(element => element.tabIndex >= 0 && !element.disabled)
+  return stops[shiftKey ? 0 : stops.length - 1] === active
+}
+
+function onPanelKeydown(event: KeyboardEvent) {
+  if (!props.focusLeave || event.key !== 'Tab' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || isImeKeyEvent(event)) return
+  pendingTab = event
+}
+
+function onPanelKeyup(event: KeyboardEvent) {
+  const pending = pendingTab
+  const origin = pending?.target
+  const panel = event.currentTarget
+  // Firefox can deliver keydown and keyup on a boundary stop with no focusout.
+  if (
+    event.key === 'Tab'
+    && pending
+    && !pending.defaultPrevented
+    && origin instanceof HTMLElement
+    && event.target === origin
+    && document.activeElement === origin
+    && panel instanceof HTMLElement
+    && atTabEdge(panel, origin, pending.shiftKey)
+  ) origin.blur()
+  if (event.key === 'Tab') pendingTab = null
+}
+
+function onPanelFocusOut(event: FocusEvent) {
+  const pending = pendingTab
+  if (!props.focusLeave || !pending) return
+  pendingTab = null
+  if (pending.defaultPrevented || event.target !== pending.target) return
+  const related = event.relatedTarget
+  if (related instanceof Element && related.closest('[data-meta-datetime-picker-panel], [data-meta-datetime-picker-trigger]')) return
+  suppressCancel = true
+  close()
+  emit('focusLeave', event)
 }
 
 function draftInstant(): string | null {
@@ -155,11 +226,12 @@ function confirm() {
   }
   const value = draftInstant()
   if (value === null) return
+  suppressCancel = true
   emit('update:modelValue', value)
   close()
 }
 
-defineExpose({ applyPickedDate, open })
+defineExpose({ applyPickedDate, open, openCalendar, close })
 </script>
 
 <style scoped>
@@ -183,6 +255,11 @@ defineExpose({ applyPickedDate, open })
   flex-direction: column;
   gap: 8px;
   padding: 8px;
+}
+/* Cross-month .focus() does not match :focus-visible in Firefox or WebKit. Grid opt-in only. */
+.meta-datetime-picker__panel--grid :deep(.ms-cal__day:focus) {
+  outline: 2px solid var(--ms-color-primary, #2563eb);
+  outline-offset: 1px;
 }
 .meta-datetime-picker__footer { display: flex; justify-content: flex-end; gap: 6px; padding: 0 4px 4px; }
 .meta-datetime-picker__btn {

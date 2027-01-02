@@ -16,6 +16,7 @@ import type { Queryable } from '../../src/multitable/automation-durable-dispatch
 const captured = vi.hoisted(() => ({
   dispatchActor: undefined as unknown,
   createActor: undefined as unknown,
+  launched: false,
 }))
 
 vi.mock('../../src/services/ApprovalProductService', () => ({
@@ -27,10 +28,23 @@ vi.mock('../../src/services/ApprovalProductService', () => ({
 
     async createCancelRoundInstance(_documentId: string, actor: unknown) {
       captured.createActor = actor
-      // A refusal ends `launch` before it reads the summary, so no database is needed.
+      if (captured.launched) return {}
+      // A refusal ends `launch` before it reads the summary.
       const { ServiceError } = await import('../../src/services/ApprovalBridgeService')
       throw new ServiceError('refused in this unit test', 409, 'CANCEL_ROUND_UNIT_TEST_REFUSAL')
     }
+  },
+}))
+
+/** What `launch` reads once the round is there: its row. Nobody has a seat in it yet, and nothing was delivered. */
+vi.mock('../../src/db/pg', async (original) => ({
+  ...await original<typeof import('../../src/db/pg')>(),
+  pool: {
+    query: async (sql: string) => ({
+      rows: sql.includes('FROM approval_rounds r')
+        ? [{ round_id: 'round-2', engine_instance_id: 'engine-2', outcome: 'pending', started_at: '2027-01-02T00:00:00Z' }]
+        : [],
+    }),
   },
 }))
 
@@ -71,6 +85,7 @@ describe('cancel-round entry port — the actor handed to the service entry', ()
   beforeEach(() => {
     captured.dispatchActor = undefined
     captured.createActor = undefined
+    captured.launched = false
   })
 
   it.each(['approve', 'reject', 'revoke'] as const)(
@@ -121,4 +136,14 @@ describe('cancel-round entry port — the count publisher', () => {
       ])
     },
   )
+
+  it('learns after a launch which approval the counts come from', async () => {
+    captured.launched = true
+    const publishCounts = vi.fn().mockResolvedValue(undefined)
+    const result = await buildApprovalCancelRoundEntryPort({ publishCounts }).launch('doc-1', actor)
+    expect(result).toMatchObject({ ok: true, summary: { round: { roundId: 'round-2', engineInstanceId: 'engine-2' } } })
+    expect(publishCounts.mock.calls).toEqual([
+      [[expect.objectContaining({ userId: 'actor-1' })], 'cancel-round:launch', 'engine-2'],
+    ])
+  })
 })

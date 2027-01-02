@@ -3,7 +3,6 @@ import { actingForSheet, isSheetInsideFence, sheetsInsideFence, fenceOrgOf, isBa
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { baseAuditOrg } from '../audit/audit-org'
 import { auditScopeCondition } from '../audit/read-scope'
-import { checkedLinkTombstones } from '../multitable/inbound-link-replay'
 import { businessAssistantSharedViewRouter } from './business-assistant-shared-view'
 import { businessAssistantFollowUpRouter } from './business-assistant-follow-up'
 import { createBusinessAssistantRoutes } from './business-assistant'
@@ -18,13 +17,13 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { createStockPreparationExportDates, stockPreparationRowHandoffsRouter, type StockPreparationReadDependencies } from './stock-preparation-row-handoffs'
 import { fillHistoryContext } from '../services/stock-preparation-fill-history-reader'
-import { CrossOrgReferenceError, assertBaseReferences, assertSheetReferences } from '../org/reference-wall'
+import { CrossOrgReferenceError, andBesideSql, assertBaseReferences, assertSheetReferences } from '../org/reference-wall'
 import { keepPrincipals, PrincipalNotInOrgError } from '../org/principal-wall'
 import { assertPermissionSubjects, lockViewOnSheet, missingPermissionSubject } from '../multitable/permission-principals'
 import { assertFormSharePrincipals } from '../multitable/form-share-principals'
 import { assertPersonCells, PersonFieldRestrictionError } from '../multitable/person-cell-wall'
 import { syncOrganizationPeople } from '../multitable/people-sheet-sync'
-import { assertLinkValueReferences, preflightPartialCellWrites, refuseMissingLinkTargets } from '../multitable/link-value-references'
+import { assertLinkValueReferences, preflightPartialCellWrites, refuseMissingLinkTargets, withoutUnknownLinks } from '../multitable/link-value-references'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import { requireActingOrg, actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
@@ -9800,20 +9799,28 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
          AND t.reason = 'field_delete'
          AND NOT (m.data ? $3)`
     let checkedCells = ''
+    let restoredValue = 't.value'
     if (isMultiOrgStrict()) {
       const { rows } = await query(
-        `SELECT t.id, m.data || jsonb_build_object($3::text, t.value) AS data
+        `SELECT t.id, t.value, m.data
            FROM meta_records m JOIN meta_field_value_tombstones t ON m.id = t.record_id
            ${cells}
            FOR UPDATE OF m, t`,
         cellParams,
-      ) as { rows: Array<{ id: string; data: Record<string, unknown> }> }
-      const stored = rows.map(row => row.data)
+      ) as { rows: Array<{ id: string; value: unknown; data: Record<string, unknown> }> }
+      const { values } = await withoutUnknownLinks((sql, params = []) => query(sql, params), sheetId, rows.map(row => ({ [fieldId]: row.value })))
+      const stored = rows.map((row, index) => ({ ...row.data, ...values[index] }))
       const { fields: storedFields } = await assertLinkValueReferences((sql, params = []) => query(sql, params), sheetId, stored, [], undefined, stored)
       await assertPersonCells((sql, params = []) => query(sql, params), sheetId, stored.map(data => ({ data })),
         storedFields.filter(field => field.id === fieldId))
       cellParams.push(rows.map(row => row.id))
       checkedCells = ' AND t.id = ANY($4::uuid[])'
+      // Only the cells that lost a link go back as they were read; any other value stays in the database as it is.
+      const changed = rows.flatMap((row, index) => values[index][fieldId] === row.value ? [] : [[row.id, values[index][fieldId]] as const])
+      if (changed.length) {
+        cellParams.push(JSON.stringify(Object.fromEntries(changed)))
+        restoredValue = 'COALESCE($5::jsonb -> t.id::text, t.value)'
+      }
     }
     // Values: only into records that do NOT already carry this key (never overwrite a value written after
     // this recreate — the recreate above just happened in THIS same transaction, so the only way a record
@@ -9836,13 +9843,13 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
     // revision-emitted: field-undelete rehydration — recordRecordRevisionsBatch (batched multi-row INSERT) below, same txn.
     const rehydrated = (await query(
       `UPDATE meta_records m
-       SET data = data || jsonb_build_object($3::text, t.value),
+       SET data = data || jsonb_build_object($3::text, ${restoredValue}),
            version = m.version + 1,
            updated_at = now()
        FROM meta_field_value_tombstones t
        WHERE m.id = t.record_id
          ${cells}${checkedCells}
-       RETURNING m.id, m.version, m.data, t.value AS rehydrated_value`,
+       RETURNING m.id, m.version, m.data, ${restoredValue} AS rehydrated_value`,
       cellParams,
     )) as any
     const rehydratedRows = rehydrated.rows as Array<{ id: unknown; version: unknown; data: unknown; rehydrated_value: unknown }>
@@ -9886,22 +9893,20 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
     const linkFenceParams = opts.linkFencePlan
       ? [deleteRevisionId, fieldId, opts.linkFencePlan.sourceSheetId, opts.linkFencePlan.allowedTargetSheetIds]
       : [deleteRevisionId, fieldId]
-    const candidates = `FROM meta_link_tombstones t
+    await query(
+      `INSERT INTO meta_links (field_id, record_id, foreign_record_id)
+       SELECT t.field_id, t.record_id, t.foreign_record_id
+       FROM meta_link_tombstones t
        JOIN meta_records r1 ON r1.id = t.record_id
        JOIN meta_records r2 ON r2.id = t.foreign_record_id
-       WHERE t.source_revision_id = $1 AND t.field_id = $2 AND t.reason = 'field_delete'
+       WHERE t.source_revision_id = $1 AND t.field_id = $2 AND t.reason = 'field_delete'${andBesideSql('t.sheet_id', 'r1.sheet_id', 'r2.sheet_id')}
          ${linkFenceGuard}
          AND NOT EXISTS (
            SELECT 1 FROM meta_links ml
            WHERE ml.field_id = t.field_id
              AND ml.record_id = t.record_id
              AND ml.foreign_record_id = t.foreign_record_id
-         )`
-    const checked = await checkedLinkTombstones((sql, params = []) => query(sql, params), candidates, linkFenceParams)
-    await query(
-      `INSERT INTO meta_links (field_id, record_id, foreign_record_id)
-       SELECT t.field_id, t.record_id, t.foreign_record_id
-       ${candidates}${checked}`,
+         )`,
       linkFenceParams,
     )
     // Auto-number sequence: only for an autoNumber field whose delete revision carried a captured lastValue.
@@ -25144,6 +25149,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           throw new MirrorLinkTargetUnavailableError()
         }
         ensureRecordNotLocked(actorId, recARow, () => new MirrorLinkTargetUnavailableError())
+        // The scope checks above refuse a sheet of another organization already. That a sheet keeps its base, and a base its
+        // organization, until this commits is a rule of the database (isolation = enforcing), which MO-S3 needs to open strict mode.
         await assertSheetReferences(query, { sheetId: sheetB }, [sheetA])
 
         // ── Only now may edge existence be read: finalize the forward set under the held locks. The

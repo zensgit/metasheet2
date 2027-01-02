@@ -26,7 +26,7 @@
  *
  * Each `it` is a DISCRIMINATING test — see the per-test comment for the mutation it catches.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
 
@@ -149,6 +149,9 @@ function cellAt(root: HTMLElement, rowIndex: number, colIndex: number): HTMLElem
 }
 function editorInput(root: HTMLElement): HTMLInputElement | null {
   return root.querySelector('.meta-cell-editor__input') as HTMLInputElement | null
+}
+function gridDateInput(root: HTMLElement): HTMLInputElement | null {
+  return root.querySelector('[data-ms-date] input') as HTMLInputElement | null
 }
 function aiRunButton(root: HTMLElement): HTMLButtonElement | null {
   return root.querySelector('[data-test="cell-ai-run"]') as HTMLButtonElement | null
@@ -1309,6 +1312,423 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
 
       expect(patchSpy).not.toHaveBeenCalled() // '' staged against '' current — unchanged, no patch
       outside.remove()
+    })
+  })
+
+  describe('D7: grid date picker drafts and commits', () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }) })
+    afterEach(() => { vi.useRealTimers() })
+
+    const DATE_FIELD: MetaField = { id: 'due', name: 'Due', type: 'date' }
+    const DATE_FIELDS: MetaField[] = [SCORE_FIELD, DATE_FIELD]
+    function dateKey(options: KeyboardEventInit) {
+      // Vue ignores a captured keydown stamped in the same millisecond as listener setup.
+      vi.setSystemTime(Date.now() + 1)
+      return new KeyboardEvent('keydown', options)
+    }
+
+    function makeDateRows(): MetaRecord[] {
+      return [
+        { id: 'r0', version: 1, data: { score: 10, due: '2026-12-20' } },
+        { id: 'r1', version: 1, data: { score: 20, due: '2026-12-21' } },
+      ]
+    }
+    function mountDateGrid(patchSpy: ReturnType<typeof vi.fn>) {
+      return mountGrid(makeDateRows(), patchSpy, { visibleFields: DATE_FIELDS })
+    }
+    async function openDateEditor(root: HTMLElement) {
+      clickThenDblclick(cellAt(root, 0, 1))
+      await flushUi()
+      return gridDateInput(root)!
+    }
+
+    it('opens the calendar from the keyboard without committing a month change', async () => {
+      const patch = vi.fn()
+      const root = mountDateGrid(patch)
+      await flushUi()
+      const input = await openDateEditor(root)
+      input.dispatchEvent(dateKey({ key: 'ArrowDown', altKey: true, bubbles: true }))
+      await flushUi()
+      const current = root.querySelector<HTMLButtonElement>('[data-date="2026-12-20"]')!
+      expect(document.activeElement).toBe(current)
+      const next = root.querySelector<HTMLButtonElement>('[aria-label="Next month"]')!
+      next.focus()
+      next.dispatchEvent(dateKey({ key: 'Enter', bubbles: true }))
+      next.click()
+      await flushUi()
+      expect(patch).not.toHaveBeenCalled()
+      const day = root.querySelector<HTMLButtonElement>('[data-date="2027-01-10"]')!
+      day.focus()
+      day.dispatchEvent(dateKey({ key: 'Enter', bubbles: true, cancelable: true }))
+      await flushUi()
+      expect(patch.mock.calls).toEqual([['r0', 'due', '2027-01-10', 1]])
+    })
+
+    it('keeps focus inside the grid calendar when arrowing across a year boundary', async () => {
+      const patch = vi.fn()
+      const rows = [{ id: 'r0', version: 1, data: { score: 10, due: '2026-01-01' } }]
+      const root = mountGrid(rows, patch, { visibleFields: DATE_FIELDS })
+      await flushUi()
+      const input = await openDateEditor(root)
+      input.dispatchEvent(dateKey({ key: 'ArrowDown', altKey: true, bubbles: true }))
+      await flushUi()
+      const calendar = root.querySelector<HTMLElement>('[data-ms-calendar]')!
+      const current = calendar.querySelector<HTMLButtonElement>('[data-date="2026-01-01"]')!
+      expect(document.activeElement).toBe(current)
+      const transfers: boolean[] = []
+      calendar.addEventListener('focusin', event => {
+        transfers.push(event.relatedTarget === current)
+      })
+      current.dispatchEvent(dateKey({ key: 'ArrowLeft', bubbles: true, cancelable: true }))
+      await flushUi()
+      expect(transfers).toEqual([true])
+      expect(document.activeElement).toBe(calendar.querySelector('[data-date="2025-12-31"]'))
+      expect(input.value).toBe('2026-01-01')
+      expect(patch).not.toHaveBeenCalled()
+
+      calendar.querySelector<HTMLButtonElement>('[aria-label="Previous month"]')!.click()
+      await flushUi()
+      const lastDay = calendar.querySelector<HTMLButtonElement>('[data-date="2025-11-30"]')!
+      expect(document.activeElement).toBe(lastDay)
+      expect(patch).not.toHaveBeenCalled()
+      lastDay.dispatchEvent(dateKey({ key: 'Enter', bubbles: true, cancelable: true }))
+      await flushUi()
+      expect(patch.mock.calls).toEqual([['r0', 'due', '2025-11-30', 1]])
+    })
+
+    it('keeps the zoned grid clock through panel cancellation and writes once on confirmation', async () => {
+      const patch = vi.fn()
+      const field: MetaField = { id: 'start', name: 'Start', type: 'dateTime', property: { timezone: 'Asia/Kathmandu' } }
+      const rows = [{ id: 'r0', version: 1, data: { score: 10, start: '2028-02-28T18:35:00.000Z' } }]
+      const root = mountGrid(rows, patch, { visibleFields: [SCORE_FIELD, field] })
+      await flushUi()
+      clickThenDblclick(cellAt(root, 0, 1))
+      await flushUi()
+      const box = root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')!
+      const trigger = root.querySelector<HTMLButtonElement>('[data-meta-datetime-picker-trigger]')!
+      const panel = () => document.querySelector<HTMLElement>('[data-meta-datetime-picker-panel]')
+      expect(box.value).toBe('2028-02-29 00:20')
+      trigger.click()
+      await flushUi()
+      expect(panel()).toBeTruthy()
+      box.dispatchEvent(dateKey({ key: 'Escape', bubbles: true, cancelable: true }))
+      await flushUi()
+      expect(panel()).toBeNull()
+      expect(document.activeElement).toBe(box)
+      expect(patch).not.toHaveBeenCalled()
+
+      const shortcut = dateKey({ key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true })
+      box.dispatchEvent(shortcut)
+      await flushUi()
+      expect(shortcut.defaultPrevented).toBe(true)
+      const day = panel()!.querySelector<HTMLButtonElement>('[data-date="2028-02-29"]')!
+      expect(document.activeElement).toBe(day)
+      day.dispatchEvent(dateKey({ key: 'ArrowRight', bubbles: true, cancelable: true }))
+      await flushUi()
+      const next = panel()!.querySelector<HTMLButtonElement>('[data-date="2028-03-01"]')!
+      expect(document.activeElement).toBe(next)
+      next.click()
+      await flushUi()
+      expect(patch).not.toHaveBeenCalled()
+      panel()!.querySelector<HTMLButtonElement>('[data-meta-datetime-picker-confirm]')!.click()
+      await flushUi()
+      expect(panel()).toBeNull()
+      expect(patch.mock.calls).toEqual([['r0', 'start', '2028-02-29T18:35:00.000Z', 1]])
+    })
+
+    // jsdom does not run tab order: dispatch Tab, then move focus as a browser would.
+    // Internal moves stay open; leaving closes the panel and unchanged editor without a patch.
+    it.each([
+      { case: 'forward', shiftKey: false },
+      { case: 'backward', shiftKey: true },
+      { case: 'no-related-target', shiftKey: false },
+      { case: 'stuck-at-edge', shiftKey: false },
+      { case: 'ctrl-tab-blur', shiftKey: false },
+      { case: 'cancelled-tab', shiftKey: false },
+    ])('dateTime panel Tab: $case', async ({ case: kind, shiftKey }) => {
+      const patch = vi.fn()
+      const field: MetaField = { id: 'start', name: 'Start', type: 'dateTime', property: { timezone: 'Asia/Kathmandu' } }
+      const rows = [{ id: 'r0', version: 1, data: { score: 10, start: '2028-02-28T18:35:00.000Z' } }]
+      const root = mountGrid(rows, patch, { visibleFields: [SCORE_FIELD, field] })
+      await flushUi()
+      clickThenDblclick(cellAt(root, 0, 1))
+      await flushUi()
+      const box = root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')!
+      const panel = () => document.querySelector<HTMLElement>('[data-meta-datetime-picker-panel]')
+      expect(box.value).toBe('2028-02-29 00:20')
+      box.dispatchEvent(dateKey({ key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))
+      await flushUi()
+      expect(panel()).toBeTruthy()
+      panel()!.querySelector<HTMLButtonElement>('[data-date="2028-03-01"]')!.click()
+      await flushUi()
+      expect(panel()!.querySelector('[aria-selected="true"]')?.getAttribute('data-date')).toBe('2028-03-01')
+      expect(root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')!.value).toBe('2028-02-29 00:20')
+      expect(patch).not.toHaveBeenCalled()
+
+      const clock = panel()!.querySelector<HTMLInputElement>('input')!
+      panel()!.querySelector<HTMLButtonElement>('[data-date="2028-03-01"]')!.focus()
+      clock.focus()
+      await flushUi()
+      expect(document.activeElement).toBe(clock)
+      expect(panel()).toBeTruthy()
+      expect(root.querySelector('[data-meta-datetime-input]')).toBeTruthy()
+      expect(patch).not.toHaveBeenCalled()
+
+      const stops = [...panel()!.querySelectorAll<HTMLElement>('button, input')]
+      const edge = shiftKey ? stops[0]! : stops[stops.length - 1]!
+      expect(edge).toBe(shiftKey
+        ? panel()!.querySelector('.ms-cal__nav button')
+        : panel()!.querySelector('[data-meta-datetime-picker-confirm]'))
+      edge.focus()
+      await flushUi()
+      expect(document.activeElement).toBe(edge)
+      expect(panel()).toBeTruthy()
+      expect(patch).not.toHaveBeenCalled()
+
+      const hasOutside = kind === 'forward' || kind === 'backward'
+      const outside = document.createElement('button')
+      if (hasOutside) document.body.appendChild(outside)
+      try {
+        const tab = dateKey({ key: 'Tab', shiftKey, ctrlKey: kind === 'ctrl-tab-blur', bubbles: true, cancelable: true })
+        edge.dispatchEvent(tab)
+        if (kind === 'cancelled-tab') tab.preventDefault()
+        expect(tab.defaultPrevented).toBe(kind === 'cancelled-tab')
+        if (kind === 'stuck-at-edge' || kind === 'cancelled-tab') {
+          edge.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }))
+        } else if (kind === 'no-related-target' || kind === 'ctrl-tab-blur') edge.blur()
+        else outside.focus()
+        await flushUi()
+        expect(patch).not.toHaveBeenCalled()
+        if (kind === 'ctrl-tab-blur' || kind === 'cancelled-tab') {
+          if (kind === 'cancelled-tab') expect(document.activeElement).toBe(edge)
+          expect(panel()).toBeTruthy()
+          expect(root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')?.value).toBe('2028-02-29 00:20')
+        } else {
+          expect(panel()).toBeNull()
+          expect(root.querySelector('[data-meta-datetime-input]')).toBeNull()
+          expect(document.activeElement).toBe(hasOutside ? outside : document.body)
+          expect(cellAt(root, 0, 1).querySelector('.meta-cell-renderer__date-time')?.textContent).toBe('2028-02-29 00:20')
+        }
+      } finally {
+        outside.remove()
+      }
+    })
+
+    it('uses MsDatePicker for a real grid date', async () => {
+      const root = mountDateGrid(vi.fn())
+      await flushUi()
+      const input = await openDateEditor(root)
+      expect(input).toBeTruthy()
+      expect(input.type).toBe('text')
+      expect(root.querySelector('.ms-date__button')).toBeTruthy()
+      expect(input.value).toBe('2026-12-20')
+    })
+
+    it.each(['tab', 'click'] as const)('a valid draft followed by an invalid date does not commit the old valid value on %s', async (exit) => {
+      const patchSpy = vi.fn()
+      const root = mountDateGrid(patchSpy)
+      await flushUi()
+      const input = await openDateEditor(root)
+      typeInto(input, '2026-12-22')
+      typeInto(input, '2027-02-29')
+      await flushUi()
+
+      if (exit === 'tab') {
+        const event = dateKey({ key: 'Tab', bubbles: true, cancelable: true })
+        input.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(true)
+      } else {
+        cellAt(root, 1, 0).click()
+      }
+      await flushUi()
+
+      expect(patchSpy).not.toHaveBeenCalled()
+      expect(gridDateInput(root)?.value).toBe('2027-02-29')
+    })
+
+    it('Escape discards an invalid date draft and exits without committing', async () => {
+      const patchSpy = vi.fn()
+      const root = mountDateGrid(patchSpy)
+      await flushUi()
+      const input = await openDateEditor(root)
+      typeInto(input, '2026-12-22')
+      typeInto(input, '2027-02-29')
+      input.dispatchEvent(dateKey({ key: 'Escape', bubbles: true, cancelable: true }))
+      await flushUi()
+
+      expect(patchSpy).not.toHaveBeenCalled()
+      expect(gridDateInput(root)).toBeNull()
+    })
+
+    it.each([
+      { key: 'Tab', shiftKey: false, row: 1, col: 0 },
+      { key: 'Tab', shiftKey: true, row: 0, col: 0 },
+      { key: 'Enter', shiftKey: false, row: 0, col: 1 },
+    ])('a corrected date saves exactly once on $key (shift=$shiftKey)', async ({ key, shiftKey, row, col }) => {
+      const patchSpy = vi.fn()
+      const root = mountDateGrid(patchSpy)
+      await flushUi()
+      const input = await openDateEditor(root)
+      typeInto(input, '2026-12-22')
+      typeInto(input, '2027-02-29')
+      typeInto(input, '2026-12-23')
+      await flushUi()
+      expect(patchSpy).not.toHaveBeenCalled()
+
+      input.dispatchEvent(dateKey({ key, shiftKey, bubbles: true, cancelable: true }))
+      await flushUi()
+
+      expect(patchSpy).toHaveBeenCalledTimes(1)
+      expect(patchSpy).toHaveBeenCalledWith('r0', 'due', '2026-12-23', 1)
+      expect(gridDateInput(root)).toBeNull()
+      expect(focusedRowIndex(root)).toBe(row)
+      expect(focusedColIndex(root)).toBe(col)
+    })
+
+    it('month navigation and popup cancel do not commit; picking a day commits once', async () => {
+      const patchSpy = vi.fn()
+      const root = mountDateGrid(patchSpy)
+      await flushUi()
+      await openDateEditor(root)
+      const button = root.querySelector('.ms-date__button') as HTMLButtonElement
+      button.click()
+      await flushUi()
+      const popup = () => root.querySelector('[data-ms-date-popup]')
+      expect(popup()).toBeTruthy()
+
+      const nextMonth = () => popup()!.querySelector('button[aria-label="Next month"]') as HTMLButtonElement
+      nextMonth().click()
+      await flushUi()
+      expect(popup()!.querySelector('.ms-cal__title')?.textContent).toBe('January 2027')
+      expect(gridDateInput(root)?.value).toBe('2026-12-20')
+      expect(patchSpy).not.toHaveBeenCalled()
+
+      popup()!.querySelector('[data-date="2027-01-20"]')!.dispatchEvent(
+        dateKey({ key: 'Escape', bubbles: true, cancelable: true }),
+      )
+      await flushUi()
+      expect(popup()).toBeNull()
+      expect(gridDateInput(root)?.value).toBe('2026-12-20')
+      expect(patchSpy).not.toHaveBeenCalled()
+
+      button.click()
+      await flushUi()
+      nextMonth().click()
+      await flushUi()
+      ;(popup()!.querySelector('[data-date="2027-01-20"]') as HTMLButtonElement).click()
+      await flushUi()
+      expect(patchSpy).toHaveBeenCalledTimes(1)
+      expect(patchSpy).toHaveBeenCalledWith('r0', 'due', '2027-01-20', 1)
+      expect(gridDateInput(root)).toBeNull()
+    })
+
+    function bubbleDblclick(target: Element) {
+      target.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+    }
+
+    async function openLaidOutCell(
+      layout: 'flat' | 'grouped',
+      patch: ReturnType<typeof vi.fn>,
+      rows: MetaRecord[],
+      fields: MetaField[],
+    ) {
+      const root = mountGrid(rows, patch, {
+        visibleFields: fields,
+        ...(layout === 'grouped' ? { groupFields: [SCORE_FIELD] } : {}),
+      })
+      await flushUi()
+      expect(root.querySelector('[data-test="group-header"]') !== null).toBe(layout === 'grouped')
+      clickThenDblclick(cellAt(root, 0, 1))
+      await flushUi()
+      return root
+    }
+
+    it.each(['flat', 'grouped'] as const)('a valid date survives a bubbling dblclick and Enter commits it once %s', async (layout) => {
+      const patch = vi.fn()
+      const root = await openLaidOutCell(layout, patch, makeDateRows(), DATE_FIELDS)
+      const input = gridDateInput(root)!
+      typeInto(input, '2026-12-23')
+      await flushUi()
+      expect(input.value).toBe('2026-12-23')
+      expect(patch).not.toHaveBeenCalled()
+
+      bubbleDblclick(input)
+      await flushUi()
+      expect(gridDateInput(root)?.value).toBe('2026-12-23')
+      gridDateInput(root)!.dispatchEvent(dateKey({ key: 'Enter', bubbles: true, cancelable: true }))
+      await flushUi()
+
+      expect(patch.mock.calls).toEqual([['r0', 'due', '2026-12-23', 1]])
+      expect(gridDateInput(root)).toBeNull()
+    })
+
+    it.each(['flat', 'grouped'] as const)('a valid dateTime survives a bubbling dblclick and Enter commits it once %s', async (layout) => {
+      const patch = vi.fn()
+      const field: MetaField = { id: 'start', name: 'Start', type: 'dateTime', property: { timezone: 'Asia/Shanghai' } }
+      const rows = [{ id: 'r0', version: 1, data: { score: 10, start: '2026-06-18T06:30:00.000Z' } }]
+      const root = await openLaidOutCell(layout, patch, rows, [SCORE_FIELD, field])
+      const input = root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')!
+      expect(input.value).toBe('2026-06-18 14:30')
+      typeInto(input, '2026-06-19 08:15')
+      await flushUi()
+      expect(input.value).toBe('2026-06-19 08:15')
+      expect(patch).not.toHaveBeenCalled()
+
+      bubbleDblclick(input)
+      await flushUi()
+      const kept = root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')
+      expect(kept?.value).toBe('2026-06-19 08:15')
+      kept!.dispatchEvent(dateKey({ key: 'Enter', bubbles: true, cancelable: true }))
+      await flushUi()
+
+      expect(patch.mock.calls).toEqual([['r0', 'start', '2026-06-19T00:15:00.000Z', 1]])
+      expect(root.querySelector('[data-meta-datetime-input]')).toBeNull()
+    })
+
+    it.each(['flat', 'grouped'] as const)('an invalid-only date survives a bubbling dblclick and a click on another cell %s', async (layout) => {
+      const patch = vi.fn()
+      const root = await openLaidOutCell(layout, patch, makeDateRows(), DATE_FIELDS)
+      const input = gridDateInput(root)!
+      typeInto(input, '2027-02-29')
+      await flushUi()
+      expect(input.value).toBe('2027-02-29')
+      expect(input.getAttribute('aria-invalid')).toBe('true')
+      expect(patch).not.toHaveBeenCalled()
+
+      bubbleDblclick(input)
+      await flushUi()
+      cellAt(root, 1, 0).click()
+      await flushUi()
+
+      expect(patch).not.toHaveBeenCalled()
+      expect(gridDateInput(root)?.value).toBe('2027-02-29')
+      expect(gridDateInput(root)?.getAttribute('aria-invalid')).toBe('true')
+    })
+
+    it.each(['flat', 'grouped'] as const)('two Next month clicks then a bubbling dblclick keep the month and staged day %s', async (layout) => {
+      const patch = vi.fn()
+      const root = await openLaidOutCell(layout, patch, makeDateRows(), DATE_FIELDS)
+      typeInto(gridDateInput(root)!, '2026-12-23')
+      await flushUi()
+      ;(root.querySelector('.ms-date__button') as HTMLButtonElement).click()
+      await flushUi()
+      const popup = () => root.querySelector('[data-ms-date-popup]')
+      expect(popup()).toBeTruthy()
+      const nextMonth = () => popup()!.querySelector('button[aria-label="Next month"]') as HTMLButtonElement
+      nextMonth().click()
+      nextMonth().click()
+      await flushUi()
+      const expectStagedFebruary = () => {
+        expect(popup()).toBeTruthy()
+        expect(popup()!.querySelector('.ms-cal__title')?.textContent).toBe('February 2027')
+        expect(popup()!.querySelector('[data-date="2027-02-23"]')?.getAttribute('tabindex')).toBe('0')
+        expect(gridDateInput(root)?.value).toBe('2026-12-23')
+        expect(patch).not.toHaveBeenCalled()
+      }
+      expectStagedFebruary()
+      bubbleDblclick(nextMonth())
+      await flushUi()
+      expectStagedFebruary()
     })
   })
 })

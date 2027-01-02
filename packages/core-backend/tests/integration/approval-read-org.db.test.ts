@@ -13,6 +13,7 @@ import { Client } from 'pg'
 import type { Socket } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getAccessPreset } from '../../src/auth/access-presets'
+import { approvalInstanceOrgCondition } from '../../src/org/object-org'
 import { LocalFsApprovalAttachmentStore } from '../../src/services/approval-attachment-storage'
 import { canReadApprovalInstance, readableApprovalInstances } from '../../src/services/approval-instance-readability'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
@@ -21,6 +22,13 @@ import { collect, connectClient, once, settle, until } from '../helpers/realtime
 vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
   const mode = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
   return { ...mode, isMultiOrgStrict: mode.isMultiOrgEnabled }
+})
+
+/** The organization the session is taken to name, for one case; otherwise the session says it. */
+const session = vi.hoisted(() => ({ org: undefined as string | undefined }))
+vi.mock('../../src/org/acting-org', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/org/acting-org')>()
+  return { ...actual, actingOrgOf: (req: Parameters<typeof actual.actingOrgOf>[0]) => session.org ?? actual.actingOrgOf(req) }
 })
 
 const adapter = vi.hoisted(() => ({ calls: [] as string[] }))
@@ -315,6 +323,25 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       vi.stubEnv('APPROVAL_S1_ORG_PIN_ENABLED', 'false')
     })
 
+    it('a reader without an organization reads none, and the statement says so', async () => {
+      const params: unknown[] = ['before']
+      expect(approvalInstanceOrgCondition(null, 'i', params)).toBe(' AND i.org_id = $2')
+      expect(params).toEqual(['before', null])
+      const listed = (org: string | null) => {
+        const own: unknown[] = [`read-${suffix}-%`]
+        return fx.db.query(`SELECT i.id FROM approval_instances i WHERE i.id LIKE $1${approvalInstanceOrgCondition(org, 'i', own)}`, own)
+      }
+      expect((await listed(null)).rows).toEqual([])
+      expect((await listed(fx.orgs.b)).rows).toHaveLength(ARMS.length)
+      const ids = OWNERS.flatMap(owner => READABLE_ARMS.map(arm => idOf(owner, arm)))
+      for (const access of [{}, { actingOrgId: '' }]) {
+        expect([...await readableApprovalInstances(fx.db, fx.users.bMember, ids, access)]).toEqual([])
+        for (const id of ids) expect(await canReadApprovalInstance(fx.db, fx.users.bMember, id, access), id).toBe(false)
+      }
+      expect([...await readableApprovalInstances(fx.db, fx.users.bMember, ids, { actingOrgId: fx.orgs.b })].sort())
+        .toEqual(READABLE_ARMS.map(arm => idOf('b', arm)).sort())
+    })
+
     it('takes no organization from the request', async () => {
       for (const key of ['tenantId', 'orgId', 'organizationId']) {
         const route = `/api/approvals?${all}&status=pending&${key}=${fx.orgs.a}`
@@ -599,24 +626,54 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       expect(stored()).toBe(before)
     })
 
-    it('keeps an uploaded file in the organization of the session until it is sent', async () => {
-      const template = await fx.call('bMember', 'POST', '/api/approval-templates', { body: {
-        key: `read-${suffix}`, name: `read-${suffix}`,
+    /** A published template with a field for a file. */
+    async function fileTemplate(actor: ActorKey, approver: string): Promise<string> {
+      const template = await fx.call(actor, 'POST', '/api/approval-templates', { body: {
+        key: `read-${randomUUID()}`, name: `read-${suffix}`,
         formSchema: { fields: [{ id: 'file', type: 'attachment', label: 'File', required: false }] },
         approvalGraph: {
           nodes: [{ key: 'start', type: 'start', config: {} },
-            { key: 'approve', type: 'approval', config: { assigneeType: 'user', assigneeIds: [fx.users.bAdmin] } },
+            { key: 'approve', type: 'approval', config: { assigneeType: 'user', assigneeIds: [approver] } },
             { key: 'end', type: 'end', config: {} }],
           edges: [{ key: 'e1', source: 'start', target: 'approve' }, { key: 'e2', source: 'approve', target: 'end' }],
         },
       } })
       expect(template.status, template.text).toBe(201)
-      expect((await fx.call('bMember', 'POST', `/api/approval-templates/${template.data.id}/publish`, { body: { policy: { allowRevoke: true } } })).status).toBe(200)
+      expect((await fx.call(actor, 'POST', `/api/approval-templates/${template.data.id}/publish`, { body: { policy: { allowRevoke: true } } })).status).toBe(200)
+      return template.data.id
+    }
+    const uploadDraft = (templateId: string) => {
       const body = new FormData()
-      body.set('templateId', template.data.id)
+      body.set('templateId', templateId)
       body.set('fieldId', 'file')
       body.set('file', new Blob(['text'], { type: 'text/plain' }), 'note.txt')
-      const sent = await fx.call('bMember', 'POST', '/api/approval/attachments', { body, headers: { 'x-tenant-id': fx.orgs.a } })
+      return fx.call('bMember', 'POST', '/api/approval/attachments', { body, headers: { 'x-tenant-id': fx.orgs.a } })
+    }
+
+    it('reads and keeps files for the organization the session names, not for the tenant written on the user', async () => {
+      const [ofA, ofB] = [await fileTemplate('aMember', fx.users.aAdmin), await fileTemplate('bMember', fx.users.bAdmin)]
+      const before = await uploadDraft(ofB)
+      expect(before.status, before.text).toBe(201)
+      const draft = async (id: string) => (await fx.call('bMember', 'POST', '/api/approval/attachments/refs', { body: { ids: [id] } })).data.attachments
+      const download = (id: string) => fx.call('bMember', 'GET', `/api/approval/attachments/${id}/download`)
+      expect(await draft(before.data.id)).toMatchObject([{ id: before.data.id, stale: false }])
+      // The user still carries `b` as the tenant. Who asks has to be a member of the organization the session names.
+      await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [fx.users.bMember, fx.orgs.a])
+      session.org = fx.orgs.a
+      try {
+        expect.soft(await draft(before.data.id)).toEqual([{ id: before.data.id, stale: true }])
+        expect.soft(answer(await download(before.data.id), before.data.id)).toEqual(answer(await download(UNKNOWN), UNKNOWN))
+        const made = await uploadDraft(ofA)
+        expect(made.status, made.text).toBe(201)
+        expect.soft((await fx.db.query('SELECT org_id FROM approval_attachments WHERE id = $1', [made.data.id])).rows).toEqual([{ org_id: fx.orgs.a }])
+      } finally {
+        session.org = undefined
+        await fx.db.query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [fx.users.bMember, fx.orgs.a])
+      }
+    })
+
+    it('keeps an uploaded file in the organization of the session until it is sent', async () => {
+      const sent = await uploadDraft(await fileTemplate('bMember', fx.users.bAdmin))
       expect(sent.status, sent.text).toBe(201)
       const { id } = sent.data
       const move = (from: string, to: string) => fx.db.query('UPDATE approval_attachments SET org_id = $3 WHERE id = $1 AND org_id = $2 RETURNING id', [id, from, to])
