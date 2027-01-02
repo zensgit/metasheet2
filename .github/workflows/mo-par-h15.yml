@@ -1,0 +1,67 @@
+name: MO-par scratch H15 verify
+on: [push]
+concurrency: { group: "mo-par-scratch-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  db:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: h15, variant: head, files: sessionless-entry-org.db sessionless-entry-closed-org.db multitable-org-fence-bases.db multitable-api-token-org.db record-subscription-org.db multitable-webhook-org.db multitable-org-fence.db strict-session.db api-token-issuance-fence.db }
+          - { name: existing, variant: head, files: public-form-flow multitable-record-form.api multitable-oapi-scope-guard-realdb multitable-oapi1-comments-read-realdb multitable-oapi1-token-read-realdb multitable-oapi2a-comments-write-realdb multitable-oapi2a-token-write-realdb multitable-oapi-token-create-scope.api multitable-permmatrix-b1-oapi-token-write-realdb multitable-permmatrix-b2-g4-oapi-mask-parity-realdb multitable-d1c-form-submit-revision-realdb multitable-form-context-submit-field-mask multitable-viewconfig-filter-literal-redaction multitable-form-draft-attachment-bind.db elearning-media-playback.db elearning-app-installation.db attendance-w4pre1b-api-tokens-org-member-access.db multitable-cross-org-values-wall.db multitable-cross-org-reference-wall.db }
+          - { name: matrix, variant: head, files: org-entry-points-matrix.db }
+          - { name: scanner, variant: head, files: org-hard-rule-scanner.db org-reference-manifests.db }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - name: The product code of this variant
+        working-directory: packages/core-backend
+        run: |
+          if [ ${{ matrix.variant }} != head ]; then git fetch -q --depth=1 origin ${{ matrix.variant }} && git checkout -q ${{ matrix.variant }} -- src; fi
+          git diff --stat HEAD -- src
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        run: |
+          list=(); for f in ${{ matrix.files }}; do list+=("tests/integration/$f.test.ts"); done
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run "${list[@]}" --reporter=verbose --reporter=json --outputFile.json=db.json
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "db-${{ matrix.name }}", path: packages/core-backend/db.json }
+  units:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { shard: [1, 2, 3, 4] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - run: pnpm --filter @metasheet/core-backend run test --shard=${{ matrix.shard }}/4 --reporter=default
