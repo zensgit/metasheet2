@@ -471,6 +471,8 @@ function answer(sql: string, params: unknown[]): unknown[] {
   if (extraRows) return extraRows
   const sinkRows = storedSinkAnswer(sql, params)
   if (sinkRows) return sinkRows
+  // Under enforcement a field edit reads this setting before the lock all sheets share, and puts it back after it.
+  if (sql === "SELECT current_setting('lock_timeout') AS lock_timeout") return [{ lock_timeout: '0' }]
   const p0 = params[0]
   if (sql.includes(REGISTRY_TABLE)) {
     const asked = (params[0] as string[] | undefined) ?? []

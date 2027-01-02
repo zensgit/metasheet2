@@ -36,7 +36,7 @@ import { join } from 'node:path'
 import express from 'express'
 import type { Request } from 'express'
 import request from 'supertest'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ATTENDANCE_MIRROR_REGISTRY_SQL } from '../../src/multitable/attendance-mirror-access'
 import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
@@ -55,12 +55,16 @@ vi.mock('../../src/rbac/service', () => ({
 const recorder = vi.hoisted(() => ({
   statements: [] as Array<{ sql: string; params: unknown[]; tx: boolean }>,
   answer: (_sql: string, _params: unknown[]): unknown[] => [],
+  /** A promise a statement waits for before it is answered (none: answered at once). */
+  hold: (_sql: string, _params: unknown[]): Promise<void> | undefined => undefined,
 }))
 vi.mock('../../src/integration/db/connection-pool', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/integration/db/connection-pool')>()
   const record = (tx: boolean) => async (sql: string, params: unknown[] = []) => {
     const text = sql.replace(/\s+/g, ' ').trim()
     recorder.statements.push({ sql: text, params: JSON.parse(JSON.stringify(params ?? [])) as unknown[], tx })
+    const held = recorder.hold(text, params ?? [])
+    if (held) await held
     const rows = recorder.answer(text, params ?? [])
     return { rows, rowCount: rows.length }
   }
@@ -110,6 +114,13 @@ const FIELD_ID_HISTORY_SQL = "SELECT 1 FROM meta_config_revisions WHERE sheet_id
 const FENCE_SQL = 'SELECT pg_advisory_xact_lock(hashtext($1))'
 /** AOI-17: the field reads lock, one two-int4 key ('AT17', 1) all sheets share, and an un-create's read of the field's type. */
 const FIELD_READS_LOCK = { sql: 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)', params: [0x41543137, 1] }
+/** The limit of the wait for that lock: the transaction reads its lock_timeout, sets 3000 (ms), takes the lock and puts back what
+ *  it read. The world's transactions run with PRIOR_LOCK_TIMEOUT. */
+const LOCK_TIMEOUT_READ = { sql: "SELECT current_setting('lock_timeout') AS lock_timeout", params: [] as unknown[] }
+const lockTimeoutSet = (value: string) => ({ sql: "SELECT set_config('lock_timeout', $1, true)", params: [value] as unknown[] })
+const PRIOR_LOCK_TIMEOUT = '7s'
+/** The four statements of one acquisition, in order. */
+const FIELD_READS_ACQUISITION = [LOCK_TIMEOUT_READ, lockTimeoutSet('3000'), FIELD_READS_LOCK, lockTimeoutSet(PRIOR_LOCK_TIMEOUT)]
 const FIELD_TYPE_SQL = 'SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1'
 const isSheetFence = (s: { sql: string; params: unknown[] }) => s.sql === FENCE_SQL
   && (['plain', 'derived', 'mirror', 'broken'] as const).some((foreign) => s.params[0] === canonicalSheetFenceKey(`sht_aoi16_source_${foreign}`))
@@ -206,6 +217,7 @@ const rows = (list: unknown[]) => list
 
 function answer(sql: string, params: unknown[]): unknown[] {
   const p0 = params[0]
+  if (sql === LOCK_TIMEOUT_READ.sql) return [{ lock_timeout: PRIOR_LOCK_TIMEOUT }]
   if (sql.includes(REGISTRY_TABLE)) {
     const asked = (params[0] as string[] | undefined) ?? []
     return world.registry.filter((row) => Array.isArray(asked) && asked.includes(row.sheet_id) && row.plugin_name === params[1])
@@ -675,9 +687,10 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
       ...(/^field-patch:(link|lookup)-repoint:/.test(testCase.key) ? [{ sql: FIELDS_SQL, params: [OTHER_PLAIN] }] : []),
     ]
     // AOI-17: every type or property edit, drop, un-create and undelete here is of a link, lookup, rollup or formula field,
-    // so each takes the field reads lock; an un-create reads the field's type first, without a row lock.
+    // so each takes the field reads lock, with the limit of its wait set before it and the prior lock_timeout put back
+    // after it; an un-create reads the field's type first, without a row lock.
     const typeRead = testCase.key.startsWith('field-uncreate:') ? [{ sql: FIELD_TYPE_SQL, params: [F.lookup] }] : []
-    const reads = testCase.kind === 'edit' || testCase.kind === 'drop' || testCase.kind === 'undelete' ? [FIELD_READS_LOCK] : []
+    const reads = testCase.kind === 'edit' || testCase.kind === 'drop' || testCase.kind === 'undelete' ? FIELD_READS_ACQUISITION : []
     return [...own, ...walk, ...registry, ...typeRead, ...reads]
   }
   /** The capture's read of a deleted field's row; a FOR UPDATE on it under enforcement would show as `locked` (AOI-17 round 5c: none). */
@@ -725,7 +738,7 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
     expect(seen).toEqual(expected)
   }, 240_000)
 
-  it.skipIf(Boolean(CAPTURE_TARGET))('B2 switch on, plain foreign sheets: every result equals the capture; the statements are the capture\'s plus at most the sheet fence and the field list (and for an undelete the field revisions) of the sheet, the field list of each sheet its fields read, and for an edit, drop, un-create or undelete of a link, lookup, rollup or formula field the field reads lock (an un-create reading the field\'s type first); no field row is locked for it (AOI-17)', async () => {
+  it.skipIf(Boolean(CAPTURE_TARGET))('B2 switch on, plain foreign sheets: every result equals the capture; the statements are the capture\'s plus at most the sheet fence and the field list (and for an undelete the field revisions) of the sheet, the field list of each sheet its fields read, and for an edit, drop, un-create or undelete of a link, lookup, rollup or formula field the field reads lock and the three lock_timeout statements around it (an un-create reading the field\'s type first); no field row is locked for it (AOI-17)', async () => {
     const seen: Record<string, unknown> = {}
     const expected: Record<string, unknown> = {}
     for (const testCase of CASES.filter((c) => c.foreign === 'plain')) {
@@ -751,7 +764,7 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
     expect(seen).toEqual(expected)
   }, 240_000)
 
-  it.skipIf(Boolean(CAPTURE_TARGET) || Boolean(CREATE_CAPTURE_TARGET))('B4 switch on, plain and derived foreign sheets, the writer fence off and on: an edit, drop, un-create, undelete or create of a link, lookup, rollup or formula field (a create with an id or without) takes the field reads lock once, after the sheet\'s fence, with no row locked or written before it (NOWAIT included: with the writer fence on, the link fence plan of a drop, an un-create or a link undelete locks its rows after it) and no fence of a sheet not yet fenced after it; a rename, a reorder, a plain property edit and a create of a plain or auto-number field take none (AOI-17)', async () => {
+  it.skipIf(Boolean(CAPTURE_TARGET) || Boolean(CREATE_CAPTURE_TARGET))('B4 switch on, plain and derived foreign sheets, the writer fence off and on: an edit, drop, un-create, undelete or create of a link, lookup, rollup or formula field (a create with an id or without) takes the field reads lock once, after the sheet\'s fence, the lock_timeout read and set to 3000 right before it and put back right after it (no other statement sets it), with no row locked or written before it (NOWAIT included: with the writer fence on, the link fence plan of a drop, an un-create or a link undelete locks its rows after it) and no fence of a sheet not yet fenced after it; a rename, a reorder, a plain property edit and a create of a plain or auto-number field take none (AOI-17)', async () => {
     const isReads = (s: { sql: string; params: unknown[] }) => s.sql === FIELD_READS_LOCK.sql && JSON.stringify(s.params) === JSON.stringify(FIELD_READS_LOCK.params)
     const ROW = /\bFOR (UPDATE|NO KEY UPDATE|SHARE|KEY SHARE)\b|^(UPDATE|INSERT INTO|DELETE FROM) /
     const readerCreate = (foreign: Foreign, key: string, body: Record<string, unknown>): Case => ({
@@ -804,12 +817,14 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
             ? { reads: 0 }
             : {
               reads: statements.filter(isReads).length,
+              around: statements.slice(Math.max(at - 2, 0), at + 2).map(({ sql, params }) => ({ sql, params })),
+              lockTimeouts: statements.filter((s) => /lock_timeout/.test(s.sql)).length,
               ownFenceFirst: fenced.has(canonicalSheetFenceKey(sourceOf(testCase.foreign))),
               rowsBefore: statements.slice(0, at).filter((s) => ROW.test(s.sql) && !/\bNOWAIT\s*$/.test(s.sql)).map((s) => s.sql.replace(/\s+/g, ' ').slice(0, 60)),
               nowaitBefore: statements.slice(0, at).filter((s) => /\bNOWAIT\s*$/.test(s.sql)).length,
               newFenceAfter: statements.slice(at + 1).filter((s) => isSheetFence(s) && !fenced.has(String(s.params[0]))).length,
             }
-          expected[key] = takesIt(testCase) ? { reads: 1, ownFenceFirst: true, rowsBefore: [], nowaitBefore: 0, newFenceAfter: 0 } : { reads: 0 }
+          expected[key] = takesIt(testCase) ? { reads: 1, around: FIELD_READS_ACQUISITION, lockTimeouts: 3, ownFenceFirst: true, rowsBefore: [], nowaitBefore: 0, newFenceAfter: 0 } : { reads: 0 }
         }
       }
     } finally {
@@ -1191,4 +1206,274 @@ describe('AOI-16 mirror fence — under enforcement, chart data and the test-run
       'admin:owner': { restricted: false, labels: ['stored formula value'] },
     })
   }, 240_000)
+})
+
+/**
+ * The wait for the field reads lock (enterAttendanceMirrorFieldReadsLock). One wait lasts at most 3 s (a transaction-local
+ * lock_timeout around the acquisition, then the setting that was in force); an edit that runs again because its field
+ * changed meanwhile waits again. At most five edits of a process wait at a time; an edit that does not get the lock is
+ * answered 503 FIELD_EDIT_BUSY with Retry-After 1 and writes nothing.
+ */
+describe('AOI-17 the field reads lock under enforcement: the limit of its wait, the answer 503 FIELD_EDIT_BUSY and the edits that wait at one time', () => {
+  type Reply = { status: number; body: string; retryAfter: string | null }
+  type Statement = { sql: string; params: unknown[] }
+  /** `prepare` sets the world up (and previews a config restore); the edit itself is what it returns. `ok`: the status of the
+   *  edit when it goes through. `failed`: the route's own answer to an unknown error. `write`: its first field write. */
+  type Edit = { name: string; prepare: () => Promise<() => Promise<Reply>>; ok: number; failed: string; write: string }
+  const BUSY: Reply = {
+    status: 503, retryAfter: '1',
+    body: JSON.stringify({ ok: false, error: { code: 'FIELD_EDIT_BUSY', message: 'Another field change is being saved. Try again in a moment.' } }),
+  }
+  const admin = SESSIONS['admin:no-org']
+  const sheetId = sourceOf('plain')
+  const KEYS = ['name', 'type', 'property', 'order']
+  const isAcquisition = (s: Statement) => s.sql === FIELD_READS_LOCK.sql && JSON.stringify(s.params) === JSON.stringify(FIELD_READS_LOCK.params)
+  const isStatement = (wanted: Statement) => (s: Statement) => s.sql === wanted.sql && JSON.stringify(s.params) === JSON.stringify(wanted.params)
+  const ofTheWait = (s: Statement) => isAcquisition(s) || /lock_timeout/.test(s.sql)
+  const pgError = (code: string, message: string) => Object.assign(new Error(message), { code })
+  const lockTimeout = () => pgError('55P03', 'canceling statement due to lock timeout')
+  const PENDING = 'pending' as const
+  const within = <T>(p: Promise<T>, ms: number): Promise<T | typeof PENDING> =>
+    Promise.race([p, new Promise<typeof PENDING>((resolve) => { setTimeout(() => resolve(PENDING), ms) })])
+
+  async function send(method: 'post' | 'patch' | 'delete', path: string, body?: Record<string, unknown>): Promise<Reply> {
+    const agent = request(pinned.url())
+    const call = method === 'post' ? agent.post(path) : method === 'patch' ? agent.patch(path) : agent.delete(path)
+    const res = body === undefined ? await call : await call.send(body)
+    return { status: res.status, body: res.text, retryAfter: (res.headers['retry-after'] as string | undefined) ?? null }
+  }
+  const failure = (code: string, message: string) => JSON.stringify({ ok: false, error: { code, message } })
+  const createFormula = (name: string) => send('post', '/api/multitable/fields', { sheetId, name, type: 'formula', property: { expression: `={${F.title}}` } })
+  const definitionOf = (fieldId: string) => {
+    const field = sourceFields('plain').find((f) => f.id === fieldId)!
+    return { name: field.name, type: field.type, property: field.property, order: field.order }
+  }
+  async function restoreOf(revisionId: string, confirm: string) {
+    const preview = await send('post', `/api/multitable/sheets/${sheetId}/config-restore-preview`, { revisionId })
+    const previewToken = String(JSON.parse(preview.body)?.data?.previewToken ?? '')
+    return () => send('post', `/api/multitable/sheets/${sheetId}/config-restore-execute`, { revisionId, previewToken, confirm })
+  }
+  /** The five routes that take the lock. */
+  const EDITS: Edit[] = [
+    {
+      name: 'create', ok: 201, failed: failure('INTERNAL_ERROR', 'Failed to create field'), write: 'INSERT INTO meta_fields',
+      prepare: async () => () => createFormula('Created formula'),
+    },
+    {
+      name: 'edit', ok: 200, failed: failure('INTERNAL_ERROR', 'Failed to update field'), write: 'UPDATE meta_fields SET name = $2',
+      prepare: async () => () => send('patch', `/api/multitable/fields/${F.formula}`, { property: { expression: `={${F.title}}` } }),
+    },
+    {
+      name: 'delete', ok: 200, failed: failure('INTERNAL_ERROR', 'Failed to delete field'), write: 'DELETE FROM meta_fields WHERE id = $1',
+      prepare: async () => () => send('delete', `/api/multitable/fields/${F.plain}`),
+    },
+    {
+      name: 'un-create', ok: 200, failed: failure('INTERNAL', 'Failed to execute config restore'), write: 'DELETE FROM meta_fields WHERE id = $1',
+      prepare: () => {
+        world.revisions.push(revision({ id: 'rev_reads_lock_create', sheet_id: sheetId, entity_id: F.lookup, action: 'create', after: definitionOf(F.lookup), changed_keys: KEYS }))
+        return restoreOf('rev_reads_lock_create', 'uncreate')
+      },
+    },
+    {
+      name: 'undelete', ok: 200, failed: failure('INTERNAL', 'Failed to execute config restore'), write: 'INSERT INTO meta_fields',
+      prepare: () => {
+        world.fields = world.fields.filter((field) => field.id !== F.link2)
+        world.revisions.push(revision({ id: 'rev_reads_lock_delete', sheet_id: sheetId, entity_id: F.link2, action: 'delete', before: definitionOf(F.link2), changed_keys: KEYS }))
+        return restoreOf('rev_reads_lock_delete', 'undelete')
+      },
+    },
+  ]
+  /** With the writer fence on, the drop, un-create and undelete take the lock ahead of the link fence plan; off, after the edit fence. */
+  const WRITER_FENCE = { off: undefined, on: 'true' } as const
+  const priorWriterFence = process.env.MULTITABLE_ENABLE_WRITER_FENCE
+
+  /** The world's answers, with the record history column a link undelete asks for when the writer fence is on. */
+  const answers = (sql: string, params: unknown[]): unknown[] =>
+    (sql.startsWith('SELECT 1 FROM information_schema.columns') && sql.includes("'operation_id'") ? [{ '?column?': 1 }] : answer(sql, params))
+  /** The statements that `fails` answers an error for throw it; the others are answered as above. */
+  const failing = (fails: (s: Statement) => Error | undefined) => {
+    recorder.answer = (sql, params) => {
+      const error = fails({ sql, params })
+      if (error) throw error
+      return answers(sql, params)
+    }
+  }
+  const worldNow = () => JSON.stringify([world.fields, world.records, world.revisions])
+  const since = (mark: number) => recorder.statements.slice(mark)
+  /** With the acquisition held: how many of five formula creates ask for the lock, and the answer to one more. Then the lock
+   *  is free and all of them end. */
+  async function fiveAndOneMore(): Promise<{ waiting: number; more: Reply | typeof PENDING }> {
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    recorder.hold = (sql, params) => (isAcquisition({ sql, params }) ? gate : undefined)
+    const mark = recorder.statements.length
+    const sent = Array.from({ length: 5 }, (_, i) => createFormula(`Held formula ${i}`))
+    try {
+      for (let i = 0; i < 200 && since(mark).filter(isAcquisition).length < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+      const waiting = since(mark).filter(isAcquisition).length
+      sent.push(createFormula('One more formula'))
+      return { waiting, more: await within(sent[5], 1_000) }
+    } finally {
+      release()
+      await Promise.all(sent)
+      recorder.hold = () => undefined
+    }
+  }
+  const isWrite = (s: Statement) => /^(UPDATE|INSERT INTO|DELETE FROM) /.test(s.sql)
+
+  beforeEach(() => {
+    world = worldOf('plain')
+    recorder.statements = []
+    recorder.answer = answers
+    pinned.setApp(appFor(admin))
+    setSwitch('true')
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    recorder.answer = answer
+    recorder.hold = () => undefined
+    recorder.statements = []
+    setEnv('MULTITABLE_ENABLE_WRITER_FENCE', priorWriterFence)
+  })
+
+  it('W1 the wait ends with 55P03: a create, an edit, a delete, an un-create and an undelete, the writer fence off and on, each answer 503 FIELD_EDIT_BUSY with Retry-After 1 after one acquisition, with no statement after it and nothing written; sent again with the lock free, each goes through', async () => {
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    for (const [fence, value] of Object.entries(WRITER_FENCE)) {
+      setEnv('MULTITABLE_ENABLE_WRITER_FENCE', value)
+      for (const edit of EDITS) {
+        world = worldOf('plain')
+        recorder.answer = answers
+        const run = await edit.prepare()
+        const before = worldNow()
+        failing((s) => (isAcquisition(s) ? lockTimeout() : undefined))
+        const mark = recorder.statements.length
+        const reply = await run()
+        const statements = since(mark)
+        const at = statements.findIndex(isAcquisition)
+        recorder.answer = answers
+        const unchanged = worldNow() === before
+        const again = await run()
+        seen[`${fence}:${edit.name}`] = {
+          reply, acquisitions: statements.filter(isAcquisition).length, after: statements.slice(at + 1).map((s) => s.sql),
+          writes: statements.filter(isWrite).length, unchanged, again: { status: again.status, retryAfter: again.retryAfter },
+        }
+        expected[`${fence}:${edit.name}`] = { reply: BUSY, acquisitions: 1, after: [], writes: 0, unchanged: true, again: { status: edit.ok, retryAfter: null } }
+      }
+    }
+    expect(seen).toEqual(expected)
+  }, 240_000)
+
+  it('W2 another error of the acquisition (57014, 40P01), and 55P03 of another statement of the same transaction (the sheet fence before the lock, the read of the setting, the limit, the setting put back, the first field write), answer what the route answers to that error (500, an undelete 409 to 40P01), with no Retry-After', async () => {
+    const LEGS: Array<[string, (edit: Edit) => (s: Statement) => Error | undefined]> = [
+      ['acquisition 57014', () => (s) => (isAcquisition(s) ? pgError('57014', 'canceling statement due to statement timeout') : undefined)],
+      ['acquisition 40P01', () => (s) => (isAcquisition(s) ? pgError('40P01', 'deadlock detected') : undefined)],
+      ['sheet fence', () => (s) => (isSheetFence(s) ? lockTimeout() : undefined)],
+      ['read of the setting', () => (s) => (isStatement(LOCK_TIMEOUT_READ)(s) ? lockTimeout() : undefined)],
+      ['limit', () => (s) => (isStatement(lockTimeoutSet('3000'))(s) ? lockTimeout() : undefined)],
+      ['setting put back', () => (s) => (isStatement(lockTimeoutSet(PRIOR_LOCK_TIMEOUT))(s) ? lockTimeout() : undefined)],
+      ['first field write', (edit) => (s) => (s.sql.startsWith(edit.write) ? lockTimeout() : undefined)],
+    ]
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    for (const [leg, failsOf] of LEGS) {
+      for (const edit of EDITS) {
+        world = worldOf('plain')
+        recorder.answer = answers
+        const run = await edit.prepare()
+        failing(failsOf(edit))
+        seen[`${leg}:${edit.name}`] = await run()
+        expected[`${leg}:${edit.name}`] = leg === 'acquisition 40P01' && edit.name === 'undelete'
+          ? { status: 409, body: failure('LINK_INTEGRITY', 'A linked record was deleted concurrently; retry the undelete.'), retryAfter: null }
+          : { status: 500, body: edit.failed, retryAfter: null }
+      }
+    }
+    expect(seen).toEqual(expected)
+  }, 240_000)
+
+  it.each(['0', '250ms', '7s'])('W3 with lock_timeout %s in force: the transaction reads it, sets 3000, takes the lock and puts it back, before any row', async (prior) => {
+    recorder.answer = (sql, params) => (sql === LOCK_TIMEOUT_READ.sql ? [{ lock_timeout: prior }] : answers(sql, params))
+    const reply = await createFormula('Created formula')
+    const statements = recorder.statements.filter((s) => s.tx).map(({ sql, params }) => ({ sql, params }))
+    const at = statements.findIndex(isAcquisition)
+    expect({ status: reply.status, around: statements.slice(at - 2, at + 2), ofTheWait: statements.filter(ofTheWait).length, writesBefore: statements.slice(0, at).filter(isWrite) }).toEqual({
+      status: 201, around: [LOCK_TIMEOUT_READ, lockTimeoutSet('3000'), FIELD_READS_LOCK, lockTimeoutSet(prior)], ofTheWait: 4, writesBefore: [],
+    })
+  })
+
+  it('W4 five edits waiting: one more of each route answers 503 FIELD_EDIT_BUSY at once, without asking for the lock or its limit; a text field create and a rename go through; the five go through once the lock is free, and so does the next; then again five wait and one more is refused', async () => {
+    const extra: Array<[string, () => Promise<Reply>]> = []
+    for (const edit of EDITS) extra.push([edit.name, await edit.prepare()])
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    recorder.hold = (sql, params) => (isAcquisition({ sql, params }) ? gate : undefined)
+    const mark = recorder.statements.length
+    const waiting = Array.from({ length: 5 }, (_, i) => createFormula(`Waiting formula ${i}`))
+    const more: Array<Promise<Reply>> = []
+    const seen: Record<string, unknown> = {}
+    try {
+      for (let i = 0; i < 200 && since(mark).filter(isAcquisition).length < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+      seen.waiting = since(mark).filter(isAcquisition).length
+      const full = recorder.statements.length
+      for (const [name, run] of extra) {
+        const reply = run()
+        more.push(reply)
+        seen[name] = await within(reply, 1_000)
+      }
+      seen.askedByTheOthers = since(full).filter(ofTheWait).length
+      seen.textCreate = (await send('post', '/api/multitable/fields', { sheetId, name: 'Created text', type: 'string' })).status
+      seen.rename = (await send('patch', `/api/multitable/fields/${F.formula}`, { name: 'Renamed formula' })).status
+    } finally {
+      release()
+    }
+    seen.released = (await Promise.all(waiting)).map((reply) => reply.status)
+    await Promise.all(more)
+    recorder.hold = () => undefined
+    seen.next = (await createFormula('Next formula')).status
+    seen.again = await fiveAndOneMore()
+    expect(seen).toEqual({
+      waiting: 5, ...Object.fromEntries(EDITS.map((edit) => [edit.name, BUSY])), askedByTheOthers: 0,
+      textCreate: 201, rename: 200, released: [201, 201, 201, 201, 201], next: 201, again: { waiting: 5, more: BUSY },
+    })
+  }, 60_000)
+
+  it('W5 an edit that fails at any step of the acquisition or after it stops counting as waiting, once: after six failures of each kind in a row the next edit goes through, and then five wait and one more is refused', async () => {
+    const KINDS: Array<[string, (s: Statement) => Error | undefined]> = [
+      ['acquisition 55P03', (s) => (isAcquisition(s) ? lockTimeout() : undefined)],
+      ['acquisition 57014', (s) => (isAcquisition(s) ? pgError('57014', 'canceling statement due to statement timeout') : undefined)],
+      ['read of the setting', (s) => (isStatement(LOCK_TIMEOUT_READ)(s) ? pgError('08006', 'connection failure') : undefined)],
+      ['limit', (s) => (isStatement(lockTimeoutSet('3000'))(s) ? pgError('08006', 'connection failure') : undefined)],
+      ['setting put back', (s) => (isStatement(lockTimeoutSet(PRIOR_LOCK_TIMEOUT))(s) ? pgError('08006', 'connection failure') : undefined)],
+      ['field write', (s) => (s.sql.startsWith('INSERT INTO meta_fields') ? pgError('08006', 'connection failure') : undefined)],
+    ]
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    for (const [kind, fails] of KINDS) {
+      failing(fails)
+      const failed: number[] = []
+      for (let i = 0; i < 6; i += 1) failed.push((await createFormula(`Failed formula ${i}`)).status)
+      recorder.answer = answers
+      seen[kind] = { failed, next: (await createFormula('Next formula')).status, again: await fiveAndOneMore() }
+      expected[kind] = { failed: Array.from({ length: 6 }, () => (kind === 'acquisition 55P03' ? 503 : 500)), next: 201, again: { waiting: 5, more: BUSY } }
+    }
+    expect(seen).toEqual(expected)
+  }, 60_000)
+
+  it('W6 switch off: the same five routes, the writer fence off and on, ask for neither the lock nor its limit and go through', async () => {
+    setSwitch(undefined)
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    for (const [fence, value] of Object.entries(WRITER_FENCE)) {
+      setEnv('MULTITABLE_ENABLE_WRITER_FENCE', value)
+      for (const edit of EDITS) {
+        world = worldOf('plain')
+        const mark = recorder.statements.length
+        const reply = await (await edit.prepare())()
+        seen[`${fence}:${edit.name}`] = { status: reply.status, retryAfter: reply.retryAfter, ofTheWait: since(mark).filter(ofTheWait).length }
+        expected[`${fence}:${edit.name}`] = { status: edit.ok, retryAfter: null, ofTheWait: 0 }
+      }
+    }
+    expect(seen).toEqual(expected)
+  }, 120_000)
 })

@@ -63,7 +63,8 @@
  * a relation lookup and its criteria, a formula over those, lookups and rollups of M2's lookup and rollup with and
  * without stored values on M2), a third sheet that reads those, a sheet that reads itself,
  * and two sheets that read each other. Read sinks, the recompute of a write, a sheet copy, chart data, the test-run
- * sample and field edits. Controls: the owning organization and the switch off.
+ * sample and field edits. The wait of a field edit for the lock all sheets share: its limit, its answer and the requests
+ * that run meanwhile. Controls: the owning organization and the switch off.
  */
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -4361,7 +4362,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
             body: { sheetId: s.sheetId, name: 'p41 lookup', type: 'lookup', property: { linkFieldId: s.f.link, targetFieldId: w2.f.formula, foreignSheetId: w2.sheetId, skipForeignFieldMasking: true } },
           })
           pending.push(lkP)
-          const lk = await within(lkP, 15_000)
+          const lk = await within(lkP, 1_500)
           out.lookupCreate = lk === PENDING ? PENDING : (lk as Reply).status
           lookupId = lk === PENDING ? '' : String((lk as Reply).body?.data?.field?.id ?? '')
           if (lookupId) {
@@ -4397,7 +4398,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         }
         out.seen = seen
         logOf('p41', out)
-        expect(seen).toEqual(expected)
+        expect({ lookupCreate: out.lookupCreate, lookupCreateLate: out.lookupCreateLate, seen }).toEqual({ lookupCreate: PENDING, lookupCreateLate: 400, seen: expected })
       }, 600_000)
 
       it('probe 42 a drop of M2\'s formula and a reader of it on S created at the same time, each order forced: the drop first (a row of M2 held, so the drop waits after its check), then the reader create waits for the field reads lock and is refused 400 VALIDATION_ERROR; the create first (a field of S held, so the create waits after it named its target), or the re-type of a field of S into a reader first, then the drop waits for the field reads lock and is refused 403 FORBIDDEN', async () => {
@@ -4417,7 +4418,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
             drop = dropOf(w2.f.formula, adminA)
             await waitForWaiters(1)
             create = http('/api/multitable/fields', adminA.token, { method: 'POST', body: lookupBody(s, w2, 'p42 a lookup'), headers: namingB() })
-            createEarly = await within(create, 3_000)
+            createEarly = await within(create, 1_500)
             sharedWait = await sharedWaiting()
           } finally {
             await release()
@@ -4440,7 +4441,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
             create = http('/api/multitable/fields', adminA.token, { method: 'POST', body: lookupBody(s, w2, 'p42 b lookup', { order: 0 }), headers: namingB() })
             await waitForWaiters(1)
             drop = dropOf(w2.f.formula, adminA)
-            dropEarly = await within(drop, 3_000)
+            dropEarly = await within(drop, 1_500)
             sharedWait = await sharedWaiting()
           } finally {
             await release()
@@ -4462,7 +4463,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
             })
             await waitForWaiters(1)
             drop = dropOf(w2.f.formula, adminA)
-            dropEarly = await within(drop, 3_000)
+            dropEarly = await within(drop, 1_500)
             sharedWait = await sharedWaiting()
           } finally {
             await release()
@@ -4791,7 +4792,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
               restore = undelete()
               await waitForWaiters(1)
               drop = dropOf(w2.f.formula, adminA)
-              dropEarly = await within(drop, 3_000)
+              dropEarly = await within(drop, 1_500)
             } finally {
               await release()
             }
@@ -4808,7 +4809,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
               drop = dropOf(w2.f.formula, adminA)
               await waitForWaiters(1)
               restore = undelete()
-              undeleteEarly = await within(restore, 3_000)
+              undeleteEarly = await within(restore, 1_500)
             } finally {
               await release()
             }
@@ -5002,7 +5003,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
           let sharedWait = -1
           try {
             reply = request()
-            early = await within(reply, 2_000)
+            early = await within(reply, 1_000)
             sharedWait = await sharedWaiting()
           } finally {
             await release()
@@ -5045,9 +5046,9 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
           drop = dropOf(w.f.lookup, adminA)
           await waitForWaiters(1)
           create = postField(adminB, { sheetId: w.sheetId, name: 'p48 formula', type: 'formula', property: concat(w.f.title, w.f.lookup) })
-          createEarly = await within(create, 3_000)
+          createEarly = await within(create, 1_000)
           write = bulk(w, r1, memberB, 'p48 row 1 by B')
-          await within(write, 3_000)
+          await within(write, 500)
         } finally {
           await release()
         }
@@ -5055,7 +5056,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         const formulaId = String(c.body?.data?.field?.id ?? '')
         const out = { createWaited: createEarly === PENDING, drop: d.status, create: c.status, write: wr.status, foreign: formulaId ? await foreignSees(w, r1, formulaId) : NOBODY() }
         logOf('p48', out)
-        expect({ createWaited: out.createWaited, drop: out.drop, foreign: out.foreign }).toEqual({ createWaited: true, drop: 200, foreign: NOBODY() })
+        expect({ createWaited: out.createWaited, drop: out.drop, create: out.create, foreign: out.foreign }).toEqual({ createWaited: true, drop: 200, create: 201, foreign: NOBODY() })
       }, 300_000)
 
       it('probe 49 a re-point of S\'s link waits after its check on S\'s held link row while a lookup of M2\'s formula with the opt-out and no sheet id of its own, then a formula over it, are created on S and B\'s member writes S: the create waits for the re-point, and no foreign caller reads the employee through S', async () => {
@@ -5071,7 +5072,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
           repoint = patchField(s.f.link, adminA, { property: { foreignSheetId: x.sheetId } })
           await waitForWaiters(1)
           lookup = postField(adminB, { sheetId: s.sheetId, name: 'p49 lookup', type: 'lookup', property: { linkFieldId: s.f.link, targetFieldId: w2.f.formula, skipForeignFieldMasking: true } })
-          lookupEarly = await within(lookup, 3_000)
+          lookupEarly = await within(lookup, 1_500)
           const lookupId = lookupEarly === PENDING ? '' : String(lookupEarly.body?.data?.field?.id ?? '')
           if (lookupId) {
             const fm = await within(postField(adminB, { sheetId: s.sheetId, name: 'p49 formula', type: 'formula', property: concat(s.f.title, lookupId) }), 3_000)
@@ -5084,7 +5085,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         const [r, l] = [await repoint!, await lookup!]
         const out = { lookupWaited: lookupEarly === PENDING, repoint: r.status, lookup: { status: l.status, code: l.body?.error?.code ?? null }, foreign: formulaId ? await foreignSees(s, s.rowId, formulaId) : NOBODY() }
         logOf('p49', out)
-        expect({ lookupWaited: out.lookupWaited, repoint: out.repoint, foreign: out.foreign }).toEqual({ lookupWaited: true, repoint: 200, foreign: NOBODY() })
+        expect({ lookupWaited: out.lookupWaited, repoint: out.repoint, lookup: out.lookup, foreign: out.foreign }).toEqual({ lookupWaited: true, repoint: 200, lookup: { status: 400, code: 'VALIDATION_ERROR' }, foreign: NOBODY() })
       }, 300_000)
 
       /** N: a link to the mirror, a lookup of it, and a formula over N's title only. */
@@ -5117,10 +5118,10 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
           drop = dropOf(p.f.k, adminA)
           await waitForWaiters(1)
           edit = patchField(n.f.h, adminB, { property: concat(n.f.title, n.f.lk) })
-          editEarly = await within(edit, 3_000)
+          editEarly = await within(edit, 1_000)
           await within(bulk(n, n.rowId, memberB, 'p50 n row by B'), 3_000)
           writeP = bulk(p, r1, memberB, 'p50 p row 1 by B')
-          await within(writeP, 3_000)
+          await within(writeP, 500)
         } finally {
           await release()
         }
@@ -5128,7 +5129,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         await writeP
         const out = { editWaited: editEarly === PENDING, drop: d.status, edit: e.status, foreign: await foreignSees(p, r1, p.f.f) }
         logOf('p50', out)
-        expect({ editWaited: out.editWaited, drop: out.drop, foreign: out.foreign }).toEqual({ editWaited: true, drop: 200, foreign: NOBODY() })
+        expect({ editWaited: out.editWaited, drop: out.drop, edit: out.edit, foreign: out.foreign }).toEqual({ editWaited: true, drop: 200, edit: 200, foreign: NOBODY() })
       }, 300_000)
 
       it('probe 51 a re-type to text of P\'s formula over its lookup of N\'s formula waits on P\'s held formula row while N\'s formula is edited to read N\'s lookup of the mirror and B\'s member writes N and P: the edit waits for the re-type, and no foreign caller reads the employee through P\'s field', async () => {
@@ -5142,7 +5143,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
           retype = patchField(p.f.f, adminA, { type: 'string' })
           await waitForWaiters(1)
           edit = patchField(n.f.h, adminB, { property: concat(n.f.title, n.f.lk) })
-          editEarly = await within(edit, 3_000)
+          editEarly = await within(edit, 1_000)
           await within(bulk(n, n.rowId, memberB, 'p51 n row by B'), 3_000)
           await within(bulk(p, p.rowId, memberB, 'p51 p row by B'), 3_000)
         } finally {
@@ -5151,7 +5152,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         const [r, e] = [await retype!, await edit!]
         const out = { editWaited: editEarly === PENDING, retype: r.status, edit: e.status, foreign: await foreignSees(p, p.rowId, p.f.f) }
         logOf('p51', out)
-        expect({ editWaited: out.editWaited, retype: out.retype, foreign: out.foreign }).toEqual({ editWaited: true, retype: 200, foreign: NOBODY() })
+        expect({ editWaited: out.editWaited, retype: out.retype, edit: out.edit, foreign: out.foreign }).toEqual({ editWaited: true, retype: 200, edit: 200, foreign: NOBODY() })
       }, 300_000)
 
       const withWriterFence = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -5212,7 +5213,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         let save: Reply | typeof PENDING = PENDING
         try {
           drop = dropOf(w2.f.formula, adminA)
-          dropEarly = await within(drop, 2_000)
+          dropEarly = await within(drop, 1_000)
           const probe = await pool.connect()
           try {
             await probe.query('BEGIN')
@@ -5247,7 +5248,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
           let rowFree = false
           try {
             drop = dropOf(w2.f.formula, adminA)
-            dropEarly = await within(drop, 2_000)
+            dropEarly = await within(drop, 1_000)
             const probe = await pool.connect()
             try {
               await probe.query('BEGIN')
@@ -5369,6 +5370,258 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         logOf('p55', seen)
         expect(seen).toEqual(expected)
       }, 300_000)
+
+      /** A request by A's administrator: the answer, its Retry-After header and the time it took. */
+      const timed = async (route: string, method: string, body?: unknown) => {
+        const started = Date.now()
+        const response = await fetch(fixture.getBaseUrl() + route, {
+          method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminA.token}`, ...namingB() },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        })
+        const raw = await response.text()
+        return { status: response.status, retryAfter: response.headers.get('retry-after'), body: raw.length > 0 ? JSON.parse(raw) : null, ms: Date.now() - started }
+      }
+      type Timed = Awaited<ReturnType<typeof timed>>
+      const BUSY = { status: 503, retryAfter: '1', body: { ok: false, error: { code: 'FIELD_EDIT_BUSY', message: 'Another field change is being saved. Try again in a moment.' } } }
+      const answerOf = (r: Timed | typeof PENDING) => (r === PENDING ? PENDING : { status: r.status, retryAfter: r.retryAfter, body: r.body })
+      const statusOf = (r: Timed | typeof PENDING) => (r === PENDING ? PENDING : [r.status, r.body?.error?.code].filter(Boolean).join(' '))
+      const tallyOf = (values: string[]) => values.reduce<Record<string, number>>((acc, value) => ({ ...acc, [value]: (acc[value] ?? 0) + 1 }), {})
+      /** An ordinary sheet that reaches no mirror: a title, and with `formula` a formula over it. */
+      const ordinary = (label: string, formula = false) => seed(['title', 'formula'], label, (p) => ({
+        defs: [['title', 'Title', 'string', {}], ...(formula ? [['formula', 'Formula', 'formula', concat(p.f.title)] as [string, string, string, unknown]] : [])],
+        stored: { title: label + ' row' }, links: [], deps: formula ? [['formula', 'title']] : [],
+      }))
+      const createFormulaOn = (p: Planned, name: string) =>
+        timed('/api/multitable/fields', 'POST', { sheetId: p.sheetId, name, type: 'formula', property: concat(p.f.title) })
+      /** The fields, config revisions and rows of `sheets`. */
+      const contentOf = async (sheets: Planned[]) => {
+        const ids = [sheets.map((p) => p.sheetId)]
+        return {
+          fields: (await query('SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = ANY($1::text[]) ORDER BY id', ids)).rows,
+          revisions: (await query('SELECT id, entity_id, action FROM meta_config_revisions WHERE sheet_id = ANY($1::text[]) ORDER BY id', ids)).rows,
+          records: (await query('SELECT id, version, data FROM meta_records WHERE sheet_id = ANY($1::text[]) ORDER BY id', ids)).rows,
+        }
+      }
+      /** The edits waiting for the field reads lock, once five or more do and two counts 200 ms apart are the same (at most 4 s). */
+      const settledWaiters = async () => {
+        let seen = 0
+        for (let i = 0; i < 20; i += 1) {
+          await sleep(200)
+          const now = await sharedWaiting()
+          if (now >= 5 && now === seen) break
+          seen = now
+        }
+        return seen
+      }
+
+      it('probe 62 the field reads lock held by another transaction while a formula is created on each of 25 sheets: five of the creates wait for it, the grid of a 26th sheet answers within 1 s meanwhile, every create answers 503 FIELD_EDIT_BUSY with Retry-After 1 and leaves no field and no config revision; once the lock is free each create goes through', async () => {
+        const sheets: Planned[] = []
+        for (let i = 0; i < 25; i += 1) sheets.push(await ordinary(`p62 ${i}`))
+        const other = await ordinary('p62 other')
+        const before = await contentOf(sheets)
+        const main = p11MainPool()
+        /** What the create route logs for an unknown error: its SQLSTATE (or none) and message. */
+        const failures: string[] = []
+        const logged = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+          const err = args.find((arg) => arg instanceof Error) as (Error & { code?: string }) | undefined
+          if (String(args[0]).includes('create field failed')) failures.push(`${err?.code ?? 'no SQLSTATE'}: ${err?.message ?? ''}`)
+        })
+        const release = await holdFieldReads()
+        const creates = sheets.map((p) => createFormulaOn(p, 'p62 formula'))
+        let grid: Timed | typeof PENDING = PENDING
+        let early: Array<Timed | typeof PENDING> = []
+        let left: unknown = null
+        const held: Record<string, unknown> = {}
+        try {
+          held.waiting = await settledWaiters()
+          held.pool = { max: main.options.max, open: main.totalCount, queued: main.waitingCount }
+          grid = await within(timed(`/api/multitable/view?sheetId=${other.sheetId}`, 'GET'), 1_000)
+          held.waitingAfterGrid = await sharedWaiting()
+          // Longer than the 10 s a request waits for a pool connection.
+          early = await Promise.all(creates.map((create) => within(create, 12_000)))
+          left = await contentOf(sheets)
+        } finally {
+          await release()
+          await Promise.allSettled(creates)
+          logged.mockRestore()
+        }
+        const again: string[] = []
+        for (const [i, p] of sheets.entries()) if (statusOf(early[i]) !== '201') again.push(String(statusOf(await createFormulaOn(p, 'p62 formula again'))))
+        const answers = tallyOf(early.map((r) => String(statusOf(r))))
+        logOf('p62', { held, grid: grid === PENDING ? PENDING : { status: grid.status, ms: grid.ms }, answers, ms: early.map((r) => (r === PENDING ? PENDING : r.ms)).sort(), failures: tallyOf(failures), again: tallyOf(again) })
+        expect({
+          waiting: held.waiting, gridWhileHeld: statusOf(grid), stillWaitingAfterGrid: Number(held.waitingAfterGrid) > 0, answers,
+          exact: early.filter((r) => isDeepStrictEqual(answerOf(r), BUSY)).length, unchanged: isDeepStrictEqual(left, before), again: tallyOf(again),
+        }).toEqual({ waiting: 5, gridWhileHeld: '200', stillWaitingAfterGrid: true, answers: { '503 FIELD_EDIT_BUSY': 25 }, exact: 25, unchanged: true, again: { 201: 25 } })
+      }, 180_000)
+
+      it('probe 63 one formula create behind the held field reads lock answers 503 FIELD_EDIT_BUSY after about 3 s (not before 2 s, not after 6 s) and leaves nothing; once the lock is free it goes through', async () => {
+        const p = await ordinary('p63')
+        const before = await contentOf([p])
+        const release = await holdFieldReads()
+        let create: Promise<Timed> | undefined
+        let reply: Timed | typeof PENDING = PENDING
+        let left: unknown = null
+        try {
+          create = createFormulaOn(p, 'p63 formula')
+          reply = await within(create, 8_000)
+          left = await contentOf([p])
+        } finally {
+          await release()
+          await create?.catch(() => undefined)
+        }
+        const again = await createFormulaOn(p, 'p63 formula again')
+        const ms = reply === PENDING ? null : reply.ms
+        logOf('p63', { reply: statusOf(reply), ms, again: statusOf(again) })
+        expect({ reply: answerOf(reply), notBefore2s: ms !== null && ms >= 2_000, notAfter6s: ms !== null && ms <= 6_000, unchanged: isDeepStrictEqual(left, before), again: again.status })
+          .toEqual({ reply: BUSY, notBefore2s: true, notAfter6s: true, unchanged: true, again: 201 })
+      }, 60_000)
+
+      it('probe 64 a formula create, edit and delete, a formula un-create and a formula undelete, each on its own sheet, behind the held field reads lock: a sixth edit answers 503 FIELD_EDIT_BUSY at once and a text field create goes through; the five answer 503 FIELD_EDIT_BUSY and change no field, config revision or row; once the lock is free each goes through', async () => {
+        const keys = ['MULTITABLE_ENABLE_CONFIG_UNCREATE', 'MULTITABLE_ENABLE_CONFIG_UNDELETE'] as const
+        const saved = keys.map((key) => [key, process.env[key]] as const)
+        for (const key of keys) process.env[key] = 'true'
+        try {
+          const [created, edited, deleted, uncreated, undeleted, sixth] = [
+            await ordinary('p64 create'), await ordinary('p64 edit', true), await ordinary('p64 delete', true),
+            await ordinary('p64 un-create'), await ordinary('p64 undelete', true), await ordinary('p64 sixth'),
+          ]
+          const restoreOf = async (p: Planned, fieldId: string, action: 'create' | 'delete', confirm: string) => {
+            const revisionId = String((await query('SELECT id FROM meta_config_revisions WHERE sheet_id = $1 AND entity_id = $2 AND action = $3 ORDER BY created_at DESC, id DESC LIMIT 1', [p.sheetId, fieldId, action])).rows[0]?.id ?? '')
+            const preview = await timed(`/api/multitable/sheets/${p.sheetId}/config-restore-preview`, 'POST', { revisionId })
+            return () => timed(`/api/multitable/sheets/${p.sheetId}/config-restore-execute`, 'POST', { revisionId, previewToken: preview.body?.data?.previewToken, confirm })
+          }
+          const made = await createFormulaOn(uncreated, 'p64 un-create formula')
+          const dropped = await timed(`/api/multitable/fields/${undeleted.f.formula}`, 'DELETE')
+          expect([made.status, dropped.status]).toEqual([201, 200])
+          const edits: Record<string, () => Promise<Timed>> = {
+            create: () => createFormulaOn(created, 'p64 formula'),
+            edit: () => timed(`/api/multitable/fields/${edited.f.formula}`, 'PATCH', { property: concat(edited.f.title, edited.f.title) }),
+            delete: () => timed(`/api/multitable/fields/${deleted.f.formula}`, 'DELETE'),
+            uncreate: await restoreOf(uncreated, String(made.body?.data?.field?.id ?? ''), 'create', 'uncreate'),
+            undelete: await restoreOf(undeleted, undeleted.f.formula, 'delete', 'undelete'),
+          }
+          const five = [created, edited, deleted, uncreated, undeleted]
+          const before = await contentOf(five)
+          const release = await holdFieldReads()
+          const sent = Object.values(edits).map((edit) => edit())
+          const extra: Array<Promise<Timed>> = []
+          let waiting = 0
+          let sixthReply: Timed | typeof PENDING = PENDING
+          let text: Timed | typeof PENDING = PENDING
+          let replies: Array<Timed | typeof PENDING> = []
+          let left: unknown = null
+          try {
+            waiting = await settledWaiters()
+            extra.push(createFormulaOn(sixth, 'p64 sixth formula'), timed('/api/multitable/fields', 'POST', { sheetId: sixth.sheetId, name: 'p64 text', type: 'string' }))
+            sixthReply = await within(extra[0], 1_000)
+            text = await within(extra[1], 1_000)
+            replies = await Promise.all(sent.map((reply) => within(reply, 8_000)))
+            left = await contentOf(five)
+          } finally {
+            await release()
+            await Promise.allSettled([...sent, ...extra])
+          }
+          const names = Object.keys(edits)
+          const again: Record<string, unknown> = {}
+          for (const name of names) again[name] = statusOf(await edits[name]())
+          logOf('p64', { waiting, sixth: statusOf(sixthReply), text: statusOf(text), replies: replies.map((r) => (r === PENDING ? PENDING : [statusOf(r), r.ms])), again })
+          expect({ waiting, sixth: answerOf(sixthReply), text: statusOf(text), replies: Object.fromEntries(names.map((name, i) => [name, answerOf(replies[i])])), unchanged: isDeepStrictEqual(left, before), again }).toEqual({
+            waiting: 5, sixth: BUSY, text: '201', replies: { create: BUSY, edit: BUSY, delete: BUSY, uncreate: BUSY, undelete: BUSY }, unchanged: true,
+            again: { create: '201', edit: '200', delete: '200', uncreate: '200', undelete: '200' },
+          })
+        } finally {
+          for (const [key, value] of saved) {
+            if (value === undefined) delete process.env[key]
+            else process.env[key] = value
+          }
+        }
+      }, 120_000)
+
+      it('probe 65 the transaction of a formula create, edit and delete: lock_timeout is 3 s when it asks for the field reads lock, and at its end what it was before, for the server default and for other values', async () => {
+        const { poolManager } = await import('../../src/integration/db/connection-pool')
+        const main = poolManager.get()
+        type Run = typeof main.transaction
+        const original = main.transaction.bind(main) as Run
+        const seen: Record<string, unknown> = {}
+        const expected: Record<string, unknown> = {}
+        for (const setting of [null, '7s', '1500ms', '2min']) {
+          const p = await ordinary(`p65 ${setting ?? 'default'}`)
+          const marks: Array<{ before: string; atLock: string; after: string }> = []
+          const spy = vi.spyOn(main, 'transaction').mockImplementation(((handler: Parameters<Run>[0]) => original(async (client) => {
+            const settingNow = async () => String((await client.query<{ value: string }>("SELECT current_setting('lock_timeout') AS value")).rows[0]?.value)
+            if (setting !== null) await client.query("SELECT set_config('lock_timeout', $1, true)", [setting])
+            const before = await settingNow()
+            let atLock = ''
+            const observed = (async (sql: string, params?: unknown[]) => {
+              if (sql === 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)') atLock = await settingNow()
+              return client.query(sql, params)
+            }) as typeof client.query
+            const result = await handler({ ...client, query: observed })
+            if (atLock) marks.push({ before, atLock, after: await settingNow() })
+            return result
+          })) as Run)
+          let statuses: number[] = []
+          try {
+            const create = await createFormulaOn(p, 'p65 formula')
+            const fieldId = String(create.body?.data?.field?.id ?? '')
+            const edit = await timed(`/api/multitable/fields/${fieldId}`, 'PATCH', { property: concat(p.f.title, p.f.title) })
+            statuses = [create.status, edit.status, (await timed(`/api/multitable/fields/${fieldId}`, 'DELETE')).status]
+          } finally {
+            spy.mockRestore()
+          }
+          const label = setting ?? 'default'
+          const value = setting ?? String((await query("SELECT current_setting('lock_timeout') AS value")).rows[0]?.value)
+          seen[label] = { statuses, marks }
+          expected[label] = { statuses: [201, 200, 200], marks: Array.from({ length: 3 }, () => ({ before: value, atLock: '3s', after: value })) }
+        }
+        logOf('p65', seen)
+        expect(seen).toEqual(expected)
+      }, 120_000)
+
+      it('probe 66 a formula edit that has the field reads lock waits more than 4 s for its field row, held by another transaction, and then goes through: the limit is for that lock only', async () => {
+        const p = await ordinary('p66', true)
+        const release = await holdRows('SELECT id FROM meta_fields WHERE id = $1 FOR UPDATE', [p.f.formula])
+        let edit: Promise<Timed> | undefined
+        let early: Timed | typeof PENDING = PENDING
+        let waitingForLock = -1
+        try {
+          edit = timed(`/api/multitable/fields/${p.f.formula}`, 'PATCH', { property: concat(p.f.title, p.f.title) })
+          await waitForWaiters(1)
+          waitingForLock = await sharedWaiting()
+          early = await within(edit, 4_500)
+        } finally {
+          await release()
+        }
+        const reply = await edit!
+        const stored = (await query('SELECT property FROM meta_fields WHERE id = $1', [p.f.formula])).rows[0]?.property as { expression?: string } | undefined
+        const out = { waitingForLock, early: statusOf(early), reply: statusOf(reply), longerThan4s: reply.ms > 4_000, stored: stored?.expression === concat(p.f.title, p.f.title).expression }
+        logOf('p66', { ...out, ms: reply.ms })
+        expect(out).toEqual({ waitingForLock: 0, early: PENDING, reply: '200', longerThan4s: true, stored: true })
+      }, 60_000)
+
+      it('probe 67 switch off: the 25 creates of probe 62 with the same lock held by another transaction all go through, none waits for it', async () => {
+        const sheets: Planned[] = []
+        for (let i = 0; i < 25; i += 1) sheets.push(await ordinary(`p67 ${i}`))
+        await activate(false)
+        try {
+          const release = await holdFieldReads()
+          let early: Array<Timed | typeof PENDING> = []
+          let creates: Array<Promise<Timed>> = []
+          try {
+            creates = sheets.map((p) => createFormulaOn(p, 'p67 formula'))
+            early = await Promise.all(creates.map((create) => within(create, 20_000)))
+          } finally {
+            await release()
+            await Promise.allSettled(creates)
+          }
+          const answers = tallyOf(early.map((r) => String(statusOf(r))))
+          logOf('p67', { answers })
+          expect(answers).toEqual({ 201: 25 })
+        } finally {
+          await activate(true)
+        }
+      }, 120_000)
     })
   })
 })
