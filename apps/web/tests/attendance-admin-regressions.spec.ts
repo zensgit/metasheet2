@@ -4943,20 +4943,19 @@ describe('Attendance admin regressions', () => {
     const section = container!.querySelector<HTMLElement>('[data-attendance-report-digest-policy]')
     expect(section).toBeTruthy()
     const enabled = section!.querySelector<HTMLInputElement>('[data-report-digest="enabled"]')
-    const timezone = section!.querySelector<HTMLInputElement>('[data-report-digest="timezone"]')
     const channel = section!.querySelector<HTMLSelectElement>('[data-report-digest="channel"]')
     const dailySendAt = section!.querySelector<HTMLInputElement>('[data-report-digest-daily="send-at"]')
     const weeklyWeekday = section!.querySelector<HTMLInputElement>('[data-report-digest-weekly="weekday"]')
     const weeklySendAt = section!.querySelector<HTMLInputElement>('[data-report-digest-weekly="send-at"]')
     const monthlyDay = section!.querySelector<HTMLInputElement>('[data-report-digest-monthly="day"]')
     const monthlySubOwner = section!.querySelector<HTMLInputElement>('[data-report-digest-monthly-recipient="sub_owner"]')
-    expect(Boolean(enabled && timezone && channel && dailySendAt && weeklyWeekday && weeklySendAt && monthlyDay && monthlySubOwner)).toBe(true)
+    expect(Boolean(enabled && channel && dailySendAt && weeklyWeekday && weeklySendAt && monthlyDay && monthlySubOwner)).toBe(true)
 
     // Hydrated by loadSettings() on the first screen; no "reload section" action is required.
     expect(enabled!.checked).toBe(true)
-    expect(timezone!.getAttribute('data-attendance-timezone-value')).toBe('America/Los_Angeles')
-    expect(timezone!.value).toContain('America/Los_Angeles')
-    expect(timezone!.closest('[data-attendance-timezone-field]')!.querySelector('select')).toBeNull()
+    // The company timezone is text; the zone an older server still returns is neither shown nor sent back.
+    expect(section!.querySelector('[data-attendance-timezone-field]')).toBeNull()
+    expect(section!.textContent).not.toContain('America/Los_Angeles')
     expect(channel!.value).toBe('email_smtp')
     expect(dailySendAt!.value).toBe('18:45')
     expect(weeklyWeekday!.value).toBe('5')
@@ -4986,7 +4985,6 @@ describe('Attendance admin regressions', () => {
     expect(lastSettingsPutBody()).toEqual({
       attendanceReportDigestPolicy: {
         enabled: true,
-        timezone: 'America/Los_Angeles',
         channel: 'work_notification',
         cadences: {
           daily: { enabled: true, sendAt: '18:45', recipients: ['self'] },
@@ -5030,7 +5028,6 @@ describe('Attendance admin regressions', () => {
     const section = container!.querySelector<HTMLElement>('[data-attendance-makeup-punch-policy]')
     expect(section).toBeTruthy()
     const enabled = section!.querySelector<HTMLInputElement>('[data-makeup-punch="enabled"]')
-    const timezone = section!.querySelector<HTMLInputElement>('[data-makeup-punch="timezone"]')
     // A9 (A-class batch 2, 2026-08-22): cycle type / quota principal / submit-window unit used to
     // be disabled <select> elements with exactly one option and no v-model — pure decoration, since
     // the save payload below always hardcodes their one legal enum value regardless of UI state.
@@ -5053,12 +5050,11 @@ describe('Attendance admin regressions', () => {
     const timeCorrection = section!.querySelector<HTMLElement>('[data-makeup-punch-request-type="time_correction"]')
     const requireReason = section!.querySelector<HTMLInputElement>('[data-makeup-punch="require-reason"]')
     const requireAttachment = section!.querySelector<HTMLInputElement>('[data-makeup-punch="require-attachment"]')
-    expect(Boolean(enabled && timezone && cycleType && cycleStartDay && quotaMax && countPending && countApproved && quotaPrincipal && windowUnit && windowDays && missingCheckIn && earlyLeave && normal && requestTypesReadonly && missedCheckIn && missedCheckOut && timeCorrection && requireReason && requireAttachment)).toBe(true)
+    expect(Boolean(enabled && cycleType && cycleStartDay && quotaMax && countPending && countApproved && quotaPrincipal && windowUnit && windowDays && missingCheckIn && earlyLeave && normal && requestTypesReadonly && missedCheckIn && missedCheckOut && timeCorrection && requireReason && requireAttachment)).toBe(true)
 
     expect(enabled!.checked).toBe(true)
-    expect(timezone!.getAttribute('data-attendance-timezone-value')).toBe('America/Los_Angeles')
-    expect(timezone!.value).toContain('America/Los_Angeles')
-    expect(timezone!.closest('[data-attendance-timezone-field]')!.querySelector('select')).toBeNull()
+    expect(section!.querySelector('[data-attendance-timezone-field]')).toBeNull()
+    expect(section!.textContent).not.toContain('America/Los_Angeles')
     expect(cycleType!.textContent).toContain('Calendar month')
     expect(cycleStartDay!.value).toBe('15')
     expect(quotaMax!.value).toBe('5')
@@ -5098,7 +5094,6 @@ describe('Attendance admin regressions', () => {
     expect(lastSettingsPutBody()).toEqual({
       makeupPunchPolicy: {
         enabled: true,
-        timezone: 'America/Los_Angeles',
         cycle: { type: 'calendar_month', startDay: 15 },
         quota: {
           maxRequestsPerCycle: 7,
@@ -5118,7 +5113,6 @@ describe('Attendance admin regressions', () => {
     attendanceSettingsData = {
       makeupPunchPolicy: {
         enabled: true,
-        timezone: 'Asia/Shanghai',
         cycle: { type: 'calendar_month', startDay: 1 },
         quota: {
           maxRequestsPerCycle: 3,
@@ -5141,11 +5135,10 @@ describe('Attendance admin regressions', () => {
 
     const section = container!.querySelector<HTMLElement>('[data-attendance-makeup-punch-policy]')
     expect(section).toBeTruthy()
-    const timezone = section!.querySelector<HTMLInputElement>('[data-makeup-punch="timezone"]')
-    expect(timezone).toBeTruthy()
-    expect(timezone!.closest('[data-attendance-timezone-field]')!.querySelector('select')).toBeNull()
-    timezone!.value = 'Not/AZone'
-    timezone!.dispatchEvent(new Event('change', { bubbles: true }))
+    const cycleStartDay = section!.querySelector<HTMLInputElement>('[data-makeup-punch="cycle-start-day"]')
+    expect(cycleStartDay).toBeTruthy()
+    cycleStartDay!.value = '32'
+    cycleStartDay!.dispatchEvent(new Event('input', { bubbles: true }))
     await flushUi(2)
     section!.querySelector<HTMLButtonElement>('[data-makeup-punch="save"]')!.click()
     await flushUi(6)
@@ -5155,8 +5148,8 @@ describe('Attendance admin regressions', () => {
       && String((init as { method?: string } | undefined)?.method || 'GET').toUpperCase() === 'PUT')
     expect(settingsPuts).toHaveLength(0)
 
-    timezone!.value = 'Asia/Shanghai'
-    timezone!.dispatchEvent(new Event('input', { bubbles: true }))
+    cycleStartDay!.value = '1'
+    cycleStartDay!.dispatchEvent(new Event('input', { bubbles: true }))
     await flushUi(2)
     const late = section!.querySelector<HTMLInputElement>('[data-makeup-punch-anomaly-type="late"]')
     expect(late).toBeTruthy()

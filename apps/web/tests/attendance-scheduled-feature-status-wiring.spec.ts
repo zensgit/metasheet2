@@ -242,7 +242,7 @@ describe('AttendanceView · scheduled features show 已配置 and 当前是否�
     expect(statusIn(card).getAttribute('data-runnable-state')).toBe('closed')
   })
 
-  it('PIN digest: saving sends exactly the same PUT body as before - ONLY the digest policy, no gate report, no extra key', async () => {
+  it('PIN digest: saving sends ONLY the digest policy - no gate report, no extra key, and no timezone of its own', async () => {
     settingsData = { attendanceReportDigestPolicy: DIGEST_OFF }
     runtimeGates = GATES_ALL_CLOSED
     const root = await mountAdmin()
@@ -255,7 +255,7 @@ describe('AttendanceView · scheduled features show 已配置 and 当前是否�
     expect(puts).toHaveLength(1)
     expect(Object.keys(puts[0].body!)).toEqual(['attendanceReportDigestPolicy'])
     expect(Object.keys(puts[0].body!.attendanceReportDigestPolicy as Record<string, unknown>).sort())
-      .toEqual(['cadences', 'channel', 'enabled', 'timezone'])
+      .toEqual(['cadences', 'channel', 'enabled'])
     expect((puts[0].body!.attendanceReportDigestPolicy as { enabled: boolean }).enabled).toBe(true)
   })
 
