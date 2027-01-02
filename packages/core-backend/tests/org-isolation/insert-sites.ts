@@ -629,12 +629,12 @@ function censusOfFile(sources: Sources, file: string, classes: TableClasses, sco
 export interface Census { files: string[]; sites: InsertSite[] }
 
 /** `only` limits the files read (the guard's negative controls re-read just the file they change). */
-export function insertCensus(root: string, classes: TableClasses, overrides: Overrides = {}, only?: readonly string[]): Census {
+export function insertCensus(root: string, classes: TableClasses, overrides: Overrides = {}, only?: readonly string[], roots = CENSUS_ROOTS): Census {
   const sources = new Sources(root, overrides)
   const scope = censusScope(classes)
-  const listed = listFiles(root, { roots: CENSUS_ROOTS, exclude: CENSUS_EXCLUDED })
+  const listed = listFiles(root, { roots, exclude: CENSUS_EXCLUDED })
   const added = Object.keys(overrides).filter(file => !listed.includes(file)
-    && CENSUS_ROOTS.some(dir => file.startsWith(`${dir}/`)) && !CENSUS_EXCLUDED.some(dir => file.startsWith(`${dir}/`)))
+    && roots.some(dir => file.startsWith(`${dir}/`)) && !CENSUS_EXCLUDED.some(dir => file.startsWith(`${dir}/`)))
   const files = [...listed, ...added].filter(file => !only || only.includes(file)).sort()
   const found: Array<InsertSite & { base: string }> = []
   for (const file of files) {

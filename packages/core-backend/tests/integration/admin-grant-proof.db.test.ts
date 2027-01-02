@@ -504,6 +504,8 @@ describe('admin grant proof native issuer', () => {
       CREATE TABLE directory_deprovision_events (id uuid PRIMARY KEY);
       CREATE TABLE directory_sync_runs (id uuid PRIMARY KEY);
       CREATE TABLE audit_logs (
+        org_id text,
+        org_attribution text NOT NULL DEFAULT 'legacy',
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         event_type text,
         event_category text,

@@ -7,6 +7,8 @@ import { Router } from 'express'
 import type { Request, Response } from 'express'
 import { sql } from 'kysely'
 import { authenticate } from '../middleware/auth'
+import { actingOrgOf, requireActingOrg } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { Logger } from '../core/logger'
 import { StorageServiceImpl } from '../services/StorageService'
 import { db } from '../db/db'
@@ -18,6 +20,8 @@ import { loadMulter, createUploadMiddleware } from '../types/multer'
 import type { RequestWithFiles } from '../types/multer'
 
 const logger = new Logger('FilesRouter')
+/** Rows of one page of the list in strict mode. */
+const FILES_PAGE_MAX = 200
 
 interface FilesRowRaw {
   owner_id: string | null
@@ -54,12 +58,18 @@ interface FilesRowDetail {
   createdAt: Date | null
 }
 
-async function loadFileRecord(id: string): Promise<FilesRowDetail> {
+function fileOrgFilter(req: Request) {
+  return isMultiOrgStrict() ? sql` AND org_id = ${actingOrgOf(req)}` : sql``
+}
+
+async function loadFileRecord(req: Request, id: string): Promise<FilesRowDetail | null> {
   const result = await sql<FilesRowRaw>`
-    SELECT owner_id, deleted_at, storage_key, url, meta, created_at FROM files WHERE id = ${id}
+    SELECT owner_id, deleted_at, storage_key, url, meta, created_at FROM files WHERE id = ${id}${fileOrgFilter(req)}
   `.execute(db)
   const row = result.rows[0]
   if (!row) {
+    // The legacy storage index has no organization. Never fall back to it in strict mode.
+    if (isMultiOrgStrict()) return null
     return { record: { state: 'missing' }, storageKey: null, url: null, meta: null, createdAt: null }
   }
   if (row.deleted_at != null) {
@@ -133,6 +143,9 @@ export function filesRouter(): Router {
   // Upload file
   r.post('/api/files/upload', authenticate, async (req: Request, res: Response) => {
     try {
+      const strict = isMultiOrgStrict()
+      const orgId = strict ? requireActingOrg(req, res) : req.authenticatedTenantId ?? null
+      if (strict && !orgId) return
       if (!upload) {
         return res.status(500).json({ error: 'File upload not available - multer not installed' })
       }
@@ -186,6 +199,9 @@ export function filesRouter(): Router {
           // CSV export is a legitimate non-image upload) — sniffing is advisory for downstream
           // consumers (attendance G2) to decide what a miss means in their own domain.
           const sniffedContentType = sniffImageContentType(file.buffer)
+          // Compatibility mode takes uploads of any session: the file is left without an organization that is closed
+          // or not registered, which the table would refuse.
+          const fileOrg = strict ? sql`${orgId}` : sql`(SELECT org_id FROM orgs WHERE org_id = ${orgId} AND status <> 'closed')`
           try {
             // F3 design-lock G3: persist the server-derived `storage_key` (`<uuid>/<safeBasename>`) so
             // every future download/info locates the physical object by this deterministic key straight
@@ -193,7 +209,7 @@ export function filesRouter(): Router {
             // is set by the local provider; `result.path` is the same value (belt for any provider that
             // only populated `path`).
             await sql`
-              INSERT INTO files (id, url, owner_id, meta, storage_key, created_at)
+              INSERT INTO files (id, url, owner_id, meta, storage_key, created_at, org_id)
               VALUES (
                 ${result.id},
                 ${result.url},
@@ -206,7 +222,8 @@ export function filesRouter(): Router {
                   ...(sniffedContentType ? { sniffedContentType } : {})
                 })}::jsonb,
                 ${result.storageKey ?? result.path},
-                now()
+                now(),
+                ${fileOrg}
               )
             `.execute(db)
           } catch (dbErr) {
@@ -253,8 +270,8 @@ export function filesRouter(): Router {
       // incl admin.
       const callerId = getFilesRequestUserId(req)
       const admin = await isFilesRequestAdmin(req)
-      const detail = await loadFileRecord(id)
-      if (!filesAclAllowsAccess({ admin, callerId, record: detail.record })) {
+      const detail = await loadFileRecord(req, id)
+      if (!detail || !filesAclAllowsAccess({ admin, callerId, record: detail.record })) {
         return res.status(404).json({ error: 'File not found' })
       }
 
@@ -279,7 +296,7 @@ export function filesRouter(): Router {
         if (resolved.derivedFromUrl) {
           try {
             await sql`
-              UPDATE files SET storage_key = ${resolved.key} WHERE id = ${id} AND storage_key IS NULL
+              UPDATE files SET storage_key = ${resolved.key} WHERE id = ${id} AND storage_key IS NULL${fileOrgFilter(req)}
             `.execute(db)
           } catch (writebackErr) {
             logger.warn(`Failed to backfill storage_key for ${id} after url-fallback read`, writebackErr instanceof Error ? writebackErr : undefined)
@@ -321,8 +338,8 @@ export function filesRouter(): Router {
       // for everyone incl admin.
       const callerId = getFilesRequestUserId(req)
       const admin = await isFilesRequestAdmin(req)
-      const detail = await loadFileRecord(id)
-      if (!filesAclAllowsAccess({ admin, callerId, record: detail.record })) {
+      const detail = await loadFileRecord(req, id)
+      if (!detail || !filesAclAllowsAccess({ admin, callerId, record: detail.record })) {
         return res.status(404).json({ error: 'File not found' })
       }
 
@@ -389,8 +406,8 @@ export function filesRouter(): Router {
       // (compensating-cleanup) blob is never re-deleted here. Past the gate the state is therefore only
       // `active` (owner or admin) or `missing` (admin only).
       const admin = await isFilesRequestAdmin(req)
-      const detail = await loadFileRecord(id)
-      if (!filesAclAllowsAccess({ admin, callerId, record: detail.record })) {
+      const detail = await loadFileRecord(req, id)
+      if (!detail || !filesAclAllowsAccess({ admin, callerId, record: detail.record })) {
         return res.status(404).json({ error: 'File not found' })
       }
 
@@ -431,10 +448,13 @@ export function filesRouter(): Router {
         const resolved = resolveActiveStorageKey(detail)
         const derivedKey = resolved?.derivedFromUrl ? resolved.key : null
         try {
-          await sql`
+          const deleted = await sql`
             UPDATE files SET deleted_at = now(), storage_key = COALESCE(storage_key, ${derivedKey})
-            WHERE id = ${id} AND deleted_at IS NULL
+            WHERE id = ${id} AND deleted_at IS NULL${fileOrgFilter(req)}
           `.execute(db)
+          if (isMultiOrgStrict() && deleted.numAffectedRows !== 1n) {
+            return res.status(404).json({ error: 'File not found' })
+          }
         } catch (updateErr) {
           logger.error(`Failed to tombstone files row ${id}; storage object left untouched`, updateErr instanceof Error ? updateErr : undefined)
           return res.status(500).json({ error: 'Failed to delete file' })
@@ -443,7 +463,7 @@ export function filesRouter(): Router {
         if (resolved) {
           try {
             await storage.deleteByKey(resolved.key)
-            await sql`UPDATE files SET blob_purged_at = now() WHERE id = ${id}`.execute(db)
+            await sql`UPDATE files SET blob_purged_at = now() WHERE id = ${id}${fileOrgFilter(req)}`.execute(db)
           } catch (storageErr) {
             // The row is already tombstoned — evidence integrity holds (no consumer will ever see this
             // id as valid again) even if the underlying blob is still sitting in storage. `blob_purged_at`
@@ -498,22 +518,26 @@ export function filesRouter(): Router {
     try {
       const callerId = getFilesRequestUserId(req)
       const admin = await isFilesRequestAdmin(req)
-      const limit = parseInt(req.query.limit as string) || 100
-      const offset = parseInt(req.query.offset as string) || 0
+      const strict = isMultiOrgStrict()
+      const asked = { limit: parseInt(req.query.limit as string) || 100, offset: parseInt(req.query.offset as string) || 0 }
+      // Strict mode: at most 200 rows, and nothing that is no page.
+      const limit = strict ? Math.min(Math.max(asked.limit, 1), FILES_PAGE_MAX) : asked.limit
+      const offset = strict ? Math.max(asked.offset, 0) : asked.offset
+      const tie = strict ? sql`, id` : sql``
 
       const result = admin
         ? await sql<FilesListRow>`
             SELECT id, url, owner_id, meta, created_at
             FROM files
-            WHERE deleted_at IS NULL
-            ORDER BY created_at DESC
+            WHERE deleted_at IS NULL${fileOrgFilter(req)}
+            ORDER BY created_at DESC${tie}
             LIMIT ${limit} OFFSET ${offset}
           `.execute(db)
         : await sql<FilesListRow>`
             SELECT id, url, owner_id, meta, created_at
             FROM files
-            WHERE deleted_at IS NULL AND owner_id = ${callerId} AND owner_id <> 'anonymous'
-            ORDER BY created_at DESC
+            WHERE deleted_at IS NULL AND owner_id = ${callerId} AND owner_id <> 'anonymous'${fileOrgFilter(req)}
+            ORDER BY created_at DESC${tie}
             LIMIT ${limit} OFFSET ${offset}
           `.execute(db)
 
@@ -543,6 +567,7 @@ export function filesRouter(): Router {
   // Get presigned upload URL (for direct client uploads)
   r.post('/api/files/presign', authenticate, async (req: Request, res: Response) => {
     try {
+      if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
       const { filename, contentType, maxSize } = req.body
 
       if (!filename) {

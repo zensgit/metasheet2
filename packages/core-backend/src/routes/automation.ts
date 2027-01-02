@@ -27,6 +27,7 @@
 import express, { Router, type Request, type Response } from 'express'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { sheetAuditOrg } from '../audit/audit-org'
 import {
   AutomationTestRunRejectedError,
   runAutomationPreviewTransaction,
@@ -835,9 +836,9 @@ export function createAutomationRoutes(
       }
       await pool.query(
         `INSERT INTO operation_audit_logs
-           (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-         VALUES ($1, 'user', 'automation.fwb_confirm', 'automation_fwb_confirmation', $2, $3::jsonb, $3::jsonb)`,
-        [authoringUserId, sheetId, JSON.stringify(auditMetadata)],
+           (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+         VALUES ($1, 'user', 'automation.fwb_confirm', 'automation_fwb_confirmation', $2, $3::jsonb, $3::jsonb, ${sheetAuditOrg('$4')})`,
+        [authoringUserId, sheetId, JSON.stringify(auditMetadata), sheetId],
       )
 
       // Values-free response: identifiers + server hash only (Q6: 审计只记标识不记值).

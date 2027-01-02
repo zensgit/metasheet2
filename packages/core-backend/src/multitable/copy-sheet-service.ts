@@ -20,6 +20,7 @@
 
 import { randomUUID } from 'crypto'
 
+import { sheetAuditOrg } from '../audit/audit-org'
 import type { EventBus } from '../integration/events/event-bus'
 import { operatorFieldPermissionCreatedBy } from '../services/stock-preparation-field-permissions'
 import { deriveCapabilities, type MultitableCapabilities, type ResolvedRequestAccess } from './access'
@@ -1068,14 +1069,14 @@ async function copyInsideTransaction(
     ...counts,
   })
   await query(
-    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-     VALUES ($1, 'user', 'multitable.sheet.copy', 'meta_sheet', $2, $3::jsonb, $3::jsonb)`,
-    [actor.actorId, plan.newSheetId, auditMeta],
+    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+     VALUES ($1, 'user', 'multitable.sheet.copy', 'meta_sheet', $2, $3::jsonb, $3::jsonb, ${sheetAuditOrg('$4')})`,
+    [actor.actorId, plan.newSheetId, auditMeta, plan.newSheetId],
   )
   await query(
-    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-     VALUES ($1, 'user', 'multitable.sheet.copy-source', 'meta_sheet', $2, $3::jsonb, $3::jsonb)`,
-    [actor.actorId, plan.source.id, auditMeta],
+    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+     VALUES ($1, 'user', 'multitable.sheet.copy-source', 'meta_sheet', $2, $3::jsonb, $3::jsonb, ${sheetAuditOrg('$4')})`,
+    [actor.actorId, plan.source.id, auditMeta, plan.source.id],
   )
 
   return {

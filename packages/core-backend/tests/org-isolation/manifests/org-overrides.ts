@@ -106,12 +106,6 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'GET /api/permissions/health': 'none',
   'GET /api/permissions/me': 'none',
   'POST /api/permissions/v2/business-check': 'session',
-  // MX-09
-  'listener src/middleware/attendance-production.ts attendanceAuditMiddleware res.on(finish)': 'none',
-  // MX-11
-  'listener src/audit/AuditService.ts AuditService.middleware res.on(finish)': 'none',
-  'delay src/guards/audit-integration.ts auditSafetyOperation setImmediate((function))': 'none',
-  'delay src/routes/admin-routes.ts (module) setImmediate((function))': 'none',
   // MX-18
   'start src/index.ts MetaSheetServer.startOnce this.recoveryArchiveApplication.startWorker()': 'object',
   'timer src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker setInterval(tick)': 'object',

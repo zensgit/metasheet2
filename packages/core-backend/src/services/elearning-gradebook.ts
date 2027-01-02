@@ -177,9 +177,9 @@ export async function readElearningGradebook(
       if (saved.rowCount === 1) {
         const audit = await tx.query(
           `INSERT INTO audit_logs
-             (event_type, event_category, resource_type, resource_id, action, action_details, user_name)
-           VALUES ('elearning.gradebook.create_table', 'elearning', 'course_version', $1, 'create', $2::jsonb, $3)`,
-          [versionId, JSON.stringify({ orgId: input.orgId, scope, rowCount: rows.length }), input.actorId],
+             (event_type, event_category, resource_type, resource_id, action, action_details, user_name, org_id, org_attribution)
+           VALUES ('elearning.gradebook.create_table', 'elearning', 'course_version', $1, 'create', $2::jsonb, $3, $4, 'org')`,
+          [versionId, JSON.stringify({ orgId: input.orgId, scope, rowCount: rows.length }), input.actorId, input.orgId],
         )
         if (audit.rowCount !== 1) throw new Error('audit_failed')
       }
@@ -205,14 +205,14 @@ export async function readElearningGradebook(
     })
     const audit = await tx.query(
       `INSERT INTO audit_logs
-         (event_type, event_category, resource_type, resource_id, action, action_details, user_name)
-       VALUES ('elearning.gradebook.export', 'elearning', 'course_version', $1, 'export', $2::jsonb, $3)`,
+         (event_type, event_category, resource_type, resource_id, action, action_details, user_name, org_id, org_attribution)
+       VALUES ('elearning.gradebook.export', 'elearning', 'course_version', $1, 'export', $2::jsonb, $3, $4, 'org')`,
       [versionId, JSON.stringify({
         orgId: input.orgId, scope,
         statuses: STATUSES, rowCount: items.length,
         sha256: createHash('sha256').update(file).digest('hex'),
         expiresAt: new Date().toISOString(),
-      }), input.actorId],
+      }), input.actorId, input.orgId],
     )
     if (audit.rowCount !== 1) throw new Error('audit_failed')
     return { file }

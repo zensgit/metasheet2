@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, fenceOrgOf, isBaseInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { baseAuditOrg } from '../audit/audit-org'
+import { auditScopeCondition } from '../audit/read-scope'
 import { businessAssistantSharedViewRouter } from './business-assistant-shared-view'
 import { businessAssistantFollowUpRouter } from './business-assistant-follow-up'
 import { createBusinessAssistantRoutes } from './business-assistant'
@@ -7046,9 +7048,9 @@ async function resolveHistoryRevealActive(
       grantId: grant.id, subjectType: grant.subjectType, subjectId: grant.subjectId,
     })
     await query(
-      `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-       VALUES ($1, 'user', 'history_field_audit.reveal', 'meta_history_audit_reveal', $2, $3::jsonb, $3::jsonb)`,
-      [userId, baseId, meta],
+      `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+       VALUES ($1, 'user', 'history_field_audit.reveal', 'meta_history_audit_reveal', $2, $3::jsonb, $3::jsonb, ${baseAuditOrg('$4')})`,
+      [userId, baseId, meta, baseId],
     )
   } catch {
     return false // audit write failed → never disclose unaudited revealed data
@@ -14454,13 +14456,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         : kindFilter === 'grant'
           ? ['meta_history_audit_grant']
           : ['meta_history_audit_grant', 'meta_history_audit_reveal']
+      // The base may have been of another organization when a row was written, and an older row says of none. Strict
+      // mode shows the rows of the organization, as the audit log itself does.
+      const orgId = fenceOrgOf(access)
+      const params: unknown[] = [resourceTypes, baseId, limit, offset]
+      const ofOrg = orgId ? ` AND ${auditScopeCondition({ attribution: 'org', orgId }, params)}` : ''
       const rows = (await pool.query(
         `SELECT id, actor_id, action, resource_type, metadata, created_at
          FROM operation_audit_logs
-         WHERE resource_type = ANY($1::text[]) AND metadata->>'baseId' = $2
+         WHERE resource_type = ANY($1::text[]) AND metadata->>'baseId' = $2${ofOrg}
          ORDER BY created_at DESC
          LIMIT $3 OFFSET $4`,
-        [resourceTypes, baseId, limit, offset],
+        params,
       )).rows as Array<Record<string, unknown>>
       const entries = rows.map((r) => {
         const md = (r.metadata && typeof r.metadata === 'object' ? r.metadata : {}) as Record<string, unknown>

@@ -14,6 +14,8 @@ export interface RequestContext {
   readonly privateObservationSurface?: 'yida-owner-http'
   userId?: string
   tenantId?: string
+  /** The verified organization of the session. `tenantId` above can also come from a request header. */
+  authenticatedTenantId?: string
   /** Epoch milliseconds at which the request reached the first middleware. */
   readonly receivedAt?: number
 }
@@ -28,7 +30,7 @@ export function getRequestContext(): RequestContext | undefined {
   return storage.getStore()
 }
 
-export function enrichRequestContext(patch: Partial<Pick<RequestContext, 'userId' | 'tenantId'>>): RequestContext | undefined {
+export function enrichRequestContext(patch: Partial<Pick<RequestContext, 'userId' | 'tenantId' | 'authenticatedTenantId'>>): RequestContext | undefined {
   const current = storage.getStore()
   if (!current) return undefined
   if (typeof patch.userId === 'string' && patch.userId.trim().length > 0) {
@@ -37,7 +39,14 @@ export function enrichRequestContext(patch: Partial<Pick<RequestContext, 'userId
   if (typeof patch.tenantId === 'string' && patch.tenantId.trim().length > 0) {
     current.tenantId = patch.tenantId.trim()
   }
+  if (patch.authenticatedTenantId) current.authenticatedTenantId = patch.authenticatedTenantId
   return current
+}
+
+/** For a request that goes on without its session: from here on it works for no organization. */
+export function clearAuthenticatedTenant(): void {
+  const current = storage.getStore()
+  if (current) delete current.authenticatedTenantId
 }
 
 /** When the request this code runs for arrived; undefined outside a request. */

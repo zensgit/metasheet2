@@ -16,6 +16,7 @@ import { jwtAuthMiddleware, optionalJwtAuthMiddleware } from '../../src/auth/jwt
 import {
   isPublicFormSession, isSessionJwtRequest, markPublicFormSession, markSessionJwtRequest, setAsideSessionRefusal,
 } from '../../src/auth/session-request-mark'
+import { getRequestContext, runWithRequestContext } from '../../src/context/request-context'
 import { actingOrgOf } from '../../src/org/acting-org'
 import { markRequestStrict } from '../../src/org/multi-org-mode'
 import { strictSessionOrgMiddleware } from '../../src/routes/strict-session-org-middleware'
@@ -232,6 +233,15 @@ describe('MO-S1 strict session gate: a session on a public-form request', () => 
       expect([later.statusCode, refusal(later)]).toEqual([code, errorCode])
     })
   }
+
+  it('takes the organization of a session set aside out of the running context as well', async () => {
+    const remaining = (status: string) => runWithRequestContext({ correlationId: 'c1', authenticatedTenantId: 'org-a' }, async () => {
+      await gate(formSession(true, { authenticatedTenantId: 'org-a' }), status)
+      return getRequestContext()?.authenticatedTenantId
+    })
+    expect(await remaining('active')).toBe('org-a')
+    expect(await remaining('suspended')).toBeUndefined()
+  })
 
   it('leaves the session alone in compatibility mode and reads nothing', async () => {
     const req = formSession(false)

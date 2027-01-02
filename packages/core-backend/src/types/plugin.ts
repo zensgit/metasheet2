@@ -1864,6 +1864,14 @@ export interface PluginServices {
       | { outcome: 'outcome_unknown'; code?: string }
     >
   }
+  /**
+   * MO-H12: whether the photo of an outdoor punch belongs to the organization its request is recorded in, asked on the
+   * transaction that reads the photo. Provided by core to plugin-attendance only. Compatibility mode answers yes without a
+   * statement and without asking for that organization.
+   */
+  fileOrganization?: {
+    isFileOfOrg(trx: { query(sql: string, params?: unknown[]): Promise<unknown[]> }, fileId: string, orgOfRequest: () => Promise<string>): Promise<boolean>
+  }
   /** ACP-1B: attendance-only canonical anchor writer; never exposed to generic plugins. */
   attendanceMultitableCleaningAuthority?: {
     assertActor(input: import('../attendance/attendance-multitable-cleaning-authority').AttendanceCleaningActorInput): Promise<void>

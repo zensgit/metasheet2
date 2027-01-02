@@ -27,6 +27,7 @@
     "scripts/encrypt-dingtalk-destination-secrets.ts",
     "scripts/encrypt-dingtalk-integration-secrets.ts",
     "scripts/backfill-dingtalk-person-delivery-orgs.ts",
+    "scripts/backfill-file-orgs.ts",
     "scripts/attendance-timezone-legacy-repair.ts",
     "scripts/directory-controlled-handover.ts",
     "scripts/dingtalk-login-repair.ts",

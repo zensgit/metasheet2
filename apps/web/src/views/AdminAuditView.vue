@@ -40,6 +40,16 @@
           <option value="revoke">revoke</option>
           <option value="delete">delete</option>
         </select>
+        <select
+          v-if="canViewPlatformEvents"
+          v-model="orgAttribution"
+          class="admin-audit__select"
+          aria-label="事件范围"
+          :disabled="activityLoading || exporting"
+        >
+          <option value="">本组织事件</option>
+          <option value="platform">平台级事件</option>
+        </select>
         <input v-model="fromDate" class="admin-audit__input" type="date">
         <input v-model="toDate" class="admin-audit__input" type="date">
         <button class="admin-audit__button admin-audit__button--primary" type="button" :disabled="activityLoading" @click="void loadActivityLogs(1)">
@@ -91,7 +101,7 @@
       </article>
     </section>
 
-    <AuthorizationAuditFeed />
+    <AuthorizationAuditFeed :org-attribution="orgAttribution" />
 
     <div class="admin-audit__layout admin-audit__layout--single">
       <section class="admin-audit__panel">
@@ -165,7 +175,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { adminAccessCapabilitiesState as access } from '../composables/adminAccessCapabilities'
 import { apiFetch } from '../utils/api'
 import AuthorizationAuditFeed from '../components/AuthorizationAuditFeed.vue'
 
@@ -208,6 +219,8 @@ const actorIdInput = ref('')
 const resourceIdInput = ref('')
 const resourceTypeFilter = ref('')
 const actionFilter = ref('')
+const canViewPlatformEvents = computed(() => access.loaded && access.isPlatformAdmin && access.multiOrgStrict)
+const orgAttribution = ref<'' | 'platform'>('')
 const fromDate = ref('')
 const toDate = ref('')
 const activityLogs = ref<AdminAuditLogItem[]>([])
@@ -258,6 +271,7 @@ const activeSceneKey = computed<AuditSceneKey | ''>(() => {
 
 const activeFilterSummary = computed(() => {
   const parts: string[] = []
+  if (access.multiOrgStrict) parts.push(orgAttribution.value === 'platform' ? '平台级事件' : '本组织事件')
   if (actorIdInput.value) parts.push(`actor=${actorIdInput.value}`)
   if (resourceIdInput.value) parts.push(`resourceId=${resourceIdInput.value}`)
   if (resourceTypeFilter.value) parts.push(`resourceType=${resourceTypeFilter.value}`)
@@ -275,6 +289,7 @@ function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
 function applyFiltersFromLocation(): void {
   if (typeof window === 'undefined') return
   const params = new URL(window.location.href).searchParams
+  orgAttribution.value = canViewPlatformEvents.value && params.get('orgAttribution') === 'platform' ? 'platform' : ''
   resourceIdInput.value = params.get('resourceId')?.trim() || ''
   actorIdInput.value = params.get('actorId')?.trim() || ''
   resourceTypeFilter.value = params.get('resourceType')?.trim() || ''
@@ -388,6 +403,7 @@ function toIsoBound(value: string, endOfDay = false): string {
 
 function buildQueryParams(extra: Record<string, string> = {}): URLSearchParams {
   const params = new URLSearchParams()
+  if (orgAttribution.value) params.set('orgAttribution', orgAttribution.value)
   if (actorIdInput.value) params.set('actorId', actorIdInput.value)
   if (resourceIdInput.value) params.set('resourceId', resourceIdInput.value)
   if (resourceTypeFilter.value) params.set('resourceType', resourceTypeFilter.value)
@@ -417,6 +433,7 @@ async function applyAuditScene(scene: AuditSceneKey): Promise<void> {
 }
 
 async function loadActivityLogs(page = 1): Promise<void> {
+  const scope = orgAttribution.value
   activityLoading.value = true
   setStatus('')
   try {
@@ -424,6 +441,7 @@ async function loadActivityLogs(page = 1): Promise<void> {
     syncFiltersToLocation()
     const response = await apiFetch(`/api/audit-logs?${params.toString()}`)
     const payload = await readJson(response)
+    if (scope !== orgAttribution.value) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载审计日志失败'))
     }
@@ -433,9 +451,9 @@ async function loadActivityLogs(page = 1): Promise<void> {
     activityTotal.value = Number(data?.total ?? activityLogs.value.length) || 0
     activityPage.value = Number(data?.page ?? page) || page
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '加载审计日志失败', 'error')
+    if (scope === orgAttribution.value) setStatus(error instanceof Error ? error.message : '加载审计日志失败', 'error')
   } finally {
-    activityLoading.value = false
+    if (scope === orgAttribution.value) activityLoading.value = false
   }
 }
 
@@ -457,6 +475,7 @@ function resolveExportFilename(response: Response): string {
 }
 
 async function exportActivityCsv(): Promise<void> {
+  const scope = orgAttribution.value
   exporting.value = true
   try {
     const params = buildQueryParams({ format: 'csv', limit: '100000' })
@@ -469,7 +488,9 @@ async function exportActivityCsv(): Promise<void> {
       throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '导出审计日志失败'))
     }
 
-    downloadBlob(resolveExportFilename(response), await response.blob())
+    const blob = await response.blob()
+    if (scope !== orgAttribution.value) return
+    downloadBlob(resolveExportFilename(response), blob)
     setStatus('审计日志 CSV 已导出')
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '导出审计日志失败', 'error')
@@ -480,6 +501,14 @@ async function exportActivityCsv(): Promise<void> {
 
 onMounted(() => {
   applyFiltersFromLocation()
+  watch(canViewPlatformEvents, (allowed) => {
+    if (!allowed) orgAttribution.value = ''
+  })
+  watch(orgAttribution, () => {
+    activityLogs.value = []
+    activityTotal.value = 0
+    void loadActivityLogs(1)
+  })
   void loadActivityLogs(1)
 })
 </script>

@@ -2,6 +2,8 @@ import type { Request, Response} from 'express';
 import { Router } from 'express'
 import { pool } from '../db/pg'
 import { z } from 'zod'
+import { auditReadScope, auditScopeCondition } from '../audit/read-scope'
+import { ensurePlatformAdmin } from './admin-users'
 import { rbacGuard } from '../rbac/rbac'
 
 export function auditLogsRouter(): Router {
@@ -37,6 +39,13 @@ export function auditLogsRouter(): Router {
     const where: string[] = []
     const params: unknown[] = []
     const push = (cond: string, val: unknown) => { params.push(val); where.push(cond.replace('$n', `$${params.length}`)) }
+
+    const scope = auditReadScope(req, res)
+    if (scope === null) return
+    if (scope) {
+      if (scope.attribution !== 'org' && !await ensurePlatformAdmin(req, res)) return
+      where.push(auditScopeCondition(scope, params))
+    }
 
     if (q.actorId) push('actor_id = $n', q.actorId)
     if (q.resourceType) push('resource_type = $n', q.resourceType)

@@ -122,8 +122,8 @@ export async function applyReviewedBackfill(
     )
     requireState(written.rowCount === ids.length)
     const audit = await client.query(
-      `INSERT INTO audit_logs (event_type,event_category,resource_type,action,action_details)
-       VALUES ('DINGTALK_CORP_BACKFILL','SECURITY','user_external_identities','apply',jsonb_build_object('count',$1::integer))`,
+      `INSERT INTO audit_logs (event_type,event_category,resource_type,action,action_details,org_attribution)
+       VALUES ('DINGTALK_CORP_BACKFILL','SECURITY','user_external_identities','apply',jsonb_build_object('count',$1::integer),'platform')`,
       [ids.length],
     )
     requireState(audit.rowCount === 1)

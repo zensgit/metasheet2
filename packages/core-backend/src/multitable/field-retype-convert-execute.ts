@@ -19,6 +19,7 @@
  */
 import { randomUUID } from 'node:crypto'
 
+import { sheetAuditOrg } from '../audit/audit-org'
 import { bumpSheetPermissionVersions } from './authz-version-protocol'
 import {
   acquireCanonicalSheetFence,
@@ -278,8 +279,8 @@ async function writeAuditRow(
   metadata: Record<string, unknown>,
 ): Promise<void> {
   await query(
-    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-     VALUES ($1, 'user', $2, 'meta_field', $3, $4::jsonb, $4::jsonb)`,
+    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+     VALUES ($1, 'user', $2, 'meta_field', $3, $4::jsonb, $4::jsonb, ${sheetAuditOrg("($4::jsonb->>'sheetId')")})`,
     [actorId, action, fieldId, JSON.stringify(metadata)],
   )
 }

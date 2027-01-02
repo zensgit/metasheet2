@@ -155,7 +155,12 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     expect(drift.body.error.details.reason).toBe('source_incomplete')
     expect((await read()).body.data.inventorySnapshot).toBe(original.inventorySnapshot)
     demo.state.drift = false
-    demo.state.now += 24 * 60 * 60 * 1000
+    expect(original.inventoryRemainingMs).toBe(86_400_000)
+    demo.state.now += 86_400_000 - 1
+    expect((await read()).body.data).toMatchObject({
+      inventoryRemainingMs: 1, resultVersion: original.resultVersion, inventorySnapshot: original.inventorySnapshot,
+    })
+    demo.state.now += 1
     const stale = await read()
     expect(stale.statusCode).toBe(409)
     expect(stale.body.error.details.reason).toBe('inventory_expired')
@@ -168,6 +173,7 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     expect((await refresh()).statusCode).toBe(200)
     const recovered = (await read()).body.data
     expect(recovered.inventorySnapshot).not.toBe(original.inventorySnapshot)
+    expect(recovered.inventoryRemainingMs).toBe(86_400_000)
     expect(recovered.items).toContainEqual(expect.objectContaining({
       componentCode: 'SYN-STEEL', netAvailable: '10.25', shortage: '0',
     }))

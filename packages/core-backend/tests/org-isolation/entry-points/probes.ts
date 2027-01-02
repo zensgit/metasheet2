@@ -495,6 +495,61 @@ const SOURCE_CROSSINGS: readonly Crossing[] = [
   reported('connected'), reported('disconnected'), reported('error'),
 ]
 
+/** The organization of an audit row that is written behind the answer. Never the one that the request names. */
+async function auditedFor(fx: MultiOrgFixture, table: 'audit_logs' | 'operation_audit_logs', where: string, value: string): Promise<string | null> {
+  for (const end = Date.now() + 10_000; Date.now() < end; await new Promise(next => setTimeout(next, 50))) {
+    const found = await fx.db.query(`SELECT org_id FROM ${table} WHERE ${where} = $1`, [value])
+    if (found.rows[0]) return found.rows[0].org_id
+  }
+  throw new Error(`no audit row in ${table} for ${value}`)
+}
+
+const AUDIT_CROSSINGS: readonly Crossing[] = [
+  {
+    row: 'delay src/guards/audit-integration.ts auditSafetyOperation setImmediate((function))',
+    sealedStatus: 403,
+    run: async (fx) => {
+      // Stopped by the safety check, which asks for a confirmation first: nothing is reloaded.
+      const once = randomUUID()
+      const reply = await fx.call('bAdmin', 'POST', '/api/admin/plugins/reload-all', { headers: { 'x-tenant-id': fx.orgs.a }, body: { [once]: true } })
+      return { reply, crossed: await auditedFor(fx, 'operation_audit_logs', "metadata->'bodyKeys'->>0", once) !== fx.orgs.b }
+    },
+  },
+  {
+    row: 'delay src/routes/admin-routes.ts (module) setImmediate((function))',
+    sealedStatus: 400,
+    run: async (fx) => {
+      const once = randomUUID().slice(0, 20)
+      const reply = await fx.call('bAdmin', 'POST', '/api/admin/safety/confirm',
+        { headers: { 'x-tenant-id': fx.orgs.a, 'x-idempotency-key': once }, body: { token: randomUUID() } })
+      return { reply, crossed: await auditedFor(fx, 'operation_audit_logs', "metadata->>'idempotencyKey'", once) !== fx.orgs.b }
+    },
+  },
+  {
+    // No route carries this middleware yet, so it stands on an address of its own, behind the context of a session.
+    row: 'listener src/audit/AuditService.ts AuditService.middleware res.on(finish)',
+    sealedStatus: 200,
+    run: async (fx) => {
+      const { default: express } = await import('express')
+      const { AuditService } = await import('../../../src/audit/AuditService')
+      const { runWithRequestContext } = await import('../../../src/context/request-context')
+      const audit = new AuditService(undefined, { enableMessageBus: false })
+      const app = express()
+      app.use((_req, _res, next) => runWithRequestContext({ correlationId: 'probe', tenantId: fx.orgs.a, authenticatedTenantId: fx.orgs.b }, next))
+      app.use(audit.middleware())
+      app.use((_req, res) => { res.json({ ok: true }) })
+      const server = app.listen(0, '127.0.0.1')
+      try {
+        await new Promise(next => server.once('listening', next))
+        const path = `/probe/${randomUUID()}`
+        const answer = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}${path}`, { headers: { 'x-tenant-id': fx.orgs.a } })
+        const reply: Reply = { status: answer.status, text: await answer.text(), data: null }
+        return { reply, crossed: await auditedFor(fx, 'audit_logs', 'request_path', path) !== fx.orgs.b }
+      } finally { server.close() }
+    },
+  },
+]
+
 export const CROSSINGS: readonly Crossing[] = [
   {
     row: 'GET /api/auth/users',
@@ -677,6 +732,7 @@ export const CROSSINGS: readonly Crossing[] = [
   ].map(offersOutsiders),
   ...TEMPLATE_CROSSINGS,
   ...SOURCE_CROSSINGS,
+  ...AUDIT_CROSSINGS,
   {
     row: 'GET /api/roles',
     run: async (fx) => {

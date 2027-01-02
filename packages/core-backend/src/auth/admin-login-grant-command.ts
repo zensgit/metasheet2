@@ -419,11 +419,11 @@ export async function readAdminLoginGrantCommandReceipt(
   return readCaptured(captureCommand(input))
 }
 
-async function insertCommandAudit(tx: AuthorizationInputTx, bundle: StrictLoginGrantBundle): Promise<void> {
+async function insertCommandAudit(tx: AuthorizationInputTx, bundle: StrictLoginGrantBundle, orgId: string): Promise<void> {
   const inserted = await tx.query(
     `INSERT INTO audit_logs (
        event_type, event_category, event_severity,
-       resource_type, resource_id, action, action_details
+       resource_type, resource_id, action, action_details, org_id, org_attribution
      ) VALUES (
        'UPDATE', 'USER', 'INFO',
        'admin_login_grant_command', NULL, 'admin_login_grant_enable',
@@ -431,10 +431,10 @@ async function insertCommandAudit(tx: AuthorizationInputTx, bundle: StrictLoginG
          'outcome', 'enabled'::text,
          'targetCount', $1::int,
          'commandKey', $2::text
-       )
+       ), $3, 'org'
      )
      RETURNING id`,
-    [bundle.targetCount, bundle.commandKey],
+    [bundle.targetCount, bundle.commandKey, orgId],
   )
   if (inserted.rows.length !== 1) refuse('ADMIN_LOGIN_GRANT_COMMAND_REFUSED')
 }
@@ -480,7 +480,7 @@ export async function executeAdminLoginGrantEnable(
         intent,
         grantedBy: captured.context.userId,
       })
-      await insertCommandAudit(tx, inserted)
+      await insertCommandAudit(tx, inserted, intent.orgId)
       committedWork = true
       return inserted
     })

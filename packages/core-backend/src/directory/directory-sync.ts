@@ -2907,6 +2907,7 @@ export async function emitLocalIntegrationAnchorAudit(result: LocalIntegrationAn
     const { auditLog } = await import('../audit/audit')
     if (result.event === 'reactivate') {
       await auditLog({
+        orgId,
         actorId: 'system',
         actorType: 'system',
         action: 'directory.local_integration.reactivate',
@@ -2918,6 +2919,7 @@ export async function emitLocalIntegrationAnchorAudit(result: LocalIntegrationAn
       })
     } else {
       await auditLog({
+        orgId,
         actorId: 'system',
         actorType: 'system',
         action: 'directory.local_integration.bootstrap',
@@ -5381,6 +5383,8 @@ export async function syncDirectoryIntegration(
         // `audit.user_id` is numeric and our `users.id` is TEXT — an upstream limitation,
         // recorded here rather than papered over.
         await auditLog({
+          // Also run by the scheduler, without a session.
+          orgId: integration.org_id,
           actorId: triggeredBy,
           actorType: triggeredBy.startsWith('system:') ? 'system' : 'user',
           action: 'deprovision',

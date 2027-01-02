@@ -10,6 +10,7 @@ vi.mock('../../src/db/pg', () => ({
 }))
 
 import { AuditRepository, type AuditLogData } from '../../src/audit/AuditRepository'
+import { insertAuditRow } from '../../src/audit/audit-org'
 
 function buildAuditLogData(overrides: Partial<AuditLogData> = {}): AuditLogData {
   return {
@@ -60,6 +61,73 @@ describe('AuditRepository audit_logs partition lifecycle', () => {
     expect(queryMock.mock.calls[1][0]).toContain("DATE_TRUNC('month', CURRENT_DATE)")
     expect(queryMock.mock.calls[1][0]).toContain('CREATE TABLE IF NOT EXISTS %I PARTITION OF audit_logs')
     expect(queryMock.mock.calls[2][0]).toContain('INSERT INTO audit_logs')
+  })
+
+  it.each([
+    ['42703', 'column "event_type" of relation "audit_logs" does not exist'],
+    ['42703', 'column "archived_org_id" does not exist'],
+    ['23505', 'org_attribution'],
+    [undefined, 'column "org_id" does not exist'],
+  ])('preserves the attribution on errors unrelated to the new audit columns (%s, %s)', async (code, message) => {
+    const error = Object.assign(new Error(message), { code })
+    queryMock.mockRejectedValueOnce(error)
+    await expect(new AuditRepository().createAuditLog(buildAuditLogData({ orgId: 'org-1' }))).rejects.toBe(error)
+    expect(queryMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not retry a missing field inside a trigger as an earlier audit schema', async () => {
+    const error = Object.assign(new Error('column "org_id" does not exist'), { code: '42703', where: 'inside the trigger' })
+    queryMock.mockRejectedValueOnce(error)
+    await expect(new AuditRepository().createAuditLog(buildAuditLogData())).rejects.toBe(error)
+    expect(queryMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains the organization when only attribution is missing from the older schema', async () => {
+    const sql = `INSERT INTO operation_audit_logs (action, org_id, org_attribution)
+      VALUES ($1, $2, CASE WHEN $2::text IS NULL THEN 'legacy' ELSE 'org' END)`
+    const values = ['action', 'org-1']
+    const error = Object.assign(new Error('字段 "org_attribution" 不存在'), { code: '42703' })
+    queryMock.mockRejectedValueOnce(error).mockResolvedValueOnce({ rowCount: 1 })
+    await insertAuditRow(queryMock, sql, values)
+    expect(queryMock.mock.calls).toEqual([
+      [sql, values],
+      [`INSERT INTO operation_audit_logs (action, org_id)
+      VALUES ($1, $2)`, values],
+    ])
+  })
+
+  it('keeps a double-digit organization parameter bound on an older operation audit table', async () => {
+    const values = Array.from({ length: 13 }, (_, i) => String(i))
+    const fields = values.slice(0, -1).map((_, i) => `f${i}`).join(', ')
+    const bindings = values.map((_, i) => `$${i + 1}`).join(', ')
+    const sql = `INSERT INTO operation_audit_logs (${fields}, org_id, org_attribution)
+      VALUES (${bindings}, CASE WHEN $13::text IS NULL THEN 'legacy' ELSE 'org' END)`
+    queryMock.mockRejectedValueOnce(Object.assign(new Error('org_attribution'), { code: '42703' }))
+      .mockResolvedValueOnce({ rowCount: 1 })
+    await insertAuditRow(queryMock, sql, values)
+    expect(queryMock.mock.calls[1]).toEqual([`INSERT INTO operation_audit_logs (${fields}, org_id)
+      VALUES (${bindings})`, values])
+  })
+
+  it('writes the row without its organization while the columns are missing, also into a new partition', async () => {
+    const missingColumn = () => Object.assign(new Error('column "org_id" of relation "audit_logs" does not exist'), { code: '42703' })
+    queryMock
+      .mockRejectedValueOnce(missingColumn())
+      .mockRejectedValueOnce(missingAuditLogPartitionError())
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 })
+      .mockRejectedValueOnce(missingColumn())
+      .mockResolvedValueOnce({ rows: [{ id: 504 }], rowCount: 1 })
+
+    await expect(new AuditRepository().createAuditLog(buildAuditLogData({ orgId: 'org-1' }))).resolves.toBe(504)
+
+    const [[sql, values], [retry, retryValues], [partition], ...again] = queryMock.mock.calls
+    expect(values).toHaveLength(44)
+    expect(values.slice(42)).toEqual(['org-1', 'org'])
+    expect(retryValues).toEqual(values.slice(0, 42))
+    expect(retry).toBe(sql.replace(', org_id, org_attribution', '').replace(', $43, $44', ''))
+    expect(retry).not.toMatch(/org_|\$43/)
+    expect(partition).toContain('PARTITION OF audit_logs')
+    expect(again).toEqual([[sql, values], [retry, retryValues]])
   })
 
   it('does not retry unrelated audit insert errors', async () => {
