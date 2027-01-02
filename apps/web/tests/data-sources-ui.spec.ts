@@ -510,7 +510,7 @@ describe('DataSourcesView (UI-2 connection test reachability)', () => {
       createMock.mockResolvedValue(undefined)
       const container = await mountView()
       await submitNew(container)
-      expect(errorOf(container)).toContain('数据源已创建，但服务器没有返回它的编号')
+      expect(errorOf(container) ?? 'nothing').toContain('数据源已创建，但服务器没有返回它的编号')
       // Closed: what it held would make a second one.
       expect(container.querySelector('[data-testid="ds-create-form"]')).toBeNull()
       expect(getMock).not.toHaveBeenCalled()

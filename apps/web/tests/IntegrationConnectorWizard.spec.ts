@@ -733,7 +733,7 @@ describe('IntegrationConnectorWizard', () => {
     submit().click()
     await flushUi(16)
 
-    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('数据源已创建，但没有拿到它的编号')
+    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent ?? 'nothing').toContain('数据源已创建，但没有拿到它的编号')
     expect(submit().disabled).toBe(true)
     submit().click()
     await flushUi(16)
