@@ -1,0 +1,39 @@
+name: MO-S3 cases scratch tasks
+on: [push]
+concurrency: { group: "mo-s3-cases-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  cases:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        variant: [as-is, mixed, notif]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - if: matrix.variant != 'as-is'
+        run: git apply --verbose .scratch/${{ matrix.variant }}.patch
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+          TZ: UTC
+        run: |
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run tests/integration/org-object-cases-tasks.db.test.ts tests/integration/org-object-cases-tasks-notifications.db.test.ts tests/integration/org-object-cases-tasks-mixed.db.test.ts --reporter=verbose --reporter=json --outputFile.json=cases.json
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "cases-${{ matrix.variant }}", path: packages/core-backend/cases.json }

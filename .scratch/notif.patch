@@ -1,0 +1,67 @@
+diff --git a/packages/core-backend/src/notifications/endpoints-service.ts b/packages/core-backend/src/notifications/endpoints-service.ts
+index 15e5c161fb..db15aee2f6 100644
+--- a/packages/core-backend/src/notifications/endpoints-service.ts
++++ b/packages/core-backend/src/notifications/endpoints-service.ts
+@@ -95,12 +95,12 @@ const ENDPOINT_COLUMNS = `id::text AS id, org_id, user_id, connection_id::text A
+ 
+ const SELECT_OWN_SQL = `SELECT ${ENDPOINT_COLUMNS}
+   FROM user_notification_endpoints
+- WHERE org_id = $1 AND user_id = $2 AND status <> 'revoked'
++ WHERE $1::text IS NOT NULL AND user_id = $2 AND status <> 'revoked'
+  ORDER BY created_at, id`
+ 
+ const SELECT_ONE_SQL = `SELECT ${ENDPOINT_COLUMNS}
+   FROM user_notification_endpoints
+- WHERE id = $1::uuid AND org_id = $2 AND user_id = $3`
++ WHERE id = $1::uuid AND $2::text IS NOT NULL AND user_id = $3`
+ 
+ const SELECT_ONE_LOCKED_SQL = `${SELECT_ONE_SQL} FOR UPDATE`
+ 
+diff --git a/packages/core-backend/src/notifications/preferences-service.ts b/packages/core-backend/src/notifications/preferences-service.ts
+index 97c6d2fe32..af0275054b 100644
+--- a/packages/core-backend/src/notifications/preferences-service.ts
++++ b/packages/core-backend/src/notifications/preferences-service.ts
+@@ -63,7 +63,7 @@ const PREFERENCE_COLUMNS = `topic, enabled, primary_endpoint_id::text AS primary
+        to_char(quiet_start, 'HH24:MI') AS quiet_start, to_char(quiet_end, 'HH24:MI') AS quiet_end, quiet_timezone,
+        revision::text AS revision`
+ 
+-const SELECT_ALL_SQL = `SELECT ${PREFERENCE_COLUMNS} FROM user_notification_preferences WHERE org_id = $1 AND user_id = $2`
++const SELECT_ALL_SQL = `SELECT ${PREFERENCE_COLUMNS} FROM user_notification_preferences WHERE $1::text IS NOT NULL AND user_id = $2`
+ 
+ const SELECT_ONE_LOCKED_SQL = `SELECT ${PREFERENCE_COLUMNS} FROM user_notification_preferences
+  WHERE org_id = $1 AND user_id = $2 AND topic = $3 FOR UPDATE`
+@@ -71,7 +71,7 @@ const SELECT_ONE_LOCKED_SQL = `SELECT ${PREFERENCE_COLUMNS} FROM user_notificati
+ // The caller's own endpoints, read by (id, organization, user) and held against revocation until the write commits.
+ const SELECT_ENDPOINTS_SHARED_SQL = `SELECT id::text AS id, provider, status
+   FROM user_notification_endpoints
+- WHERE id = ANY($1::uuid[]) AND org_id = $2 AND user_id = $3
++ WHERE id = ANY($1::uuid[]) AND $2::text IS NOT NULL AND user_id = $3
+  FOR SHARE`
+ 
+ const SELECT_ENDPOINTS_SQL = `SELECT e.id::text AS id, e.connection_id::text AS connection_id, e.provider, e.status, i.name AS connection_name
+diff --git a/packages/core-backend/src/notifications/recipient-resolver.ts b/packages/core-backend/src/notifications/recipient-resolver.ts
+index c9bb8f7e41..32bf770276 100644
+--- a/packages/core-backend/src/notifications/recipient-resolver.ts
++++ b/packages/core-backend/src/notifications/recipient-resolver.ts
+@@ -198,7 +198,7 @@ c AS (
+     JOIN directory_accounts a ON a.id = l.directory_account_id
+     JOIN directory_integrations i ON i.id = a.integration_id
+    WHERE a.is_active AND a.provider = i.provider
+-     AND i.id = q.connection_id AND i.org_id = $3 AND i.status = 'active'
++     AND i.id = q.connection_id AND $3::text IS NOT NULL AND i.status = 'active'
+      AND a.corp_id = i.corp_id
+ )
+ SELECT * FROM c WHERE rn <= 2`
+diff --git a/packages/core-backend/src/notifications/test-send-service.ts b/packages/core-backend/src/notifications/test-send-service.ts
+index 18921be9da..45819c0368 100644
+--- a/packages/core-backend/src/notifications/test-send-service.ts
++++ b/packages/core-backend/src/notifications/test-send-service.ts
+@@ -36,7 +36,7 @@ export interface NotificationTestSendDeps extends NotificationDbDeps {
+ type LedgerRow = Record<string, unknown>
+ const COLUMNS = 'id::text AS id, state, outcome_code'
+ const OWN_ENDPOINT = `SELECT id::text AS id, connection_id::text AS connection_id, provider, status
+-  FROM user_notification_endpoints WHERE id = $1::uuid AND org_id = $2 AND user_id = $3`
++  FROM user_notification_endpoints WHERE id = $1::uuid AND $2::text IS NOT NULL AND user_id = $3`
+ const REPLAY = `SELECT ${COLUMNS} FROM notification_test_sends
+   WHERE org_id = $1 AND user_id = $2 AND idempotency_key = $3`
+ const EXPIRE = `UPDATE notification_test_sends

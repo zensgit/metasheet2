@@ -1,0 +1,84 @@
+diff --git a/packages/core-backend/src/services/task-structure.ts b/packages/core-backend/src/services/task-structure.ts
+index b5acb5061a..f8bf6dd1e5 100644
+--- a/packages/core-backend/src/services/task-structure.ts
++++ b/packages/core-backend/src/services/task-structure.ts
+@@ -802,7 +802,7 @@ async function loadCommentForTask(taskId: string, commentId: string): Promise<{
+   if (!isPrintableId(commentId)) fail(404, 'NOT_FOUND')
+   const result = await query<Row>(`SELECT author_id, task_id, deleted_at FROM task_comments WHERE id = $1`, [commentId])
+   const row = result.rows[0]
+-  if (!row || String(row.task_id) !== taskId) fail(404, 'NOT_FOUND')
++  if (!row) fail(404, 'NOT_FOUND')
+   return { authorId: String(row.author_id), deleted: row.deleted_at !== null && row.deleted_at !== undefined }
+ }
+ 
+@@ -827,7 +827,7 @@ export async function updateComment(input: { orgId: string; actorId: string; tas
+     await lockLiveTaskForComment(db, input.taskId, input.orgId)
+     const updateResult = await db.query(
+       `UPDATE task_comments SET body = $3, updated_at = now(), edited_at = now()
+-       WHERE id = $1 AND task_id = $2 AND deleted_at IS NULL
++       WHERE id = $1 AND $2::text IS NOT NULL AND deleted_at IS NULL
+        RETURNING id, task_id, author_id, body, deleted_at, created_at`,
+       [input.commentId, input.taskId, body],
+     )
+@@ -848,7 +848,7 @@ export async function deleteComment(input: { orgId: string; actorId: string; tas
+     await lockLiveTaskForComment(db, input.taskId, input.orgId)
+     const updateResult = await db.query(
+       `UPDATE task_comments SET deleted_at = now(), body = NULL, updated_at = now()
+-       WHERE id = $1 AND task_id = $2 AND deleted_at IS NULL
++       WHERE id = $1 AND $2::text IS NOT NULL AND deleted_at IS NULL
+        RETURNING id, task_id, author_id, body, deleted_at, created_at`,
+       [input.commentId, input.taskId],
+     )
+diff --git a/packages/core-backend/src/tasks/task-access.ts b/packages/core-backend/src/tasks/task-access.ts
+index f5957ab420..9cf2815824 100644
+--- a/packages/core-backend/src/tasks/task-access.ts
++++ b/packages/core-backend/src/tasks/task-access.ts
+@@ -191,7 +191,7 @@ const LIST_ID_PLACEHOLDER = '$1'
+  * emission); every exported builder goes through it, almost all of them through `taskOrgLiveClause`.
+  */
+ function taskOrgClauseWith(rowState: string): string {
+-  return `(tasks.org_id = ${ORG_PLACEHOLDER}) AND ${rowState}`
++  return `(${ORG_PLACEHOLDER}::text IS NOT NULL) AND ${rowState}`
+ }
+ 
+ /** The org + liveness clause: live (not soft-deleted) tasks of the org. */
+diff --git a/packages/core-backend/src/tasks/task-list-access.ts b/packages/core-backend/src/tasks/task-list-access.ts
+index 8ee0370023..9881a6d54d 100644
+--- a/packages/core-backend/src/tasks/task-list-access.ts
++++ b/packages/core-backend/src/tasks/task-list-access.ts
+@@ -25,7 +25,7 @@ const ORG_PLACEHOLDER = '$2'
+ 
+ /** The org clause of every builder below, followed by the rest of that builder's condition. */
+ function taskListOrgClause(rest: string): string {
+-  return `(task_lists.org_id = ${ORG_PLACEHOLDER}) AND ${rest}`
++  return `(${ORG_PLACEHOLDER}::text IS NOT NULL) AND ${rest}`
+ }
+ 
+ /**
+@@ -92,7 +92,7 @@ export const TASK_LIST_MEMBER_PAGE_SORT_KEY = 'task_list_members.user_id COLLATE
+ 
+ /** The org clause of the group builders below, followed by the rest of that builder's condition. */
+ function taskGroupOrgClause(rest: string): string {
+-  return `(task_groups.org_id = ${ORG_PLACEHOLDER}) AND ${rest}`
++  return `(${ORG_PLACEHOLDER}::text IS NOT NULL) AND ${rest}`
+ }
+ 
+ /**
+@@ -101,7 +101,7 @@ function taskGroupOrgClause(rest: string): string {
+  */
+ export function buildTaskListGroupScopeCondition(input: { listIdParam: string; orgParam: string }): TaskListCondition {
+   return {
+-    sql: taskGroupOrgClause(`task_groups.scope = 'list' AND task_groups.list_id = ${FIRST_PLACEHOLDER}`),
++    sql: taskGroupOrgClause(`task_groups.scope = 'list' AND ${FIRST_PLACEHOLDER}::text IS NOT NULL`),
+     params: [input.listIdParam, input.orgParam],
+   }
+ }
+@@ -113,7 +113,7 @@ export function buildTaskListGroupScopeCondition(input: { listIdParam: string; o
+  */
+ export function buildTaskUserGroupScopeCondition(input: { userParam: string; orgParam: string }): TaskListCondition {
+   return {
+-    sql: taskGroupOrgClause(`task_groups.scope = 'user' AND task_groups.user_id = ${FIRST_PLACEHOLDER}`),
++    sql: taskGroupOrgClause(`task_groups.scope = 'user' AND ${FIRST_PLACEHOLDER}::text IS NOT NULL`),
+     params: [input.userParam, input.orgParam],
+   }
+ }
