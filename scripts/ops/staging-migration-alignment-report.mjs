@@ -180,19 +180,31 @@ function referencedRawSql(filePath, upSource) {
 
   const checker = program.getTypeChecker()
   const literals = new Set()
+  function constBinding(node) {
+    if (!ts.isIdentifier(node)) return
+    const decl = checker.getSymbolAtLocation(node)?.valueDeclaration
+    if (decl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)
+      && ts.isVariableDeclarationList(decl.parent) && (decl.parent.flags & ts.NodeFlags.Const)) return decl
+  }
   function visit(node) {
     if (ts.isCallExpression(node) && node.expression.getText(file) === 'sql.raw' && node.arguments.length === 1) {
-      const [arg] = node.arguments
-      const decl = ts.isIdentifier(arg) && checker.getSymbolAtLocation(arg)?.valueDeclaration
-      if (decl && ts.isVariableDeclaration(decl) && ts.isVariableDeclarationList(decl.parent)
-        && (decl.parent.flags & ts.NodeFlags.Const) && decl.initializer && ts.isStringLiteralLike(decl.initializer)) {
-        literals.add(decl.initializer.text)
+      const decl = constBinding(node.arguments[0])
+      if (decl?.initializer && ts.isStringLiteralLike(decl.initializer)) literals.add(decl.initializer.text)
+      // Only follow the literal entries of the array that supplies this loop variable.
+      const loop = decl?.parent.parent
+      if (loop && ts.isForOfStatement(loop) && loop.initializer === decl.parent) {
+        const array = constBinding(loop.expression)?.initializer
+        if (array && ts.isArrayLiteralExpression(array)) {
+          for (const item of array.elements) {
+            if (ts.isStringLiteralLike(item)) literals.add(item.text)
+          }
+        }
       }
     }
     ts.forEachChild(node, visit)
   }
   visit(up.body)
-  return [...literals].join('\n')
+  return [...literals].join(';\n')
 }
 
 function extractUpSource(source) {
@@ -266,7 +278,7 @@ function uniqueIndexTargets(values) {
 
 function splitStatementSegments(source) {
   return source
-    .split(/;\s*|\.execute\s*\([^)]*\)/g)
+    .split(/;\s*|\.execute\s*\([^)]*\)|(?=\bALTER\s+TABLE\b)/gi)
     .map((segment) => segment.trim())
     .filter(Boolean)
 }

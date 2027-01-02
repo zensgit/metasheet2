@@ -223,9 +223,13 @@ test('follows only the literal bound to sql.raw in up without executing the modu
       const CREATE = 'CREATE TABLE IF NOT EXISTS allowed_table (id int)'
       const UNUSED = 'CREATE TABLE unrelated_table (id int)'
       const ROLLBACK = 'DROP TABLE allowed_table'
+      const STEPS = ['ALTER TABLE allowed_table ADD COLUMN IF NOT EXISTS extra text']
+      const SKIPPED = ['DROP TABLE unrelated_table']
       export async function up(db) {
         // await sql.raw(UNUSED).execute(db)
         await sql.raw(CREATE).execute(db)
+        for (const statement of STEPS) await sql.raw(statement).execute(db)
+        for (const statement of SKIPPED) void statement
       }
       export async function down(db) {
         await sql.raw(ROLLBACK).execute(db)
@@ -240,6 +244,7 @@ test('follows only the literal bound to sql.raw in up without executing the modu
     const report = JSON.parse(readFileSync(path.join(tmp, 'report.json'), 'utf8'))
     assert.equal(report.items[0].risk, 'low')
     assert.deepEqual(report.items[0].schemaTargets.createTables, ['allowed_table'])
+    assert.deepEqual(report.schemaProbePlan[0].columnsToCheck, ['allowed_table.extra', 'allowed_table.id'])
     assert.equal(report.items[0].hasDropStatement, false)
     assert.equal(report.recommendation.decision, 'rehearse_before_migrate')
   } finally {
@@ -307,6 +312,44 @@ Pending migrations (in load order):
     assert.equal(item.schemaTargets.addColumns.some((target) => (
       target.table === 'approval_records' && target.column === 'node_key'
     )), false)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('binds consecutive ALTER TABLE statements to their own column probes', () => {
+  const tmp = makeTmp()
+  try {
+    const name = 'zzzz20261229238000_org_approvals'
+    const input = 'Applied: 591\nPending: 1\n\nPending migrations (in load order):\n  - ' + name + '\n'
+    const result = run(['--out-dir', tmp], input)
+    assert.equal(result.status, 0, result.stderr)
+    const report = JSON.parse(readFileSync(path.join(tmp, 'report.json'), 'utf8'))
+    assert.deepEqual(report.schemaProbePlan[0].columnsToCheck, [
+      'approval_delegations.org_id',
+      'approval_templates.org_attribution',
+      'approval_templates.org_id',
+    ])
+    const probes = readFileSync(path.join(tmp, 'schema-probes.sql'), 'utf8')
+    assert.doesNotMatch(probes, /'org_backfill_evidence', 'org_attribution'/)
+    assert.match(probes, /'approval_templates', 'org_attribution'/)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('includes literal statements from the webhook migration up loop without its rollback', () => {
+  const tmp = makeTmp()
+  try {
+    const name = 'zzzz20261229237000_org_webhooks'
+    const input = 'Applied: 591\nPending: 1\n\nPending migrations (in load order):\n  - ' + name + '\n'
+    const result = run(['--out-dir', tmp], input)
+    assert.equal(result.status, 0, result.stderr)
+    const report = JSON.parse(readFileSync(path.join(tmp, 'report.json'), 'utf8'))
+    assert.deepEqual(report.items[0].schemaTargets.addColumns, [{ table: 'multitable_webhooks', column: 'org_id' }])
+    assert.equal(report.items[0].hasDropStatement, false)
+    assert.deepEqual(report.schemaProbePlan[0].columnsToCheck, ['multitable_webhooks.org_id'])
+    assert.equal(report.items[0].risk, 'medium')
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
