@@ -60,8 +60,8 @@ v-if="!row.yidaRequired" type="button" class="ym__remove" :disabled="disabled"
         <label v-if="primary && row.fieldId && (advanced || !row.source || conflicting(row))" class="ym__options">
           这一列表示
           <select
-v-model="row.source" :aria-label="label(row) + ' 的业务含义'" :disabled="disabled"
-            :data-testid="'sp-target-meaning-' + row.target">
+            :value="row.source" :aria-label="label(row) + ' 的业务含义'" :disabled="disabled"
+            :data-testid="'sp-target-meaning-' + row.target" @change="setMeaning(row, ($event.target as HTMLSelectElement).value)">
             <option value="">请选择业务含义</option>
             <option v-for="field in standards(row)" :key="field.source" :value="field.source">{{ field.label }}</option>
           </select>
@@ -110,7 +110,7 @@ type="button" class="ym__preview" data-testid="sp-target-preview-example"
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { MetaField } from '../../../multitable/types'
-import { dropRawForProject, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField } from '../../../services/integration/yidaSetupMapping'
+import { STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField } from '../../../services/integration/yidaSetupMapping'
 import StockPreparationYidaOptions from './StockPreparationYidaOptions.vue'
 import { autoMatchYidaRows, inferYidaSource, isYidaChoice, sourceColumnType, yidaChoiceIssue, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
@@ -184,10 +184,14 @@ function conflicting(row: YidaSheetMapping) {
   return row.source !== inferYidaSource(row, props.fields)
     || mapped.value.some(other => other !== row && other.source === row.source)
 }
+function setMeaning(row: YidaSheetMapping, source: string) {
+  if (row.source !== source && source === 'projectNo' && row.selection?.mode === 'raw') delete row.selection
+  row.source = source
+}
 function setColumn(row: YidaSheetMapping, id: string) {
   if (row.fieldId !== id && row.selection?.mode !== 'raw') delete row.selection
   row.fieldId = id
-  if (props.primary) { row.source = inferYidaSource(row, props.fields); dropRawForProject(row) }
+  if (props.primary) setMeaning(row, inferYidaSource(row, props.fields))
   message.value = ''
 }
 function chooseColumn(row: YidaSheetMapping, event: Event) {

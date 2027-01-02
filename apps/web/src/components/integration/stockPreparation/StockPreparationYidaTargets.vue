@@ -56,8 +56,16 @@
               data-testid="sp-target-settings" @click="open('settings')"
             >推送与配置</button>
             <div class="sp-yida-targets__window-controls">
-              <button type="button" data-testid="sp-target-resize" @click="resize">{{ maximized ? '还原' : '最大化' }}</button>
-              <button type="button" :disabled="blocked" data-testid="sp-target-close" @click="close">关闭</button>
+              <MtIconButton
+                :icon="maximized ? ScaleToOriginal : FullScreen"
+                :aria-label="maximized ? '还原' : '最大化'"
+                :title="maximized ? '还原' : '最大化'"
+                size="sm" data-testid="sp-target-resize" @click="resize"
+              />
+              <MtIconButton
+                :icon="Close" aria-label="关闭" title="关闭" size="sm"
+                :disabled="blocked" data-testid="sp-target-close" @click="close"
+              />
             </div>
           </header>
           <div ref="body" class="sp-yida-targets__body">
@@ -124,6 +132,7 @@ import type { MetaField, MetaView } from '../../../multitable/types'
 import { formatDateOnlyValue } from '../../../multitable/utils/business-timezone'
 import { filterPropertyVisibleFields } from '../../../multitable/utils/field-permissions'
 import MtButton from '../../../multitable/ui/MtButton.vue'
+import MtIconButton from '../../../multitable/ui/MtIconButton.vue'
 import MtPopover from '../../../multitable/ui/MtPopover.vue'
 import StockPreparationPushHistory from './StockPreparationPushHistory.vue'
 import StockPreparationYidaSourceRows from './StockPreparationYidaSourceRows.vue'
@@ -131,6 +140,7 @@ import StockPreparationYidaTargetSettingsPanel from './StockPreparationYidaTarge
 import StockPreparationYidaTargetDelivery from './StockPreparationYidaTargetDelivery.vue'
 import StockPreparationYidaOwnerActivity from './StockPreparationYidaOwnerActivity.vue'
 import { YIDA_MEMBERSHIP_REQUIRED, yidaMembershipMessage } from '../../../services/integration/yidaOwnerActivity'
+import { Close, FullScreen, ScaleToOriginal } from '@element-plus/icons-vue'
 
 const emit = defineEmits<{ settingsEntry: [opened: boolean] }>()
 const props = defineProps<{

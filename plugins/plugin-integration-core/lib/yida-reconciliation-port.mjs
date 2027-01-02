@@ -166,9 +166,13 @@ function build(options, internals = {}) {
         || material.userId !== effectiveYidaExecutionIdentity(approved)) fail('CONFLICT')
       assertYidaReconcileLayout({ keyDefinition: approved.envelope.keyDefinition, expectedKeyTargets: request.expectedKeyTargets,
         projectKeyTarget: request.projectKeyTarget })
-      // The remote TextField filter may miss unlisted choices. Other keys are compared locally.
-      if (approved.checked.compiled.source.config.fieldCatalog.some(field =>
-        field.id === request.projectKeyTarget && field.selection?.mode === 'raw')) fail('CONFLICT')
+      // Use the registered component, even when the field id is a custom name.
+      const { config: registered, allocation } = approved.checked.compiled.source
+      const projectField = registered.fieldCatalog.find(field => field.id === request.projectKeyTarget)
+      if (projectField?.selection?.mode === 'raw') {
+        const entry = registered.fieldMap.find(field => field.target === request.projectKeyTarget)
+        if (entry?.source !== 'projectNo' || allocation?.mode !== 'original') fail('CONFLICT')
+      }
       // Decision R4: with project sheets ON, only a registered, active project may be reconciled.
       if (literalTrue(readProjectSheets)) {
         const registered = await trx.selectOne(PROJECT_TARGET, { tenant_id: context.tenantId, project_no: request.projectNo })
@@ -178,7 +182,7 @@ function build(options, internals = {}) {
         credentialGeneration: target.credential_generation,
         projectNo: request.projectNo, projectKeyTarget: request.projectKeyTarget, keyDefinitionDigest: target.key_definition_digest,
         mode: request.mode, pageSize: request.pageSize })
-      return { run: store.projectRun(run), locator: approved.envelope.locator, keyDefinition: approved.envelope.keyDefinition,
+      return { run: store.projectRun(run), projectControl: projectField?.control, locator: approved.envelope.locator, keyDefinition: approved.envelope.keyDefinition,
         targetRef: target.target_ref, planRevision: target.plan_digest,
         binding: Object.freeze({ ...context, credentialRef: target.credential_ref, credentialGeneration: target.credential_generation }),
         execution: { systemToken: material.systemToken, userId: material.userId } }
@@ -208,7 +212,8 @@ function build(options, internals = {}) {
         maxBindings: 1, maxOutstandingFlights: 1, maxWaitersPerFlight: 1, refreshTimeoutMs: timeoutMs })
       client.activate(prepared.binding)
       const reader = readbackModule.createYidaFormSearchReadback({ fetch: config.fetch, readEnablement })
-      const searchCondition = buildYidaReconcileSearchCondition({ projectKeyTarget: request.projectKeyTarget, projectNo: request.projectNo })
+      const searchCondition = buildYidaReconcileSearchCondition({ projectKeyTarget: request.projectKeyTarget,
+        projectNo: request.projectNo, projectControl: prepared.projectControl })
       const pageSignal = signal ?? new AbortController().signal
       for (let index = 0; index < request.pagesPerStep && run.status === 'running'; index += 1) {
         // Single flight, at least one second between two page reads (the only public throttle number).

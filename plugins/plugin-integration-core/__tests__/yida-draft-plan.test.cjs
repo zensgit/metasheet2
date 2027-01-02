@@ -515,6 +515,38 @@ test('actual allocation rejects invalid projects, incompatible roles and update 
     input([{ ...row(), instance: 'synthetic_instance' }], layout, allocation()), 'YIDA_DRAFT_PLAN')
 })
 
+test('raw project choices follow the configured project source and remain refused for split allocation', async () => {
+  const { yidaRawProjectConflict } = await compilerPromise
+  const layout = config()
+  layout.fieldMap[0].source = layout.businessKey[0] = 'project'
+  layout.fieldCatalog[0] = { ...layout.fieldCatalog[0], control: 'select', selection: { mode: 'raw' } }
+  const candidate = layout
+  assert.equal(yidaRawProjectConflict({ config: layout, allocation: { mode: 'original' } }, candidate), false)
+  assert.equal(yidaRawProjectConflict({ config: layout,
+    allocation: { mode: 'equal_integer', projectField: 'project', quantityField: 'quantity' } }, candidate), true)
+
+  const production = config()
+  production.fieldCatalog[0] = { ...production.fieldCatalog[0], control: 'radio', selection: { mode: 'raw' } }
+  assert.equal(yidaRawProjectConflict({ config: production, allocation: { mode: 'original' } }, production), false)
+  assert.equal(yidaRawProjectConflict({ config: production,
+    allocation: { mode: 'equal_integer', projectField: 'projectNo', quantityField: 'quantity' } }, production), true)
+})
+
+test('the draft compiler checks raw project allocation and keeps the approved source on its target', async () => {
+  const { compileYidaDraft, YidaDraftPlanError, yidaRawProjectConflict, compileYidaTargetDefinition } = await compilerPromise
+  const layout = config()
+  Object.assign(layout.fieldCatalog[0], { control: 'select', selection: { mode: 'raw' } })
+  assert.equal(compileYidaDraft(input([row()], layout)).plan.rows[0].payload.project, row().projectNo)
+  expectError(compileYidaDraft, YidaDraftPlanError, input([row()], layout, allocation()), 'YIDA_DRAFT_CONFIG')
+  const approved = { config: config(), allocation: { mode: 'original' } }
+  assert.equal(yidaRawProjectConflict(approved, compileYidaTargetDefinition(layout).rawFields), false)
+  const rebound = structuredClone(layout)
+  rebound.fieldMap[0].source = 'parentCode'
+  rebound.fieldMap[2].source = 'projectNo'
+  assert.equal(yidaRawProjectConflict(approved, rebound), true)
+  assert.equal(yidaRawProjectConflict(approved, [{ ...layout.fieldCatalog[0], source: 'parentCode' }]), true)
+})
+
 test('original and expanded plans accept exactly 100 rows and reject larger whole plans', async () => {
   const { compileYidaDraft, YidaDraftPlanError } = await modulePromise
   const rows = Array.from({ length: 101 }, (_, index) => row(`LINE-${index}`, 2))

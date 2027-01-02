@@ -136,6 +136,10 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     const close = q('sp-target-close')
     const calls = fetchSpy.mock.calls.length
     const expanded = () => panel.parentElement!.classList.contains('sp-yida-targets__overlay--maximized')
+    expect(toggle.getAttribute('aria-label')).toBe('最大化')
+    expect(close.getAttribute('aria-label')).toBe('关闭')
+    expect(toggle.querySelector('svg')).toBeTruthy()
+    expect(close.querySelector('svg')).toBeTruthy()
     // jsdom has no layout. Model the smaller maximum scrollTop of a taller viewport.
     let offset = 360
     Object.defineProperty(body, 'scrollTop', {
@@ -146,16 +150,15 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       set: (value: number) => { offset = value },
     })
 
-    expect(toggle.textContent).toBe('最大化')
     toggle.focus()
     await click('sp-target-resize')
     expect(expanded()).toBe(true)
-    expect(toggle.textContent).toBe('还原')
+    expect(toggle.getAttribute('aria-label')).toBe('还原')
     expect(document.activeElement).toBe(toggle)
     expect(body.scrollTop).toBe(100)
     await click('sp-target-resize')
     expect(expanded()).toBe(false)
-    expect(toggle.textContent).toBe('最大化')
+    expect(toggle.getAttribute('aria-label')).toBe('最大化')
     expect(body.scrollTop).toBe(360)
     expect(document.activeElement).toBe(toggle)
 
@@ -564,8 +567,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await readForm(slot, form)
     expect(q('sp-choice-mode-component0').value).toBe(identity ? 'original' : 'raw')
     await type('sp-choice-mode-component0', 'raw')
-    expect(q('sp-choice-component0').textContent?.includes('项目号用于查找宜搭已有记录')).toBe(identity)
-    expect(q('sp-target-preview-example').disabled).toBe(identity)
+    expect(q('sp-choice-component0').textContent?.includes('项目号用于查找宜搭已有记录')).toBe(false)
+    expect(q('sp-target-preview-example').disabled).toBe(false)
     await type('sp-choice-mode-component0', 'map')
     await type('sp-choice-options-component0', 'SYN-P1\nSYN-P2')
     await type('sp-choice-from-component0-0', 'SYN-P1')
@@ -579,6 +582,23 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await type('sp-choice-value-component0-0', 'SYN-P1')
     expect(box.textContent).not.toContain(reason)
     expect(result.textContent).toBe('匹配结果：SYN-P1')
+  })
+
+  it('does not inherit raw mode when a column is manually assigned the project meaning', async () => {
+    await open([1])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-1')
+    const form = catalog(1).fields
+    form[2].componentName = 'SelectField'
+    await readForm(1, form)
+    await type('sp-target-column-component1', '')
+    await type('sp-target-column-component2', 'column1')
+    await type('sp-choice-mode-component2', 'raw')
+    expect(q('sp-choice-mode-component2').value).toBe('raw')
+    await type('sp-target-meaning-component2', 'projectNo')
+    expect(q('sp-choice-mode-component2').value).toBe('original')
+    await type('sp-choice-mode-component2', 'raw')
+    expect(q('sp-choice-mode-component2').value).toBe('raw')
   })
 
   it('requires a manual meaning for conflicting primary fields and never overwrites the chosen column', async () => {
@@ -1103,7 +1123,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     })
 
     it.each([
-      ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', '来源值没有对应的宜搭选项，请补充对应关系或修改备料表中的值。除查重用的项目号外，也可在目标设置中改用「原样写入」。已选原样写入时，请检查长度和特殊字符。看不出是哪一列时，请先刷新页面。'],
+      ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', '来源值没有对应的宜搭选项，请补充对应关系或修改备料表中的值。也可在目标设置中改用「原样写入」。已选原样写入时，请检查长度和特殊字符。看不出是哪一列时，请先刷新页面。'],
       ['YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', '有必填的字段在备料表中是空的，请填写后重新预览。看不出是哪一列时，请先刷新页面，并检查当前视图里隐藏的列。'],
     ])('names the row to correct after %s, not an unfinished operation; every other refusal still hides the name', async (code, text) => {
       selectedIds.value = ['record1', 'record2']
@@ -1128,8 +1148,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       const empty = 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY'
       const unmapped = 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED'
       const genericEmpty = '有必填的字段在备料表中是空的，请填写后重新预览。看不出是哪一列时，请先刷新页面，并检查当前视图里隐藏的列。'
-      const genericOption = '来源值没有对应的宜搭选项，请补充对应关系或修改备料表中的值。除查重用的项目号外，也可在目标设置中改用「原样写入」。已选原样写入时，请检查长度和特殊字符。看不出是哪一列时，请先刷新页面。'
-      const optionText = (value: string) => `从当前页面的数据看，「类别」的值「${value}」没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。除查重用的项目号外，也可改用「原样写入」。如果这一行刚更新过，请先刷新页面。`
+      const genericOption = '来源值没有对应的宜搭选项，请补充对应关系或修改备料表中的值。也可在目标设置中改用「原样写入」。已选原样写入时，请检查长度和特殊字符。看不出是哪一列时，请先刷新页面。'
+      const optionText = (value: string) => `从当前页面的数据看，「类别」的值「${value}」没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。也可改用「原样写入」。如果这一行刚更新过，请先刷新页面。`
       const alert = (item: typeof a1) => item.card().querySelector('[role="alert"]')?.textContent
       function choices() {
         const { config } = setting(2)
@@ -1234,7 +1254,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         await click('sp-push-pick-2')
         fetchSpy.mockResolvedValueOnce(denied(unmapped, 422))
         await click('sp-push-preview')
-        expect(alert(b1)).toBe('从当前页面的数据看，「图号」的值「甲 」（首尾有空格）、「名称」的值「甲 」（首尾有空格）、「规格」的值「甲 」（首尾有空格）等 4 列没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。除查重用的项目号外，也可改用「原样写入」。如果这一行刚更新过，请先刷新页面。')
+        expect(alert(b1)).toBe('从当前页面的数据看，「图号」的值「甲 」（首尾有空格）、「名称」的值「甲 」（首尾有空格）、「规格」的值「甲 」（首尾有空格）等 4 列没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。也可改用「原样写入」。如果这一行刚更新过，请先刷新页面。')
       })
 
       it('cuts a value at 40 characters and withdraws it if the cell becomes hidden', async () => {

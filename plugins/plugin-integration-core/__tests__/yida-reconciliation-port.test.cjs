@@ -25,13 +25,13 @@ const CONTEXT = { tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'syn
 const LEDGER = 'integration_yida_delivery_ledger'
 const sha = (text) => crypto.createHash('sha256').update(text).digest('hex')
 
-async function registration(rawTarget) {
+async function registration(rawTarget, allocationMode = 'split', control = 'select') {
   const { createYidaTransformExample } = await plannerPromise
   const { compileYidaSendDraft } = await compilerPromise
   const config = { ...structuredClone(V2.rules), target: LOCATOR }
-  if (rawTarget) Object.assign(config.fieldCatalog.find(field => field.id === rawTarget), { control: 'select', selection: { mode: 'raw' } })
-  return compileYidaSendDraft({ config, rowsText: createYidaTransformExample().text,
-    allocation: { ...V2.allocation, projects: ['DEMO-P1', 'DEMO-P2'] } })
+  if (rawTarget) Object.assign(config.fieldCatalog.find(field => field.id === rawTarget), { control, selection: { mode: 'raw' } })
+  const allocation = allocationMode === 'original' ? { mode: 'original' } : { ...V2.allocation, projects: ['DEMO-P1', 'DEMO-P2'] }
+  return compileYidaSendDraft({ config, rowsText: createYidaTransformExample().text, allocation })
 }
 const remote = (index, project = 'DEMO-P1') => ({ formInstanceId: `FINST-${index}`, formUuid: LOCATOR.formUuid,
   formData: { project, drawingNo: `DRW-${index}`, partName: 'Synthetic part', materialGrade: 'Q235', versionNo: 'A' } })
@@ -39,7 +39,7 @@ const remote = (index, project = 'DEMO-P1') => ({ formInstanceId: `FINST-${index
 async function harness(options = {}) {
   const { createYidaReconciliationPortForTests } = await portPromise
   const memory = options.memory ?? createMemoryDb()
-  const compiled = await registration(options.rawTarget)
+  const compiled = await registration(options.rawTarget, options.allocationMode, options.control)
   const definition = compiled.keyDefinition
   const calls = []
   const violations = []
@@ -146,12 +146,33 @@ test('RC8: execution identity or key layout mismatch is CONFLICT before any netw
   assert.equal(off.calls.length, 0)
 })
 
-test('a raw key can participate in local comparison but cannot be the remote project filter', async () => {
+test('a raw non-project key can participate in local comparison but cannot be the remote project filter', async () => {
   const h = await harness({ rawTarget: 'materialGrade' })
   await assert.rejects(h.port.step(h.input({ projectKeyTarget: 'materialGrade' })), { code: 'YIDA_RECONCILE_CONFLICT' })
   assert.equal(h.calls.length, 0)
   assert.equal(h.memory.rows('integration_yida_reconciliation_runs').length, 0)
   assert.equal((await h.port.step(h.input())).counts.registered, 2)
+})
+
+test('an explicit raw project-number choice can be the remote project filter', async () => {
+  const h = await harness({ rawTarget: 'project', allocationMode: 'original' })
+  const view = await h.port.step(h.input())
+  assert.equal(view.status, 'completed')
+  assert.equal(view.counts.registered, 2)
+  assert.equal(view.counts.project_mismatch, 1)
+  assert.deepEqual(h.violations, [])
+})
+
+test('the registered project control selects the filter even for a custom target id', async () => {
+  for (const [control, componentName] of [['select', 'SelectField'], ['radio', 'RadioField']]) {
+    let filter
+    const h = await harness({ rawTarget: 'project', control, allocationMode: 'original', searchResponse(body) {
+      filter = JSON.parse(body.searchCondition)
+      return Response.json({ pageNumber: 1, totalCount: 0, data: [] })
+    } })
+    await h.port.step(h.input())
+    assert.deepEqual(filter, [{ key: 'project', value: 'DEMO-P1', type: 'ARRAY', operator: 'eq', componentName }])
+  }
 })
 
 test('RC8: decision R4 — with project sheets ON the project must be registered and active', async () => {
