@@ -555,6 +555,25 @@ test('expiry is exclusive from the earlier of data time and read start', async (
   }
 })
 
+test('the stored JSON contains lot balances, never the source row, location or reservation keys', async () => {
+  let persisted
+  const store = createStockPreparationInventoryStore({
+    now: () => end,
+    db: { transaction: fn => fn({ async insertOne(_table, row) {
+      persisted = row.inventory
+      return [row]
+    } }) },
+  })
+  const { input } = byBatch([{ AuxiliaryKey: 'size-S' }, { AuxiliaryKey: 'size-M' }])
+  const snapshot = await store.capture(input)
+  assert.equal(snapshot.complete, true)
+  assert.deepEqual(persisted, [{
+    erpMaterialInternalId: '11', erpMaterialCode: '0007', warehouse: 'W1', issueUnit: 'kg',
+    onHand: '8', reservedAlreadyDeducted: '2', netAvailable: '6', inTransit: '14', detailCount: 2,
+    batchCount: 1, batches: [{ batchNo: '001', detailCount: 2, onHand: '8', reserved: '2', netAvailable: '6' }],
+  }])
+})
+
 // Exercise the real structured db helper, including JSONB serialization and the transaction handle.
 test('only complete scans append, rollback preserves the last snapshot, and reads recheck scope and time', async () => {
   const rows = []
