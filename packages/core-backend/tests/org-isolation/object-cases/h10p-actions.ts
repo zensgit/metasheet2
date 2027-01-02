@@ -290,6 +290,8 @@ export const ACTION_CASES: ObjectCases = {
     }),
     [`POST ${ROW}/mvp-persist`]: onProject({
       ...ADMINS_ONLY,
+      // The archive refuses a key it does not know in its body before it looks at any object.
+      strictInput: { bodyOrgId: 'TABLE_ACTION_REQUEST_INVALID' },
       url: at('/mvp-persist'),
       // The persist adds its batch, lines and run beside what already carries the project number.
       objects: async (fx, set) => {

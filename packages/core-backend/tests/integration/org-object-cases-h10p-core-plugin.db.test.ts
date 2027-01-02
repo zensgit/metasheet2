@@ -139,12 +139,12 @@ describe.skipIf(!url)('MO-H10-P object cases: integration-core (core, calls of o
     expect(foreign).toContain('refused')
     expect(foreign).toBe(await answer(fx.orgs.b, 'runPipeline', { pipelineId: aboutNobody(mine.pipeline), dryRun: true }))
     expect(await everything()).toEqual(before)
-    // B runs its own, so the refusal is about whose pipeline it is. A's run reads A's record.
+    // B runs its own, so the refusal is about whose pipeline it is. A run that another plugin starts acts for no person, and
+    // a sheet is read for a person only (#7773): the own run gets as far as that read and is recorded as its organization's.
     for (const [set, owned] of [['b', theirs], ['a', mine]] as const) {
-      const result = await call(fx.orgs[set], 'runPipeline', { pipelineId: owned.pipeline, dryRun: true })
-      expect(JSON.stringify(result.preview?.records), JSON.stringify(result.preview?.errors)).toContain(`${fx.objects[set].marker}-name`)
-      expect((await fx.db.query('SELECT tenant_id FROM integration_runs WHERE id = $1', [result.run.id])).rows)
-        .toEqual([{ tenant_id: fx.orgs[set] }])
+      await expect(call(fx.orgs[set], 'runPipeline', { pipelineId: owned.pipeline, dryRun: true })).rejects.toMatchObject({
+        failureStage: 'read', details: { run: { tenantId: fx.orgs[set], pipelineId: owned.pipeline } },
+      })
     }
   })
 

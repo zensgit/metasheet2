@@ -45,7 +45,7 @@ export interface ObjectWrite extends SealedWrite {
    */
   names?: 'nothing'
   /** The route's own schema refuses a key it does not know in this place, before it looks at any object. */
-  strictInput?: { query?: string; body?: string }
+  strictInput?: { query?: string; body?: string; bodyOrgId?: string }
   /** How the refused request is turned into one about nobody, where its ids are not uuids or long digits. */
   nobody?: (request: { url: string; body: unknown }) => { url: string; body: unknown }
 }
@@ -270,7 +270,8 @@ export function describeObjectCases(title: string, cases: ObjectCases, options: 
               const reply = await write(actor, row, url, body, naming)
               const inputError = probe.rejectsNamedOrgId && naming?.[1] === 'orgId'
                 ? 'ORG_ID_NOT_ACCEPTED'
-                : naming && ((naming[0] !== 'headers' && probe.strictInput?.[naming[0]]) || namedInputError(row.key, naming))
+                : naming && ((naming.join(' ') === 'body orgId' && probe.strictInput?.bodyOrgId)
+                  || (naming[0] !== 'headers' && probe.strictInput?.[naming[0]]) || namedInputError(row.key, naming))
               if (probe.names === 'nothing') {
                 // Nothing of theirs is named, so the answer is free; the rows are not.
               } else if (naming && inputError) {

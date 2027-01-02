@@ -263,7 +263,7 @@ export function prepCases(chain: HandoffChain): ObjectCases {
         state: byColumn('integration_stock_prep_handoff', 'project_no', 'advanceProject'),
         // The registration the project's own organization is shown; `b`, which has no chain, is shown none.
         body: async (fx, set, objects) => {
-          const shown = await fx.call(set === 'b' ? 'bMember' : 'aMember', 'GET',
+          const shown = await fx.call(set === 'b' ? 'bAdmin' : 'aAdmin', 'GET',
             `/api/integration/stock-preparation/handoff?projectNo=${objects.ids.advanceProject}`)
           return {
             projectNo: objects.ids.advanceProject, fromStepKey: 'prep_entry',
