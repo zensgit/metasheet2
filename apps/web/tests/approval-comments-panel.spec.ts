@@ -104,6 +104,54 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+describe('approval comment edit mentions', () => {
+  async function startEdit(content: string, mentions: string[]) {
+    const original = comment({ id: 'edit-target', authorId: 'self', content, mentions })
+    listCommentsMock.mockResolvedValue({ comments: [original] })
+    updateCommentMock.mockResolvedValue({ comment: original })
+    const container = mount(ApprovalCommentsPanel, { instanceId: 'fixture', currentUserId: original.authorId })
+    await flushUi()
+    const edit = Array.from(container.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'Edit')
+    edit!.click()
+    await flushUi()
+    return container
+  }
+
+  async function saveEdit(container: HTMLDivElement, content: string, mentions: string[]) {
+    const textarea = container.querySelector('textarea')!
+    textarea.value = content
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    container.querySelector<HTMLButtonElement>('.meta-comment-composer__submit')!.click()
+    await flushUi()
+    expect(updateCommentMock).toHaveBeenCalledWith('edit-target', { content, mentions })
+  }
+
+  it('keeps an unnamed array-only mention without inserting its placeholder into the body', async () => {
+    const container = await startEdit('Draft', ['unlisted'])
+    const chip = container.querySelector('.meta-comment-composer__mention-chip')
+    expect(chip?.textContent).toContain('@Unknown user')
+    expect(chip?.textContent).not.toContain('unlisted')
+    await saveEdit(container, 'Revised', ['unlisted'])
+  })
+
+  it('keeps one chip per id and prefers the token label when merging both sources', async () => {
+    resolvedNames.set('inline', 'Renamed')
+    resolvedNames.set('extra', 'Reviewer')
+    const container = await startEdit('@[Original](inline) draft', ['inline', 'extra', 'extra'])
+    const chips = container.querySelectorAll('.meta-comment-composer__mention-chip')
+    expect(chips).toHaveLength(2)
+    expect(chips[0].textContent).toContain('@Original')
+    expect(chips[1].textContent).toContain('@Reviewer')
+    await saveEdit(container, '@[Original](inline) revised', ['inline', 'extra'])
+  })
+
+  it('drops only the mention whose token was removed', async () => {
+    const container = await startEdit('@[First](inline) @[Second](kept) draft', ['inline', 'extra'])
+    await saveEdit(container, '@[Second](kept) draft', ['kept', 'extra'])
+  })
+})
+
 describe('enableReactions gate mechanism (raw kit, positive control)', () => {
   it('reactions render when enableReactions=true (default) and do NOT render when false', async () => {
     const props = {
