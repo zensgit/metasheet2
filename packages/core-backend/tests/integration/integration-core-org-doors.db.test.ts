@@ -96,6 +96,19 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     expect((await fx.call('aMember', 'GET', root + '/pipelines')).text).toContain(marker)
   })
 
+  // What a pipeline, a reconciliation and the shortage report ask before they read a sheet for a person.
+  it("the host's sheet read authority answers for the organization the work is for, and for no other", async () => {
+    const { a, b } = fx.orgs
+    // Imported late: the fixture resets the module registry before it builds the server.
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    const ask = (org: string | null, actor: 'aMember' | 'bAdmin'): Promise<unknown> => {
+      const asked = () => plugin.services.multitableSheetReadAuthority!.authorize({ userId: fx.users[actor], sheetId: fx.objects.a.ids.sheet! })
+      return org === null ? asked() : tenantContext.runAsync(org, asked)
+    }
+    expect(await ask(a, 'aMember')).toMatchObject({ readableFieldIds: expect.any(Array) })
+    expect([await ask(b, 'bAdmin'), await ask(b, 'aMember'), await ask(null, 'aMember')]).toEqual([null, null, null])
+  })
+
   it('refuses another organization named in any integration request', async () => {
     const { a, b } = fx.orgs
     const staging = (tenantId: string) => tenantId + ':integration-core'
