@@ -378,7 +378,21 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
       ['automation 2', id => mergedMessage(id, null)],
       ['automation 1', id => fx.db.query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled)
         VALUES ($1, $2, 'rule', 'record.created', 'update_record', $3, false)`, [randomUUID(), sheet, JSON.stringify({ targetRecordId: id })])],
+      // What an event said when it happened: a run of a rule, a message to another system, one that waits for its turn.
+      ['automation 1', id => fx.db.query('INSERT INTO multitable_automation_executions (id, rule_id, sheet_id, status, trigger_event) VALUES ($1, $2, $3, $4, $5)',
+        [randomUUID(), rule, sheet, 'success', happened(id)])],
+      ['webhooks 1', id => fx.db.query('INSERT INTO multitable_webhook_deliveries (id, webhook_id, event, payload) VALUES ($1, $2, $3, $4)',
+        [randomUUID(), hook, 'record.updated', happened(id)])],
+      ['automation 1', id => fx.db.query('INSERT INTO meta_automation_outbox (id, event_type, payload, manifest_version, event_id) VALUES ($1, $2, $3, 1, $1)',
+        [randomUUID(), 'record.updated', happened(id)])],
+      ['AI runs 1', id => fx.db.query(`INSERT INTO multitable_ai_bulk_preview_cache (run_id, record_id, actor_id, sheet_id, field_id, preview_version, proposed_value, expires_at)
+        VALUES ($1, $2, 'somebody', $3, $4, 1, 'x', now())`, [randomUUID(), id, sheet, `${sheet}__status`])],
     ]
+    const happened = (id: string) => JSON.stringify({ sheetId: sheet, recordId: id })
+    const [rule, hook] = [randomUUID(), randomUUID()]
+    await fx.db.query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled)
+      VALUES ($1, $2, 'rule', 'record.created', 'update_record', '{}', false)`, [rule, sheet])
+    await fx.db.query(`INSERT INTO multitable_webhooks (id, name, url, created_by, org_id) VALUES ($1, 'hook', 'https://hook.test', 'somebody', $2)`, [hook, fx.orgs.a])
     const ids: string[] = []
     vi.stubEnv('MULTI_ORG_ENABLED', 'false')
     for (let count = 0; count <= cases.length; count += 1) {
@@ -390,34 +404,46 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     const [plain, ...held] = ids as [string, ...string[]]
     for (const [index, [, add]] of cases.entries()) await add(record(held[index]!))
     const tables = ['meta_links', 'meta_comments', 'multitable_attachments', 'record_permissions', 'meta_record_subscriptions',
-      'multitable_batch_pushes', 'multitable_batch_push_groups', 'meta_automation_batch_rows', 'meta_automation_batch_delivery_rows']
+      'multitable_batch_pushes', 'multitable_batch_push_groups', 'meta_automation_batch_rows', 'meta_automation_batch_delivery_rows',
+      'multitable_automation_executions', 'multitable_webhook_deliveries', 'meta_automation_outbox', 'multitable_ai_bulk_preview_cache']
     const hanging = async () => Promise.all([...tables.map(table => `SELECT to_jsonb(t) AS row FROM ${table} t`),
       `SELECT to_jsonb(r) AS row FROM meta_records r WHERE id IN (${held.map(id => `'${record(id)}'`).join(', ')})`]
       .map(async statement => (await fx.db.query(`${statement} ORDER BY 1`)).rows))
     const before = await hanging()
     const kept = { ...summary, found: ids.length, kept: held.length, attached: {
       comments: 2, links: 2, attachments: 1, permissions: 1, subscriptions: 1, values: 1, lock: 1, 'unsaved edits': 2, 'API writes': 1, history: 1,
-      'batch plans': 1, automation: 5,
+      'batch plans': 1, automation: 7, webhooks: 1, 'AI runs': 1,
     } }
     const { HARD_RULE_SPEC, readScanCatalog, runHardRuleCheck } = await import('../../src/org/hard-rule-scanner')
-    const query = fx.db.query.bind(fx.db)
-    const catalog = await readScanCatalog(query)
-    const messages = HARD_RULE_SPEC.checks.filter(({ id }) => /^x:meta_automation_batch_(delivery_)?rows\.(live_)?record_id$/.test(id))
-    /** What the readiness scan counts of the two names each row of a message has. */
-    const scanned = async () => Object.fromEntries(await Promise.all(messages.map(async (check) => {
-      const run = await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)
-      return [check.id, run.state === 'ran' ? run.counts : run]
-    })))
-    const clean = Object.fromEntries(['rows', 'delivery_rows'].flatMap(table => ['record_id', 'live_record_id'].map(column =>
-      [`x:meta_automation_batch_${table}.${column}`, { violations: 0, dangling: 0, unresolved: 0, listed: 0 }])))
-    expect(await scanned()).toEqual(clean)
+    const naming = ['x:meta_automation_batch_rows.record_id', 'x:meta_automation_batch_rows.live_record_id',
+      'x:meta_automation_batch_delivery_rows.record_id', 'x:meta_automation_batch_delivery_rows.live_record_id',
+      'json:multitable_automation_executions.trigger_event', 'json:multitable_webhook_deliveries.payload', 'json:meta_automation_outbox.payload',
+      'x:multitable_ai_bulk_preview_cache.record_id']
+    /** What the readiness scan counts of messages and events, run as it runs itself: compiling its statements takes longer than they do. */
+    const scanned = async () => {
+      const client = await fx.db.connect()
+      try {
+        await client.query('SET jit = off')
+        const query = client.query.bind(client) as typeof fx.db.query
+        const catalog = await readScanCatalog(query)
+        const counts: Record<string, unknown> = {}
+        for (const id of naming) {
+          const run = await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, HARD_RULE_SPEC.checks.find(check => check.id === id)!)
+          // The table of waiting events gets its organization from a later slice.
+          if (run.state === 'ran' || !id.includes('outbox')) counts[id] = run.state === 'ran' ? run.counts : run
+        }
+        return counts
+      } finally { client.release(true) }
+    }
+    const scannedBefore = await scanned()
+    for (const [id, counts] of Object.entries(scannedBefore)) expect(counts, id).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
     const lines: string[] = []
     const log = (message: string) => { lines.push(message) }
     const said = held.map((id, index) => `approval ${id} stays where it is: ${cases[index]![0]}`).sort()
     const [counted, toldBefore] = [await move({ apply: false, log }), lines.splice(0)]
     const done = await move({ apply: true, log })
     // Nobody has cleared anything away yet: what stayed behind names no row that lies in another organization by now.
-    expect(await scanned()).toEqual(clean)
+    expect(await scanned()).toEqual(scannedBefore)
     expect(counted).toEqual(kept)
     expect(toldBefore.sort()).toEqual(said)
     expect(done).toEqual({ ...kept, moved: 1 })
@@ -435,6 +461,10 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     await fx.db.query('DELETE FROM multitable_batch_pushes WHERE sheet_id = $1', [sheet])
     await fx.db.query('DELETE FROM meta_automation_batches WHERE id = $1', [batch])
     await fx.db.query('DELETE FROM automation_rules WHERE sheet_id = $1', [sheet])
+    await fx.db.query('DELETE FROM multitable_automation_executions WHERE rule_id = $1', [rule])
+    await fx.db.query('DELETE FROM multitable_webhooks WHERE id = $1', [hook])
+    await fx.db.query(`DELETE FROM meta_automation_outbox WHERE payload ->> 'sheetId' = $1`, [sheet])
+    await fx.db.query('DELETE FROM multitable_ai_bulk_preview_cache WHERE sheet_id = $1', [sheet])
     await fx.db.query('DELETE FROM meta_links WHERE field_id = $1', [`${sheet}__status`])
     await fx.db.query('DELETE FROM oapi_write_audit WHERE sheet_id = $1', [sheet])
     await fx.db.query('UPDATE multitable_attachments SET deleted_at = now() WHERE sheet_id = $1', [sheet])
@@ -456,8 +486,7 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
       'meta_record_yjs_control.record_id': 'counted while it holds edits the row does not have',
       'meta_record_yjs_states.record_id': 'made from the row, and not opened again for the one that takes its place',
       'meta_record_yjs_updates.record_id': 'made from the row, and not opened again for the one that takes its place',
-      'multitable_ai_bulk_preview_cache.record_id': 'a cache',
-      'dingtalk_person_deliveries.record_id': 'says what a message was about when it was sent',
+      'dingtalk_person_deliveries.record_id': 'says what a message was about when it was sent, and the scan only lists it',
       'attendance_report_projection_anchors.projection_record_id': pluginRows,
       'integration_yida_setting_operations.record_id': pluginRows,
     }
@@ -474,16 +503,11 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     const { NAMES_A_RECORD_IN_JSON } = await import('../../scripts/move-approval-projection-rows')
     const { HARD_RULE_SPEC } = await import('../../src/org/hard-rule-scanner')
     const ticket = 'the ticket an approval was asked for: a row of a sheet of the after-sales plugin'
-    const then = 'what an event said when it happened'
     const notCounted: Record<string, string> = {
       'approval_instances.metadata': ticket,
       'approval_instances.subject_snapshot': ticket,
-      'meta_automation_outbox.payload': then,
-      'multitable_automation_executions.trigger_event': then,
-      'multitable_webhook_deliveries.payload': then,
       'multitable_automation_approval_bridges.trigger_event': 'names the same row as record_id',
       'multitable_automation_suspensions.trigger_event': 'names the same row as record_id',
-      'meta_recovery_archive_derived_effects.link_invalidations': 'rows a recovery had to tell others about; the recovered one is record_id',
     }
     const names = HARD_RULE_SPEC.checks.flatMap(check => (check.kind === 'json' && check.paths.some(([, target]) => target === 'record')
       && !/^(integration_)?stock_prep_/.test(check.table) ? [`${check.table}.${check.column}`] : []))
