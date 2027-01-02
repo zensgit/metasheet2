@@ -1131,6 +1131,24 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
       [ids().rec(index), JSON.stringify(cells)])
   }
 
+  it('approves a fresh draft after an empty cell is cleared, while the stale draft stays refused', async () => {
+    await registerProject()
+    const parent = ids().fld('parent')
+    await editSource(0, { [parent]: '' })
+    const value = boundRow(0)
+    const [row] = JSON.parse(value.rowsText) as Row[]
+    value.rowsText = JSON.stringify([{ ...row, parentCode: '' }])
+    const old = await fixture(value)
+    // The empty business key and outgoing payload are identical, but the source check sees a change.
+    await editSource(0, { [parent]: null })
+    await rejected(first.service.approve(old.request), 'CONFLICT')
+    const fresh = await draftOf(second, boundRow(0), 'synthetic-fresh-confirmation')
+    expect(fresh.operationId).not.toBe(old.draft.operationId)
+    await second.service.approve(fresh)
+    expect(await tableRows(APPROVAL)).toHaveLength(1)
+    expect(await tableRows(LEDGER)).toHaveLength(0)
+  })
+
   it('checks a manual sheet quantity at approval, replay and admission', async () => {
     await registerProject()
     const quantity = (n: number) => editSource(0, { [ids().fld('qty')]: n })
