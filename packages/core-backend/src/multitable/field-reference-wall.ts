@@ -229,7 +229,7 @@ export interface TargetReference {
 
 /**
  * What is named together has to belong together: the sheet to its base, the record and the columns to the sheet, all of
- * it to the organization. What `stored` names in the same words may be gone.
+ * it to the organization. What `stored` names in the same words may be gone, but what of it is there has to fit as well.
  */
 export async function assertTargetReferences(
   query: ObjectOrgQuery, sheetId: string, targets: readonly TargetReference[], stored: readonly TargetReference[] = [],
@@ -238,9 +238,23 @@ export async function assertTargetReferences(
   const said = ({ sheetId: sheet = null, baseId: base = null, recordId: record = null, fieldIds }: TargetReference): string =>
     JSON.stringify([sheet, base, record, [...fieldIds].sort()])
   const before = new Set(stored.map(said))
-  const named = targets.filter(target => !before.has(said(target)))
-  if (!named.length) return
+  const [kept, named] = [true, false].map(known => targets.filter(target => before.has(said(target)) === known))
+  if (!targets.length) return
   const { actingOrgId } = await actingForSheet(query, sheetId)
+  if (kept.length) {
+    const { rows } = await query(
+      `SELECT 1 FROM jsonb_to_recordset($1::jsonb) AS t("sheetId" text, "baseId" text, "recordId" text, "fieldIds" jsonb)
+        WHERE EXISTS (SELECT 1 FROM meta_sheets s LEFT JOIN meta_bases b ON b.id = s.base_id
+                       WHERE s.id = coalesce(t."sheetId", $2) AND (b.org_id IS DISTINCT FROM $3
+                          OR (s.base_id IS DISTINCT FROM t."baseId" AND EXISTS (SELECT 1 FROM meta_bases named WHERE named.id = t."baseId"))))
+           OR EXISTS (SELECT 1 FROM meta_records r WHERE r.id = t."recordId" AND r.sheet_id IS DISTINCT FROM coalesce(t."sheetId", $2))
+           OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(t."fieldIds") named JOIN meta_fields f ON f.id = named
+                       WHERE f.sheet_id IS DISTINCT FROM coalesce(t."sheetId", $2)) LIMIT 1`,
+      [JSON.stringify(kept), sheetId, actingOrgId ?? null],
+    )
+    if (rows.length) throw new CrossOrgReferenceError()
+  }
+  if (!named.length) return
   const { rows } = await query(
     `SELECT count(*)::int AS found FROM jsonb_to_recordset($1::jsonb) AS t("sheetId" text, "baseId" text, "recordId" text, "fieldIds" jsonb)
       JOIN meta_sheets s ON s.id = coalesce(t."sheetId", $2) AND s.deleted_at IS NULL
