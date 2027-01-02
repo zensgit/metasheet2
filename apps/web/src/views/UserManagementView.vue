@@ -1613,13 +1613,13 @@ import { readOnboardingSettings, type OnboardingSettings } from './userOnboardin
 import { useOnboardingFocus } from './useOnboardingFocus'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
-import { adminAccessCapabilitiesState } from '../composables/adminAccessCapabilities'
 import { onAuthSessionSwitch, parseJwtPayload, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
 import { useLocale } from '../composables/useLocale'
 import { useOrgOptionLabel } from '../composables/useOrgOptionLabel'
 import { userRecycleLabel, type UserRecycleLabelKey } from './userRecycleLabels'
 import { sanitizeCsvCell, sanitizeCsvRow } from '../utils/csvFormulaCell'
+import { useFeatureFlags } from '../stores/featureFlags'
 import { adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
 import { apiFetch, authHeaders } from '../utils/api'
 import { subscribeToLocationChanges } from '../utils/browserLocation'
@@ -1973,6 +1973,7 @@ type InitialUserNavigation = {
 }
 
 const auth = useAuth()
+const { hasFeature } = useFeatureFlags()
 const { hasAdminAccess } = auth
 
 const adminAllowed = hasAdminAccess()
@@ -2554,7 +2555,7 @@ const attendanceOrgHint = computed(() => {
   const { attendanceOrgId: chosen, attendanceGroupId, defaultShiftId } = createForm.value
   // An attendance group or shift brings its organisation, whether or not this page can name it.
   if (!chosen && (attendanceGroupId || defaultShiftId)) return '所属组织：没有单独选择时，按考勤组或默认班次所属的组织。'
-  const strict = adminAccessCapabilitiesState.multiOrgStrict === true
+  const strict = hasFeature('multiOrgStrict')
   const unnamed = strict ? '不指定组织时加入当前组织。' : '不指定组织时不会写入组织归属。'
   const hint = attendanceOrgOptionsFailed.value
     ? `组织列表暂不可用；${unnamed}`
