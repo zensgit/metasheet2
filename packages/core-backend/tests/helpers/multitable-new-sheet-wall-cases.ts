@@ -6,7 +6,8 @@ const REFUSED = { ok: false, error: { code: 'CROSS_ORG_REFERENCE', message: 'The
 
 /**
  * A new sheet has an id nobody knows, so nobody names it on purpose. An old setting still can: one that names a sheet which is
- * gone and comes again. Here a field of another organization gets to name the new sheet right before the wall looks.
+ * gone and comes again. Here a field of another organization gets to name the new sheet right before the wall looks, or, if
+ * nothing looks, right before the sheet is stored: without the wall the request is then answered as done.
  */
 export function newSheetWallCases(get: () => MultiOrgFixture, setStrict: (strict: boolean) => void): void {
   const requests = {
@@ -58,7 +59,7 @@ export function newSheetWallCases(get: () => MultiOrgFixture, setStrict: (strict
         ...client,
         query: async (...args: unknown[]) => {
           const [sql, params] = args as [unknown, unknown[] | undefined]
-          if (typeof sql === 'string' && sql.includes('NOT EXISTS (SELECT 1 FROM meta_sheets WHERE id = $1)') && !named.has(params![0])) {
+          if (typeof sql === 'string' && /NOT EXISTS \(SELECT 1 FROM meta_sheets WHERE id = \$1\)|INSERT INTO meta_sheets\s/.test(sql) && !named.has(params![0])) {
             named.add(params![0])
             await db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, 'Old link', 'link', $3, 1)`,
               [`fld_named_${randomUUID()}`, objects.b.ids.sheet, { foreignSheetId: params![0] }])
@@ -68,7 +69,7 @@ export function newSheetWallCases(get: () => MultiOrgFixture, setStrict: (strict
       }))) as never)
       try {
         const reply = await ask()
-        expect(named.size > 0).toBe(strict)
+        expect(named.size).toBeGreaterThan(0)
         if (!strict) expect(reply.status, reply.text).toBeLessThan(300)
         else {
           expect([reply.status, reply.data]).toEqual([422, REFUSED])
