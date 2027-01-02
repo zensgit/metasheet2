@@ -396,9 +396,10 @@ function assertAdmissions(context: BirthContext, roleCodes: readonly string[]): 
   }
 }
 
-async function tryOrgLock(tx: AuthorizationInputTx, key: string): Promise<void> {
+async function tryOrgLock(tx: AuthorizationInputTx, key: string, shared = false): Promise<void> {
   const result = await tx.query(
-    'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired',
+    shared ? 'SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0)) AS acquired'
+      : 'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired',
     [key],
   )
   if (result.rows.length !== 1) invalid('birth_org_lock_result')
@@ -409,12 +410,14 @@ async function tryOrgLock(tx: AuthorizationInputTx, key: string): Promise<void> 
 
 /**
  * From another organization an account is made only where nobody administers yet. One at a time for an organization: of two
- * that ask at once the other one is busy, and asked again it reads the administrator the first one made.
+ * that ask at once the other one is busy, and asked again it reads the administrator the first one made. What an organization
+ * makes itself goes on side by side, but not beside one that is made for it from elsewhere.
  */
 async function admitOtherOrg(tx: AuthorizationInputTx, context: BirthContext): Promise<void> {
-  if (!context.attendanceOrgId || !context.actingOrgId || context.attendanceOrgId === context.actingOrgId) return
-  await tryOrgLock(tx, firstAdministratorLockKey(context.attendanceOrgId))
-  if (await hasAdministratorInUse((sql, params) => tx.query(sql, params), context.attendanceOrgId)) throw new OrgAdministersItselfError()
+  if (!context.attendanceOrgId || !context.actingOrgId) return
+  const own = context.attendanceOrgId === context.actingOrgId
+  await tryOrgLock(tx, firstAdministratorLockKey(context.attendanceOrgId), own)
+  if (!own && await hasAdministratorInUse((sql, params) => tx.query(sql, params), context.attendanceOrgId)) throw new OrgAdministersItselfError()
 }
 
 async function admitShift(

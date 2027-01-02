@@ -871,6 +871,38 @@ suite('the account of a person is administered from their own organization (real
         await refused(at, [item])
       })
 
+      it.each(['from elsewhere', 'by the organization itself'])('one that is made %s is not overtaken by the other kind, and what the organization makes itself goes on side by side', async (firstOne) => {
+        const at = await people.org()
+        const colleague = await administrator([org])
+        const elsewhere = () => named(at, { roleId: 'admin' })
+        const itself = (item: object = { roleId: 'admin' }, actor = colleague.id) => born('alone', item, (test) => test.set('x-org', at).set('x-actor', actor))
+        const [ask, askBeside] = firstOne === 'from elsewhere' ? [elsewhere, itself] : [itself, elsewhere]
+        const { one, two } = await people.whileHeld('nobody', async (holder) => {
+          await holder.query('SELECT 1 FROM orgs WHERE org_id = $1 FOR UPDATE', [at])
+          const first = ask()
+          expect(await untilWaiting(1, first)).toBe(true)
+          const second = await askBeside()
+          await holder.query('COMMIT')
+          return { one: await first, two: second }
+        })
+        expect(one.account, one.text).toMatchObject({ home: at, orgs: [at], roles: ['admin'] })
+        expect([two.status, two.code, two.account], two.text).toEqual([409, 'AUTHORIZATION_INPUT_BUSY', undefined])
+        await refused(at, [{ roleId: 'admin' }])
+        expect(await accountsOf(at)).toBe(1)
+
+        const another = await administrator([org])
+        const both = await people.whileHeld('nobody', async (holder) => {
+          await holder.query('SELECT 1 FROM orgs WHERE org_id = $1 FOR UPDATE', [at])
+          const first = itself({})
+          expect(await untilWaiting(1, first)).toBe(true)
+          const second = itself({}, another.id)
+          expect(await untilWaiting(2, second)).toBe(true)
+          await holder.query('COMMIT')
+          return [await first, await second]
+        })
+        expect(both.map(({ status }) => status)).toEqual([200, 200])
+      })
+
       it('an administrator who comes while the request waits closes it', async () => {
         const [at, item] = [await people.org(), { roleId: 'admin' }]
         const asked = await people.whileHeld(DIRECTORY_ADMIN, async (holder) => {

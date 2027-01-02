@@ -226,7 +226,7 @@ function makeTx(plan: AuthorizationInputPlan): AuthorizationInputTx {
       if (text.startsWith('SELECT set_config')) return { rows: [{}] }
       if (text.includes("role_id = 'admin' FOR SHARE")) return { rows: harness.child ? [{ role_id: 'admin' }] : [] }
       if (text.includes('FROM role_permissions')) return { rows: harness.codes.map((permission_code) => ({ permission_code })) }
-      if (text === 'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired') {
+      if (/^SELECT pg_try_advisory_xact_lock(_shared)?\(hashtextextended\(\$1, 0\)\) AS acquired$/.test(text)) {
         if (harness.orgResult === 'rows') return { rows: [{ acquired: true }, { acquired: false }] }
         if (harness.orgResult === 'bad') return { rows: [{ acquired: 'yes' }] }
         return { rows: [{ acquired: harness.orgResult }] }
@@ -487,13 +487,19 @@ describe('createAdminUserBirthCommand', () => {
     harness.orgResult = false
     await expect(elsewhere()).rejects.toMatchObject({ name: 'AuthorizationInputBusyError', busyReason: 'lock_timeout' })
     expect([asked(), harness.inserts]).toEqual([-1, []])
-    // The organization that acts, and compatibility mode, where none is given: neither the lock nor the question.
-    for (const actingOrgId of [ORG, null]) {
+    // The organization that acts shares the lock and is asked nothing. Compatibility mode, where none is given, has neither.
+    const SHARED = LOCK.replace('_lock(', '_lock_shared(')
+    for (const [actingOrgId, shared] of [[ORG, [[firstAdministratorLockKey(ORG)]]], [null, []]] as const) {
       reset()
       harness.administered = true
       await birth(input({ attendanceOrgId: ORG, actingOrgId }))
       expect([statements().indexOf(LOCK), asked(), harness.inserts.length]).toEqual([-1, -1, 1])
+      expect(harness.sql.filter((call) => flat(call.sql) === SHARED).map((call) => call.params)).toEqual(shared)
     }
+    reset()
+    harness.orgResult = false
+    await expect(birth(input({ attendanceOrgId: ORG, actingOrgId: ORG }))).rejects.toMatchObject({ name: 'AuthorizationInputBusyError' })
+    expect(harness.inserts).toEqual([])
   })
 
   it('maps a false rollout try to the rollout busy error and a malformed result to the protocol code', async () => {

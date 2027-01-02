@@ -41,7 +41,10 @@ export async function hasAdministratorInUse(query: OrgQuery, orgId: string): Pro
   return rows.length > 0
 }
 
-/** Held by whoever makes an account in this organization from another one, from the question above to the commit. */
+/**
+ * Held by whoever makes an account in this organization, to the commit: alone from another organization, which asks the
+ * question above behind it, and shared from this one.
+ */
 export function firstAdministratorLockKey(orgId: string): string {
   return JSON.stringify(['org-first-administrator-v1', orgId])
 }
