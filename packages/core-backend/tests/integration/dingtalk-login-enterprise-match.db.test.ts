@@ -404,6 +404,26 @@ suite('a sign-in with DingTalk stays inside the enterprise it came from (real ta
       await refused(() => activate(who, userId), NO_ACCOUNT)
     })
 
+    it('is refused when their membership ends before the session is written, and they go on waiting', async () => {
+      setting({ DINGTALK_CORP_ID: source.tenantKey })
+      const { who, userId } = await admitted(source)
+      // The membership the activation writes ends at once, as when somebody else ends it in that moment.
+      await people.q(`CREATE FUNCTION end_membership_at_once() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN UPDATE user_orgs SET is_active = false WHERE user_id = NEW.user_id AND org_id = NEW.org_id; RETURN NULL; END $$`)
+      try {
+        await people.q(`CREATE TRIGGER end_membership_at_once AFTER INSERT OR UPDATE OF is_active ON user_orgs
+          FOR EACH ROW WHEN (NEW.is_active AND NEW.user_id = '${userId}') EXECUTE FUNCTION end_membership_at_once()`)
+        await refused(() => activate(who, userId), NO_ACCOUNT)
+      } finally {
+        await people.q('DROP TRIGGER IF EXISTS end_membership_at_once ON user_orgs')
+        await people.q('DROP FUNCTION end_membership_at_once()')
+      }
+      expect(await people.q('SELECT activation_status FROM users WHERE id = $1', [userId])).toEqual([{ activation_status: 'pending_activation' }])
+      expect(await people.q('SELECT count(*)::int AS n FROM user_sessions WHERE user_id = $1', [userId])).toEqual([{ n: 0 }])
+      // Nothing else stood in the way.
+      expect((await activate(who, userId)).status).toBe(200)
+    })
+
     it('is refused when the enterprise is not in force', async () => {
       const suspended = await people.org()
       const at = await connect(suspended, `app-${uid()}`)
@@ -443,10 +463,10 @@ suite('a sign-in with DingTalk stays inside the enterprise it came from (real ta
       setting({ DINGTALK_AUTH_REQUIRE_GRANT: required })
       const { who, user } = await known()
       if (RECORDS[record] !== null) await people.grant(user.id, RECORDS[record])
-      const records = () => people.q('SELECT enabled FROM user_external_auth_grants WHERE local_user_id = $1', [user.id])
+      const records = () => people.q('SELECT enabled, granted_by, created_at, updated_at FROM user_external_auth_grants WHERE local_user_id = $1', [user.id])
       const sessions = () => people.q('SELECT count(*)::int AS n FROM user_sessions WHERE user_id = $1', [user.id])
       const before = await records()
-      expect(before).toEqual(RECORDS[record] === null ? [] : [{ enabled: RECORDS[record] }])
+      expect(before.map((row) => row.enabled)).toEqual(RECORDS[record] === null ? [] : [RECORDS[record]])
       const refusal = answers[record]
       if (refusal) {
         await refused(() => login(surface, who), refusal)
@@ -456,7 +476,8 @@ suite('a sign-in with DingTalk stays inside the enterprise it came from (real ta
         expect([answer.status, answer.body.data?.user.id]).toEqual([200, user.id])
         expect(await sessions()).toEqual([{ n: 1 }])
       }
-      // A sign-in writes no record of its own for a person who is known.
+      // A sign-in writes no record for a person who is known, and changes nothing of the one there is: not whether it is
+      // on, not who gave it, not when.
       expect(await records()).toEqual(before)
     })
   })
