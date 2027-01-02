@@ -1,5 +1,5 @@
 import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirectoryEnterpriseRegistration } from './connection-disable'
-import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, isDirectoryAdmitting, resolveDirectorySourceRefusal } from './org-directory-sources'
+import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, isDirectoryAdmitting, isDirectoryConnectionInUse, resolveDirectorySourceRefusal } from './org-directory-sources'
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
 import { belongsElsewhereRowSql, isHomeOrgElsewhere, isSingleHomeEnforced, refusingOutsideHome } from '../org/home-org'
@@ -3067,7 +3067,7 @@ function inUseNoteOf(error: unknown): string | undefined {
 }
 
 const DIRECTORY_NOT_ADMITTING =
-  'This directory cannot bring people into its organization now: the organization is not active, or the enterprise is not in force there'
+  'This directory cannot bring people into its organization now: the organization is not active, the connection is switched off, or the enterprise is not in force there'
 
 export async function updateDirectoryIntegration(
   integrationId: string,
@@ -6826,7 +6826,8 @@ async function applyDirectoryAccountBindInTransaction(
   // way #4521 already does for brand-new admissions.
   const orgId = await resolveDirectoryAccountOrgId(client, account.integration_id)
   const strict = isMultiOrgStrict()
-  if (strict && !await isDirectoryAdmitting(client, orgId, [account.integration_id])) {
+  // The connection row is locked above, so what is judged here stays so until the link is written.
+  if (strict && !await isDirectoryConnectionInUse(client, orgId, account.integration_id)) {
     throw new DirectoryConflictError(DIRECTORY_NOT_ADMITTING)
   }
   // The identity is stored without a confirmation only with an account that is made here and waits for activation: its

@@ -645,6 +645,116 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
     })
   })
 
+  describe('a connection that is switched off', () => {
+    const switchConnection = (at: SeededDirectorySource, status: 'active' | 'inactive') =>
+      people.q('UPDATE directory_integrations SET status = $2, sync_enabled = $3 WHERE id = $1', [at.integrationId, status, status === 'active'])
+    const recorded = async (): Promise<unknown> => (await people.q('SELECT count(*)::int AS n FROM audit_logs'))[0].n
+
+    /** What a change needs, on a connection of its own, and the confirmation of it, made while the connection was on. */
+    async function confirmedOn(kind: string) {
+      const { purpose } = CHANGES[kind]
+      const at = await people.connection(org)
+      const [who, account] = [await owner(), await people.account(at)]
+      if (purpose === 'login_grant_enable') {
+        await people.identity(who.id, account)
+        await people.link(account.id, who.id)
+        await people.grant(who.id, false)
+      }
+      const confirm = () => verify(who.token, asks(account, purpose, at))
+      const answer = await confirm()
+      expect([answer.status, answer.body.error?.code]).toEqual([200, undefined])
+      return { at, who, account, confirm, proof: answer.body.data.proof as string }
+    }
+    /** A link is refused before its confirmation is looked at; the permission is refused like one without a confirmation. */
+    const REFUSAL: Record<string, string> = {
+      'a link': 'DIRECTORY_BIND_FAILED', 'a link in a batch': 'DIRECTORY_BATCH_BIND_FAILED',
+      'the permission': REFUSED, 'the permission of several': REFUSED,
+    }
+
+    it.each(['external_identity_bind', 'login_grant_enable'] as const)('no confirmation is made for it (%s)', async (purpose) => {
+      const at = await people.connection(org)
+      const [who, account] = [await owner(), await people.account(at)]
+      await people.identity(who.id, account)
+      await people.link(account.id, who.id)
+      await switchConnection(at, 'inactive')
+      const answer = await verify(who.token, asks(account, purpose, at))
+      expect([answer.status, answer.body]).toEqual([403, refusalOf('SECURITY_ACTION_CONNECTION_NOT_PERMITTED')])
+      expect(await people.q('SELECT 1 FROM security_action_challenges WHERE user_id = $1', [who.id])).toEqual([])
+    })
+
+    it.each(Object.keys(CHANGES))('%s: a confirmation made before is refused and kept, and holds once the connection is on again', async (kind) => {
+      const { run } = CHANGES[kind]
+      const made = await confirmedOn(kind)
+      await switchConnection(made.at, 'inactive')
+      const before = await recorded()
+      await refused(() => run(made, made.proof), 409, REFUSAL[kind])
+      expect([await recorded(), await stateOf(made.proof)]).toEqual([before, 'issued'])
+
+      await switchConnection(made.at, 'active')
+      const answer = await run(made, made.proof)
+      expect([answer.status, answer.body.error?.code, answer.body.data?.failed ?? []]).toEqual([200, undefined, []])
+      expect([await permissionOf(made.who), await stateOf(made.proof)]).toEqual([true, 'consumed'])
+    })
+
+    it.each(Object.keys(CHANGES))('%s: a confirmation that expired meanwhile does not hold once the connection is on again', async (kind) => {
+      const { run } = CHANGES[kind]
+      const made = await confirmedOn(kind)
+      await switchConnection(made.at, 'inactive')
+      const old = await remade(made.proof, madeAgo(400_000))
+      await switchConnection(made.at, 'active')
+      await refused(() => run(made, old))
+    })
+
+    it.each(Object.keys(CHANGES))('%s: waits for a switching off that is under way, and judges the connection after it', async (kind) => {
+      const { run } = CHANGES[kind]
+      const made = await confirmedOn(kind)
+      const watch = new Pool({ connectionString: process.env.DATABASE_URL, max: 2 })
+      const holder = await watch.connect()
+      let answer: Answer
+      try {
+        await holder.query('BEGIN')
+        await holder.query(`UPDATE directory_integrations SET status = 'inactive', sync_enabled = false WHERE id = $1`, [made.at.integrationId])
+        const running = Promise.resolve(run(made, made.proof))
+        for (const until = Date.now() + 4_000; ;) {
+          const { rows } = await watch.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)
+          if (rows[0].n >= 1) break
+          if (Date.now() > until) throw new Error('the request did not wait for the connection')
+          await new Promise((done) => setTimeout(done, 20))
+        }
+        await holder.query('COMMIT')
+        answer = await running
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined)
+        holder.release()
+        await watch.end()
+      }
+      expect([answer.status, answer.body.error?.code]).toEqual([409, REFUSAL[kind]])
+      expect([await permissionOf(made.who), await stateOf(made.proof)]).toEqual([kind.startsWith('a link') ? undefined : false, 'issued'])
+    }, 30_000)
+
+    it('writes no link that needs no confirmation either, and admits nobody', async () => {
+      const at = await people.connection(org)
+      const [who, account, unlinked] = [await owner(), await people.account(at), await people.account(at)]
+      await people.identity(who.id, account)
+      await people.link(account.id, who.id)
+      await people.grant(who.id, true)
+      await switchConnection(at, 'inactive')
+      await refused(() => link(account, who), 409, 'DIRECTORY_BIND_FAILED')
+      const before = await people.written()
+      const admitted = await send('post', `/directory/accounts/${unlinked.id}/admit-user`, { name: unlinked.name, email: unlinked.email })
+      expect([admitted.status, await people.written()]).toEqual([409, before])
+    })
+
+    it('is not there for a batch of the member comparison', async () => {
+      const made = await confirmedOn('the permission')
+      await switchConnection(made.at, 'inactive')
+      const before = await recorded()
+      await refused(() => send('post', `/directory/integrations/${made.at.integrationId}/member-batch`,
+        { action: 'grant', members: [{ externalUserId: made.account.ext, selectionKey: '0'.repeat(64) }] }), 404, 'DIRECTORY_MEMBER_BATCH_FAILED')
+      expect([await recorded(), await stateOf(made.proof)]).toEqual([before, 'issued'])
+    })
+  })
+
   describe('the operator script that repairs an identity', () => {
     const scripted = () => import('../../src/auth/dingtalk-identity-repair')
     const saidBy = (run: Promise<unknown>) => run.then(() => 'done', (error: Error) => error.message)

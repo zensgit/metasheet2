@@ -205,6 +205,26 @@ export async function isDirectoryAdmitting(
   return result.rows.length > 0
 }
 
+/**
+ * Whether the connection is in use for giving somebody a way to sign in: it is switched on, and it admits as above. One
+ * predicate for the confirmation that is made, the confirmation that is used and the link that is written; a paused
+ * connection is confirmed for and written with by none of them, whether or not it still synchronizes. `hold`: it stays so
+ * until the transaction ends.
+ */
+export async function isDirectoryConnectionInUse(
+  reader: { query: (sql: string, params?: unknown[]) => Promise<{ rows: readonly unknown[] }> },
+  orgId: string,
+  connectionId: string,
+  hold = false,
+): Promise<boolean> {
+  const { rows } = await reader.query(
+    `SELECT 1 FROM directory_integrations
+      WHERE org_id = $1 AND id = $2::uuid AND status = 'active'${hold ? ' FOR SHARE' : ''}`,
+    [orgId, connectionId],
+  )
+  return rows.length > 0 && isDirectoryAdmitting(reader, orgId, [connectionId], hold)
+}
+
 // ---- source rows ------------------------------------------------------------------------------------------------
 
 export interface DirectorySourceState {

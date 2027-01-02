@@ -7,7 +7,7 @@
  * who confirms, and the transaction that carries the change out takes its targets from here as well.
  */
 import { createHash } from 'node:crypto'
-import { isDirectoryAdmitting } from '../directory/org-directory-sources'
+import { isDirectoryConnectionInUse } from '../directory/org-directory-sources'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import type {
   SecurityActionHandedOverTarget, SecurityActionTargetRequest, SecurityActionTargetResolution,
@@ -69,14 +69,27 @@ export async function readPermissionTargets(
   return targets
 }
 
-/** The directory account of the request, when it is one of the session's organization and its enterprise is in force there. */
+/** Those of the targets whose connection is in use, which it then stays until the transaction ends. */
+export async function holdTargetsInUse(
+  executor: Queryable, targets: readonly SecurityActionHandedOverTarget[],
+): Promise<SecurityActionHandedOverTarget[]> {
+  const orgOf = new Map(targets.map((target) => [target.connectionId, target.orgId]))
+  const inUse = new Set<string>()
+  // One connection after the other, in one order, so that two requests do not wait for each other.
+  for (const connectionId of [...orgOf.keys()].sort()) {
+    if (await isDirectoryConnectionInUse(executor, orgOf.get(connectionId)!, connectionId, true)) inUse.add(connectionId)
+  }
+  return targets.filter((target) => inUse.has(target.connectionId))
+}
+
+/** The directory account of the request, when it is one of the session's organization and its connection is in use there. */
 async function requestedTarget(executor: Queryable, request: SecurityActionTargetRequest): Promise<SecurityActionHandedOverTarget | null> {
   const target = request.directoryAccountId === null ? null : await readLinkTarget(executor, request.directoryAccountId)
   if (!target || target.connectionId !== request.connectionId || target.orgId !== request.orgId) return null
-  return await isDirectoryAdmitting(executor, target.orgId, [target.connectionId]) ? target : null
+  return await isDirectoryConnectionInUse(executor, target.orgId, target.connectionId) ? target : null
 }
 
-// One answer for an account that does not exist, is another organization's, has left or is not in force.
+// One answer for an account that does not exist, is another organization's, has left or whose connection is not in use.
 const NOT_PERMITTED: SecurityActionTargetResolution = Object.freeze({ ok: false, refused: 'connection_not_permitted' })
 
 export async function resolveLinkTarget(executor: Queryable, request: SecurityActionTargetRequest): Promise<SecurityActionTargetResolution> {

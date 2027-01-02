@@ -179,6 +179,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'PUT /api/admin/directory/integrations/:integrationId/identity',
     'GET /api/admin/directory/integrations/:integrationId/inactive-linked',
     'GET /api/admin/directory/integrations/:integrationId/manager-coverage',
+    // Strict mode: its `grant` action takes no proof and is not supported; a permission goes through
+    // `POST /api/admin/users/dingtalk-grants/bulk` with `proofs`.
     'POST /api/admin/directory/integrations/:integrationId/member-batch',
     'GET /api/admin/directory/integrations/:integrationId/member-comparison',
     'GET /api/admin/directory/integrations/:integrationId/review-items',

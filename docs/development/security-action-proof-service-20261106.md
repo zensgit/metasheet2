@@ -32,7 +32,21 @@ stored for them. The administrator sends the proof with the change
 
 Without a proof, and with one that does not hold, these changes are refused with
 `409 LOGIN_IDENTITY_CONFIRMATION_REQUIRED` and nothing is written; the answer does not say whether a
-proof was missing or what is wrong with it. The other two purposes are not available. Outside strict
+proof was missing or what is wrong with it. The other two purposes are not available.
+
+`POST /api/admin/directory/integrations/:integrationId/member-batch` takes no proof. In strict mode its
+`grant` action is not supported: every member whose permission is off is answered `skipped`, with a message
+that the account's owner has to confirm, and nothing is written. The permission is given through
+`POST /api/admin/users/dingtalk-grants/bulk` with `proofs`.
+
+Only `dingtalk-grants/bulk` limits the number of proofs (50, `400 CONFIRMATION_BATCH_TOO_LARGE`) and takes
+effect for all of its users or for none. `batch-bind` commits each entry of `bindings` on its own: an entry
+that is refused leaves the others in effect, and the request has no limit on proofs.
+
+A connection is in use while its `status` is `active`; whether it synchronizes makes no difference. No proof
+is made for a connection that is not in use, none is consumed, and no link is written with it. A proof made
+before the connection was switched off is refused meanwhile and stays `issued`: once the connection is
+active again it can be used, if it has not expired and its target is unchanged. Outside strict
 multi-organization mode every verify request is refused before any data is read, the table receives no
 row, and no change asks for a proof.
 

@@ -8,7 +8,7 @@
 import type { AccessGraphTransactionClient, LockedAccessGraphUser } from '../directory/access-graph-mutex'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { AccountLinkRefusedError } from './account-link-refusal'
-import { readLinkTarget, readPermissionTargets } from './security-action-directory-target'
+import { holdTargetsInUse, readLinkTarget, readPermissionTargets } from './security-action-directory-target'
 import type { SecurityActionHandedOverInput } from './security-action-proof'
 
 const PROVIDER = 'dingtalk'
@@ -19,8 +19,9 @@ export function isProofSent(proof: unknown): boolean {
 }
 
 /**
- * How many confirmations one request may bring. Each one is read and consumed on its own while the transaction of the
- * whole batch holds its rows, so a batch stays small; it still takes effect as a whole or not at all.
+ * How many confirmations one `dingtalk-grants/bulk` request may bring. Each one is read and consumed on its own while the
+ * transaction of the whole batch holds its rows, so a batch stays small; it still takes effect as a whole or not at all.
+ * `batch-bind` commits each entry on its own and is not limited by this.
  */
 export const MAX_CONFIRMATIONS_PER_REQUEST = 50
 
@@ -71,7 +72,9 @@ export async function consumeLinkConfirmation(
   await client.query(`SELECT 1 FROM user_external_identities WHERE provider = $1 AND local_user_id = $2 FOR UPDATE`, [PROVIDER, owner.id])
   await lockPermissions(client, [owner.id])
   const target = await readLinkTarget(client as Queryable, directoryAccountId)
-  await consumeProof(client as Queryable, { proof, purpose: 'external_identity_bind', lockedUser: owner, targets: target ? [target] : [] })
+  // The connection is judged again here: it may have been paused since the owner confirmed. The proof then stays unused.
+  const targets = await holdTargetsInUse(client as Queryable, target ? [target] : [])
+  await consumeProof(client as Queryable, { proof, purpose: 'external_identity_bind', lockedUser: owner, targets })
 }
 
 /** The permission to sign in, for several people, each with the proof they gave. */
@@ -81,10 +84,13 @@ export async function consumePermissionConfirmations(
 ): Promise<void> {
   const userIds = people.map(({ owner }) => owner.id)
   const targets = await readPermissionTargets(client as Queryable, userIds, { hold: true })
+  // As for a link: a connection that was switched off since the owner confirmed stands for nothing now.
+  const inUse = new Set(await holdTargetsInUse(client as Queryable, [...targets.values()].flat()))
   await lockPermissions(client, userIds)
   for (const { owner, proof } of people) {
     await consumeProof(client as Queryable, {
-      proof, purpose: 'login_grant_enable', lockedUser: owner, targets: targets.get(owner.id) ?? [],
+      proof, purpose: 'login_grant_enable', lockedUser: owner,
+      targets: (targets.get(owner.id) ?? []).filter((target) => inUse.has(target)),
     })
   }
 }
