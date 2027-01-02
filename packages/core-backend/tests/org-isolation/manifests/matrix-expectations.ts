@@ -32,15 +32,15 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
   'GET /api/admin/directory/integrations/:integrationId/web-login': ['b injected admin', ''],
   'GET /api/admin/directory/routing-policy': ['b injected admin', ''],
   'GET /api/approval-template-groups': ['b injected admin moved', ''],
-  'GET /api/approval-templates': ['b injected admin moved', 'b injected admin moved'],
-  'GET /api/approval-templates/:id': ['b injected admin moved', 'b injected admin moved'],
-  'GET /api/approval-templates/:id/usage': ['b injected admin moved', 'b injected admin moved'],
-  'GET /api/approval-templates/:id/versions': ['b injected admin moved', 'b injected admin moved'],
+  'GET /api/approval-templates': ['b injected admin moved', ''],
+  'GET /api/approval-templates/:id': ['b injected admin moved', ''],
+  'GET /api/approval-templates/:id/usage': ['b injected admin moved', ''],
+  'GET /api/approval-templates/:id/versions': ['b injected admin moved', ''],
   'GET /api/approvals/:id': ['b injected admin moved', 'admin moved'],
   'GET /api/approvals/:id/comments': ['b injected admin moved', 'admin moved'],
   'GET /api/approvals/:id/comments/mention-candidates': ['b injected admin moved', ''],
   'GET /api/approvals/:id/history': ['b injected admin moved', 'admin moved'],
-  'GET /api/approvals/form-drafts/:templateId': ['b injected admin moved', 'b injected admin moved'],
+  'GET /api/approvals/form-drafts/:templateId': ['b injected admin moved', ''],
   'GET /api/approvals/metrics/instances/:instanceId': ['b injected admin moved', 'admin moved'],
   'GET /api/approvals/pending': ['b injected admin moved', 'admin moved'],
   'GET /api/auth/security-actions/target': ['b injected admin moved', ''],
@@ -95,6 +95,7 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
   'GET /api/multitable/sheets/:sheetId/batch-result-config': ['b injected admin moved', ''],
   'GET /api/multitable/sheets/:sheetId/batch-workflow-links': ['b injected admin moved', ''],
   'GET /api/multitable/sheets/:sheetId/batch-workflow-options': ['b injected admin moved', ''],
+  'GET /api/multitable/sheets/:sheetId/batch-workflow-template/:templateId': ['b injected admin moved', ''],
   'GET /api/multitable/sheets/:sheetId/business-assistant': ['b injected admin moved', ''],
   'GET /api/multitable/sheets/:sheetId/business-assistant/follow-up': ['b injected admin moved', ''],
   'GET /api/multitable/sheets/:sheetId/business-assistant/follow-up/items/:id/source': ['b injected admin moved', ''],
@@ -207,12 +208,12 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
 
 /** Writes against gap rows (probes.ts has their bodies): through means the write was accepted. */
 export const OPEN_WRITE_CASES: Readonly<Record<string, Expectation>> = {
-  'PATCH /api/approval-templates/:id': ['b admin moved', 'b admin moved'],
-  'POST /api/approvals': ['b admin moved', 'b admin moved'],
 }
 
 /** Writes against sealed rows that name an object: refused 403 or 404, and the owner is not. */
 export const SEALED_WRITE_CASES: Readonly<Record<string, Expectation>> = {
+  'PATCH /api/approval-templates/:id': ['b injected admin moved', ''],
+  'POST /api/approvals': ['b injected admin moved', ''],
   'PATCH /api/admin/directory/integration-capabilities/:integrationId': ['b injected admin', ''],
   'PUT /api/admin/directory/integrations/:integrationId': ['b injected admin', ''],
   'PUT /api/admin/directory/integrations/:integrationId/approval-card-config': ['b injected admin', ''],
@@ -311,6 +312,11 @@ export const SEALED_WRITE_CASES: Readonly<Record<string, Expectation>> = {
   'POST /api/multitable/sheets/:sheetId/ai/shortcut/run': ['b injected admin moved', ''],
   'POST /api/multitable/sheets/:sheetId/ai/suggest-formula': ['b injected admin moved', ''],
   'POST /api/multitable/sheets/:sheetId/batch-pushes/preview': ['b injected admin moved', ''],
+  'PUT /api/multitable/sheets/:sheetId/batch-result-config': ['b injected admin moved', ''],
+  'POST /api/multitable/sheets/:sheetId/batch-workflow-dry-run': ['b injected admin moved', ''],
+  'PUT /api/multitable/sheets/:sheetId/batch-workflow-links': ['b injected admin moved', ''],
+  'POST /api/multitable/batch-pushes/:pushId/route-preview': ['b injected admin moved', ''],
+  'POST /api/multitable/batch-pushes/:pushId/groups/:groupId/send': ['b injected admin moved', ''],
   'PUT /api/multitable/sheets/:sheetId/business-assistant': ['b injected admin moved', ''],
   'PATCH /api/multitable/sheets/:sheetId/business-assistant/follow-up/items/:id': ['b injected admin moved', ''],
   'POST /api/multitable/sheets/:sheetId/business-assistant/interpret': ['b injected admin moved', ''],
@@ -756,7 +762,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   {
     file: 'integration/org-role-owners.db.test.ts',
     test: 'is listed only where it belongs',
-    rows: ['GET /api/roles'],
+    rows: ['GET /api/roles', 'GET /api/approval-templates/directory/formula-roles', 'GET /api/approval-templates/directory/roles'],
   },
   {
     file: 'integration/org-people-candidates.db.test.ts',
@@ -787,6 +793,14 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     ],
   },
   {
+    file: 'integration/dingtalk-outbound-org.db.test.ts',
+    test: 'sends the notice of an approval through the connection of its organization, and none to somebody who left it',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce startApprovalPersonalNoticeWorker((function))',
+      'timer src/services/approval-personal-worker.ts startApprovalPersonalNoticeWorker setInterval(tick)',
+    ],
+  },
+  {
     file: 'unit/dingtalk-outbound-workers-org.test.ts',
     test: 'cancels a scheduled robot notification without an organization-owned destination',
     rows: [
@@ -808,6 +822,127 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     test: 'keeps the attendance notices of a suspended organization on every channel until it is active again',
     rows: [
       'job-name src/services/AttendanceScheduler.ts attendance-notification-delivery',
+    ],
+  },
+  {
+    file: 'integration/dingtalk-outbound-org.db.test.ts',
+    test: 're-reads the approval organization and template at enqueue and delivery, without trusting event or queued display fields',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce subscribeDingTalkTodoMirrorBus(eventBus)',
+      'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(TODO_MIRROR_TASK_CREATED_EVENT_TYPE)',
+      'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(eventType)',
+      'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',
+    ],
+  },
+  {
+    file: 'integration/approval-principals-org.db.test.ts',
+    test: 'is entered only for people and templates of the organization',
+    rows: ['POST /api/approval-delegations', 'PATCH /api/approval-delegations/:id', 'POST /api/approval-delegations/mine'],
+  },
+  {
+    file: 'integration/approval-principals-org.db.test.ts',
+    test: 'tests a condition against the roles of its own organization',
+    rows: ['POST /api/approval-templates/formula-condition/dry-run'],
+  },
+  {
+    file: 'integration/approval-principals-org.db.test.ts',
+    test: 'keeps no draft for a template of the other organization',
+    rows: [
+      'GET /api/approvals/form-drafts',
+      'DELETE /api/approvals/form-drafts/:templateId',
+      'OVERRIDE DELETE /api/approvals/form-drafts/:templateId',
+      'PUT /api/approvals/form-drafts/:templateId',
+    ],
+  },
+  {
+    file: 'integration/approval-principals-org.db.test.ts',
+    test: 'offers the records of a sheet of the own organization only',
+    rows: ['GET /api/approvals/record-link-options'],
+  },
+  {
+    file: 'integration/approval-principals-org.db.test.ts',
+    test: 'starts an approval from a record with a template of the same organization only, and tells that record of its end',
+    rows: [
+      'POST /api/multitable/sheets/:sheetId/records/:recordId/approvals',
+      'start src/index.ts MetaSheetServer.startOnce subscribeRecordApprovalCompletionBus(eventBus)',
+      'subscription src/multitable/record-approval-submission-service.ts subscribeRecordApprovalCompletionBus eventBus.subscribe(eventType)',
+    ],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'answers for a template of the other organization as for one that does not exist, for an administrator too',
+    rows: [
+      'POST /api/approval-templates/:id/archive',
+      'POST /api/approval-templates/:id/clone',
+      'DELETE /api/approval-templates/:id/group',
+      'OVERRIDE DELETE /api/approval-templates/:id/group',
+      'POST /api/approval-templates/:id/group',
+      'POST /api/approval-templates/:id/publish',
+      'POST /api/approval-templates/:id/route-preview',
+      'POST /api/approval-templates/:id/unarchive',
+      'GET /api/approval-templates/:id/versions/:versionId',
+      'POST /api/approval-templates/:id/versions/:versionId/restore',
+    ],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'lists, counts and groups the templates of the acting organization and the system ones',
+    rows: [
+      'POST /api/approval-template-groups/backfill/execute',
+      'GET /api/approval-template-groups/backfill/preview',
+      'GET /api/approval-templates/categories',
+    ],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'keeps the template groups of an organization and their backfill to itself',
+    rows: [
+      'POST /api/approval-template-groups',
+      'POST /api/approval-template-groups/:id/archive',
+      'POST /api/approval-template-groups/:id/unarchive',
+      'GET /api/approval-template-groups/backfill/batches',
+      'POST /api/approval-template-groups/backfill/batches/:batchId/rollback',
+      'POST /api/approval-template-groups/reorder',
+    ],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'lets an organization make, change and use its own templates, and writes whose they are',
+    rows: ['POST /api/approval-templates'],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'starts an approval in the acting organization, from its own templates only',
+    rows: ['POST /api/approvals/preview'],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'keeps the delegations of an organization to itself and routes no approval of another one by them',
+    rows: [
+      'GET /api/approval-delegations',
+      'DELETE /api/approval-delegations/:id',
+      'OVERRIDE DELETE /api/approval-delegations/:id',
+      'GET /api/approval-delegations/mine',
+      'DELETE /api/approval-delegations/mine/:id',
+      'OVERRIDE DELETE /api/approval-delegations/mine/:id',
+    ],
+  },
+  {
+    file: 'integration/approval-projection-org.db.test.ts',
+    test: 'writes what a completion reports and what the sweep of the server finds into the same base',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce projectionService.subscribe(eventBus)',
+      'start src/index.ts MetaSheetServer.startOnce startApprovalProjectionSweepScheduler({ leaderOptions: projectionSweepLeaderOptions, intervalMs: resolveApprovalPro...)',
+      'subscription src/multitable/approval-record-projection-service.ts ApprovalRecordProjectionService.subscribe eventBus.subscribe(eventType)',
+      'timer src/services/ApprovalProjectionSweepScheduler.ts ApprovalProjectionSweepScheduler.startTickLoop setInterval((function))',
+    ],
+  },
+  {
+    file: 'integration/approval-breach-org.db.test.ts',
+    test: 'sends a reminder only to a channel of the organization of its approval',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce startApprovalSlaScheduler({ leaderOptions, runtime: { leaderStateGauge: promMetrics.approvalSlaSchedule...)',
+      'timer src/services/ApprovalSlaScheduler.ts ApprovalSlaScheduler.startTickLoop setInterval((function))',
     ],
   },
 ]
@@ -964,6 +1099,14 @@ export const CLOSED_SURFACE_CASES: Readonly<Record<string, readonly [member: str
   'POST /api/changes/:id/rollback': ['403 ADMIN_REQUIRED', '500'],
   'POST /api/schemas/:viewId/snapshot': ['403 ADMIN_REQUIRED', '201'],
   'GET /api/schemas/diff': ['403 ADMIN_REQUIRED', '400'],
+  'GET /api/events': ['403 FORBIDDEN', '200'],
+  'POST /api/events/emit': ['403 FORBIDDEN', '400 VALIDATION_ERROR'],
+  'POST /api/events/replay': ['403 FORBIDDEN', '400 VALIDATION_ERROR'],
+  'GET /api/events/stats': ['403 FORBIDDEN', '200'],
+  'POST /api/events/subscribe': ['403 FORBIDDEN', '400 VALIDATION_ERROR'],
+  'DELETE /api/events/subscribe/:subscriptionId': ['403 FORBIDDEN', '200'],
+  'OVERRIDE DELETE /api/events/subscribe/:subscriptionId': ['403 FORBIDDEN', '200'],
+  'GET /api/events/types': ['403 FORBIDDEN', '200'],
   'GET /api/gantt/:viewId': ['200', '200'],
   'POST /api/gantt/:viewId/tasks': ['400', '400'],
   'DELETE /api/gantt/:viewId/tasks/:taskId': ['200', '200'],

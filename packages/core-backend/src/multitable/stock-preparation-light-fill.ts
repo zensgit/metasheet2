@@ -11,13 +11,16 @@ export type FillRole = {
   }[]
 }
 
+export function isValidLeadTimeDays(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
 function filled(field: FillRole['fields'][number], value: unknown, timeZone: string): boolean {
   if (value == null || (typeof value === 'string' && !value.trim())) return false
   switch (field.type) {
     case 'boolean': return typeof value === 'boolean'
     case 'number':
-      return typeof value === 'number' && Number.isFinite(value) &&
-        (!field.leadTimeDays || (Number.isSafeInteger(value) && value >= 0))
+      return field.leadTimeDays ? isValidLeadTimeDays(value) : typeof value === 'number' && Number.isFinite(value)
     case 'date': return isValidDateOnlyInput(value, timeZone)
     case 'select': return typeof value === 'string' && field.options?.has(value) === true
     case 'string':

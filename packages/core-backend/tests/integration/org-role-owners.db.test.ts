@@ -92,7 +92,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
 
   const managed = (actor: ActorKey): Use[] => [
     { name: 'a new name', actor, refusal: UNKNOWN_CUSTOM, send: role => change(actor, role, { name: `renamed ${randomUUID().slice(0, 8)}` }) },
-    { name: 'other codes', actor, refusal: UNKNOWN_CUSTOM, send: role => change(actor, role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'] }) },
+    { name: 'other codes', actor, refusal: UNKNOWN_CUSTOM, send: role => change(actor, role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'], expectedPermissionCodes: ['stock-prep:read'] }) },
     { name: 'a project sheet', actor, refusal: UNKNOWN_CUSTOM, send: async (role) => {
       const { createStockPrepMembersHostPort } = await import('../../src/services/stock-preparation-members-host')
       const work = createStockPrepMembersHostPort().grantCustomRoleProjectSheets({
@@ -225,15 +225,16 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   })
 
   it('the page attaches it by project only when it belongs here', async () => {
-    const attach = (actor: ActorKey, role: string) => fx.call(actor, 'POST', `${MEMBERS}/custom-roles/${role}/project-targets`, { body: { projectNos: ['ABSENT-1'] } })
+    const attach = (actor: ActorKey, role: string) => fx.call(actor, 'POST', `${MEMBERS}/custom-roles/${role}/project-targets`,
+      { body: { projectNos: ['ABSENT-1'], expectedTargetIds: { 'ABSENT-1': randomUUID() } } })
     for (const role of [roles.theirs, roles.nobodys, roles.unknown]) expect(said(await attach('delegate', role))).toEqual(UNKNOWN_CUSTOM)
     // Its own role is found: the refusal is about the project.
-    expect((await attach('delegate', roles.ours)).status).toBe(409)
+    expect(said(await attach('delegate', roles.ours))).toEqual({ status: 409, code: 'STOCK_PREPARATION_PROJECT_ABSENT' })
   })
 
   it('answers another organization the same while people there hold it, and while they are changing it', async () => {
     const send = async (role: string) => {
-      const reply = await change('delegate', role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'] })
+      const reply = await change('delegate', role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'], expectedPermissionCodes: ['stock-prep:read'] })
       return { ...said(reply), text: reply.text.replaceAll(role, 'the role') }
     }
     const unknown = await send(roles.unknown)
@@ -307,7 +308,9 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     const used = [roles.ours, roles.theirs]
     for (const role of used) await reset(role)
     await q('UPDATE roles SET approval_usable = true WHERE id = ANY($1::text[])', [used])
-    const names: Record<string, string[]> = {}
+    // The member holds both roles, including an old grant from the other organization.
+    // A role nobody holds would be skipped before the owner check, so could not prove it.
+    await q('INSERT INTO user_roles (user_id, role_id) SELECT $1, unnest($2::text[])', [member, used])
     for (const role of used) {
       const template = await fx.call('aMember', 'POST', '/api/approval-templates', { body: {
         key: `preview-${randomUUID()}`, name: 'Preview',
@@ -328,10 +331,12 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       const preview = () => fx.call('aMember', 'POST', `/api/approval-templates/${template.data.id}/route-preview`, { body: { sampleFormData: { summary: 'x' } } })
       const replies = [await preview(), await compatibility(preview)]
       for (const reply of replies) expect(reply.status, reply.text).toBe(200)
-      names[role] = replies.map(reply => reply.data.route[0].assignees[0].name)
+      const seat = { id: role, name: 'made', assignmentType: 'role' }
+      expect(replies[1].data.route[0].assignees).toEqual([seat])
+      if (role === roles.ours) expect(replies[0].data.route[0].assignees).toEqual([seat])
+      else expect(replies[0].data).toEqual({ route: [], truncated: true })
     }
-    // Strict mode, then compatibility mode. Without a name the page shows the id that stands in the template.
-    expect(names).toEqual({ [roles.ours]: ['made', 'made'], [roles.theirs]: [roles.theirs, 'made'] })
+    for (const role of used) await reset(role)
   })
 
   it('leaves the changes of another organization out of the recent changes of the page', async () => {

@@ -9,6 +9,11 @@ import {
 
 const poolQuery = vi.hoisted(() => vi.fn())
 vi.mock('../../src/db/pg', () => ({ query: poolQuery, transaction: vi.fn() }))
+const mode = vi.hoisted(() => ({ strict: false }))
+vi.mock('../../src/org/multi-org-mode', async (original) => ({
+  ...await original<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => mode.strict,
+}))
 
 describe('directory member-group projection', () => {
   it('refuses a YiDa operator role when creating or editing directory defaults', async () => {
@@ -57,6 +62,33 @@ describe('directory member-group projection', () => {
       memberGroupDefaultRoleAssignmentsCount: 1,
       memberGroupDefaultNamespaceAdmissionsCount: 1,
     })
+  })
+
+  it('names the organization of the connection when it makes a group, instead of leaving that to the database', async () => {
+    const project = async () => {
+      const made: Array<{ sql: string; params: unknown[] }> = []
+      const query = async (sql: string, params: unknown[] = []) => {
+        if (!sql.includes('INSERT INTO platform_member_groups')) return { rows: [] }
+        made.push({ sql, params })
+        return { rows: [{ id: 'group' }] }
+      }
+      await __directorySyncInternalsForTests.syncProjectedDepartmentMemberGroupsInTransaction(
+        { query }, [{ externalDepartmentId: 'dept', marker: 'dingtalk-sync-group:dir-1:dept', name: 'Test', memberUserIds: [] }],
+        { orgId: 'org-b', defaultRoleIds: [], defaultNamespaces: [], heldUserIds: new Set() }, 'system:test',
+      )
+      expect(made).toHaveLength(1)
+      return made[0]!
+    }
+    mode.strict = true
+    try {
+      const { sql, params } = await project()
+      expect(sql).toMatch(/updated_at, org_id\s*\)\s*VALUES \(.*, \$4\)/)
+      expect(params).toHaveLength(4)
+      expect(params[3]).toBe('org-b')
+    } finally { mode.strict = false }
+    const { sql, params } = await project()
+    expect(sql).not.toContain('org_id')
+    expect(params).toHaveLength(3)
   })
 
   it('projects a selected department subtree to linked local users', () => {

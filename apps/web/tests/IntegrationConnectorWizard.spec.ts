@@ -9,6 +9,12 @@ vi.mock('../src/utils/api', () => ({
   apiGet: vi.fn(),
 }))
 
+const features = vi.hoisted(() => ({ on: new Set<string>() }))
+vi.mock('../src/stores/featureFlags', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/stores/featureFlags')>()
+  return { ...actual, useFeatureFlags: () => ({ ...actual.useFeatureFlags(), hasFeature: (key: string) => features.on.has(key) }) }
+})
+
 import IntegrationConnectorWizard from '../src/components/integration/IntegrationConnectorWizard.vue'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -74,6 +80,7 @@ describe('IntegrationConnectorWizard', () => {
     app?.unmount()
     app = null
     host.remove()
+    features.on.clear()
   })
 
   function mountWizard(props: { open: boolean; initialKind?: 'sql' | 'http' | 'k3' | 'plm' | 'yida' | null }): void {
@@ -669,14 +676,15 @@ describe('IntegrationConnectorWizard', () => {
     expect(document.querySelector('[data-testid="connector-wizard-object"]')).not.toBeNull()
   })
 
-  it('reuses the same data source id when registration fails after the data source exists', async () => {
+  it.each([['the one it asked for', undefined], ['the one the server gave it', 'ds-from-the-server']])(
+    'registers the data source by %s, again after a failure', async (_which, given) => {
     apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
       if (String(url).startsWith('/api/integration/external-systems') && method === 'GET') {
         return jsonResponse({ ok: true, data: [] })
       }
       if (url === '/api/data-sources/test' && method === 'POST') return jsonResponse({ ok: true, data: { success: true } })
-      if (url === '/api/data-sources' && method === 'POST') return jsonResponse({ ok: true })
+      if (url === '/api/data-sources' && method === 'POST') return jsonResponse({ ok: true, ...(given ? { data: { id: given } } : {}) })
       if (String(url).includes('/schema')) return jsonResponse({ ok: true, data: { tables: [{ name: 'orders' }], views: [] } })
       if (url === '/api/integration/external-systems' && method === 'POST') return nameConflictResponse()
       throw new Error(`unexpected apiFetch ${method} ${url}`)
@@ -694,7 +702,7 @@ describe('IntegrationConnectorWizard', () => {
 
     expect(postedBodies('/api/data-sources')).toHaveLength(1)
     expect(postedBodies('/api/data-sources/test')).toHaveLength(1)
-    const createdId = (postedBodies('/api/data-sources')[0] as { id: string }).id
+    const createdId = given ?? (postedBodies('/api/data-sources')[0] as { id: string }).id
     const upserts = postedBodies('/api/integration/external-systems') as Array<Record<string, unknown>>
     expect(upserts).toHaveLength(2)
     expect(upserts[0].connectionId).toBe(createdId)
@@ -706,6 +714,32 @@ describe('IntegrationConnectorWizard', () => {
     expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent?.trim()).toBe('已有同名连接，请换一个名称。')
     expect(saved).not.toHaveBeenCalled()
     expect((document.querySelector('[data-testid="connector-wizard-sql-name"]') as HTMLInputElement).value).toBe('Plant Orders')
+  })
+
+  it.each([['names none', {}], ['names an empty one', { id: '' }]])(
+    'binds nothing and creates no second data source in strict organization mode when the answer %s', async (_which, data) => {
+    features.on.add('multiOrgStrict')
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (String(url).startsWith('/api/integration/external-systems') && method === 'GET') return jsonResponse({ ok: true, data: [] })
+      if (url === '/api/data-sources/test' && method === 'POST') return jsonResponse({ ok: true, data: { success: true } })
+      if (url === '/api/data-sources' && method === 'POST') return jsonResponse({ ok: true, data }, 201)
+      return jsonResponse({ ok: true, data: { tables: [{ name: 'orders' }], views: [] } })
+    })
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+    fillSqlForm('Plant Orders')
+    const submit = () => document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement
+    submit().click()
+    await flushUi(16)
+
+    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent ?? 'nothing').toContain('数据源已创建，但没有拿到它的编号')
+    expect(submit().disabled).toBe(true)
+    submit().click()
+    await flushUi(16)
+    expect(postedBodies('/api/data-sources')).toHaveLength(1)
+    expect(postedBodies('/api/integration/external-systems')).toHaveLength(0)
+    expect(apiFetchMock.mock.calls.some(([url]) => String(url).includes('/schema'))).toBe(false)
   })
 
   it('shows that HTTP can be used in a flow only when that metadata says so', async () => {

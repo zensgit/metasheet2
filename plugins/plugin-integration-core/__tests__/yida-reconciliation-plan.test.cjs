@@ -165,7 +165,10 @@ test('RC5: completion, total-count change and the run page budget', async () => 
   const { yidaReconcileCompletion, YIDA_RECONCILE_LIMITS } = await planPromise
   const step = (patch) => yidaReconcileCompletion({ pageNumber: 1, pageSize: 50, recordCount: 50, totalCount: 120, totalCountFirst: 120, ...patch })
   assert.deepEqual(step({}), { done: false, errorCode: null })
-  assert.deepEqual(step({ recordCount: 49 }), { done: true, errorCode: null }, 'short page')
+  for (const [pageNumber, recordCount] of [[1, 49], [2, 0], [3, 19]]) {
+    assert.deepEqual(step({ pageNumber, recordCount }), { done: true, errorCode: 'BUDGET' })
+  }
+  assert.deepEqual(step({ pageNumber: 3, recordCount: 20 }), { done: true, errorCode: null })
   assert.deepEqual(step({ pageNumber: 3, recordCount: 50, totalCount: 150, totalCountFirst: 150 }), { done: true, errorCode: null }, 'last page by count')
   assert.deepEqual(step({ recordCount: 10, totalCount: 121 }), { done: true, errorCode: 'TOTAL_CHANGED' })
   assert.deepEqual(step({ recordCount: 0, totalCount: 0, totalCountFirst: 0 }), { done: true, errorCode: null }, 'empty project')

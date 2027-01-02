@@ -24,7 +24,7 @@ import { sheetAuditOrg } from '../audit/audit-org'
 import type { EventBus } from '../integration/events/event-bus'
 import { operatorFieldPermissionCreatedBy } from '../services/stock-preparation-field-permissions'
 import { deriveCapabilities, type MultitableCapabilities, type ResolvedRequestAccess } from './access'
-import { isApprovalProjectionBaseId } from './approval-projection-constants'
+import { isApprovalProjectionBase } from './approval-projection-constants'
 import {
   acquireCanonicalSheetFencesInOrder,
   assertNoActiveWriterBlock,
@@ -466,7 +466,7 @@ function defaultMintId(prefix: 'sheet' | 'fld' | 'view'): string {
  */
 export async function assertSourceIsNotSystemSheet(query: QueryFn, source: { id: string; baseId: string }): Promise<void> {
   if (await isSystemManagedSheet(query, source.id)
-    || isApprovalProjectionBaseId(source.baseId)
+    || await isApprovalProjectionBase(query, source.baseId)
     || isElearningProjectionBaseIdCandidate(source.baseId)) {
     throw new CopySheetError(422, COPY_SHEET_ERROR_CODES.sourceSystemSheet)
   }

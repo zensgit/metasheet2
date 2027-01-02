@@ -104,6 +104,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       })
       const initialTab = entry === '搜索框' ? '&tab=home' : ''
       await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&harnessBrowserHistory=true${initialTab}`)
+      // The harness mounts the workbench asynchronously after the document loads.
+      await page.waitForFunction(() => window.__STOCK_PREP_READY__ === true)
       const search = page.getByTestId('stock-prep-operator-home-search')
       const submit = page.getByTestId('stock-prep-home-quick-open')
       const cards = page.getByTestId('stock-prep-operator-home-card')
@@ -328,18 +330,18 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // 14 -> 13:「项目备料」只在打开项目后出现,这里没有打开项目。
     // 13 -> 12:项目查询 并入 项目列表(2026-12-25)。
     // 12 -> 10:「物料映射确认」/「单位换算确认」 下线(2026-12-24),深度工具 4 -> 2。
-    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(10)
-    for (const key of ['home', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
+    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(11)
+    for (const key of ['home', 'confirmation-queue', 'shortage', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(page.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveAttribute('role', 'tab')
     }
     await expect(page.getByTestId('stock-prep-tab-getting-started')).toHaveText('部署')
-    // ...and the tablist witness element itself now owns ONLY the 10 non-folded items directly — the
-    // seven legacy ones are outside it until 深度工具 is opened. `aria-owns` is what keeps that
+    // The tablist owns the 9 non-folded items directly. The two legacy tabs are outside it
+    // until 深度工具 is opened. `aria-owns` is what keeps that
     // ARIA-correct rather than merely convenient, and it is asserted (both states) by
     // StockPreparationRail.spec.ts's 「aria-controls / aria-expanded ... and aria-owns follows the
     // fold」 case.
-    // 物料变更规则与物料变更确认同属 PULL 权限；没打开项目时常驻项是 8(项目查询 已并入 项目列表)。
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(8)
+    // 加上物料缺口，没打开项目时常驻项为 9。
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
 
     // ---- 这条只有真浏览器能答:`hidden` 的全部效力来自 UA 的 `[hidden]{display:none}`,而面板自己
     //      的 `.sp-rail__advanced-panel{display:flex}` 是作者来源、还带 scope 属性,两项都赢它。仓库里
@@ -410,7 +412,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // ArrowRight is a SUPERSET, not a width-gated alternative to ArrowDown (F-KB in
     // StockPreparationRail.vue) — it must move focus too, at this (desktop) width.
     await page.keyboard.press('ArrowRight')
-    await expect(page.locator('[data-testid="stock-prep-tab-refresh-queue"]')).toBeFocused()
+    await expect(page.locator('[data-testid="stock-prep-tab-shortage"]')).toBeFocused()
     await page.keyboard.press('ArrowLeft')
     await expect(page.locator('[data-testid="stock-prep-tab-confirmation-queue"]')).toBeFocused()
     // Home jumps to the very first visible tab from anywhere in the list — still without selecting.
@@ -797,17 +799,17 @@ test.describe('工作台落地页', () => {
     expectNoUnmockedRoutes(log)
   })
 
-  test('落地 · 一线(operate ∧ read)→ 项目列表,rail 是 三项,打开项目后多出 项目备料', async ({ page }) => {
+  test('落地 · 一线(operate ∧ read)→ 项目列表,rail 是 四项,打开项目后多出 项目备料', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'operator', scenario: 'ready' })
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'home')
     await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toBeVisible()
 
     // 一线这一层的 rail 组成,在真浏览器里点名 —— 之前只有 jsdom 的 StockPreparationRail.spec 见证过
-    // 「operator 应看到几项」。项目查询 并入 项目列表(2026-12-25)后是三项。数目 + 集合都断言:只数个数,换掉
+    // 「operator 应看到几项」。项目查询 并入 项目列表(2026-12-25)后是三项,加上 物料缺口 是四项。数目 + 集合都断言:只数个数,换掉
     // 其中一项也照样绿。
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(3)
-    for (const key of ['home', 'confirmation-queue', 'help']) {
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(4)
+    for (const key of ['home', 'confirmation-queue', 'shortage', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     // 反面:部署与接入整组、深度工具整组都不属于这一层。
@@ -846,16 +848,16 @@ test.describe('工作台落地页', () => {
     expectNoUnmockedRoutes(log)
   })
 
-  test('落地 · 只读队列观察者(只有 stock-prep:read)→ 数据冲突确认,rail 只剩 数据冲突确认 + 帮助', async ({ page }) => {
+  test('落地 · 只读队列观察者(只有 stock-prep:read)→ 数据冲突确认,rail 只剩 数据冲突确认 + 物料缺口 + 帮助', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'reader', scenario: 'ready' })
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'confirmation-queue')
     await expect(page.locator('[data-testid="stock-prep-confirmation-queue"]')).toBeVisible()
 
-    // R-11「可见即可用」在最窄的主体上:能看见的只有他真能开的两项。这也是反向断言 —— 只读账号
+    // R-11「可见即可用」在最窄的主体上:能看见的只有他真能开的三项。这也是反向断言 —— 只读账号
     // 若看得见「项目列表」或「部署」,就是「可见但一点就 403」。
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(2)
-    for (const visible of ['confirmation-queue', 'help']) {
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(3)
+    for (const visible of ['confirmation-queue', 'shortage', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${visible}"]`)).toHaveCount(1)
     }
     for (const hidden of ['home', 'project-board', 'getting-started', 'install', 'ops']) {
@@ -928,8 +930,8 @@ test.describe('工作台落地页', () => {
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
     // 没打开项目,所以没有「项目备料」。常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 物料变更确认 随码而来。
     // 9 -> 8:项目查询 并入 项目列表(2026-12-25)。
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(8)
-    for (const key of ['home', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
+    for (const key of ['home', 'confirmation-queue', 'shortage', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)
@@ -978,6 +980,62 @@ test.describe('工作台落地页', () => {
     })
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'project-board')
     await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_A)
+    expectNoUnmockedRoutes(log)
+  })
+
+  test('角色权限保存冲突后可在页面内重试读取，核对前不自动保存', async ({ page }) => {
+    const log = await installStockPrepRoutes(page, 'ready')
+    const id = 'stock-prep_c_00000001'
+    const base = '**/stock-preparation/members'
+    const read = 'stock-prep:read'
+    const operate = 'stock-prep:operate'
+    const pull = 'stock-prep:pull'
+    let codes = [read]
+    let failRead = false
+    const patches: unknown[] = []
+    await page.route(base, route => {
+      if (failRead) return route.fulfill({ status: 503, json: { ok: false, error: { code: 'STOCK_PREP_MEMBERS_BUSY' } } })
+      return route.fulfill({ json: { ok: true, data: {
+        enabled: true, actor: { delegated: false, isPlatformAdmin: true },
+        grantableCodes: [read, operate, pull], selectableCodes: [read, operate, pull],
+        builtInRoles: [], otherRoles: [],
+        customRoles: [{ id, name: '备料员', kind: 'custom', installed: true, editable: true, members: [], permissionCodes: codes }],
+      } } })
+    })
+    await page.route(`${base}/custom-roles/${id}`, route => {
+      const patch = route.request().postDataJSON()
+      patches.push(patch)
+      if (patches.length === 1) {
+        return route.fulfill({ status: 409, json: { ok: false, error: { code: 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT' } } })
+      }
+      codes = patch.permissionCodes
+      return route.fulfill({ json: { ok: true, data: { roleId: id } } })
+    })
+    await page.goto(`${STOCK_PREP_HARNESS}?actor=stockadmin&scenario=ready&tab=members`)
+    const role = page.getByTestId(`stock-prep-members-role-${id}`)
+    const box = (code: string) => role.getByTestId(`stock-prep-members-custom-role-code-${id}-${code}`)
+    const save = role.getByTestId('stock-prep-members-custom-role-save')
+    const reload = page.getByTestId('stock-prep-members-reload')
+    const error = page.getByTestId('stock-prep-members-error')
+    await box(operate).check()
+    codes = [read, pull]
+    await save.click()
+    await expect(error).toContainText('本次未保存')
+    await expect(box(operate)).toBeChecked()
+    failRead = true
+    await reload.click()
+    await expect(error).toContainText('稍后重试')
+    await expect(box(operate)).toBeChecked()
+    failRead = false
+    await reload.click()
+    await expect(role.getByTestId('stock-prep-members-role-changed-by-others')).toBeVisible()
+    await expect(box(operate)).toBeChecked()
+    await expect(box(pull)).toBeChecked()
+    const stale = { permissionCodes: [read, operate], expectedPermissionCodes: [read] }
+    expect(patches).toEqual([stale])
+    await save.click()
+    await expect(page.getByTestId('stock-prep-members-notice')).toContainText('已保存')
+    expect(patches).toEqual([stale, { permissionCodes: [read, operate, pull], expectedPermissionCodes: [read, pull] }])
     expectNoUnmockedRoutes(log)
   })
 

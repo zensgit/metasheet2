@@ -280,6 +280,7 @@ function mountExport({
   sheetId = GOV_SHEET,
   withGovernance = true,
   withLock = true,
+  withDesignUnit = true,
   // PR-7b (#6571 review, XR-07): `false` = a host without the multitable records surface.
   withRecords = true,
   hooks = {},
@@ -305,6 +306,7 @@ function mountExport({
     getObjectSheetId: (projectId, objectId) => `sheet_${projectId}_${objectId}`.replace(/[^A-Za-z0-9_]/g, '_'),
   }
   const fieldIdMap = Object.fromEntries(TEMPLATE.fields.map((field) => [field.id, physicalFieldId(staging, MAIN_OBJECT_ID, field.id)]))
+  if (!withDesignUnit) delete fieldIdMap.designUnit
   const target = { sheetId, fieldIdMap }
   const context = {
     api: { http: { addRoute(method, routePath, handler) { routes.set(`${method.toUpperCase()} ${routePath}`, handler) } }, multitable: { ...(withRecords ? { records: countingRecords } : {}), provisioning } },
@@ -519,7 +521,7 @@ function mountHandoff({ withGovernance = true, afterReadRefreshState = null } = 
       const handler = routes.get(`POST ${ADVANCE_PATH}`)
       assert.ok(handler, 'the advance route is registered')
       const res = createResponse()
-      await handler({ user, authenticatedTenantId: user.tenantId, body: { projectNo: H_PROJECT, fromStepKey }, query: {}, params: {} }, res)
+      await handler({ user, authenticatedTenantId: user.tenantId, body: { projectNo: H_PROJECT, fromStepKey, expectedTargetId: `shared:${H_PROJECT}` }, query: {}, params: {} }, res)
       return res
     },
     decisionVersion() {
@@ -862,6 +864,23 @@ async function main() {
     assert.equal(again.statusCode, 200)
   })
 
+  await run('XR-03a a settled project exports before and after binding the unit with the same digest', async () => {
+    const legacy = mountExport({ rows: await governedRows(), withDesignUnit: false })
+    const current = mountExport({ rows: await governedRows() })
+    const digest = await legacy.currentDigest()
+    for (const h of [legacy, current]) {
+      const { execution } = await seedConfirmedAndConsumed(h)
+      await h.settle({ executionId: execution.id, sheetMachineDigestOverride: digest })
+      if (h === current) {
+        await h.records.patchRecord({ sheetId: GOV_SHEET, recordId: 'rec_s_1', changes: { [h.target.fieldIdMap.designUnit]: '件' } })
+        assert.equal(await h.currentDigest(), digest)
+      }
+      const res = await h.exportAs(GOV_OPERATOR, GOV_PROJECT)
+      assert.equal(res.statusCode, 200, JSON.stringify(res.body))
+      assert.deepEqual(h.xlsxCalls[0].headers, [...GOLDEN_XLSX.headers, '沿用说明'])
+    }
+  })
+
   // ── XR-04 ──────────────────────────────────────────────────────────────────────────────────────
   await run('XR-04 a HOST-SIDE machine-column write after the settlement refuses 409 SHEET_CHANGED_SINCE_SETTLEMENT (the file was built, nothing sent); a human fill after the settlement still exports; a clean preview re-settles', async () => {
     const h = mountExport({ rows: await governedRows() })
@@ -1066,6 +1085,8 @@ async function main() {
   // ── XR-08 ──────────────────────────────────────────────────────────────────────────────────────
   await run('XR-08 「最近导出」 skips export_refused rows: a refused export never shadows the real one behind it, and a project with only refusals has none', async () => {
     const entries = [
+      { projectId: 'P-A', mode: 'bom_reconciliation', createdAt: '2026-10-27T03:00:00.000Z', action: 'prep_line_export' },
+      { projectId: 'P-B', mode: 'bom_reconciliation', createdAt: '2026-10-27T04:00:00.000Z', action: 'prep_line_export' },
       { projectId: 'P-A', mode: 'export_refused', createdAt: '2026-10-26T03:00:00.000Z', action: 'prep_line_export' },
       { projectId: 'P-A', mode: 'export', createdAt: '2026-10-25T03:00:00.000Z', action: 'prep_line_export' },
       { projectId: 'P-B', mode: 'export_refused', createdAt: '2026-10-26T04:00:00.000Z', action: 'prep_line_export' },

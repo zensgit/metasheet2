@@ -8,10 +8,24 @@ import type { ElearningAdminAccessDb } from '../services/elearning-admin-access'
 import {
   changeElearningAppInstallation,
   ElearningAppInstallationError,
+  isElearningAppConfiguration,
   readElearningAppInstallation,
+  type ElearningAppConfiguration,
+  type ElearningAppInstallation,
 } from '../services/elearning-app-installation'
 
 const PATH = '/api/elearning-app/installation'
+
+// Older clients accept exactly three fields. Only administrators requesting
+// the extended response or saving the new settings see the extended fields.
+function responseState(req: Request, state: ElearningAppInstallation, canManage: boolean) {
+  const include = req.headers.prefer === 'include="onboardingDingTalk"'
+    || (req.method === 'PUT' && Object.hasOwn(req.body, 'onboardingDingTalk'))
+  return canManage && include
+    ? { ...state, canManage }
+    : { status: state.status, notificationsEnabled: state.notificationsEnabled, canManage }
+}
+
 function identity(req: Request): { orgId: string; actorId: string } | null {
   const orgId = req.authenticatedTenantId
   const actorId = req.user?.id ?? req.user?.userId
@@ -54,6 +68,7 @@ export function createElearningAppInstallationRouter(options: {
 }): Router {
   const router = Router()
   const context: RequestHandler = (req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-store')
     if (!identity(req)) { res.status(403).json({ error: 'ORG_CONTEXT_REQUIRED' }); return }
     next()
   }
@@ -68,28 +83,28 @@ export function createElearningAppInstallationRouter(options: {
           && (await db.query(`SELECT user_id FROM user_orgs
             WHERE org_id = $1 AND user_id = $2 AND is_active = true`,
           [input.orgId, input.actorId])).rows.length === 1
-        res.json({ ...state, canManage })
+        res.json(responseState(req, state, canManage))
       })
       .catch(() => res.status(503).json({ error: 'unavailable' }))
   })
   const write: RequestHandler = (req, res) => {
     const body: unknown = req.body
-    const keys = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : null
-    const config = body as { enabled?: unknown; notificationsEnabled?: unknown } | undefined
-    const install = req.method === 'POST'
-    if (!keys || (install ? keys.length !== 0 : keys.length !== 2
-      || !keys.includes('enabled') || !keys.includes('notificationsEnabled')
-      || typeof config?.enabled !== 'boolean' || typeof config?.notificationsEnabled !== 'boolean')) {
+    let configuration: ElearningAppConfiguration | undefined
+    if (req.method === 'POST') {
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length > 0) {
+        res.status(400).json({ error: 'invalid_input' }); return
+      }
+    } else if (isElearningAppConfiguration(body) && (!body.onboardingDingTalk || body.expectedVersion)) {
+      configuration = body
+    } else {
       res.status(400).json({ error: 'invalid_input' }); return
     }
     void changeElearningAppInstallation(options.getDb(), {
       ...identity(req)!, isGlobalAdmin: isElearningGlobalAdminRequest(req),
-    }, install ? undefined : {
-      enabled: config!.enabled as boolean,
-      notificationsEnabled: config!.notificationsEnabled as boolean,
-    }).then((state) => res.json({ ...state, canManage: true })).catch((error: unknown) => {
+    }, configuration).then((state) => res.json(responseState(req, state, true))).catch((error: unknown) => {
       const code = error instanceof ElearningAppInstallationError ? error.code : 'unavailable'
-      res.status(code === 'forbidden' ? 403 : code === 'not_installed' ? 409 : 503).json({ error: code })
+      const conflict = code === 'not_installed' || code === 'configuration_changed'
+      res.status(code === 'forbidden' ? 403 : conflict ? 409 : 503).json({ error: code })
     })
   }
   router.post(PATH, options.adminGuard ?? rbacGuard('elearning', 'admin'), json({ limit: '1kb' }), write)

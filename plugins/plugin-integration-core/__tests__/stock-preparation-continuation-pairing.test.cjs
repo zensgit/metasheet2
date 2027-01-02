@@ -221,6 +221,22 @@ test('fingerprints: deterministic; the pairing fingerprint binds record ids; the
   assert.notEqual(base.demandEvidence.fingerprint, unrelated.demandEvidence.fingerprint, 'the whole-project fingerprint DID move: it is not what a continuation binds')
 })
 
+test('unit changes preserve pairing, comparison, evidence and hold fingerprints', async () => {
+  const existing = await F.firstPullSheet()
+  const expansion = await F.expand(F.secondPullSource())
+  const candidate = unit => {
+    const rows = expansion.rows.map(row => ({ ...row, designUnit: unit }))
+    const plan = F.plan({ ...expansion, rows }, existing, { continuation: F.continuationInput({ demandEvidence: expansion.demandEvidence }) })
+    return plan.holds.find(hold => hold.kind === 'continuation_candidate')
+  }
+  const before = candidate('件')
+  const after = candidate('箱')
+  for (const field of ['pairingFingerprint', 'comparisonFingerprint', 'evidenceFingerprint', 'fingerprint']) {
+    assert.ok(before[field])
+    assert.equal(after[field], before[field])
+  }
+})
+
 test('demand facts: classifications from the real recorder (base_dropped / base_head_absent / kept / incomplete)', async () => {
   const opts = { oldRootComponentSourceId: 'S-001', newParentComponentSourceId: 'P-001' }
   assert.equal(projectDemandFacts((await F.expand(F.secondPullSource())).demandEvidence, opts).classification, 'base_dropped')
@@ -304,6 +320,7 @@ test('trigger changes, negative examples: lastPlm* change, active flip, sort num
   const triggerFieldIds = contentTriggerFieldIds({ installedFieldProperties: installed })
   const check = (field, before, after) => contentTriggerChanges({ [field]: after }, { [field]: before }, { triggerFieldIds, templateFields: TEMPLATE_FIELDS })
   assert.deepEqual(check('lastPlmRefreshRunId', 'run_a', 'run_b'), [])
+  assert.deepEqual(check('designUnit', '件', '箱'), [])
   assert.deepEqual(check('lastPlmRefreshAt', '2026-01-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z'), [])
   assert.deepEqual(check('active', false, true), [])
   assert.deepEqual(check('ext_componentSortNo', 3, 4), [])

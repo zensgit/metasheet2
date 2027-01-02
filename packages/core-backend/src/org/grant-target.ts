@@ -4,7 +4,8 @@
  * All rights of a person count in their home organization (home-org.ts), so an organization gives and takes them only
  * for the people whose home it is. Every writer of rights that acts for an organization asks here, in the transaction
  * that writes and once the rows of the person are locked: a move of the home organization takes the same locks and waits.
- * A platform administrator on the platform's own surfaces does not come here.
+ * A platform administrator on the platform's own surfaces does not come here, but for how somebody signs in: an account is
+ * activated, and its permission to sign in with DingTalk read and switched, only from its own organization ({@link keepOwnAccounts}).
  *
  * Somebody of another organization, somebody without a home organization and somebody who does not exist are refused in
  * the same words: as not found where the path names them, as a wrong reference where the body does. In compatibility mode
@@ -18,7 +19,8 @@ import { PrincipalNotInOrgError } from './principal-refusal'
 
 /** The route that was asked answers it, see {@link sendIfGrantTargetOutsideOrg}. */
 export class GrantTargetOutsideOrgError extends Error {
-  constructor() {
+  /** `userIds`: those of the people named whom the refusal is about, in the order named. */
+  constructor(readonly userIds: readonly string[] = []) {
     super('Rights are given and taken only for people whose home organization is the acting organization')
     this.name = 'GrantTargetOutsideOrgError'
   }
@@ -42,6 +44,40 @@ export async function keepGrantTargets(query: OrgQuery, orgId: string | null | u
 export async function assertGrantTargets(query: OrgQuery, orgId: string | null | undefined, userIds: readonly string[]): Promise<void> {
   if (!isMultiOrgStrict()) return
   if ((await keepGrantTargets(query, orgId, userIds)).length !== userIds.length) throw new GrantTargetOutsideOrgError()
+}
+
+/**
+ * Those of `userIds` whose account the organization looks after, in the order given: whoever is at home there, and whoever
+ * waits for activation, has no home yet and is linked to an account in service of one of its active connections, which is
+ * where the activation takes their organization from (auth/user-activate.ts).
+ */
+export async function keepOwnAccounts(query: OrgQuery, orgId: string | null | undefined, userIds: readonly string[]): Promise<string[]> {
+  if (!isMultiOrgStrict()) return [...userIds]
+  if (!orgId || userIds.length === 0) return []
+  const { rows } = await query(
+    `SELECT u.id FROM users u WHERE u.id = ANY($2::text[]) AND (${atHomeSql('u.id', '$1::text')}
+       OR (u.activation_status = 'pending_activation'
+         AND NOT EXISTS (SELECT 1 FROM user_home_org decided WHERE decided.user_id = u.id)
+         AND EXISTS (SELECT 1 FROM directory_account_links l
+           JOIN directory_accounts a ON a.id = l.directory_account_id
+           JOIN directory_integrations i ON i.id = a.integration_id
+          WHERE l.local_user_id = u.id AND l.link_status = 'linked' AND a.is_active AND lower(i.status) = 'active'
+            AND i.org_id = $1::text)))`,
+    [orgId, [...new Set(userIds)]],
+  )
+  const own = new Set((rows as Array<{ id: string }>).map(row => row.id))
+  return userIds.filter(userId => own.has(userId))
+}
+
+/**
+ * Refuses the whole write unless the organization looks after every account named. A writer asks twice: before it waits for
+ * the accounts, so that it neither waits for nor holds one of another organization, and once it has them locked.
+ */
+export async function assertOwnAccounts(query: OrgQuery, orgId: string | null | undefined, userIds: readonly string[]): Promise<void> {
+  if (!isMultiOrgStrict()) return
+  const own = new Set(await keepOwnAccounts(query, orgId, userIds))
+  const others = userIds.filter(userId => !own.has(userId))
+  if (others.length > 0) throw new GrantTargetOutsideOrgError(others)
 }
 
 /** Whether rights may be written for a person by their own sign-in: in strict mode only when they have a home organization. */

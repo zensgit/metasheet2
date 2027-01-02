@@ -1,6 +1,7 @@
 /** MO-H13: the readiness report reads from the running server whether the surfaces that close in strict mode are closed. */
 import express from 'express'
 import { describe, expect, it } from 'vitest'
+import { canMatchFrom } from '../../src/org/path-expression'
 import { CLOSED_SURFACE_MOUNTS, CLOSED_SURFACE_PLUGINS, readClosedSurfaces, strictModeSurfaceGate } from '../../src/org/strict-mode-surface-gate'
 
 const answer: express.RequestHandler = (_req, res) => { res.end() }
@@ -56,22 +57,68 @@ describe('closed surfaces of a running server', () => {
     expect(readClosedSurfaces(app)).toMatchObject({ gateMounted: true, servedBeforeGate: [path], met: false })
   })
 
-  // The end of a path segment decides, however the path is written.
-  it.each<[string, RegExp]>([
-    ['/api/viewsets', /^\/api\/viewsets/],
-    ['/api/viewsets/:id', /^\/api\/viewsets\/\d+$/],
-    ['/api/views2', /^\/api\/views\d+$/],
-    ['/api/views.json', /^\/api\/views\.json$/],
-    ['/api/changes-of-shift', /^\/api\/changes-of-shift(?:\/|$)/],
-    ['/api/v2/auditors', /^\/api\/v2\/auditors\/?$/],
-    ['/shop/api/views', /^\/shop\/api\/views$/],
-  ])('are closed where %s stands before the gate, as a path and as an expression', (path, expression) => {
-    for (const written of [path, expression]) {
+  // Expressions that take the same paths get the same answer, however they are written: only what they take decides.
+  it.each<[string, Array<string | RegExp>]>([
+    ['/api/viewsets', ['/api/viewsets', /^\/api\/viewsets/, /^\/api\/view(?:sets)/, /^\/api\/views[e]ts\/?$/]],
+    ['/api/viewsets/:id', ['/api/viewsets/:id', /^\/api\/viewsets\/\d+$/, /^\/api\/viewsets(?:\/[0-9]+)$/]],
+    ['/api/views and a number', [
+      '/api/views2', /^\/api\/views\d+$/, /^\/api\/views[0-9]+$/, /^\/api\/views(\d+)$/, /^\/api\/views(?:\d)+$/, /^\/api\/views\d\d*$/,
+      /^\/api\/views\d{1,}$/, /^\/api\/views(?=\d)\d+$/, /^\/api\/views[^\D]+\/x$/, /^\/api\/views[\u0030-\x39]+/,
+    ]],
+    ['/api/views and a letter', ['/api/viewsx', /^\/api\/views\w$/, /^\/api\/views[a-z]$/i, /^\/api\/views[^\/]$/]],
+    ['/api/views.json', ['/api/views.json', /^\/api\/views\.json$/, /^\/api\/views[.]json$/, /^\/api\/views\.(?:json|xml)$/]],
+    ['/api/changes-of-shift', ['/api/changes-of-shift', /^\/api\/changes-of-shift(?:\/|$)/, /^\/api\/changes(?:-of)-shift/, /^\/api\/changes[-]of-shift\b/]],
+    ['/api/v2/auditors', ['/api/v2/auditors', /^\/api\/v2\/auditors\/?$/, /^\/api\/v\d\/audit(ors)\/?$/]],
+    ['/api/view', ['/api/view', /^\/api\/view$/, /^\/api\/view(?:er|ing)?\/\d+$/]],
+    ['/shop/api/views', ['/shop/api/views', /^\/shop\/api\/views$/, /^\/(?:shop|store)\/api\/views/]],
+  ])('are closed where %s stands before the gate, in every way to write it', (_name, ways) => {
+    for (const written of ways) {
       const app = express()
       app.get(written, answer)
       app.use(strictModeSurfaceGate)
-      expect(readClosedSurfaces(app), String(written)).toMatchObject({ servedBeforeGate: [], met: true })
+      expect.soft(readClosedSurfaces(app), String(written)).toMatchObject({ servedBeforeGate: [], met: true })
     }
+  })
+
+  it.each<[string, Array<string | RegExp>]>([
+    ['the path itself', [/^\/api\/views$/, /^\/api\/view[s]$/, /^\/api\/view(?:s)$/, /^\/api\/views?$/, /^\/api\/view\x73$/, /^\/API\/VIEWS\/?$/]],
+    ['a number below it', [
+      /^\/api\/views\/\d+$/, /^\/api\/views\/[0-9]+$/, /^\/api\/views(?:\/\d+)$/, /^\/api\/views[/]\d{1,8}$/, /^\/api\/views\/(?<id>\d+)$/,
+      /^\/api\/(?:views|viewsets)\/\d+$/,
+    ]],
+    ['whatever follows', [/^\/api\/views/, /^\/api\/views\b/, /^\/api\/views(?:\/|$)/, /^\/api\/views(?!ets)/, /^\/api\/views.*$/]],
+    ['one segment of any name', [/^\/api\/[^/]+$/, /^\/api\/\w+$/, /^\/api\/[a-z]{5}$/, /^(?:\/[a-z]+){2}$/]],
+    ['an expression that begins anywhere', [/views/, /\/config$/, /^.*$/]],
+    ['one that cannot be followed', [/^\/api\/(\w)iew\1$/, /^\/api\/\p{L}+$/u]],
+    ['a path with a group', ['/api/view(s)?', '/api/view(s|er)', '/api/views+', '/api/v*', '/api/:kind(views|plm)/:id']],
+  ])('are not where %s stands before it, in every way to write it', (_name, ways) => {
+    for (const written of ways) {
+      const app = express()
+      app.get(written, answer)
+      app.use(strictModeSurfaceGate)
+      const { servedBeforeGate, met } = readClosedSurfaces(app)
+      expect.soft([met, servedBeforeGate.includes(written instanceof RegExp ? '/api/views' : written)], String(written)).toEqual([false, true])
+    }
+  })
+
+  it('never miss a path that an expression takes', () => {
+    const parts = ['\\/', '\\/api', 'v', 'view', 'views', 's', 's?', '\\d', '[0-9]+', '[^\\/]+', '\\w*', '(?:\\/|$)', '$', '.*', '(views|plm)', '(?:\\/v2)?', 'audit', '|', 'changes', '-of-shift', '(?:\\/x){0,2}', 's{2}']
+    let seed = 7
+    const next = (below: number): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return (seed >> 8) % below }
+    const paths = CLOSED_SURFACE_MOUNTS.map(mount => [mount, ['', '/', '/1', '/x/x', '/config'].flatMap(below => [mount + below, mount.replace('/', '//') + below])] as const)
+    const missed: string[] = []
+    let taken = 0
+    for (let n = 0; n < 1500; n += 1) {
+      const source = `^\\/api\\/${Array.from({ length: 1 + next(5) }, () => parts[next(parts.length)]).join('')}`
+      const expression = new RegExp(source)
+      for (const [mount, below] of paths) {
+        if (!below.some(path => expression.test(path))) continue
+        taken += 1
+        if (!canMatchFrom(expression, mount)) missed.push(`${source} ${mount}`)
+      }
+    }
+    expect(missed).toEqual([])
+    expect(taken).toBeGreaterThan(1000)
   })
 
   it('are not without the gate, and not where there is no server to look at', () => {

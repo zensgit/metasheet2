@@ -64,8 +64,8 @@ export const HELPER_BASENAME_ALLOWLIST = Object.freeze([
 // extended smoke's digest below; the W6 sibling is untouched by R5 and keeps its prior digest. The
 // 2026-11 E2E harness refresh re-pinned both (#5394 option catalog fixture, #5459 targetBinding echo).
 export const HELPER_CONTENT_SHA256 = Object.freeze({
-  'stock-preparation-prep-line-extended-smoke.mjs': '24c147bc262dfbac73433826197036db3312e9ebf962307b8dea292bf0fa4aa2',
-  'stock-preparation-mvp-postdeploy-smoke.mjs': '0e08de24b12142805b0527b5fff093a37a92f6fa79ba91ad5674f39a18239afd',
+  'stock-preparation-prep-line-extended-smoke.mjs': '9945be6daf2778785d4d96f53fa7c66807fa0762c2932ca1e14367edfce394a6',
+  'stock-preparation-mvp-postdeploy-smoke.mjs': '83dd6e5d0f47d20f2d58fdb183300f48fd91019f886be094198ba01f8ceee899',
 })
 export const HELPER_SIBLING_REQUIREMENTS = Object.freeze({
   'stock-preparation-prep-line-extended-smoke.mjs': Object.freeze(['stock-preparation-mvp-postdeploy-smoke.mjs']),

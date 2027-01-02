@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, fenceOrgOf, isBaseInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { baseAuditOrg } from '../audit/audit-org'
-import { checkedLinkTombstones } from '../multitable/inbound-link-replay'
+import { auditScopeCondition } from '../audit/read-scope'
 import { businessAssistantSharedViewRouter } from './business-assistant-shared-view'
 import { businessAssistantFollowUpRouter } from './business-assistant-follow-up'
 import { createBusinessAssistantRoutes } from './business-assistant'
@@ -15,14 +15,15 @@ import { randomUUID, createHash } from 'crypto'
 import * as path from 'path'
 import { Router } from 'express'
 import { z } from 'zod'
-import { stockPreparationRowHandoffsRouter } from './stock-preparation-row-handoffs'
-import { CrossOrgReferenceError, assertBaseReferences, assertSheetReferences } from '../org/reference-wall'
+import { createStockPreparationExportDates, stockPreparationRowHandoffsRouter, type StockPreparationReadDependencies } from './stock-preparation-row-handoffs'
+import { fillHistoryContext } from '../services/stock-preparation-fill-history-reader'
+import { CrossOrgReferenceError, andBesideSql, assertBaseReferences, assertSheetReferences } from '../org/reference-wall'
 import { keepPrincipals, PrincipalNotInOrgError } from '../org/principal-wall'
 import { assertPermissionSubjects, lockViewOnSheet, missingPermissionSubject } from '../multitable/permission-principals'
 import { assertFormSharePrincipals } from '../multitable/form-share-principals'
 import { assertPersonCells, PersonFieldRestrictionError } from '../multitable/person-cell-wall'
 import { syncOrganizationPeople } from '../multitable/people-sheet-sync'
-import { assertLinkValueReferences, preflightPartialCellWrites, refuseMissingLinkTargets } from '../multitable/link-value-references'
+import { assertLinkValueReferences, preflightPartialCellWrites, refuseMissingLinkTargets, withoutUnknownLinks } from '../multitable/link-value-references'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import { requireActingOrg, actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
@@ -233,7 +234,7 @@ import {
   mintManualRowCreateExtension,
   namesManualRowParentPair,
   resolveGenericCreateRefusal,
-  resolveManualRowsContextBlock,
+  resolveManualRowsContext,
   STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_CODE,
   STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_MESSAGE,
   StockPrepManualRowParentRefusedError,
@@ -273,7 +274,8 @@ import {
   viewerFilterFieldsPermitted,
 } from '../multitable/viewer-filter'
 import {
-  BATCH_ROWS_QUERY_PARAM, BATCH_ROWS_UNAVAILABLE_CODE, BATCH_ROWS_UNAVAILABLE_MESSAGE, loadBatchRowIds, parseBatchRowsParam,
+  BATCH_ROWS_QUERY_PARAM, BATCH_ROWS_UNAVAILABLE_CODE, BATCH_ROWS_UNAVAILABLE_MESSAGE,
+  loadAutomationBatchRows, loadBatchRowIds, parseBatchRowsParam, type AutomationBatchRows,
 } from '../multitable/batch-rows'
 import { assistantSessionAuthorityCurrent, assistantSessionUser, findAssistantFollowUpGrid, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
 import { findBomOccurrenceTarget, matchesBomOccurrence, readLatestBomOccurrenceReceipt, resolveRegisteredOccurrence } from '../multitable/stock-preparation-bom-occurrence'
@@ -285,7 +287,9 @@ import {
   isElearningProjectionSheetIdCandidate,
 } from '../multitable/elearning-projection-constants'
 import { isPluginSystemBaseIdCandidate } from '../multitable/plugin-scope'
-import { APPROVAL_PROJECTION_BASE_ID } from '../multitable/approval-projection-constants'
+import {
+  APPROVAL_PROJECTION_SHEET_ID_PREFIX, isApprovalProjectionBase, loadApprovalProjectionBaseIds,
+} from '../multitable/approval-projection-constants'
 import { hashPreviewChanges, hashScope, mintRestorePreviewIdentity, mintScopedRestorePreviewIdentity, verifyRestorePreviewIdentity, verifyScopedRestorePreviewIdentity, verifyExactAnchorRecoveryIdentity, mintConfigRestorePreviewIdentity, verifyConfigRestorePreviewIdentity, hashLossSummary, type UncreatePlan, hashUncreatePlan, mintConfigUncreatePreviewIdentity, verifyConfigUncreatePreviewIdentity, type UndeletePlan, hashUndeletePlan, mintConfigUndeletePreviewIdentity, verifyConfigUndeletePreviewIdentity, hashPermissionGrant, mintConfigPermissionRevertPreviewIdentity, verifyConfigPermissionRevertPreviewIdentity, hashFieldRetypeConvertPlan, mintFieldRetypeConvertPreviewIdentity, readFieldRetypeConvertPreviewIdentity } from '../multitable/restore-preview-identity'
 import {
   checkExactAnchorRecoveryTrust,
@@ -835,7 +839,7 @@ type UniverMetaView = {
     ignoredSortFieldIds?: string[]
     ignoredFilterFieldIds?: string[]
     /** Only on a `batchRows` read: how many records of the batch this reader can read. */
-    batchRows?: { total: number }
+    batchRows?: { total: number; partial?: true }
     capabilityOrigin?: MultitableCapabilityOrigin
     permissions?: MultitableScopedPermissions
   }
@@ -1062,6 +1066,15 @@ type DashboardWidgetResult = {
 
 function buildId(prefix: string): string {
   return `${prefix}_${randomUUID()}`
+}
+
+/**
+ * The id a request asks for when it makes a base or a sheet. In strict organization mode the server names them: whatever
+ * is asked for, well formed or not, is as good as nothing, for the answer to a taken id would say that another
+ * organization has it.
+ */
+function requestedRootId() {
+  return isMultiOrgStrict() ? z.unknown().transform(() => undefined) : z.string().min(1).max(50).optional()
 }
 
 function getPublicFormConfig(view?: UniverMetaViewConfig | null): PublicFormConfig | null {
@@ -3297,6 +3310,7 @@ async function maskDerivedMirrorFieldIds(
   sourceSheetId: string,
   rows: UniverMetaRecord[],
   relationalLinkFields: RelationalLinkField[],
+  authorityAccess?: ResolvedRequestAccess,
 ): Promise<void> {
   const mirrorFields = relationalLinkFields.filter((l) => l.cfg.mirrorOf)
   if (mirrorFields.length === 0 || rows.length === 0) return
@@ -3305,6 +3319,7 @@ async function maskDerivedMirrorFieldIds(
     req,
     query,
     mirrorFields.map((l) => l.cfg.foreignSheetId),
+    authorityAccess,
   )
   // Gate (2): ②b cross-base base-read. Resolve the source base once, then for each DISTINCT cross-base
   // mirror foreign sheet require base-read; deny → mask. Memoized per base; a null foreign base is
@@ -3322,7 +3337,9 @@ async function maskDerivedMirrorFieldIds(
     }
     let readable = baseReadableCache.get(foreignBaseId)
     if (readable === undefined) {
-      readable = await resolveBaseReadable(req, query, foreignBaseId)
+      readable = authorityAccess
+        ? await resolveBaseReadableForAccess(query, foreignBaseId, authorityAccess)
+        : await resolveBaseReadable(req, query, foreignBaseId)
       baseReadableCache.set(foreignBaseId, readable)
     }
     if (!readable) crossBaseDeniedForeignSheetIds.add(foreignSheetId)
@@ -5297,13 +5314,14 @@ async function resolveDisplayFieldTaint(
   fields: Array<{ id: string; type: string; property?: unknown }>,
   candidateDisplayFieldIds: Set<string>,
   explicitDisplayFieldId: string | null,
+  authorityAccess?: ResolvedRequestAccess,
 ): Promise<{ taintedExplicit: boolean; allowedDisplayFieldIds: Set<string> }> {
   const candidateFormulaIds = new Set(
     fields
       .filter((field) => field.type === 'formula' && candidateDisplayFieldIds.has(field.id))
       .map((field) => field.id),
   )
-  const tainted = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateFormulaIds)
+  const tainted = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateFormulaIds, authorityAccess)
   const allowedDisplayFieldIds = new Set(candidateDisplayFieldIds)
   for (const id of tainted) allowedDisplayFieldIds.delete(id)
   // AOI-17: under enforcement, nor a field whose stored value comes from a mirror the session may not read (switch off:
@@ -6774,6 +6792,7 @@ export async function buildRecordPatchContext(
   sheetId: string,
   access: ResolvedRequestAccess,
   capabilities: MultitableCapabilities,
+  options?: { useAccessSnapshot: boolean },
 ): Promise<RecordPatchRouteContext | null> {
   const fieldRes = await query(
     'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
@@ -6782,7 +6801,10 @@ export async function buildRecordPatchContext(
   if (fieldRes.rows.length === 0) return null
 
   const fields = (fieldRes.rows as any[]).map(serializeFieldRow)
-  const readability = await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities)
+  // A preview already resolved RBAC in its read-only transaction. Use that same
+  // authority for any cross-sheet formula checks instead of borrowing again.
+  const readability = await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities,
+    undefined, options?.useAccessSnapshot ? access : undefined)
   return { fields, ...readability, fieldById: buildFieldMutationGuardMap(fields) }
 }
 
@@ -6794,6 +6816,7 @@ async function resolveRecordPatchReadability(
   access: ResolvedRequestAccess,
   capabilities: MultitableCapabilities,
   calculationFields?: UniverMetaField[],
+  authorityAccess?: ResolvedRequestAccess,
 ) {
   const visiblePropertyFields = filterVisiblePropertyFields(fields)
   const echoFieldScopeMap = access.userId
@@ -6815,7 +6838,7 @@ async function resolveRecordPatchReadability(
     sheetId,
     echoVisibleFields,
     new Set(echoVisibleFields.map((field) => field.id)),
-    undefined,
+    authorityAccess,
     calculationFields,
   )
   const readableEchoFields = echoVisibleFields.filter((field) => readableEchoFieldIds.has(field.id))
@@ -7981,6 +8004,7 @@ async function buildLinkSummaries(
   rows: UniverMetaRecord[],
   relationalLinkFields: RelationalLinkField[],
   linkValuesByRecord: Map<string, Map<string, string[]>>,
+  authorityAccess?: ResolvedRequestAccess,
 ): Promise<Map<string, Map<string, LinkedRecordSummary[]>>> {
   const result = new Map<string, Map<string, LinkedRecordSummary[]>>()
   if (rows.length === 0 || relationalLinkFields.length === 0) return result
@@ -8001,7 +8025,7 @@ async function buildLinkSummaries(
     }
   }
 
-  const readableSheetIds = await resolveReadableSheetIds(req, query, idsBySheet.keys())
+  const readableSheetIds = await resolveReadableSheetIds(req, query, idsBySheet.keys(), authorityAccess)
 
   // ②b §3.2 Sink B-1 — base-read COARSE gate on the inline link summaries. resolveReadableSheetIds
   // only checks SHEET-level read, so a sheet-readable-but-base-unreadable actor could enumerate a
@@ -8017,7 +8041,9 @@ async function buildLinkSummaries(
     const foreignSheet = await loadSheetRowShared(query, foreignSheetId)
     const foreignBaseId = foreignSheet?.baseId ?? null
     if (!baseIdsAreCrossBase(sourceBaseId, foreignBaseId)) continue
-    const baseReadable = foreignBaseId != null && (await resolveBaseReadable(req, query, foreignBaseId))
+    const baseReadable = foreignBaseId != null && (authorityAccess
+      ? await resolveBaseReadableForAccess(query, foreignBaseId, authorityAccess)
+      : await resolveBaseReadable(req, query, foreignBaseId))
     if (!baseReadable) readableSheetIds.delete(foreignSheetId)
   }
 
@@ -8032,7 +8058,9 @@ async function buildLinkSummaries(
   for (const [sheetId] of idsBySheet.entries()) {
     if (!readableSheetIds.has(sheetId)) continue
     const fields = await loadFieldsForSheet(query, sheetId)
-    const { access, capabilities } = await resolveSheetReadableCapabilities(req, query, sheetId)
+    const { access, capabilities } = authorityAccess
+      ? await resolveSheetCapabilitiesForAccess(query, sheetId, authorityAccess)
+      : await resolveSheetReadableCapabilities(req, query, sheetId)
     const baseAllowedFieldIds = await loadAllowedFieldIds(query, sheetId, access.userId, capabilities)
     // §2a.3 DISPLAY-PROJECTION chokepoint (resolveDisplayFieldTaint) — C2 (link-summary auto-pick):
     // the auto-picked foreign display field is projected over stored data; a foreign formula over a
@@ -8046,6 +8074,7 @@ async function buildLinkSummaries(
       fields,
       baseAllowedFieldIds,
       null,
+      authorityAccess,
     )
     const allowedFields = fields.filter((field) => allowedFieldIds.has(field.id))
     const stringField = allowedFields.find((field) => field.type === 'string')
@@ -8056,7 +8085,7 @@ async function buildLinkSummaries(
   // foreign sheet must not surface in a link summary (their id + display would leak). Build the denied set
   // per foreign sheet; the summary loop below FILTERS those ids out entirely (omitted, not shown blank).
   // flag-OFF on the foreign sheet → no denial → byte-identical; admins bypass.
-  const summaryAccess = await resolveRequestAccess(req)
+  const summaryAccess = authorityAccess ?? await resolveRequestAccess(req)
   const deniedForeignBySheet = new Map<string, Set<string>>()
   const foreignRecordsBySheet = new Map<string, Map<string, Record<string, unknown>>>()
   for (const [sheetId, ids] of idsBySheet.entries()) {
@@ -9779,20 +9808,28 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
          AND t.reason = 'field_delete'
          AND NOT (m.data ? $3)`
     let checkedCells = ''
+    let restoredValue = 't.value'
     if (isMultiOrgStrict()) {
       const { rows } = await query(
-        `SELECT t.id, m.data || jsonb_build_object($3::text, t.value) AS data
+        `SELECT t.id, t.value, m.data
            FROM meta_records m JOIN meta_field_value_tombstones t ON m.id = t.record_id
            ${cells}
            FOR UPDATE OF m, t`,
         cellParams,
-      ) as { rows: Array<{ id: string; data: Record<string, unknown> }> }
-      const stored = rows.map(row => row.data)
+      ) as { rows: Array<{ id: string; value: unknown; data: Record<string, unknown> }> }
+      const { values } = await withoutUnknownLinks((sql, params = []) => query(sql, params), sheetId, rows.map(row => ({ [fieldId]: row.value })))
+      const stored = rows.map((row, index) => ({ ...row.data, ...values[index] }))
       const { fields: storedFields } = await assertLinkValueReferences((sql, params = []) => query(sql, params), sheetId, stored, [], undefined, stored)
       await assertPersonCells((sql, params = []) => query(sql, params), sheetId, stored.map(data => ({ data })),
         storedFields.filter(field => field.id === fieldId))
       cellParams.push(rows.map(row => row.id))
       checkedCells = ' AND t.id = ANY($4::uuid[])'
+      // Only the cells that lost a link go back as they were read; any other value stays in the database as it is.
+      const changed = rows.flatMap((row, index) => values[index][fieldId] === row.value ? [] : [[row.id, values[index][fieldId]] as const])
+      if (changed.length) {
+        cellParams.push(JSON.stringify(Object.fromEntries(changed)))
+        restoredValue = 'COALESCE($5::jsonb -> t.id::text, t.value)'
+      }
     }
     // Values: only into records that do NOT already carry this key (never overwrite a value written after
     // this recreate — the recreate above just happened in THIS same transaction, so the only way a record
@@ -9815,13 +9852,13 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
     // revision-emitted: field-undelete rehydration — recordRecordRevisionsBatch (batched multi-row INSERT) below, same txn.
     const rehydrated = (await query(
       `UPDATE meta_records m
-       SET data = data || jsonb_build_object($3::text, t.value),
+       SET data = data || jsonb_build_object($3::text, ${restoredValue}),
            version = m.version + 1,
            updated_at = now()
        FROM meta_field_value_tombstones t
        WHERE m.id = t.record_id
          ${cells}${checkedCells}
-       RETURNING m.id, m.version, m.data, t.value AS rehydrated_value`,
+       RETURNING m.id, m.version, m.data, ${restoredValue} AS rehydrated_value`,
       cellParams,
     )) as any
     const rehydratedRows = rehydrated.rows as Array<{ id: unknown; version: unknown; data: unknown; rehydrated_value: unknown }>
@@ -9865,22 +9902,20 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
     const linkFenceParams = opts.linkFencePlan
       ? [deleteRevisionId, fieldId, opts.linkFencePlan.sourceSheetId, opts.linkFencePlan.allowedTargetSheetIds]
       : [deleteRevisionId, fieldId]
-    const candidates = `FROM meta_link_tombstones t
+    await query(
+      `INSERT INTO meta_links (field_id, record_id, foreign_record_id)
+       SELECT t.field_id, t.record_id, t.foreign_record_id
+       FROM meta_link_tombstones t
        JOIN meta_records r1 ON r1.id = t.record_id
        JOIN meta_records r2 ON r2.id = t.foreign_record_id
-       WHERE t.source_revision_id = $1 AND t.field_id = $2 AND t.reason = 'field_delete'
+       WHERE t.source_revision_id = $1 AND t.field_id = $2 AND t.reason = 'field_delete'${andBesideSql('t.sheet_id', 'r1.sheet_id', 'r2.sheet_id')}
          ${linkFenceGuard}
          AND NOT EXISTS (
            SELECT 1 FROM meta_links ml
            WHERE ml.field_id = t.field_id
              AND ml.record_id = t.record_id
              AND ml.foreign_record_id = t.foreign_record_id
-         )`
-    const checked = await checkedLinkTombstones((sql, params = []) => query(sql, params), candidates, linkFenceParams)
-    await query(
-      `INSERT INTO meta_links (field_id, record_id, foreign_record_id)
-       SELECT t.field_id, t.record_id, t.foreign_record_id
-       ${candidates}${checked}`,
+         )`,
       linkFenceParams,
     )
     // Auto-number sequence: only for an autoNumber field whose delete revision carried a captured lastValue.
@@ -10328,12 +10363,39 @@ async function loadViewRecordSelection(
 async function resolveBatchRowIds(req: Request, query: QueryFn, sheetId: string, access: ResolvedRequestAccess): Promise<string[] | null | undefined> {
   const asked = parseBatchRowsParam(req.query[BATCH_ROWS_QUERY_PARAM])
   if (asked.kind === 'absent') return undefined
-  if (asked.kind === 'invalid' || !assistantSessionUser(req)) return null
+  if (asked.kind !== 'present' || !assistantSessionUser(req)) return null
   return loadBatchRowIds(query, { instanceId: asked.instanceId, sheetId, access })
 }
 
 function sendBatchRowsUnavailable(res: Response): Response {
   return res.status(404).json({ ok: false, error: { code: BATCH_ROWS_UNAVAILABLE_CODE, message: BATCH_ROWS_UNAVAILABLE_MESSAGE } })
+}
+
+type BatchViewRead = (pool: Pick<ReturnType<typeof poolManager.get>, 'query'>, automation?: AutomationBatchRows) => Promise<Response | void>
+
+/** An automation link must name its exact sheet and view, before any view fallback or sheet-specific
+ * refusal. Membership, current grants, row rules, view filters and the page itself share one snapshot. */
+async function readViewWithBatch(req: Request, res: Response, read: BatchViewRead) {
+  const asked = parseBatchRowsParam(req.query[BATCH_ROWS_QUERY_PARAM])
+  if (asked.kind === 'invalid') return sendBatchRowsUnavailable(res)
+  const pool = poolManager.get()
+  if (asked.kind !== 'automation') return read(pool)
+  res.setHeader('Cache-Control', 'no-store')
+  const userId = assistantSessionUser(req)
+  const sheetId = req.params.sheetId ?? req.query.sheetId
+  const viewId = req.query.viewId
+  if (!userId || typeof sheetId !== 'string' || !sheetId || sheetId !== sheetId.trim()
+    || typeof viewId !== 'string' || !viewId || viewId !== viewId.trim() || req.query.seed === 'true') {
+    return sendBatchRowsUnavailable(res)
+  }
+  return pool.transaction(async ({ query }) => {
+    await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    const automation = await loadAutomationBatchRows(query, {
+      deliveryId: asked.deliveryId, userId, sheetId, viewId, authenticatedTenantId: req.authenticatedTenantId,
+    })
+    if (!automation) return sendBatchRowsUnavailable(res)
+    return read({ query }, automation)
+  })
 }
 
 /** The manual-row routes' refusal mapping (null = not one of theirs; the route answers 500). */
@@ -10402,6 +10464,15 @@ export function createManualRecordWriter(req: Request): RecordWriteService {
   return service
 }
 
+function stockPreparationReadDependencies(): StockPreparationReadDependencies {
+  return {
+    context: buildRecordPatchContext,
+    withhold: (req, query, sheetId, ids, fields) => withholdAttendanceMirrorFieldIds(req, query, sheetId, ids, { fields }),
+  }
+}
+
+export const stockPreparationExportDates = createStockPreparationExportDates(stockPreparationReadDependencies())
+
 export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router {
   const router = Router()
   for (const id of ['baseId', 'sheetId', 'viewId', 'fieldId', 'recordId', 'sourceSheetId']) {
@@ -10411,8 +10482,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     })
   }
   router.use(stockPreparationRowHandoffsRouter({
-    context: buildRecordPatchContext,
-    withhold: (req, query, sheetId, ids, fields) => withholdAttendanceMirrorFieldIds(req, query, sheetId, ids, { fields }),
+    ...stockPreparationReadDependencies(),
     writeError: sendManualRowWriteError,
     writer: createManualRecordWriter,
   }))
@@ -10451,15 +10521,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const orgId = fenceOrgOf(access)
       const counts = req.query.includeRecordCounts === 'true'
       const list = async (query: QueryFn) => {
-        const readableOf = (rows: any[]) => filterReadableSheetRowsForAccess(
-          query,
-          filterVisibleSheetRows(rows).map((row: any) => ({
-            id: String(row.id),
-            denyEnabled: row.row_level_read_permissions_enabled === true || row.base_id === APPROVAL_PROJECTION_BASE_ID,
-            base_id: typeof row.base_id === 'string' ? row.base_id : null,
-          })),
-          access,
-        )
+        const readableOf = async (rows: any[]) => {
+          const projectionBaseIds = await loadApprovalProjectionBaseIds(query, rows.map((row: any) => row.base_id))
+          return filterReadableSheetRowsForAccess(
+            query,
+            filterVisibleSheetRows(rows).map((row: any) => ({
+              id: String(row.id),
+              denyEnabled: row.row_level_read_permissions_enabled === true || projectionBaseIds.has(row.base_id),
+              base_id: typeof row.base_id === 'string' ? row.base_id : null,
+            })),
+            access,
+          )
+        }
         const totals = new Map<string, number>()
         const countRecords = async (pageSheets: Array<{ id: string; denyEnabled: boolean; base_id: string | null }>) => {
           if (pageSheets.length === 0) return
@@ -10569,7 +10642,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const access = await resolveRequestAccess(req)
       if (!access.userId) return res.status(401).json({ error: 'Authentication required' })
-      if (isElearningProjectionBaseIdCandidate(baseId) || baseId === APPROVAL_PROJECTION_BASE_ID) return sendForbidden(res)
+      if (isElearningProjectionBaseIdCandidate(baseId) || await isApprovalProjectionBase(pool.query.bind(pool), baseId)) return sendForbidden(res)
       const globalCapabilities = deriveCapabilities(access.permissions, access.isAdminRole)
       const limit = parsed.data.limit ?? 20
       const data = await pool.transaction(async ({ query }) => {
@@ -10654,7 +10727,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   router.post('/bases', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
     const schema = z.object({
-      id: z.string().min(1).max(50).optional(),
+      id: requestedRootId(),
       name: z.string().min(1).max(255),
       icon: z.string().min(1).max(64).optional(),
       color: z.string().min(1).max(32).optional(),
@@ -11620,7 +11693,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const baseRow = !access.isAdminRole
         && readableSheetRows.length === 0
         && typeof resolvedBaseId === 'string'
-        && (resolvedBaseId === APPROVAL_PROJECTION_BASE_ID || isElearningProjectionBaseIdCandidate(resolvedBaseId))
+        && (await isApprovalProjectionBase(pool.query.bind(pool), resolvedBaseId) || isElearningProjectionBaseIdCandidate(resolvedBaseId))
         ? undefined
         : loadedBaseRow
 
@@ -11804,9 +11877,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // it, the id of the row's own 图号 column (`componentCodeFieldId`) when this actor may read that column
       // (`allowedFieldIds` above, the layer-2 ∧ layer-3 read set): the web's self-parent pre-check compares with it.
       let manualRowsBlock: ManualRowsContextBlock | null = null
+      let fillHistory: Awaited<ReturnType<typeof fillHistoryContext>> = null
       if (effectiveSheetId && (capabilities.canCreateRecord === true || capabilities.canEditRecord === true || capabilities.canDeleteRecord === true)) {
         try {
-          manualRowsBlock = await resolveManualRowsContextBlock(
+          const manualContext = await resolveManualRowsContext(
             pool.query.bind(pool),
             effectiveSheetId,
             activeFields,
@@ -11814,6 +11888,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             (manualSheet) => actorCanWriteManualRowParentPair(activeFields, manualSheet, capabilities, fieldScopeMap),
             (fieldId) => allowedFieldIds.has(fieldId),
           )
+          manualRowsBlock = manualContext?.block ?? null
+          if (manualContext && baseRow && capabilities.canRead === true && capabilities.canEditRecord === true) {
+            fillHistory = await fillHistoryContext(pool.query.bind(pool), effectiveSheetId, access, activeFields,
+              allowedFieldIds, fieldPermissions, viewScopeMap, manualContext).catch(() => null)
+          }
         } catch (err) {
           console.error(
             '[univer-meta] load context: manual-rows probe failed; failing closed to unavailable',
@@ -11948,6 +12027,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             ...(manualRowsBlock ? { stockPreparationManualRows: manualRowsBlock } : {}),
             ...(manualRowsFilter ? { stockPreparationManualRowsFilter: true } : {}),
             ...(manualRowsFilter && stockPrepProjectSheetsEnabledForManualRows() ? { stockPreparationRowHandoffs: true } : {}),
+            ...(fillHistory ? { stockPreparationFillHistory: fillHistory } : {}),
             // 备料 「查看子件」 / 「查看所有使用位置」: sent ONLY on a stock-preparation main-template sheet (see
             // `bomRelationsBlock` above). Field ids only; the buttons narrow GET /view with `viewerFilter`, never a write.
             ...(bomRelationsBlock ? { stockPreparationBomRelations: bomRelationsBlock } : {}),
@@ -14413,13 +14493,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         : kindFilter === 'grant'
           ? ['meta_history_audit_grant']
           : ['meta_history_audit_grant', 'meta_history_audit_reveal']
+      // The base may have been of another organization when a row was written, and an older row says of none. Strict
+      // mode shows the rows of the organization, as the audit log itself does.
+      const orgId = fenceOrgOf(access)
+      const params: unknown[] = [resourceTypes, baseId, limit, offset]
+      const ofOrg = orgId ? ` AND ${auditScopeCondition({ attribution: 'org', orgId }, params)}` : ''
       const rows = (await pool.query(
         `SELECT id, actor_id, action, resource_type, metadata, created_at
          FROM operation_audit_logs
-         WHERE resource_type = ANY($1::text[]) AND metadata->>'baseId' = $2
+         WHERE resource_type = ANY($1::text[]) AND metadata->>'baseId' = $2${ofOrg}
          ORDER BY created_at DESC
          LIMIT $3 OFFSET $4`,
-        [resourceTypes, baseId, limit, offset],
+        params,
       )).rows as Array<Record<string, unknown>>
       const entries = rows.map((r) => {
         const md = (r.metadata && typeof r.metadata === 'object' ? r.metadata : {}) as Record<string, unknown>
@@ -19052,7 +19137,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (sheetDeleteFencePlan) {
           await enterSheetLinkDeleteFencePlan(query, sheetDeleteFencePlan)
         }
-        return query('UPDATE meta_sheets SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL', [sheetId])
+        await query('UPDATE meta_sheets SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL', [sheetId])
+        // A restore must not revive queued messages. Leave an in-flight transport its lease to
+        // record the answer, but stop the next recipient even if the sheet is already back.
+        await query(`UPDATE meta_automation_batches SET reason='sheet_deleted',next_attempt_at=NULL,
+          status=CASE WHEN status='open' THEN 'sealed' ELSE status END
+          WHERE sheet_id=$1 AND status IN ('open','sealed','sending')`, [sheetId])
       })
       invalidateSheetSummaryCache(sheetId)
       invalidateFieldCache(sheetId)
@@ -19243,7 +19333,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   router.post('/sheets', async (req: Request, res: Response) => {
     const schema = z.object({
-      id: z.string().min(1).max(50).optional(),
+      id: requestedRootId(),
       baseId: z.string().min(1).max(50).optional(),
       name: z.string().min(1).max(255).optional(),
       description: z.string().max(2000).optional(),
@@ -19278,6 +19368,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     if (parsed.data.id !== undefined && isStockPreparationOverviewSheetIdCandidate(sheetId)) {
       return sendDerivedSheetIdReserved(res)
     }
+    if (isMultiOrgStrict() && sheetId.startsWith(APPROVAL_PROJECTION_SHEET_ID_PREFIX)) return sendDerivedSheetIdReserved(res)
 
     try {
       const pool = poolManager.get()
@@ -19979,9 +20070,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     if (!sheetId) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'sheetId is required' } })
     }
-    try {
-      const pool = poolManager.get()
-      const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, pool.query.bind(pool), sheetId)
+    const read: BatchViewRead = async (pool, automation) => {
+      const { access, capabilities, sheetLiveness } = automation?.authority ?? await resolveSheetReadableCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
@@ -19991,7 +20081,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // COUNT/SUM is a wrong number, and this route hard-fails rather than truncate by design), and its
       // footer count is exactly the roster cardinality the window withholds. Same values-free 403.
       if (refuseBoundedSheetBulkRead(res, await resolvePeopleSheetReadBound(pool.query.bind(pool), sheetId))) return
-      const batchRowIds = await resolveBatchRowIds(req, pool.query.bind(pool), sheetId, access)
+      const batchRowIds = automation?.ids ?? await resolveBatchRowIds(req, pool.query.bind(pool), sheetId, access)
       if (batchRowIds === null) return sendBatchRowsUnavailable(res)
 
       // #5839 B2 (optional move): the view lookup is a meta_views probe outside the sheet-existence
@@ -20002,7 +20092,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // new position dereferences `view`. Message is values-free (no id echoed back).
       let view: SharedMultitableViewConfig | null = null
       if (viewId) {
-        view = await tryResolveViewShared(pool.query.bind(pool), viewId)
+        view = automation?.view ?? await tryResolveViewShared(pool.query.bind(pool), viewId)
         if (!view || view.sheetId !== sheetId) {
           return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'View not found' } })
         }
@@ -20082,6 +20172,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         sheetId,
         visibleFields,
         new Set(aggregateFieldTypeById.keys()),
+        automation?.authority.access,
       )
       // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
       await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, maskedAggFieldIds)
@@ -20100,7 +20191,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // #18 row-level read-deny (flag-gated, default-OFF → byte-identical): drop records the actor is
       // denied BEFORE search/filter/aggregate, so the returned total (rows.length), aggregate values, and
       // group buckets all exclude them (no count leak). Inert until the per-sheet flag is enabled.
-      if (!manualRowsOnly && !access.isAdminRole && access.userId && await loadRowLevelReadDenyEnabled(pool.query.bind(pool), sheetId)) {
+      // The delivery already applied these rules to its bounded membership in this same snapshot.
+      if (!automation && !manualRowsOnly && !access.isAdminRole && access.userId && await loadRowLevelReadDenyEnabled(pool.query.bind(pool), sheetId)) {
         const deniedIds = await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
         if (deniedIds.size > 0) rows = rows.filter((rec) => !deniedIds.has(rec.id))
       }
@@ -20190,9 +20282,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // `stats` is added ONLY when statsFields was requested → when absent the response stays
       // byte-identical to the footer-only shape (the existing aggregate tests assert exact bodies).
       const statsField = statsFieldIds ? { stats: computeScaleStats() } : {}
+      const batchMeta = automation?.partial ? { meta: { batchRows: { partial: true } } } : {}
       if (groupFieldIds.length === 0) {
         // not grouped → response byte-identical to #4-3b-1 (plus `stats` iff requested)
-        return res.json({ ok: true, data: { total: rows.length, aggregates, ...statsField } })
+        return res.json({ ok: true, data: { total: rows.length, aggregates, ...statsField, ...batchMeta } })
       }
       // Recurse the bucket tree → response tree. Each node aggregates over its OWN full membership
       // (node.rows); children are NEVER summed for avg/countDistinct (groupRowsByFields keeps node.rows
@@ -20207,8 +20300,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const groups = serializeBuckets(groupRowsByFields(rows.map((rec) => rec.data), groupFieldIds))
       // Emit the ordered fieldIds[] (NEW) plus the legacy single groupFieldId = level-1 (back-compat for
       // any reader still on the single-field shape). `stats` (grand-total scale stats) appended iff requested.
-      return res.json({ ok: true, data: { total: rows.length, aggregates, groupFieldId: groupFieldIds[0], groupFieldIds, groups, ...statsField } })
+      return res.json({ ok: true, data: { total: rows.length, aggregates, groupFieldId: groupFieldIds[0], groupFieldIds, groups, ...statsField, ...batchMeta } })
+    }
+    try {
+      return await readViewWithBatch(req, res, read)
     } catch (err) {
+      if (res.headersSent) return
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
       console.error('[univer-meta] view-aggregate failed:', err)
@@ -20364,6 +20461,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     let occurrence = declaration && 'recordId' in declaration ? declaration : null
     const assistantScanLimit = 10000
     if (assistant) {
+      if (parseBatchRowsParam(req.query[BATCH_ROWS_QUERY_PARAM]).kind === 'automation') return sendBatchRowsUnavailable(res)
       res.setHeader('Cache-Control', 'no-store')
       if (!assistantSessionUser(req)) return sendManualRowsSessionOnly(res)
       if (!isBusinessAssistantEnabled()) return sendForbidden(res)
@@ -20400,19 +20498,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     let offset = Number.isFinite(offsetParam) ? Math.max(offsetParam!, 0) : 0
 
     if (assistant) limit = assistantCount ? assistantScanLimit + 1 : Math.min(limit ?? 50, 200)
-    try {
-      const pool = poolManager.get()
+    const read: BatchViewRead = async (pool, automation) => {
       const resolved = await orRefuseSheetViewMismatch(res, resolveMetaSheetId(pool as unknown as { query: QueryFn }, {
-        access: { authenticatedTenantId: req.authenticatedTenantId },
-        sheetId: sheetIdParam,
-        viewId: viewIdParam,
+        access: { authenticatedTenantId: req.authenticatedTenantId }, sheetId: sheetIdParam,
+        // Automation already loaded and authorized the exact view in this snapshot.
+        viewId: automation ? undefined : viewIdParam,
         freshView: assistant,
       }))
       // null = the view names another sheet; the values-free 404 is already on the wire (#5946).
       if (!resolved) return
       const sheetId = resolved.sheetId
-      let viewConfig = resolved.view
-      const { access, capabilities, capabilityOrigin, sheetScope, sheetLiveness } = await resolveSheetReadableCapabilities(req, pool.query.bind(pool), sheetId)
+      let viewConfig = automation?.view ?? resolved.view
+      const { access, capabilities, capabilityOrigin, sheetScope, sheetLiveness } = automation?.authority ?? await resolveSheetReadableCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
@@ -20433,7 +20530,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // be created by server provisioning.
       if (seedMayMaterialize && isStockPreparationOverviewSheetIdCandidate(sheetId)) return sendDerivedSheetIdReserved(res)
       if (!seedMayMaterialize && sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
-      const batchRowIds = await resolveBatchRowIds(req, pool.query.bind(pool), sheetId, access)
+      const batchRowIds = automation?.ids ?? await resolveBatchRowIds(req, pool.query.bind(pool), sheetId, access)
       if (batchRowIds === null) return sendBatchRowsUnavailable(res)
       // #5807 — People system sheet: bound the QUANTITY, never the authority. Resolved AFTER the 401/403/
       // 404 above (it must add no oracle) and BEFORE every record query below, so the SQL itself asks for
@@ -20501,7 +20598,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       const [sheet, fields] = await Promise.all([
         loadSheetSummary(pool as unknown as { query: QueryFn }, sheetId),
-        assistant ? loadFieldsForSheetShared(pool.query.bind(pool), sheetId) : loadSheetFields(pool as unknown as { query: QueryFn }, sheetId),
+        assistant || automation ? loadFieldsForSheetShared(pool.query.bind(pool), sheetId) : loadSheetFields(pool as unknown as { query: QueryFn }, sheetId),
       ])
 
       if (!sheet) {
@@ -20530,7 +20627,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // filterRecordDataByFieldIds below) so the value never reaches the wire. The column still
       // appears in the returned field list (parity with how a masked lookup keeps its column); only
       // the per-row materialized value is withheld.
-      allowedFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visiblePropertyFields, allowedFieldIds)
+      // Keep formula, lookup and linked-record reads on the same current database rights as the delivery.
+      const batchAccess = automation?.authority.access
+      allowedFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visiblePropertyFields, allowedFieldIds, batchAccess)
       if (assistant && viewConfig) {
         const direct = visiblePropertyFields.filter(field => !AI_SHORTCUT_COMPUTED_SOURCE_TYPES.has(field.type))
         const changed = await changedAssistantShortcutFieldIds(pool.query.bind(pool), sheetId)
@@ -20743,6 +20842,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             all,
             relationalLinkFields,
             linkValuesByRecord,
+            batchAccess,
           )
         }
 
@@ -20760,7 +20860,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         let filterLinkSummaries: Map<string, Map<string, LinkedRecordSummary[]>> | null = null
         if (linkFilterFields.length > 0) {
           filterLinkValues = await loadLinkValuesByRecord(pool.query.bind(pool), all.map((r) => r.id), linkFilterFields)
-          filterLinkSummaries = await buildLinkSummaries(req, pool.query.bind(pool), sheetId, all, linkFilterFields, filterLinkValues)
+          filterLinkSummaries = await buildLinkSummaries(req, pool.query.bind(pool), sheetId, all, linkFilterFields, filterLinkValues, batchAccess)
         }
 
         if (hasSearch) {
@@ -20903,7 +21003,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         // B3 review nit: blank a DERIVED (mirror) field's raw reverse ids for an actor who can't read the
         // mirror's foreign sheet — parity with the buildLinkSummaries gate below. Forward links untouched.
-        await maskDerivedMirrorFieldIds(req, pool.query.bind(pool), sheetId, rows, relationalLinkFields)
+        await maskDerivedMirrorFieldIds(req, pool.query.bind(pool), sheetId, rows, relationalLinkFields, batchAccess)
       }
 
       await applyLookupRollup(
@@ -20914,6 +21014,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         rows,
         relationalLinkFields,
         linkValuesByRecord,
+        batchAccess,
       )
       // R-66 ① (plm-row-delete-guard.ts): which page rows are PLM rows the delete routes refuse for everyone, and —
       // 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.5 / §3.7, OQ3) — which are manual rows (E exempts them; M
@@ -21027,6 +21128,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
                 rows,
                 relationalLinkFields,
                 linkValuesByRecord,
+                batchAccess,
               ),
             ),
             allowedFieldIds,
@@ -21128,11 +21230,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         ...(personSummaries ? { personSummaries } : {}),
         ...(attachmentSummaries ? { attachmentSummaries } : {}),
         ...(viewConfig ? { view: redactViewConfigFilterLiterals(viewConfig, allowedFieldIds) } : {}),
-        meta: selection.batchTotal === undefined ? meta : { ...meta, batchRows: { total: selection.batchTotal } },
+        meta: selection.batchTotal === undefined ? meta : {
+          ...meta, batchRows: { total: selection.batchTotal, ...(automation?.partial ? { partial: true as const } : {}) },
+        },
         ...(page ? { page } : {}),
       }
       return res.json({ ok: true, data: view })
+    }
+    try {
+      return await readViewWithBatch(req, res, read)
     } catch (err) {
+      if (res.headersSent) return
       if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       // ②a §2a.4-c: a centralized sheet-create TOCTOU rejection surfaced by the `seed=true` branch
       // (createSeededSheet) maps to 400 VALIDATION_ERROR, mirroring POST /sheets (:6838).
@@ -25050,6 +25158,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           throw new MirrorLinkTargetUnavailableError()
         }
         ensureRecordNotLocked(actorId, recARow, () => new MirrorLinkTargetUnavailableError())
+        // The scope checks above refuse a sheet of another organization already. That a sheet keeps its base, and a base its
+        // organization, until this commits is a rule of the database (isolation = enforcing), which MO-S3 needs to open strict mode.
         await assertSheetReferences(query, { sheetId: sheetB }, [sheetA])
 
         // ── Only now may edge existence be read: finalize the forward set under the held locks. The

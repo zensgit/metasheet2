@@ -100,6 +100,8 @@ export const CONNECTION_READS: Readonly<Record<string, MultitableRead>> = {
   'GET /api/auth/security-actions/target': { objects: unlinkedMember },
   [`GET ${M}/dingtalk-groups`]: { objects: once('group', ownGroup) },
   [`GET ${M}/dingtalk-groups/:id/deliveries`]: { objects: once('group', ownGroup) },
+  // The health list shows ids only, and the server gave this one: it carries no marker.
+  [`GET ${SOURCES}/health`]: { shows: (reply, { ids }) => reply.text.includes(ids.dataSource!) },
   [`GET ${SOURCES}/:id/schema`]: { objects: once('source', ownSource) },
   [`GET ${SOURCES}/:id/tables/:table`]: { objects: once('source', ownSource) },
 }

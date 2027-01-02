@@ -92,6 +92,22 @@ describe('dispatchApprovalDepartureTransfersForRun', () => {
     expect(query.mock.calls[1][0]).not.toContain('membership_changed')
   })
 
+  it('does not resolve a manager or dispatch a departure without an organization in strict mode', async () => {
+    const query = vi.fn(async () => ({ rows: [
+      { directory_account_id: 'account-a', local_user_id: 'local-departed', left_org_id: null, account_off: true },
+      { directory_account_id: 'account-a', local_user_id: 'local-departed', left_org_id: '  ', account_off: false },
+    ] }))
+    const resolveManager = vi.fn(async () => 'local-manager')
+    const applyApprovalDepartureTransfer = vi.fn()
+    mode.strict = true
+    const result = await dispatchApprovalDepartureTransfersForRun({
+      runId: 'run-a', integrationId: 'integration-a', managerContexts: new Map([['account-a', CONTEXT]]),
+    }, { query, resolveManager, approvals: { applyApprovalDepartureTransfer } }).finally(() => { mode.strict = false })
+    expect(result).toMatchObject({ failedCount: 2, dispatchedCount: 0 })
+    expect(resolveManager).not.toHaveBeenCalled()
+    expect(applyApprovalDepartureTransfer).not.toHaveBeenCalled()
+  })
+
   it('applies the fail-closed no-manager outcome when the captured source context is missing', async () => {
     const query = vi.fn(async () => ({
       rows: [{ directory_account_id: 'account-missing', local_user_id: 'local-departed' }],

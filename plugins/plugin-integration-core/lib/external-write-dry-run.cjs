@@ -614,7 +614,7 @@ function previewWriteRefusal(error) {
   })
 }
 
-async function readSourceRows({ sourceAdapter, object, maxRows, filters }) {
+async function readSourceRows({ sourceAdapter, object, maxRows, filters, fieldMappings }) {
   const records = []
   let cursor = null
   let pagesRead = 0
@@ -627,6 +627,7 @@ async function readSourceRows({ sourceAdapter, object, maxRows, filters }) {
       cursor,
     }
     if (filters !== undefined) readRequest.filters = filters
+    if (fieldMappings !== undefined) readRequest.fieldMappings = fieldMappings
     let read
     try {
       read = await sourceAdapter.read(readRequest)
@@ -815,6 +816,7 @@ async function computeExternalWritePlan(input = {}) {
     object: pipeline.sourceObject,
     maxRows,
     filters: sourceFilters,
+    fieldMappings: input.sourceSystem?.kind === 'metasheet:staging' ? pipeline.fieldMappings : undefined,
   })
   const counts = {
     sourceRows: sourceRead.records.length,
@@ -825,6 +827,7 @@ async function computeExternalWritePlan(input = {}) {
   const rowFingerprints = []
   const planRows = []
   const policy = plannerWritePolicy(targetConfig, configuredAcceptancePolicy)
+  if (targetConfig.kind === 'metasheet:multitable') dataSourceWrites.beginLookupPage?.(policy)
 
   // D2 round 2 (F3): the writable fields that name a machine write-back column of a stock-prep target (only the
   // multitable write-source answers, from what its `test()` resolved above) stay OUT of the value diff: the generic
@@ -1196,8 +1199,9 @@ async function applyExternalWrite(input = {}) {
   const runId = optionalString(input.runId) || syntheticRunId(plan.pipeline, plan.revision)
   const stopOnFirstWriteFailure = isStrictAddOnlyAcceptance(plan.acceptancePolicy)
   let writeOrdinal = 0
+  let interrupted
   for (const row of plan.planRows) {
-    if (row.decision === 'skip') {
+    if (!interrupted && row.decision === 'skip') {
       counts.skip += 1
       provenanceEvents.push(provenanceEvent({
         pipeline: plan.pipeline,
@@ -1210,7 +1214,7 @@ async function applyExternalWrite(input = {}) {
       }))
       continue
     }
-    if (row.decision === 'held') {
+    if (!interrupted && row.decision === 'held') {
       counts.held += 1
       provenanceEvents.push(provenanceEvent({
         pipeline: plan.pipeline,
@@ -1224,6 +1228,7 @@ async function applyExternalWrite(input = {}) {
       continue
     }
     try {
+      if (interrupted) throw interrupted
       writeOrdinal += 1
       if (plan.testFailureInjection && plan.testFailureInjection.active === true && writeOrdinal === plan.testFailureInjection.failWriteOrdinal) {
         throw createInjectedRowFailure()
@@ -1295,7 +1300,8 @@ async function applyExternalWrite(input = {}) {
       }))
     } catch (error) {
       counts.failed += 1
-      const errorCode = valuesFreeErrorCode(error)
+      if (plan.targetConfig.kind === 'metasheet:multitable' && error?.code === 'FORBIDDEN') interrupted = error
+      const errorCode = interrupted ? interrupted.code : valuesFreeErrorCode(error)
       rowErrors.push({ decision: row.decision, errorCode, keyFingerprint: row.keyFingerprint })
       provenanceEvents.push(provenanceEvent({
         pipeline: plan.pipeline,

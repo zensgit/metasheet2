@@ -25,7 +25,7 @@ databaseSuite('YiDa host boundaries — actual MetaSheetServer, owner runtime', 
   let h: YidaHostBoundaryHarness
   // Passes the router's exact-key body check and the runtime's input parse, so the first
   // refusal any request below can meet is the runtime's active/enablement admission.
-  const draftBody = () => ({ config: {}, rowsText: '[]', allocation: { mode: 'original' } })
+  const draftBody = () => ({ config: { version: 2 }, rowsText: '[]', allocation: { mode: 'original' } })
   const draft = (token: string) => h.http('POST', '/api/integration/yida-owner-send/drafts', token, draftBody())
   const refusal = (result: HttpResult, status: number, code: string) => {
     expect(result.status).toBe(status)

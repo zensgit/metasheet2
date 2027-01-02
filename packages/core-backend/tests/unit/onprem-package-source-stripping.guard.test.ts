@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { stageCompiledRuntime } from '../../../../scripts/ops/onprem-stage-compiled.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
 const helper = 'scripts/ops/onprem-package-content.sh'
@@ -33,9 +34,10 @@ const retained = [
   'packages/mssql-readonly-utils/index.cjs',
   'packages/openapi/dist-sdk/client.js',
   'packages/openapi/dist-sdk/client.d.ts',
-  'packages/core-backend/scripts/smoke-sqlserver.ts',
+  'packages/core-backend/scripts/smoke-sqlserver.mjs',
+  'packages/core-backend/dist/onprem-migrations.json',
   'packages/core-backend/src/db/migrations/20250925_create_view_tables.sql',
-  'packages/core-backend/src/db/migrations/zzzz20260318123000_formalize_meta_comments.ts',
+  'packages/core-backend/dist/src/db/migrations/zzzz20260318123000_formalize_meta_comments.js',
 ]
 
 describe('on-prem package contents', () => {
@@ -67,6 +69,7 @@ describe('on-prem package contents', () => {
       const ordered = [
         'source "${ROOT_DIR}/' + helper + '"',
         'copy_path "$rel"',
+        'node "${ROOT_DIR}/scripts/ops/onprem-stage-compiled.mjs" "$PACKAGE_ROOT" ' + product,
         'prune_non_runtime_artifacts "$PACKAGE_ROOT"',
         'assert_no_non_runtime_or_sourcemap_entries "$ARCHIVE_TGZ_TMP_PATH" tgz',
         'assert_no_non_runtime_or_sourcemap_entries "$ARCHIVE_ZIP_TMP_PATH" zip',
@@ -87,6 +90,31 @@ describe('on-prem package contents', () => {
     expect(result.status, result.stderr).toBe(0)
     for (const rel of rejected) expect(existsSync(path.join(workDir, 'package', rel)), rel).toBe(false)
     for (const rel of retained) expect(existsSync(path.join(workDir, 'package', rel)), rel).toBe(true)
+  })
+
+  it('compiles the real SQL Server CLI for the staged package and preserves its offline help', () => {
+    const source = path.join(workDir, 'source')
+    const backend = path.join(workDir, 'package')
+    const create = (file: string, data: string) => {
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(file, data)
+    }
+    const cli = 'scripts/smoke-sqlserver.ts'
+    const core = path.join(repoRoot, 'packages/core-backend')
+    create(path.join(source, cli), readFileSync(path.join(core, cli), 'utf8'))
+    create(path.join(source, 'src/db/migrations/001.ts'), 'export function up() {}')
+    create(path.join(source, 'src/db/migrations/002.sql'), 'SELECT 1;')
+    create(path.join(backend, 'dist/src/db/migrations/001.js'), 'exports.up = () => {}')
+    create(path.join(backend, 'migrations/003.sql'), 'SELECT 2;')
+    create(path.join(backend, 'package.json'), readFileSync(path.join(core, 'package.json'), 'utf8'))
+    stageCompiledRuntime(source, backend, 'multitable')
+    const command = JSON.parse(readFileSync(path.join(backend, 'package.json'), 'utf8')).scripts['smoke:sqlserver']
+    expect(command).toBe('node scripts/smoke-sqlserver.mjs')
+    expect(existsSync(path.join(backend, cli))).toBe(false)
+    expect(existsSync(path.join(source, cli))).toBe(true)
+    const help = spawnSync(process.execPath, ['scripts/smoke-sqlserver.mjs', '--help'], { cwd: backend, encoding: 'utf8' })
+    expect(help.status, help.stderr).toBe(0)
+    expect(help.stdout).toContain('MSSQL')
   })
 
   for (const [format, pack] of [
@@ -117,8 +145,15 @@ describe('on-prem package contents', () => {
     }
   })
 
-  it('refuses new TypeScript source outside the two runtime exceptions', () => {
-    for (const rel of ['packages/openapi/dist-sdk/client.ts', 'plugins/example/index.tsx', 'packages/core-backend/src/db/other.ts']) {
+  it('rejects TypeScript implementation files including the former runtime exceptions', () => {
+    for (const rel of [
+      'packages/openapi/dist-sdk/client.ts',
+      'plugins/example/index.tsx',
+      'plugins/example/local.CTS',
+      'packages/core-backend/src/db/other.ts',
+      'packages/core-backend/scripts/smoke-sqlserver.ts',
+      'packages/core-backend/src/db/migrations/zzzz20260318123000_formalize_meta_comments.ts',
+    ]) {
       const result = run('tar() { echo "package/' + rel + '"; }\nassert_no_non_runtime_or_sourcemap_entries archive tgz bundle')
       expect(result.status, rel).not.toBe(0)
       expect(result.stderr, rel).toContain('unexpected TypeScript sources')

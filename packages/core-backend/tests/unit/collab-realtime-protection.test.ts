@@ -15,6 +15,7 @@ import { CollabService, buildAuthenticatedUserRoom, type ConstrainedPluginSocket
 import { publishTodoCountsUpdate } from '../../src/services/todo-realtime'
 import {
   REVALIDATION,
+  allow,
   collect,
   connectClient,
   createProtectionHarness,
@@ -815,6 +816,42 @@ describe('strict organization admission', () => {
     expect(s.baselineVerifierCalls).toEqual([])
   })
 
+  it('refuses the handshake by what is decided now, without asking whether the credential is good', async () => {
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const admit = vi.spyOn(s.harness.protection, 'admit')
+    const decided = s.harness.protection.decision()
+    expect(decided.established).toBe('revalidate')
+    const decision = vi.spyOn(s.harness.protection, 'decision').mockReturnValue({ ...decided, established: 'suspend' })
+    const socket = client(s, 'strict:a:9999999999')
+    const [accepted, refused] = [collect(socket, 'connect'), collect(socket, 'connect_error')]
+    await until(() => accepted.length + refused.length > 0)
+    expect(accepted).toEqual([])
+    expect(refused).toMatchObject([{ data: { code: 'REALTIME_UNAVAILABLE', retry: true } }])
+    expect(admit).not.toHaveBeenCalled()
+    decision.mockRestore()
+    await connected(s, 'strict:a:9999999999')
+    expect(admit).toHaveBeenCalled()
+  })
+
+  it('keeps every delivery checked when the protection calls itself the baseline', async () => {
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const kept = await connected(s, 'strict:kept:9999999999')
+    const revoked = await connected(s, 'strict:revoked:9999999999')
+    await joinSheet(kept, 'sheet-1')
+    await joinSheet(revoked, 'sheet-1')
+    const [heard, leaked] = [collect(kept, 'later'), collect(revoked, 'later')]
+    vi.spyOn(s.harness.protection, 'mode').mockReturnValue('baseline')
+    s.harness.facts.revokedUsers.add('revoked')
+    s.collab.broadcastTo('sheet:sheet-1', 'later', { n: 1 })
+    await until(() => heard.length === 1)
+    await settle()
+    expect(leaked).toEqual([])
+  })
+
   it('refuses anonymous and organization-less connections before a plugin sees them', async () => {
     const s = await open()
     const plugin = vi.fn()
@@ -849,7 +886,11 @@ describe('strict organization admission', () => {
     const socket = await connected(s, 'strict:a:9999999999')
     await until(() => refusals.length === 1)
     await s.collab.join('sheet:other', { userId: 'a' })
-    await joinSheet(socket, 'local')
+    // The check of a room is told the organization of the session; without it nobody gets in.
+    const [joined, denied] = [collect(socket, 'joined'), collect(socket, 'join-denied')]
+    socket.emit('join-sheet', 'local')
+    await allow(() => joined.length + denied.length > 0)
+    expect([joined.length, denied]).toEqual([1, []])
     const rooms = s.collab.getIO()!.sockets.sockets.get(socket.id!)!.rooms
     expect(refusals).toEqual(['Plugin WebSocket room is not registered'])
     expect(rooms.has('sheet:foreign')).toBe(false)
@@ -862,8 +903,8 @@ describe('strict organization admission', () => {
     delete s.harness.facts.env[REVALIDATION]
     await s.harness.protection.refresh()
     s.collab.broadcastTo('sheet:local', 'later', {})
-    await until(() => !socket.connected)
-    expect(events).toEqual([])
+    await allow(() => !socket.connected)
+    expect([socket.connected, events]).toEqual([false, []])
   })
 
   it('clears the cursor of a sender whose session ended for the rest of its room', async () => {
@@ -885,5 +926,45 @@ describe('strict organization admission', () => {
     await settle()
     // As outside strict mode: the room is told that the cursor of the closed sender is gone, and nothing else.
     expect(cursors).toMatchObject([{ userId: 'sender', recordId: 'r1' }, { userId: 'sender', recordId: null }])
+  })
+
+  it('tells nobody of the cursor of a sender whose organization is not known', async () => {
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const kept = await connected(s, 'strict:kept:9999999999')
+    const sender = await connected(s, 'strict:sender:9999999999')
+    await joinSheet(kept, 'sheet-1')
+    await joinSheet(sender, 'sheet-1')
+    const cursors = collect<{ recordId: string | null }>(kept, 'sheet:cursor')
+    const bound = vi.spyOn(s.harness.connections, 'boundOrganizationOf').mockReturnValue(null)
+    sender.emit('sheet:cursor', { sheetId: 'sheet-1', recordId: 'r1', fieldId: 'f1' })
+    await until(() => bound.mock.calls.length > 0)
+    bound.mockRestore()
+    // The room keeps the order of its events, so the first one would have arrived before this one.
+    sender.emit('sheet:cursor', { sheetId: 'sheet-1', recordId: 'r2', fieldId: 'f1' })
+    await until(() => cursors.length > 0)
+    expect(cursors.map(cursor => cursor.recordId)).toEqual(['r2'])
+  })
+
+  it('says nothing to a room when somebody leaves it who never joined', async () => {
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const kept = await connected(s, 'strict:kept:9999999999')
+    const stranger = await connected(s, 'strict:stranger:9999999999')
+    await joinSheet(kept, 'sheet-1')
+    await settle()
+    const heard: string[] = []
+    kept.onAny((event: string) => { heard.push(event) })
+    stranger.emit('leave-sheet', 'sheet-1')
+    // Handled in the order they were sent: once this one is answered the leave is over.
+    await joinSheet(stranger, 'sheet-2')
+    await settle()
+    expect(heard).toEqual([])
+    // The same request of a member is told to the room.
+    await joinSheet(stranger, 'sheet-1')
+    stranger.emit('leave-sheet', 'sheet-1')
+    await until(() => heard.includes('sheet:cursor'))
   })
 })

@@ -225,16 +225,16 @@ function mapAccessCandidate(row: Record<string, unknown>): ElearningCourseAccess
 
 export async function listElearningCourseAccessCandidates(
   db: ElearningCourseAccessQueryable,
-  input: { orgId: string; userId: string; limit: number },
+  input: { orgId: string; userId: string; limit: number; offset?: number },
 ): Promise<ElearningCourseAccessCandidate[]> {
   const orgId = requireActor(input.orgId)
   const userId = requireActor(input.userId)
   const limit = input.limit
+  const offset = input.offset ?? 0
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) fail('unavailable')
+  if (!Number.isSafeInteger(offset) || offset < 0) fail('unavailable')
 
-  const assignments = await db.query(
-    `/* elearning-access:list-assignments */
-     WITH assignment_access AS (
+  const assignmentAccess = `WITH assignment_access AS (
        SELECT DISTINCT ON (m.course_version_id)
          v.course_id,
          m.course_version_id,
@@ -255,7 +255,10 @@ export async function listElearningCourseAccessCandidates(
          AND c.status IN ('active', 'archived')
          AND v.status IN ('published', 'retired')
        ORDER BY m.course_version_id, m.assigned_at ASC, m.id ASC
-     )
+     )`
+  const assignments = await db.query(
+    `/* elearning-access:list-assignments */
+     ${assignmentAccess}
      SELECT
        course_id,
        course_version_id,
@@ -265,12 +268,21 @@ export async function listElearningCourseAccessCandidates(
        assignment_assigned_at
      FROM assignment_access
      ORDER BY assignment_assigned_at ASC, course_version_id ASC
-     LIMIT $3`,
-    [orgId, userId, limit],
+     LIMIT $3${offset ? ' OFFSET $4' : ''}`,
+    offset ? [orgId, userId, limit, offset] : [orgId, userId, limit],
   )
   const assigned = assignments.rows.map(mapAccessCandidate)
   if (assigned.length >= limit) return assigned
 
+  // Required versions precede optional ones. Only a page entirely inside
+  // self-study needs to know how many assignments the offset skipped.
+  let visibilityOffset = 0
+  if (offset && assigned.length === 0) {
+    const count = await db.query(`${assignmentAccess} SELECT count(*)::int AS total FROM assignment_access`, [orgId, userId])
+    const total = count.rows[0]?.total
+    if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0 || total > offset) fail('unavailable')
+    visibilityOffset = offset - total
+  }
   let audienceMatches: Awaited<ReturnType<typeof listElearningAudienceCourseMatches>>
   try {
     audienceMatches = await listElearningAudienceCourseMatches(db, {
@@ -278,6 +290,7 @@ export async function listElearningCourseAccessCandidates(
       userId,
       excludedCourseVersionIds: assigned.map((candidate) => candidate.courseVersionId),
       limit: limit - assigned.length,
+      ...(offset ? { visibilityOffset } : {}),
     })
   } catch (error) {
     if (error instanceof ElearningAudienceResolverError) fail('unavailable')

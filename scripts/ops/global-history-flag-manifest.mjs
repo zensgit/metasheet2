@@ -237,6 +237,26 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/employee-directory/phone-policy.ts#directoryPhoneEnabled',
   },
   {
+    key: 'ACCOUNT_LOCALE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Allow the current authenticated user to read, save or clear their own display language after the preference table has been migrated.',
+    source: 'packages/core-backend/src/routes/auth.ts#accountLocale',
+  },
+  {
+    key: 'VITE_ACCOUNT_LOCALE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['ACCOUNT_LOCALE_ENABLED'],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Build the browser-first login and Personal profile language editor. Enable the account locale API before serving this build.',
+    source: 'apps/web/src/utils/localePreference.ts#accountLocaleEnabled',
+  },
+  {
     key: 'ACCOUNT_CENTER_READ_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -886,6 +906,22 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/elearning/feature-flags.ts:21-26',
   },
   {
+    key: 'ELEARNING_ONBOARDING_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [
+      'ELEARNING_ENABLED',
+      'ELEARNING_CONTENT_ENABLED',
+      'ELEARNING_ASSIGNMENT_ENABLED',
+      'ELEARNING_ASSESSMENT_ENABLED',
+      'ELEARNING_MEDIA_ENABLED',
+    ],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Default OFF. Enables scheduled onboarding training assignments for eligible new hires in configured organizations.',
+    source: 'packages/core-backend/src/elearning/onboarding-flag.ts#isElearningOnboardingEnabled',
+  },
+  {
     key: 'ELEARNING_ASSIGNMENT_RESULTS_EXPORT_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -1074,8 +1110,31 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "External notification test sends for an active endpoint owned by the authenticated user, and administrator send-level notification verification. POST /api/me/notification-endpoints/:id/test requires confirm and an idempotency key. POST /api/admin/directory/notification-verification records token/send verification evidence. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). The service refuses OFF with 409 NOTIFICATION_DELIVERY_DISABLED and invokes no sender. User test sending also requires USER_NOTIFICATION_PREFERENCES_ENABLED, DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED and TASKS_NOTIFICATION_DINGTALK_WORK_NOTIFICATION_ENABLED, effective connection capability, current verification evidence and a configured adapter. Administrator token verification does not send a message; its send level additionally requires this delivery switch. Apply the notification verification/test-send migration first. The service applies per-user and per-connection limits and a durable idempotency key; an interrupted send is never automatically sent again. Existing notification consumers do not read this switch. danger=high: outbound test messages to the caller's proven address; every replica must carry the same value.",
+      "External notification test sends for an active endpoint owned by the authenticated user, and administrator send-level notification verification. POST /api/me/notification-endpoints/:id/test requires confirm and an idempotency key. POST /api/admin/directory/notification-verification records token/send verification evidence. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). The service refuses OFF with 409 NOTIFICATION_DELIVERY_DISABLED and invokes no sender. User test sending also requires USER_NOTIFICATION_PREFERENCES_ENABLED, DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED and TASKS_NOTIFICATION_DINGTALK_WORK_NOTIFICATION_ENABLED, effective connection capability, current verification evidence and a configured adapter. Administrator token verification does not send a message; its send level additionally requires this delivery switch. Apply the notification verification/test-send migration first. The service applies per-user and per-connection limits and a durable idempotency key; an interrupted send is never automatically sent again. Personal approval reminders and outcomes also require this switch and a separately enabled approval channel. Both approval channels enforce the two prerequisites of this switch. danger=high: outbound messages to individual users; every replica must carry the same value.",
     source: 'packages/core-backend/src/notifications/notification-flags.ts#isExternalNotificationDeliveryEnabled',
+  },
+  {
+    key: 'APPROVAL_PERSONAL_DINGTALK_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['EXTERNAL_NOTIFICATION_DELIVERY_ENABLED', 'USER_NOTIFICATION_PREFERENCES_ENABLED', 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Default OFF. Only the exact literal 'true' selects DingTalk for personal reminders and final outcomes of native approvals. Apply the approval_personal_notices migration first. Delivery requires a unique directory binding for the active member of the approval organization, notification capability and current verification for that application. If both approval channels are on, DingTalk takes precedence even when delivery is unavailable. No fallback to WeCom. Enabling external delivery requires separate owner approval.",
+    source: 'packages/core-backend/src/services/approval-personal-policy.ts#approvalNoticeChannel',
+  },
+  {
+    key: 'APPROVAL_PERSONAL_WECOM_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['EXTERNAL_NOTIFICATION_DELIVERY_ENABLED', 'USER_NOTIFICATION_PREFERENCES_ENABLED', 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'],
+    inactiveWhen: { key: 'APPROVAL_PERSONAL_DINGTALK_ENABLED', values: ['true'] },
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Default OFF. Only the exact literal 'true' selects WeCom for personal reminders and final outcomes of native approvals, and only while the DingTalk approval switch is off. Apply the approval_personal_notices migration first. The self-built application and directory must belong to the same enterprise and identify one active member in the approval organization. Changing channels never redirects queued notices. Enabling external delivery requires separate owner approval.",
+    source: 'packages/core-backend/src/services/approval-personal-policy.ts#approvalNoticeChannel',
   },
   {
     key: 'APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED',
@@ -1792,6 +1851,18 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/integrations/dingtalk/runtime-policy.ts#readDingTalkAllowedCorpIds',
   },
   {
+    key: 'APPROVAL_BREACH_DINGTALK_DESTINATIONS',
+    type: 'list',
+    listEncoding: 'comma-or-space-set',
+    activationValue: 'comma-separated ids of DingTalk group destinations; empty or unset = none',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Under MULTI_ORG_ENABLED, the DingTalk group destinations that take reminders of overdue approvals. Read at start, ignored otherwise. A destination takes only the reminders of the organization it belongs to, and only while it is enabled and set up for the whole organization. An organization without one gets no reminder; APPROVAL_BREACH_DINGTALK_WEBHOOK then serves the default organization alone. The value names destinations, so only its count is ever printed.",
+    source: 'packages/core-backend/src/services/breach-channels/index.ts#createApprovalBreachChannelsFromEnv',
+  },
+  {
     key: 'DINGTALK_CONTAINER_LOGIN_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -1967,7 +2038,8 @@ export function isValueRedactedType(spec) {
  * them for the rules; they are not listed as flags.
  */
 export const GLOBAL_HISTORY_CONTEXT_KEYS = Object.freeze([
-  ...new Set(GLOBAL_HISTORY_FLAG_MANIFEST.flatMap((spec) => (spec.inactiveWhen ? [spec.inactiveWhen.key] : []))),
+  ...new Set(GLOBAL_HISTORY_FLAG_MANIFEST.flatMap((spec) => (spec.inactiveWhen ? [spec.inactiveWhen.key] : []))
+    .filter((key) => !GLOBAL_HISTORY_FLAG_BY_KEY[key])),
 ])
 
 /** `isActivated` with the whole environment: a switch its reader ignores under another setting is not on. */

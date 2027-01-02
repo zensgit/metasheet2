@@ -1,5 +1,5 @@
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
-import { assertGrantTargets, hasGroupScope, isInMemberGroup, keepGrantTargets, sendIfGrantTargetOutsideOrg, sendPrincipalNotInOrg } from '../org/grant-target'
+import { assertGrantTargets, assertOwnAccounts, GrantTargetOutsideOrgError, hasGroupScope, isInMemberGroup, keepGrantTargets, keepOwnAccounts, sendIfGrantTargetOutsideOrg, sendPrincipalNotInOrg } from '../org/grant-target'
 import { orgRoleCondition, type RoleAccess } from '../org/role-home-org'
 import { PrincipalNotInOrgError } from '../org/principal-refusal'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
@@ -3004,7 +3004,7 @@ export function mapActivateError(error: unknown): { status: number; code: string
 
 const MAX_BULK_ACTIVATE_ITEMS = 100
 
-type ParsedActivateRequest = Omit<ActivateUserInput, 'adminUserId'>
+type ParsedActivateRequest = Omit<ActivateUserInput, 'adminUserId' | 'actingOrgId'>
 
 type BulkActivateResult =
   | {
@@ -5712,13 +5712,15 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/users/:userId/dingtalk-access', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
       const profile = await fetchUserProfile(userId)
-      if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!profile || (await keepOwnAccounts(query, orgId, [userId])).length === 0) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       return jsonOk(res, {
         userId,
@@ -5889,8 +5891,10 @@ export function adminUsersRouter(): Router {
       if (typeof enabled !== 'boolean') return jsonError(res, 400, 'ENABLED_REQUIRED', 'enabled boolean is required')
 
       const found = await transaction(async (client) => {
+        await assertOwnAccounts(client.query, orgId, [userId])
         await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, [userId])
+        await assertOwnAccounts(client.query, orgId, [userId])
         if (!locked.has(userId)) return false
         if (enabled) await assertUsersCanEnableDingTalkGrant(client, [userId], { owners: locked, proofOf: () => req.body?.proof })
         await guardAdminLegacyGrantSwitch(client, { userId, actorId: adminUserId, enabled })
@@ -5960,8 +5964,10 @@ export function adminUsersRouter(): Router {
       }
 
       const missingUserIds = await transaction(async (client) => {
+        await assertOwnAccounts(client.query, orgId, userIds)
         await declareUsersForAccessGraphWrite(client, userIds, { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, userIds)
+        await assertOwnAccounts(client.query, orgId, userIds)
         const missing = userIds.filter((userId) => !locked.has(userId))
         if (missing.length > 0) return missing
         if (enabled) {
@@ -6000,6 +6006,9 @@ export function adminUsersRouter(): Router {
         userIds,
       })
     } catch (error) {
+      if (error instanceof GrantTargetOutsideOrgError) {
+        return jsonError(res, 404, 'USERS_NOT_FOUND', 'One or more users were not found', { missingUserIds: error.userIds })
+      }
       if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {
         return jsonError(res, 403, 'strict_connection', 'DingTalk legacy grant enable is closed for this connection')
       }
@@ -6768,6 +6777,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/activate/bulk', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     const rawItems = req.body?.items
     if (
@@ -6809,6 +6820,7 @@ export function adminUsersRouter(): Router {
         const result = await activatePendingUser({
           ...item,
           adminUserId,
+          actingOrgId: orgId,
         })
         await auditActivateSuccess(adminUserId, result, item.mode, 'admin_activate_bulk')
         results.push({ userId: item.userId, ok: true, result })
@@ -6852,6 +6864,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/:id/activate', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
     let input: ParsedActivateRequest
     try {
       input = parseActivateRequest(req.body ?? {}, String(req.params.id || ''))
@@ -6865,6 +6879,7 @@ export function adminUsersRouter(): Router {
       const result = await activatePendingUser({
         ...input,
         adminUserId,
+        actingOrgId: orgId,
       }, undefined, { deadlineAt: requestWriteDeadlineAt() })
       await auditActivateSuccess(adminUserId, result, input.mode, 'admin_activate')
       return jsonOk(res, result)

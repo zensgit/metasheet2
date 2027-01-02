@@ -47,14 +47,28 @@ export interface SignInApplication {
   resolvesToOneBoundSource: boolean
 }
 
+/** What the unique indexes of the member groups do with a name that is used twice. */
+export interface MemberGroupNameReadiness {
+  /** One over exactly the organization and the name, in either order, is valid and covers every row: a name is taken once in
+   *  an organization. */
+  uniquePerOrganization: boolean
+  /** None refuses a name because another organization uses it. One that is not valid or covers some rows only counts too:
+   *  it can refuse all the same. */
+  olderIndexRemoved: boolean
+  met: boolean
+}
+
 export interface StrictModeReadiness {
-  /** Every switch and sign-in requirement is met, no sample or test plugin is active and the closed surfaces are closed. */
+  /** Every switch and sign-in requirement is met, no sample or test plugin is active, the closed surfaces are closed and the
+   *  names of member groups are kept apart by organization. */
   ready: boolean
   activePlugins: string[]
   /** The sample and test plugins among them. Their routes look at no organization, so each has to be switched off. */
   pluginsToDisable: string[]
   /** The surfaces that close in strict mode, and whether this server closes them. */
   closedSurfaces: ClosedSurfaceReadiness
+  /** A name of a member group is taken inside its organization only. */
+  memberGroupNamesPerOrganization: MemberGroupNameReadiness
   switches: SwitchReadiness[]
   /** Every DingTalk application users can sign in with must resolve. */
   loginSource: {
@@ -202,6 +216,19 @@ async function readLoginSource(query: IsolationRulesQuery, registry: boolean): P
   return { webSelection, environment, met }
 }
 
+// By what an index does and not by its name.
+const UNIQUE_MEMBER_GROUP_INDEXES_SQL = `SELECT i.indisvalid AND i.indpred IS NULL AS complete,
+    ARRAY(SELECT pg_get_indexdef(i.indexrelid, n, true) FROM generate_series(1, i.indnkeyatts) AS n ORDER BY 1) AS keys
+  FROM pg_index i WHERE i.indrelid = to_regclass('platform_member_groups') AND i.indisunique`
+
+async function readMemberGroupNames(query: IsolationRulesQuery): Promise<MemberGroupNameReadiness> {
+  const indexes = (await query(UNIQUE_MEMBER_GROUP_INDEXES_SQL)).rows as Array<{ complete: boolean; keys: string[] }>
+  const uniquePerOrganization = indexes.some(({ complete, keys }) => complete && keys.join() === 'name,org_id')
+  // With neither the organization nor the id of the group among its keys, rows of two organizations can collide.
+  const olderIndexRemoved = indexes.every(({ keys }) => keys.includes('org_id') || keys.includes('id'))
+  return { uniquePerOrganization, olderIndexRemoved, met: uniquePerOrganization && olderIndexRemoved }
+}
+
 const SAMPLE_AND_TEST_PLUGINS = new Set(['hello-world', 'plugin-test-a', 'plugin-test-b', 'sample-basic'])
 
 /** `registry`: the database has the organization registry (MO-A2a). Without `closedSurfaces` nobody looked: not met. */
@@ -212,12 +239,15 @@ export async function readStrictModeReadiness(
   const switches = SWITCHES.map(readSwitch)
   const loginSource = await readLoginSource(query, registry)
   const admins = (await query(platformAdminWithoutOrgSql(registry))).rows[0]
+  const memberGroupNamesPerOrganization = await readMemberGroupNames(query)
   const pluginsToDisable = activePlugins.filter(name => SAMPLE_AND_TEST_PLUGINS.has(name)).sort()
   return {
-    ready: loginSource.met && switches.every(item => item.met) && pluginsToDisable.length === 0 && closedSurfaces.met,
+    ready: loginSource.met && switches.every(item => item.met) && pluginsToDisable.length === 0 && closedSurfaces.met
+      && memberGroupNamesPerOrganization.met,
     activePlugins: [...activePlugins].sort(),
     pluginsToDisable,
     closedSurfaces,
+    memberGroupNamesPerOrganization,
     switches,
     loginSource,
     platformAdministratorsWithoutOrganization: Number(admins?.count ?? 0),

@@ -119,10 +119,6 @@ describe('MO-S2b reference manifests (static)', () => {
     expect(checkPayloadWriters(repo, missingFile)).toEqual([{ key, expected: row.writerDigest, actual: null }])
   })
 
-  it('E11: every json row that names its writer still matches the pinned payload declaration', () => {
-    expect(checkPayloadWriters(repo, PERSISTED_REFERENCES, repoProgram())).toEqual([])
-  }, 300_000)
-
   it('E11 acceptance: adding a reference field to a registered payload type turns the check red', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-'))
     const file = 'payload.ts'
@@ -317,33 +313,6 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     expect(unbound).toEqual([])
   })
 
-  // Attack round 4 (2026-12-16): two real SQL writers sat outside their rows' bindings (the after-sales approval bridge's
-  // INSERT into approval_instances, RecordWriteService.patchRecords' UPDATE of meta_records.data), so a reference field
-  // added there left this guard green. Every write of a bound json column is now found (json-writer-sites.ts); the ones
-  // outside their row's closure are exactly the known backlog, which can only shrink.
-
-  it('E11 closed world: every SQL or Kysely write of a bound json column is inside its writer closure, or in the known backlog', () => {
-    const found = unboundJsonWriterSites(repo, PERSISTED_REFERENCES, repoProgram())
-    const known = [...UNBOUND_JSON_WRITERS]
-    expect({ new: found.filter(site => !known.includes(site)), gone: known.filter(site => !found.includes(site)) }).toEqual({ new: [], gone: [] })
-    expect(known).toEqual([...known].sort())
-  }, 300_000)
-
-  it('E11 closed world: every write through the plugin db helper names a table that can be read', () => {
-    const unread: string[] = []
-    jsonWriterSites(repo, PERSISTED_REFERENCES, repoProgram(), unread)
-    // The last case that reads the repository itself. The ones below build whole programs of their own, and all of them
-    // together do not fit into the memory of one test process.
-    shared = undefined
-    expect(unread).toEqual([])
-  }, 300_000)
-
-  it('E11 closed world: no write of a bound column is left outside a binding', () => {
-    // The closed-world case above compares the backlog with what it finds; MO-H0 bound what was left of it.
-    expect(UNBOUND_JSON_WRITERS).toEqual([])
-    expect(UNBOUND_OWNER_ACCEPTANCE).toEqual({})
-  })
-
   it('E11 write binding: it follows what flows into the bound column of one write, and nothing else of the handler', () => {
     const scratch = scratchBackend()
     try {
@@ -367,9 +336,7 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       ].join('\n')
       const key = 'approval_instances.policy_snapshot'
       const rows = { [key]: PERSISTED_REFERENCES[key] }
-      for (const write of [sql, kysely]) {
-        const save = (source: string) => fs.writeFileSync(path.join(scratch, probe), source)
-        save(handler(write))
+      const checkBinding = (): PayloadBinding => {
         // One program over the whole scratch backend serves the three checks of this source.
         const program = programOf(scratch, rows)
         const found = unboundJsonWriterSites(scratch, rows, program)
@@ -382,6 +349,12 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
         // A binding of another column of the same write holds nothing of this one.
         const other = { [key]: { ...rows[key], writer: [...bindingsOf(rows), { ...binding, column: 'metadata' }] } }
         expect(unboundJsonWriterSites(scratch, other, program)).toHaveLength(1)
+        return binding
+      }
+      for (const write of [sql, kysely]) {
+        const save = (source: string) => fs.writeFileSync(path.join(scratch, probe), source)
+        save(handler(write))
+        const binding = checkBinding()
 
         const digest = () => payloadWriterDigest(scratch, binding)
         const first = digest()
@@ -438,9 +411,9 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       ].join('\n'))
       const key = 'approval_instances.policy_snapshot'
       const rows = { [key]: PERSISTED_REFERENCES[key] }
-      // One program over the whole scratch backend (the probe included) serves both checks.
-      const program = programOf(scratch, rows)
-      const found = unboundJsonWriterSites(scratch, rows, program)
+      // Let the first program go out of scope before rebuilding with the newly bound plugin file.
+      const listUnbound = () => unboundJsonWriterSites(scratch, rows, programOf(scratch, rows))
+      const found = listUnbound()
       expect(found.map(site => site.split(' | ').slice(0, 3).join(' | '))).toEqual([
         `${key} | ${probe} | probeAliasWriter`,
         `${key} | ${probe} | probeCastWriter`,
@@ -490,16 +463,20 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       ].join('\n'))
       const key = 'integration_runs.details'
       const rows = { [key]: PERSISTED_REFERENCES[key] }
-      const program = programOf(scratch, rows)
-      const unread: string[] = []
-      const found = jsonWriterSites(scratch, rows, program, unread).filter(site => site.file === probe).map(site => site.fn)
-      expect(found.sort()).toEqual(['builtRow', 'literalRow', 'manyRows', 'unreadRow'])
-      expect(jsonWriterSites(scratch, rows, program).filter(site => site.file === esm).map(site => site.fn)).toEqual(['importedRow'])
-      expect(unread.filter(line => line.startsWith(probe)).map(line => line.split(' | ')[1])).toEqual(['unreadTable'])
-      // A `write` binding holds a helper write as it holds any other.
-      const site = unboundJsonWriterSiteList(scratch, rows, program).find(one => one.file === probe && one.fn === 'literalRow')!
+      const checkHelperWrite = () => {
+        const program = programOf(scratch, rows)
+        const unread: string[] = []
+        const found = jsonWriterSites(scratch, rows, program, unread).filter(site => site.file === probe).map(site => site.fn)
+        expect(found.sort()).toEqual(['builtRow', 'literalRow', 'manyRows', 'unreadRow'])
+        expect(jsonWriterSites(scratch, rows, program).filter(site => site.file === esm).map(site => site.fn)).toEqual(['importedRow'])
+        expect(unread.filter(line => line.startsWith(probe)).map(line => line.split(' | ')[1])).toEqual(['unreadTable'])
+        // A `write` binding holds a helper write as it holds any other.
+        const site = unboundJsonWriterSiteList(scratch, rows, program).find(one => one.file === probe && one.fn === 'literalRow')!
+        return site.id.split(' | ')[3]
+      }
+      const write = checkHelperWrite()
       const bound = {
-        [key]: { ...rows[key], writer: [...bindingsOf(rows), { kind: 'write' as const, file: probe, symbol: 'literalRow', write: site.id.split(' | ')[3], column: 'details' }] },
+        [key]: { ...rows[key], writer: [...bindingsOf(rows), { kind: 'write' as const, file: probe, symbol: 'literalRow', write, column: 'details' }] },
       }
       const left = unboundJsonWriterSiteList(scratch, bound, programOf(scratch, bound)).filter(one => one.file === probe).map(one => one.fn)
       expect(left.sort()).toEqual(['builtRow', 'manyRows', 'unreadRow'])
@@ -571,6 +548,35 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       write([first, second, first], 5)
       expect(listed()).toEqual(three)
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  }, 300_000)
+
+  // Build the shared repository program after the scratch checks to avoid keeping both TypeScript trees in memory.
+  it('E11: every json row that names its writer still matches the pinned payload declaration', () => {
+    expect(checkPayloadWriters(repo, PERSISTED_REFERENCES, repoProgram())).toEqual([])
+  }, 300_000)
+
+  // Attack round 4 (2026-12-16): two real SQL writers sat outside their rows' bindings (the after-sales approval bridge's
+  // INSERT into approval_instances, RecordWriteService.patchRecords' UPDATE of meta_records.data), so a reference field
+  // added there left this guard green. Every write of a bound json column is now found (json-writer-sites.ts); the ones
+  // outside their row's closure are exactly the known backlog, which can only shrink.
+
+  it('E11 closed world: every SQL or Kysely write of a bound json column is inside its writer closure, or in the known backlog', () => {
+    const found = unboundJsonWriterSites(repo, PERSISTED_REFERENCES, repoProgram())
+    const known = [...UNBOUND_JSON_WRITERS]
+    expect({ new: found.filter(site => !known.includes(site)), gone: known.filter(site => !found.includes(site)) }).toEqual({ new: [], gone: [] })
+    expect(known).toEqual([...known].sort())
+  }, 300_000)
+
+  it('E11 closed world: no write of a bound column is left outside a binding', () => {
+    // The closed-world case above compares the backlog with what it finds; MO-H0 bound what was left of it.
+    expect(UNBOUND_JSON_WRITERS).toEqual([])
+    expect(UNBOUND_OWNER_ACCEPTANCE).toEqual({})
+  })
+
+  it('E11 closed world: every write through the plugin db helper names a table that can be read', () => {
+    const unread: string[] = []
+    jsonWriterSites(repo, PERSISTED_REFERENCES, repoProgram(), unread)
+    expect(unread).toEqual([])
   }, 300_000)
 
   it('gives every reference row a scan item and case, or a reason it needs none (review round 1)', () => {

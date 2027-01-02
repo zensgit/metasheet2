@@ -334,6 +334,7 @@ describe('项目备料页 — 通知下一步 matches the confirmation queue (BN
     return {
       configured: true,
       projectNo: PROJECT_NO,
+      expectedTargetId: 'syn-registration',
       steps: [
         { key: 'prep_entry', order: 0, handlerCount: 1 },
         { key: 'process', order: 1, handlerCount: 1 },
@@ -372,7 +373,7 @@ describe('项目备料页 — 通知下一步 matches the confirmation queue (BN
   }
 
   /** GET /handoff answers in order (the last one serves every later read); POST /advance separately. */
-  function route(config: { handoff: Array<() => Response>; advance?: () => Response }): void {
+  function route(config: { handoff: Array<() => Response | Promise<Response>>; advance?: () => Response | Promise<Response> }): void {
     routeApi()
     const base = h.apiFetch.getMockImplementation()!
     let reads = 0
@@ -434,6 +435,154 @@ describe('项目备料页 — 通知下一步 matches the confirmation queue (BN
   // plainLanguage.ts STOCK_PREP_HANDOFF_OUTCOME_PLAIN.failed — the queue's own words (its H-08).
   const FAILED_LEAD = '已经交给下一步了,但群里的消息没有发出去 —— 请您自己跟下一位说一声。'
   const FAILED_NEXT = '交接本身是成功的,不用再点一次。'
+
+  it.each(['advance', 'refresh'])('ignores a previous opening’s receipt during the new %s for the same project', async phase => {
+    const posts: Array<(answer: Response) => void> = []
+    let finishRefresh!: (answer: Response) => void
+    const refreshing = new Promise<Response>(resolve => { finishRefresh = resolve })
+    const refresh = vi.fn(() => refreshing)
+    route({
+      handoff: [
+        () => ok(cursor()),
+        () => ok(cursor({ currentStepKey: 'planning', stepIndex: 2, notifiedStepIndex: 1 })),
+        refresh,
+      ],
+      advance: () => new Promise<Response>(resolve => { posts.push(resolve) }),
+    })
+    const root = await mountBoard()
+    await press(root)
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-back-home"]')!.click()
+    await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-operator-home-card-open"]')!.click()
+    await flush()
+    await press(root)
+    expect(advanceBodies().map(body => body.fromStepKey)).toEqual(['process', 'planning'])
+    if (phase === 'advance') {
+      posts[0](advanced())
+      await flush()
+      expect(notifyButton(root)?.disabled).toBe(true)
+      expect(root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-export"]')?.disabled).toBe(true)
+      expect(text(root, 'stock-prep-project-board-handoff-notice')).toBe('')
+    }
+    posts[1](advanced({ fromStepKey: 'planning', currentStepKey: 'final_review', stepIndex: 3, notified: false, notifyOutcome: 'failed' }))
+    await flush()
+    if (phase === 'refresh') {
+      posts[0](advanced())
+      await flush()
+    }
+    expect(text(root, 'stock-prep-project-board-handoff-notice')).toContain(FAILED_LEAD)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    finishRefresh(ok(cursor({ currentStepKey: 'final_review', stepIndex: 3, notifiedStepIndex: 2, terminal: true })))
+    await flush()
+    expect(text(root, 'stock-prep-project-board-turn')).toContain('轮到您了(第 4/4 步)')
+    expect(notifyButton(root)?.disabled).toBe(false)
+  })
+
+  it.each(['sent', 'failed'])('keeps the %s receipt when the handoff read fails and retries only the read', async outcome => {
+    let disconnect!: () => void
+    const pending = new Promise<Response>((_resolve, reject) => { disconnect = () => reject(new Error('offline')) })
+    route({
+      handoff: [
+        () => ok(cursor()),
+        () => pending,
+        () => new Response('', { status: 500 }),
+        // The caller also handles planning. Only a fresh read can grant that next press.
+        () => ok(cursor({ currentStepKey: 'planning', stepIndex: 2, notifiedStepIndex: 1 })),
+      ],
+      advance: () => advanced({ notifyOutcome: outcome, notified: outcome === 'sent' }),
+    })
+    const root = await mountBoard()
+    const notice = () => text(root, 'stock-prep-project-board-handoff-notice')
+    const retry = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-handoff-retry"]')
+    const receipt = outcome === 'sent' ? '已经交给下一步,并且通知到了。' : FAILED_LEAD
+    expect(nextStepKey(root)).toBe('notify')
+    await press(root)
+    expect(notice()).toContain(receipt)
+    expect(notifyButton(root)!.disabled).toBe(true)
+    expect(nextStepKey(root)).not.toBe('notify')
+
+    disconnect()
+    await flush()
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(notice()).toContain(receipt)
+      expect(notice()).toContain('最新交接状态暂时读不到')
+      expect(text(root, 'stock-prep-project-board-turn')).toContain('计划')
+      expect(root.querySelector('[data-testid="stock-prep-project-board-error"]')).toBeNull()
+      expect(notifyButton(root)!.disabled).toBe(true)
+      expect(nextStepKey(root)).toBeNull()
+      expect(root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-export"]')!.disabled).toBe(false)
+      notifyButton(root)!.click()
+      retry()!.click()
+      await flush()
+    }
+    expect(retry()).toBeNull()
+    expect(notice()).toContain(receipt)
+    expect(notice()).not.toContain('暂时读不到')
+    expect(text(root, 'stock-prep-project-board-turn')).toContain('轮到您了(第 3/4 步)')
+    expect(notifyButton(root)!.disabled).toBe(false)
+    expect(nextStepKey(root)).toBe('notify')
+    expect(advanceBodies().map(body => body.fromStepKey)).toEqual(['process'])
+  })
+
+  it.each(['retry', 'step mismatch'])('requires reopening when the %s reads a replacement project', async phase => {
+    route({
+      handoff: [
+        () => ok(cursor()),
+        ...(phase === 'retry' ? [() => new Response('', { status: 500 })] : []),
+        () => ok(cursor({ expectedTargetId: 'syn-replacement' })),
+      ],
+      advance: () => phase === 'retry' ? advanced() : new Response(JSON.stringify({
+        ok: false, error: { code: 'STOCK_PREPARATION_HANDOFF_STEP_MISMATCH' },
+      }), { status: 409 }),
+    })
+    const root = await mountBoard()
+    await press(root)
+    if (phase === 'retry') {
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-handoff-retry"]')!.click()
+      await flush()
+      expect(text(root, 'stock-prep-project-board-handoff-notice')).toContain('已经交给下一步')
+      expect(root.querySelector('[data-testid="stock-prep-project-board-handoff-retry"]')).toBeNull()
+    }
+    expect(text(root, 'stock-prep-project-board-turn')).toContain('重新打开项目')
+    expect(notifyButton(root)?.disabled).toBe(true)
+    expect(nextStepKey(root)).not.toBe('notify')
+    notifyButton(root)!.click()
+    await flush()
+    expect(advanceBodies().map(body => body.expectedTargetId)).toEqual(['syn-registration'])
+  })
+
+  it('keeps the completed step when the status route is unavailable after a terminal resend', async () => {
+    const done = { stepIndex: 4, currentStepKey: null, completed: true, isCurrentHandler: false }
+    route({
+      handoff: [
+        () => ok(cursor({ ...done, resendableStepKey: 'final_review' })),
+        () => new Response('', { status: 501 }),
+        () => ok(cursor(done)),
+      ],
+      advance: () => advanced({ fromStepKey: 'final_review', currentStepKey: null, stepIndex: null,
+        terminal: true, changed: false, resumed: true, notified: false, notifyOutcome: 'partial' }),
+    })
+    const root = await mountBoard()
+    await press(root)
+    expect(text(root, 'stock-prep-project-board-handoff-notice')).toContain('有一个群没发出去')
+    expect(text(root, 'stock-prep-project-board-turn')).toContain('已经走完最后一步')
+    expect(notifyButton(root)?.disabled).toBe(true)
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-handoff-retry"]')!.click()
+    await flush()
+    expect(text(root, 'stock-prep-project-board-handoff-notice')).not.toContain('暂时读不到')
+    expect(advanceBodies().map(body => body.fromStepKey)).toEqual(['final_review'])
+  })
+
+  it('keeps a disconnected advance on the write error path without assuming success or re-reading', async () => {
+    const read = vi.fn(() => ok(cursor()))
+    route({ handoff: [read], advance: () => { throw new Error('offline') } })
+    const root = await mountBoard()
+    await press(root)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(text(root, 'stock-prep-project-board-error')).toContain('STOCK_PREPARATION_CONFIRM_REQUEST_FAILED')
+    expect(text(root, 'stock-prep-project-board-handoff-notice')).toBe('')
+    expect(notifyButton(root)!.disabled).toBe(false)
+  })
 
   it('BNP-1: a fresh advance whose message FAILED says it did not go out, not that no channel is configured', async () => {
     route({
@@ -1000,6 +1149,7 @@ describe('项目备料页 — the operator project board', () => {
       handoff: ok({
         configured: true,
         projectNo: PROJECT_NO,
+        expectedTargetId: 'syn-registration',
         currentStepKey: 'purchasing',
         stepIndex: 1,
         stepCount: 3,
@@ -1020,6 +1170,7 @@ describe('项目备料页 — the operator project board', () => {
       handoff: ok({
         configured: true,
         projectNo: PROJECT_NO,
+        expectedTargetId: 'syn-registration',
         currentStepKey: 'warehouse',
         stepIndex: 2,
         stepCount: 3,
@@ -1047,6 +1198,7 @@ describe('项目备料页 — the operator project board', () => {
     return {
       configured: true,
       projectNo: PROJECT_NO,
+      expectedTargetId: 'syn-registration',
       currentStepKey: 'purchasing',
       stepIndex: 1,
       stepCount: 4,
@@ -1138,8 +1290,9 @@ describe('项目备料页 — the operator project board', () => {
     const body = advanceBody()
     expect(body.fromStepKey).toBe('purchasing')
     expect(body.projectNo).toBe(PROJECT_NO)
+    expect(body.expectedTargetId).toBe('syn-registration')
     // The server's allowlist is CLOSED — an extra key is a 400 too.
-    expect(Object.keys(body).sort()).toEqual(['fromStepKey', 'projectNo', 'tenantId', 'workspaceId'])
+    expect(Object.keys(body).sort()).toEqual(['expectedTargetId', 'fromStepKey', 'projectNo', 'tenantId', 'workspaceId'])
     // The page's own sentence for 'sent' is unchanged, and the cursor was re-read after the press.
     expect((root.querySelector('[data-testid="stock-prep-project-board-handoff-notice"]') as HTMLElement).textContent)
       .toContain('已经交给下一步,并且通知到了。')
@@ -1151,12 +1304,22 @@ describe('项目备料页 — the operator project board', () => {
     // Advancing `warehouse` here would claim the next hop and push the monotonic max past the owed
     // `purchasing` notice, losing it for good — so the owed step must win.
     routeHandoffPress({
-      handoff: [() => ok(handoffCursor({ currentStepKey: 'warehouse', stepIndex: 2, resendableStepKey: 'purchasing' }))],
+      handoff: [() => ok(handoffCursor({ currentStepKey: 'warehouse', stepIndex: 2, resendableStepKey: 'purchasing', expectedTargetId: 'syn-original' }))],
       advance: () => advanceOk({ changed: false, resumed: true }),
     })
     const root = await mountBoard()
     await pressNotifyNext(root)
-    expect(advanceBody().fromStepKey).toBe('purchasing')
+    expect(advanceBody()).toMatchObject({ fromStepKey: 'purchasing', expectedTargetId: 'syn-original' })
+  })
+
+  it('asks for a reload if the handoff read omitted the registration, even with the sheet on screen', async () => {
+    routeHandoffPress({
+      handoff: [() => ok(handoffCursor({ resendableStepKey: 'purchasing', expectedTargetId: undefined }))],
+    })
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget) } })
+    await pressNotifyNext(root)
+    expect(advanceCalls()).toHaveLength(0)
+    expect(root.querySelector('[data-testid="stock-prep-project-board-error-next"]')?.textContent).toContain('刷新')
   })
 
   it('B-19: with no step to name, nothing is sent at all', async () => {
@@ -2296,7 +2459,7 @@ describe('项目备料页 — the operator project board', () => {
     expect(banner.textContent, 'and nothing was being saved').not.toContain('没有保存成功')
   })
 
-  it('does not download a response that belongs to a browser scope replaced while export was in flight', async () => {
+  it.each(['export', 'reconciliation'])('does not download a stale %s when the browser scope changes', async layout => {
     const previousToken = localStorage.getItem('auth_token')
     const previousTenant = localStorage.getItem('tenantId')
     const previousWorkspace = localStorage.getItem('workspaceId')
@@ -2313,8 +2476,11 @@ describe('项目备料页 — the operator project board', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     try {
       const root = await mountBoard()
-      ;(root.querySelector('[data-testid="stock-prep-project-board-export"]') as HTMLButtonElement).click()
+      ;(root.querySelector(`[data-testid="stock-prep-project-board-${layout}"]`) as HTMLButtonElement).click()
       await nextTick()
+      const request = h.apiFetch.mock.calls.find(([url]) => String(url).includes('/prep-lines/export'))
+      expect(request).toBeDefined()
+      expect(String(request?.[0]).includes('layout=reconciliation')).toBe(layout === 'reconciliation')
       localStorage.setItem('tenantId', 'stock-prep-export-tenant-b')
       localStorage.setItem('workspaceId', 'stock-prep-export-workspace-b')
       resolveExport(new Response('workbook', { status: 200 }))
@@ -3360,24 +3526,24 @@ describe('项目备料页 — the operator project board', () => {
     expect(empty?.textContent).not.toContain(not)
   })
 
-  it('does not follow a stale board read with a handoff request in a different login', async () => {
+  it('does not follow a stale handoff read with a board request in a different login', async () => {
     const old = localStorage.getItem('auth_token')
     try {
       localStorage.setItem('auth_token', 'synthetic-first')
       let release!: (response: Response) => void
-      const boardRead = new Promise<Response>(resolve => { release = resolve })
+      const turnRead = new Promise<Response>(resolve => { release = resolve })
       const requests: string[] = []
       h.apiFetch.mockImplementation(async (path: string) => {
         requests.push(path)
-        return path.includes('/board') ? boardRead : ok({})
+        return path.includes('/handoff') ? turnRead : ok({})
       })
       const root = mount(StockPreparationProjectBoardView, { scope: SCOPE, projectNo: PROJECT_NO })
       await flush()
-      expect(requests.some(path => path.includes('/board'))).toBe(true)
+      expect(requests.some(path => path.includes('/handoff'))).toBe(true)
       localStorage.setItem('auth_token', 'synthetic-second')
-      release(ok(boardPayload()))
+      release(ok(handoffCursor()))
       await flush()
-      expect(requests.some(path => path.includes('/handoff'))).toBe(false)
+      expect(requests.some(path => path.includes('/board'))).toBe(false)
       expect(root.textContent).not.toContain(PROJECT_NAME)
     } finally {
       if (old === null) localStorage.removeItem('auth_token')
@@ -4155,6 +4321,154 @@ describe('项目备料页 — the operator project board', () => {
     answer!()
     await flush()
     expect(word()).toBe('上次没有写完')
+  })
+
+  it('keeps the note edited during a pull after the first board read failed', async () => {
+    const read = vi.fn().mockReturnValueOnce(notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND'))
+      .mockImplementation(() => ok(boardPayload()))
+    routeApi({ board: read })
+    const getProjectFields = vi.fn().mockResolvedValue({
+      registrationVersion: 'a'.repeat(64), status: 'active', may: { update: true },
+      fields: { responsibleLabel: null, note: 'original', plannedFinishOn: null },
+    })
+    const root = await mountBoard({
+      projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget), getProjectFields },
+      syncApi: syncApiDouble(),
+    })
+    expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).toBeNull()
+    await runPullPanel(root)
+    const note = () => root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-fields-note"]')!
+    note().value = 'draft'
+    note().dispatchEvent(new Event('input'))
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-confirm"]')!.click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).not.toBeNull()
+    expect(note().value).toBe('draft')
+    expect(getProjectFields).toHaveBeenCalledOnce()
+    expect(root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-fields-save"]')?.disabled).toBe(false)
+  })
+
+  it.each(['same', 'replacement'])('keeps a project draft through failed background reads, then verifies the %s registration', async registration => {
+    const panel = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
+    routeApiWithConfirmPanel(panel)
+    const get = vi.fn().mockResolvedValueOnce(todoTarget).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(todoTarget)
+    const original = {
+      registrationVersion: 'a'.repeat(64), status: 'active', may: { update: true },
+      fields: { responsibleLabel: null, note: 'first', plannedFinishOn: null },
+    }
+    const latest = { ...original, fields: { ...original.fields, note: 'second', plannedFinishOn: '2026-12-20' } }
+    const getProjectFields = vi.fn().mockResolvedValueOnce(original).mockResolvedValueOnce(latest)
+      .mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+        ...latest, registrationVersion: registration === 'same' ? original.registrationVersion : 'b'.repeat(64),
+        fields: { ...latest.fields, note: 'third' },
+      })
+    const updateProjectFields = vi.fn().mockRejectedValueOnce(new StockPreparationProjectTargetCallError(
+      409, 'project-fields', { code: 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT' },
+    )).mockResolvedValue({ ...latest, fields: { ...latest.fields, note: 'draft' } })
+    const root = await mountBoard({ projectTargetApi: { get, getProjectFields, updateProjectFields } })
+    const input = (name: string) => root.querySelector<HTMLInputElement>(`[data-testid="stock-prep-project-fields-${name}"]`)!
+    const button = (name: string) => root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-project-fields-${name}"]`)!
+    toggleConfirmPanel(root)
+    await flush()
+    input('note').value = 'draft'
+    input('note').dispatchEvent(new Event('input'))
+    input('planned-finish').value = '2026-12-31'
+    input('planned-finish').dispatchEvent(new Event('input'))
+    await nextTick()
+    button('save').click()
+    await flush()
+    button('use-latest-plannedFinishOn').click()
+    await nextTick()
+    expect(input('planned-finish').value).toBe('2026-12-20')
+
+    Object.assign(panel, { boardPending: 1, byStatus: { confirmed: 1, pending: 1 } })
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-confirmation-queue-refresh"]')!.click()
+    await flush()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(input('note').value).toBe('draft')
+    expect(input('planned-finish').value).toBe('2026-12-20')
+    expect(button('use-latest-plannedFinishOn')).toBeNull()
+    button('keep-draft-note').click()
+    await nextTick()
+    expect(button('save').disabled).toBe(true)
+    button('verify').click()
+    await flush()
+    expect(getProjectFields).toHaveBeenCalledTimes(3)
+    expect(input('note').value).toBe('draft')
+    expect(button('save').disabled).toBe(true)
+    button('verify').click()
+    await flush()
+    expect(input('note').value).toBe('draft')
+    expect(button('save').disabled).toBe(registration === 'replacement')
+    button('save').click()
+    await flush()
+    if (registration === 'replacement') {
+      expect(updateProjectFields).toHaveBeenCalledTimes(1)
+      expect(root.querySelector('[data-testid="stock-prep-project-fields-result"]')?.textContent).toContain('重新建立')
+    } else {
+      expect(updateProjectFields).toHaveBeenLastCalledWith(PROJECT_NO, { note: 'draft' }, latest)
+    }
+  })
+
+  it('a handoff read that began before the handoff does not put the old step back', async () => {
+    const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
+    routeApiWithConfirmPanel(state)
+    const base = h.apiFetch.getMockImplementation()!
+    const steps = ['prep_entry', 'process', 'planning'].map((key, order) => ({ key, order, handlerCount: 1 }))
+    const before = () => ok({
+      configured: true, projectNo: PROJECT_NO, steps, stepCount: 3, stepIndex: 1, currentStepKey: 'process',
+      expectedTargetId: 'syn-registration',
+      terminal: false, completed: false, isCurrentHandler: true, notifiedStepIndex: 0,
+      notificationsConfigured: true, resendableStepKey: null, lostStepKeys: [],
+    })
+    let finishAdvance!: () => void
+    // The embedded queue reads its turn first, then its changed count starts the board refresh.
+    let stage: 'before' | 'pressed' | 'after' = 'before'
+    let panelRead = true
+    const earlierReads: Array<() => void> = []
+    h.apiFetch.mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (path.includes('/handoff/advance')) {
+        return new Promise<Response>(resolve => { finishAdvance = () => resolve(ok({
+          projectNo: PROJECT_NO, fromStepKey: 'process', currentStepKey: 'planning', stepIndex: 2, stepCount: 3,
+          changed: true, terminal: true, notified: true, notifyOutcome: 'sent', resumed: false,
+        })) })
+      }
+      if (path.includes('/handoff')) {
+        if (stage === 'before') return before()
+        if (stage === 'pressed' && panelRead) { panelRead = false; return before() }
+        if (stage === 'pressed') return new Promise<Response>(resolve => { earlierReads.push(() => resolve(before())) })
+        return new Promise<Response>(() => {})
+      }
+      return base(path, ...rest)
+    })
+    const root = await mountBoard()
+    toggleConfirmPanel(root)
+    await flush()
+    const notify = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-notify-next"]')!
+    const turn = () => root.querySelector('[data-testid="stock-prep-project-board-turn"]')?.textContent
+    expect(notify().disabled).toBe(false)
+    stage = 'pressed'
+    notify().click()
+    await flush()
+    // A colleague confirmed one row, so the panel's re-read makes the page read its board again.
+    Object.assign(state, { boardPending: 1, byStatus: { confirmed: 1, pending: 1 } })
+    const boards = () => h.apiFetch.mock.calls.filter(([path]) => String(path).includes('/board')).length
+    const boardsBefore = boards()
+    ;(root.querySelector('[data-testid="stock-prep-confirmation-queue-refresh"]') as HTMLButtonElement).click()
+    await flush()
+    expect(boards()).toBe(boardsBefore)
+    expect(earlierReads.length, 'the refresh reads the handoff while the press is still out').toBeGreaterThan(0)
+
+    stage = 'after'
+    finishAdvance()
+    await flush()
+    expect(turn()).toContain('计划')
+    earlierReads.forEach(answer => answer())
+    await flush()
+    expect(boards()).toBeGreaterThan(boardsBefore)
+    expect(turn(), 'the earlier answer is dropped').toContain('计划')
+    expect(notify().disabled).toBe(true)
   })
 
   it('leaving during a refresh does not lock the buttons of the next project', async () => {

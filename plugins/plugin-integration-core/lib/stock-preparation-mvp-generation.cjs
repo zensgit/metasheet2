@@ -1,8 +1,9 @@
 'use strict'
 
 const crypto = require('node:crypto')
-
+const { storableQuantity } = require('./stock-preparation-quantity.cjs')
 const {
+  blankCell,
   createMaterialLookup,
   designUnitOf,
   issueUnitOf,
@@ -22,6 +23,9 @@ const EXCEPTION_TYPES = Object.freeze({
   INVALID_QTY: 'invalid_qty',
   MISSING_CHILD_BOM: 'missing_child_bom',
 })
+
+const MISSING_CHILD_TOTAL_MESSAGE = '来源未给出下级物料的总用量。请在来源补上总用量，或改用能展开 BOM 的拉取方式。 The source did not provide the total quantity for this child item. Add the total at the source or use an import that expands the BOM.'
+const INVALID_QTY_MESSAGE = '无法计算发料量。请核对数量和单位换算规则。 Cannot calculate the issue quantity. Check the quantity and unit conversion rule.'
 
 const PREP_STATUSES = Object.freeze({
   DRAFT: 'draft',
@@ -249,9 +253,18 @@ function selectUnitRule(line, _mapping, material, unitConversionRules, lookup = 
   return { rule: selected, exceptionType: null, candidateCount: matches.length }
 }
 
-function calculateIssueQuantity(line, rule) {
-  const convert = unitConverter(rule)
-  return convert ? convert(line.designQty) : null
+function isTopLevel(line, minLevel, paths) {
+  if (!blankCell(line.parentDrawingNo)) return false
+  if (!blankCell(line.bomLevel) && numberOrNull(line.bomLevel) !== minLevel) return false
+  // The expander's JSON paths encode depth. An import may use slashes or an opaque key.
+  let key = line.pathKey
+  if (!Array.isArray(key) && !isPlainObject(key)) {
+    const path = optionalString(key)
+    if (!path?.startsWith('[') && !path?.startsWith('{')) return !path?.includes('/') || !paths.has(path.slice(0, path.lastIndexOf('/')))
+    try { key = JSON.parse(path) } catch { return false }
+  }
+  const tokens = Array.isArray(key) ? key : key.path
+  return Array.isArray(tokens) && tokens.length === 1 && Boolean(optionalString(tokens[0]))
 }
 
 function makeException({ projectId, snapshotBatchId, line, exceptionType, index, message }) {
@@ -332,12 +345,17 @@ function generateStockPreparationMvp(input = {}) {
   // A legacy mapping may have only one key. Its master still needs both keys
   // to be unique, and a supplied second key must refer to that same row.
   const lookup = createMaterialLookup(normalized.erpMaterials, { allowSingleKey: true })
+  const minLevel = normalized.bomSnapshotLines.reduce(
+    (min, line) => Math.min(min, numberOrNull(line?.bomLevel) ?? Infinity), Infinity,
+  )
+  const paths = new Set(normalized.bomSnapshotLines.map((line) => optionalString(line?.pathKey)).filter(Boolean))
   const existingByLineId = new Map(
     normalized.existingStockPreparationLines
       .filter((line) => optionalString(line && line.stockPrepLineId))
       .map((line) => [line.stockPrepLineId, line]),
   )
   const lines = []
+  const heldLines = []
   const exceptions = []
   for (const [index, line] of normalized.bomSnapshotLines.entries()) {
     if (!isPlainObject(line)) {
@@ -357,11 +375,12 @@ function generateStockPreparationMvp(input = {}) {
     }
 
     const designQty = numberOrNull(workingLine.designQty)
-    if (!designQty || designQty <= 0) {
-      lineExceptions.push({
-        exceptionType: EXCEPTION_TYPES.INVALID_QTY,
-        message: 'BOM line design quantity is missing or invalid',
-      })
+    const noTotal = blankCell(line.totalQuantity)
+    const issueQty = noTotal ? designQty : numberOrNull(line.totalQuantity)
+    if (noTotal && !isTopLevel(line, minLevel, paths)) {
+      lineExceptions.push({ exceptionType: EXCEPTION_TYPES.INVALID_QTY, message: MISSING_CHILD_TOTAL_MESSAGE })
+    } else if (!(issueQty > 0) || storableQuantity(issueQty) === null) {
+      lineExceptions.push({ exceptionType: EXCEPTION_TYPES.INVALID_QTY, message: INVALID_QTY_MESSAGE })
     }
 
     const mappingSelection = selectConfirmedMapping(workingLine, normalized.materialMappings)
@@ -381,26 +400,22 @@ function generateStockPreparationMvp(input = {}) {
       }
     }
 
-    let unitSelection = { rule: null, exceptionType: null }
     let quantity = null
     if (!lineExceptions.length && mappingSelection.mapping && material) {
-      unitSelection = selectUnitRule(workingLine, mappingSelection.mapping, material, normalized.unitConversionRules, lookup)
+      const unitSelection = selectUnitRule(workingLine, mappingSelection.mapping, material, normalized.unitConversionRules, lookup)
       if (unitSelection.exceptionType) {
         lineExceptions.push({
           exceptionType: unitSelection.exceptionType,
           message: 'BOM line does not have a unique confirmed unit conversion rule',
         })
       } else {
-        quantity = calculateIssueQuantity(workingLine, unitSelection.rule)
-        if (!quantity) {
-          lineExceptions.push({
-            exceptionType: EXCEPTION_TYPES.INVALID_QTY,
-            message: 'BOM line quantity or unit conversion rule is invalid',
-          })
-        }
+        quantity = unitConverter(unitSelection.rule)?.(issueQty)
+        if (!quantity) lineExceptions.push({ exceptionType: EXCEPTION_TYPES.INVALID_QTY, message: INVALID_QTY_MESSAGE })
       }
     }
 
+    const stockPrepLineId = stableLineId(normalized.snapshotBatchId, snapshotLineId)
+    const existing = existingByLineId.get(stockPrepLineId)
     if (lineExceptions.length) {
       for (const [exceptionIndex, exception] of lineExceptions.entries()) {
         exceptions.push(makeException({
@@ -412,10 +427,11 @@ function generateStockPreparationMvp(input = {}) {
           message: exception.message,
         }))
       }
-      continue
+      // Refresh an existing held line, but never create a draft from a failed calculation.
+      if (!existing) continue
     }
 
-    const stockPrepLineId = stableLineId(normalized.snapshotBatchId, workingLine.snapshotLineId)
+    const mapping = material && mappingSelection.mapping
     const generated = {
       stockPrepLineId,
       projectId: normalized.projectId,
@@ -424,22 +440,20 @@ function generateStockPreparationMvp(input = {}) {
       parentDrawingNo: workingLine.parentDrawingNo,
       childDrawingNo: workingLine.childDrawingNo,
       childVersion: workingLine.childVersion,
-      erpMaterialCode: mappingSelection.mapping.erpMaterialCode,
-      erpMaterialInternalId: mappingSelection.mapping.erpMaterialInternalId,
-      designQty: quantity.designQty,
+      erpMaterialCode: mapping?.erpMaterialCode,
+      erpMaterialInternalId: mapping?.erpMaterialInternalId,
+      designQty,
       designUnit: designUnitOf(workingLine),
-      conversionFactor: quantity.conversionFactor,
-      lossRate: quantity.lossRate,
-      issueQtyRaw: quantity.issueQtyRaw,
-      issueQtyFinal: quantity.issueQtyFinal,
+      ...quantity,
       issueUnit: issueUnitOf(material),
-      mappingStatus: MATERIAL_MATCH_STATUSES.MATCHED,
-      unitStatus: UNIT_STATUSES.CONVERTED,
-      prepStatus: PREP_STATUSES.DRAFT,
-      exceptionCount: 0,
+      mappingStatus: mapping ? MATERIAL_MATCH_STATUSES.MATCHED : null,
+      unitStatus: quantity ? UNIT_STATUSES.CONVERTED : null,
+      prepStatus: quantity ? PREP_STATUSES.DRAFT : PREP_STATUSES.HELD,
+      exceptionCount: lineExceptions.length,
       createdFromRunId: normalized.runId,
     }
-    lines.push(mergePreservedHumanFields(generated, existingByLineId.get(stockPrepLineId), normalized.humanFieldIds))
+    const target = quantity ? lines : heldLines
+    target.push(mergePreservedHumanFields(generated, existing, normalized.humanFieldIds))
   }
 
   return {
@@ -448,6 +462,7 @@ function generateStockPreparationMvp(input = {}) {
     snapshotBatchId: normalized.snapshotBatchId,
     runId: normalized.runId,
     lines,
+    ...(heldLines.length ? { heldLines } : {}),
     exceptions,
     evidence: buildValuesFreeEvidence(normalized, lines, exceptions),
   }
@@ -469,7 +484,6 @@ module.exports = {
     stableExceptionId,
     selectConfirmedMapping,
     selectUnitRule,
-    calculateIssueQuantity,
     mergePreservedHumanFields,
     buildValuesFreeEvidence,
   },

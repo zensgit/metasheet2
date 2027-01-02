@@ -440,7 +440,7 @@ export async function captureIncludedBatchWorkflow(input: {
 
   let publication: { definitionId: string; supportsOwners: boolean; handlerNodeKeys: string[] } | null = null
   if (locked.templateId) {
-    const loaded = await loadBatchWorkflowTemplate(input.query, locked.templateId, refreshed.userId)
+    const loaded = await loadBatchWorkflowTemplate(input.query, locked.templateId, refreshed.userId, refreshed)
     publication = {
       definitionId: loaded.definitionId,
       supportsOwners: loaded.supportsOwners,

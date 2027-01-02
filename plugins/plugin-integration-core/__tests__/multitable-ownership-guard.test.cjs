@@ -12,11 +12,11 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
-const {
-  createMetaSheetMultitableTargetAdapter,
-  createMetaSheetMultitableWriteSource,
-  MultitableOwnershipGuardError,
-} = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-multitable-target-adapter.cjs'))
+const adapterLib = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-multitable-target-adapter.cjs'))
+const { withReadableTarget } = require('./support/sheet-read-authority-kit.cjs')
+const { MultitableOwnershipGuardError } = adapterLib
+const createMetaSheetMultitableTargetAdapter = withReadableTarget(adapterLib.createMetaSheetMultitableTargetAdapter)
+const createMetaSheetMultitableWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource)
 const {
   createMultitableOwnershipGuard,
   OWNERSHIP_GUARD_UNVERIFIED,
