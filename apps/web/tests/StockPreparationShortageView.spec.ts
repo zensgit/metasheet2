@@ -478,10 +478,91 @@ describe('StockPreparationShortageView', () => {
     expect(root.querySelector('[data-testid="stock-prep-shortage-code-match"]')).toBeNull()
   })
 
-  it('warns when the default warehouse is absent from inventory', async () => {
+  const batchBasis = {
+    onHand: '6.25', reserved: '1.25', detailCount: 3, batchCount: 2,
+    batches: [
+      { batchNo: '001', detailCount: 2, onHand: '5.5', reserved: '1', netAvailable: '4.5' },
+      { batchNo: '002', detailCount: 1, onHand: '0.75', reserved: '0.25', netAvailable: '0.5' },
+    ],
+  }
+
+  it('groups records by batch and clears expanded balances when the snapshot expires', async () => {
+    vi.useFakeTimers()
+    h.apiFetch.mockResolvedValueOnce(ok(page({ inventoryRemainingMs: 1000, items: [item({
+      demand: '10.25', netAvailable: '5', shortage: '5.25', inTransit: '12',
+      projects: [{ projectNo: 'P1', quantity: '10.25' }],
+      stockBasis: { ...batchBasis, source: 'do-not-display' },
+    })] })))
+    const { root } = mount()
+    await tick()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-stock-basis"]')).toBeNull()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-expand-0"]')!.click()
+    await nextTick()
+    const detail = root.querySelector('[data-testid="stock-prep-shortage-stock-basis"]')!
+    expect(detail.textContent).toContain('3 条库存明细，合计 2 批')
+    expect(detail.textContent).toContain('现存 6.25')
+    expect(detail.textContent).toContain('已预留 1.25')
+    expect(detail.textContent).toContain('可用 5 kg')
+    expect(detail.textContent).not.toContain('do-not-display')
+    expect(Array.from(detail.querySelectorAll('th[scope="row"]'), cell => cell.textContent)).toEqual(['001', '002'])
+    expect(detail.querySelectorAll('tbody > tr')).toHaveLength(2)
+
+    await tick(999)
+    expect(root.contains(detail)).toBe(true)
+    await tick(1)
+    expect(root.querySelector('[data-testid="stock-prep-shortage-stock-basis"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-batches"]')).toBeNull()
+    expect(root.textContent).not.toContain('已预留 1.25')
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['库存来源未提供批次口径', { detailCount: null, batchCount: null, batches: null }],
+    ['该物料不按批次管理', { detailCount: 3, batchCount: 0, batches: [] }],
+    ['超过 20 批，仅显示完整汇总', { detailCount: 31, batchCount: 21, batches: null }],
+  ] as const)('explains unavailable batch details · %s', async (message, counts) => {
+    const { root } = await mounted(page({ items: [item({ stockBasis: { onHand: '1.3', reserved: '0.30', ...counts } })] }))
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-expand-0"]')!.click()
+    await nextTick()
+    expect(root.textContent).toContain(message)
+    expect(root.querySelector('[data-testid="stock-prep-shortage-batches"]')).toBeNull()
+  })
+
+  it('explains a confirmed empty balance when only the other warehouse has this material', async () => {
+    const { root } = await mounted(page({ items: [item({
+      netAvailable: '0', shortage: '4.2500', inTransit: '0',
+      stockBasis: { onHand: '0', reserved: '0', detailCount: 0, batchCount: 0, batches: [] },
+    })] }))
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-expand-0"]')!.click()
+    await nextTick()
+    expect(root.textContent).toContain('仅在其他仓库找到该物料，默认仓可用量为 0')
+  })
+
+  it.each([
+    ['gross balance', { onHand: '6.250000000000000000001' }],
+    ['duplicate batch', { batches: [batchBasis.batches[0], { ...batchBasis.batches[1], batchNo: '001' }] }],
+    ['partial list', { batches: batchBasis.batches.slice(0, 1) }],
+    ['counts', { detailCount: 2 }],
+    ['wrong reservation', { reserved: '0.25', onHand: '5.25' }],
+    ['inconsistent batch', { batches: [batchBasis.batches[0], { ...batchBasis.batches[1], netAvailable: '1.5' }] }],
+    ['false empty', { detailCount: 0, batchCount: 0, batches: [] }],
+  ] as const)('refuses contradictory stock breakdowns · %s', async (_name, change) => {
+    const { root } = await mounted(page({ items: [item({
+      demand: '10.25', netAvailable: '5', shortage: '5.25', stockBasis: { ...batchBasis, ...change },
+    })] }))
+    expect(root.querySelector('[data-testid="stock-prep-shortage-error"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-table"]')).toBeNull()
+  })
+
+  it('holds the shortage even when an older server reports zero for an absent warehouse', async () => {
     const { root } = await mounted(page({ warehouseInStock: false, items: [item({ netAvailable: '0', shortage: '4.2500' })] }))
     expect(root.querySelector('[data-testid="stock-prep-shortage-warehouse-missing"]')?.textContent)
-      .toContain('库存里没有这个默认仓库的数据，可用库存都按 0 计算。请核对仓库代码。')
+      .toContain('库存快照里找不到默认仓，暂不计算可用量和缺口。请核对仓库代码。')
+    expect(root.querySelector('[data-testid="stock-prep-shortage-review-row"]')?.textContent).toContain('默认仓未核实')
+    expect(root.querySelector('[data-testid="stock-prep-shortage-row"]')).toBeNull()
+    expect(root.textContent).toContain('共 1 项，待核 1 项')
+    expect(root.textContent).not.toContain('有缺口')
   })
 
   it('does not present an unfinished first pull as a confirmed empty result', async () => {

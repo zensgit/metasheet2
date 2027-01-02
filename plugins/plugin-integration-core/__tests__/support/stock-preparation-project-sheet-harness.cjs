@@ -121,6 +121,9 @@ function makeMemoryDb(lockDb) {
           return iso.replace(/(?:\.(\d+))?Z$/, (_suffix, fraction = '') => `.${fraction.padEnd(6, '0')}Z`)
         }
         if (sinceLastProjectDelete === true) {
+          if (where?.action === 'prep_line_export') {
+            found = found.filter(r => !['export_refused', 'bom_reconciliation'].includes(r.mode))
+          }
           const deletes = rowsOf(table).filter(r => r.action === 'project_delete' && r.mode === 'confirmed')
           found = found.filter(r => !deletes.some(d =>
             d.tenant_id === r.tenant_id && d.project_id === r.project_id && at(d) > at(r)))
