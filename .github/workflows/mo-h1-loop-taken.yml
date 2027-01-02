@@ -1,0 +1,77 @@
+name: MO-H1 scratch changes taken
+on: [push]
+concurrency: { group: "mo-h1-scratch-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  run:
+    name: taken ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { name: [as-is, changes-0, changes-1] } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        working-directory: packages/core-backend
+        run: |
+          if [ "${{ matrix.name }}" != as-is ]; then
+            set +e; bad=0
+            while IFS='|' read -r n d u w; do
+              (cd ../.. && python3 .scratch/hide-6.py "$n") || { echo "CHANGE $n NOT APPLIED"; bad=1; continue; }
+              r=0; : > /tmp/out
+              for x in $d; do pnpm exec vitest --config vitest.integration.config.ts run tests/integration/$x.db.test.ts --reporter=verbose >> /tmp/out 2>&1 < /dev/null || r=1; done
+              for x in $u; do env -u DATABASE_URL -u EXPECT_DB NODE_OPTIONS=--max-old-space-size=6144 pnpm exec vitest run tests/unit/$x.test.ts --reporter=verbose >> /tmp/out 2>&1 < /dev/null || r=1; done
+              for x in $w; do (cd ../../apps/web && pnpm exec vitest run tests/$x.spec.ts --reporter=verbose) >> /tmp/out 2>&1 < /dev/null || r=1; done
+              echo "CHANGE $n $([ $r = 1 ] && echo red || echo GREEN)"; [ $r = 1 ] || bad=1
+              sed -E 's/\x1b\[[0-9;]*m//g' /tmp/out | grep -aE '^ *(FAIL|Tests) |AssertionError|Error:' | sort | uniq -c | sort -k2,2r | cut -c1-320 | head -200
+              (cd ../.. && git checkout -q -- apps packages plugins)
+            done < <(awk -v n=2 -v p="${{ matrix.name }}" 'BEGIN{sub(/.*-/,"",p)} NR%n==p+0' ../../.scratch/hide-6.plan)
+            exit $bad
+          fi
+          set +e; e=0; list=(); for f in multitable-cross-org-values-wall; do list+=("tests/integration/$f.db.test.ts"); done
+          [ ${#list[@]} = 0 ] || pnpm exec vitest --config vitest.integration.config.ts run "${list[@]}" --reporter=verbose || e=1
+          list=(); for f in ; do list+=("tests/unit/$f.test.ts"); done
+          [ ${#list[@]} = 0 ] || env -u DATABASE_URL -u EXPECT_DB NODE_OPTIONS=--max-old-space-size=6144 pnpm exec vitest run "${list[@]}" --reporter=verbose || e=1
+          exit $e
+  check:
+    name: taken types and digests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - working-directory: packages/core-backend
+        env: { NODE_OPTIONS: '--max-old-space-size=6144' }
+        run: |
+          e=0
+          npx tsc --noEmit -p tsconfig.json || e=1
+          npx tsx tests/org-isolation/refresh-writer-digests.ts --check || e=1
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --check || e=1
+          exit $e
