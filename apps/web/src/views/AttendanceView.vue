@@ -264,14 +264,18 @@
         <template #afterCommon>
           <AttendanceEmployeeLeaveRequestCard
             v-if="leaveRequestCardOpen"
+            :key="requestWorkDateFieldKey"
             :tr="tr"
             :request-form="requestForm"
+            :today-work-date="todayWorkDateKey"
             :leave-types="leaveTypes"
             :can-quick-fill="canQuickFillLeave"
             :submitting="requestSubmitting"
             :can-submit="requestTimezone.ready.value"
             :resolve-times="requestTimezone.times"
+            v-model:manual-range="followLeaveRange"
             @cancel="closeDedicatedLeaveRequestCard"
+            @invalid="leaveRangeInvalid = $event"
             @submit="submitDedicatedLeaveRequestCard"
             @quick-fill="applyLeaveQuickFill"
           >
@@ -704,10 +708,14 @@
           />
             <label class="attendance__field" for="attendance-request-work-date">
               <span>{{ tr('Work date', '工作日期') }}</span>
-              <AttendanceLocaleDateInput
+              <MsDatePicker
                 id="attendance-request-work-date"
                 name="requestWorkDate"
+                :today="todayWorkDateKey"
+                :quick="Boolean(todayWorkDateKey)"
+                :key="requestWorkDateFieldKey"
                 v-model="requestForm.workDate"
+                @invalid="onRequestWorkDateInvalid"
               />
             </label>
             <label class="attendance__field" for="attendance-request-type">
@@ -863,6 +871,7 @@
                 id="attendance-request-minutes"
                 name="requestMinutes"
                 v-model="requestForm.minutes"
+                @input="followLeaveRange = false"
                 type="number"
                 min="0"
               />
@@ -894,7 +903,7 @@
                 :placeholder="tr('Optional', '可选')"
               />
             </label>
-            <button class="attendance__btn attendance__btn--primary" :disabled="requestSubmitting || (!isShiftSwapRequest && !requestTimezone.ready.value)" @click="submitRequest">
+            <button class="attendance__btn attendance__btn--primary" :disabled="requestSubmitting || invalidLeaveDates || (!isShiftSwapRequest && !requestTimezone.ready.value)" @click="submitRequest">
               {{ requestSubmitting ? tr('Submitting...', '提交中...') : tr('Submit request', '提交申请') }}
             </button>
           </div>
@@ -10611,7 +10620,7 @@
 
 <script setup lang="ts">
 import { copyText } from '../utils/clipboard'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch, watchSyncEffect } from 'vue'
 import { useRouter } from 'vue-router'
 import { getAuthPrincipalKey } from '../composables/authPrincipal'
 import { useFeatureFlags } from '../stores/featureFlags'
@@ -10731,6 +10740,7 @@ import { resolveAttendanceReadinessOrgId, useAttendanceApprovalDirectoryReadines
 import AttendanceReportFieldsSection from './attendance/AttendanceReportFieldsSection.vue'
 import AttendanceEmployeeWorkspace from './attendance/AttendanceEmployeeWorkspace.vue'
 import AttendanceEmployeeLeaveRequestCard from './attendance/AttendanceEmployeeLeaveRequestCard.vue'
+import { minutesFromResolvedLeaveRange } from './attendance/leaveRequestDurationDisplay'
 import AttendanceEmployeeMakeupRequestCard from './attendance/AttendanceEmployeeMakeupRequestCard.vue'
 import AttendanceEmployeeOvertimeRequestCard from './attendance/AttendanceEmployeeOvertimeRequestCard.vue'
 import AttendanceEmployeeShiftSwapRequestCard from './attendance/AttendanceEmployeeShiftSwapRequestCard.vue'
@@ -10899,6 +10909,7 @@ import { useSessionOrg } from '../composables/useSessionOrg'
 import AttendanceSessionOrgSwitcher from './attendance/AttendanceSessionOrgSwitcher.vue'
 import AttendanceLocaleTimeInput from './attendance/AttendanceLocaleTimeInput.vue'
 import AttendanceLocaleDateInput from './attendance/AttendanceLocaleDateInput.vue'
+import MsDatePicker from '../shared/date/MsDatePicker.vue'
 import AttendanceTimezoneSelect from './attendance/AttendanceTimezoneSelect.vue'
 import {
   RECORD_REPORT_PINNED_COLUMN_CODES,
@@ -10953,7 +10964,6 @@ import {
 import {
   buildLeaveQuickFill,
   computeLeaveMinutesDaysEquivalent,
-  hasValidLeaveQuickFillShiftWindow,
   type AttendanceLeaveQuickFillKind,
   type AttendanceLeaveQuickFillShiftWindow,
 } from './attendance/halfDayLeaveHelper'
@@ -15970,6 +15980,7 @@ function overviewSectionBinding(id: AttendanceOverviewSectionId): Record<string,
 
 const overviewRequestToolsOpen = ref(false)
 const leaveRequestCardOpen = ref(false)
+const leaveRangeInvalid = ref(false)
 const makeupRequestCardOpen = ref(false)
 const overtimeRequestCardOpen = ref(false)
 const shiftSwapRequestCardOpen = ref(false)
@@ -17205,6 +17216,31 @@ const requestForm = reactive({
   attachmentUrl: '',
 })
 
+// Keep invalid date drafts across history filter changes. Only a session,
+// request type or external work-date change should remount the inputs.
+const requestWorkDateInvalid = ref(false)
+const requestWorkDatePickerEpoch = ref(0)
+const requestWorkDateFieldKey = computed(() => [
+  currentUserId.value ?? '',
+  attendanceSessionGuard.orgId,
+  requestForm.requestType,
+  attendanceSessionStale.value ? 'stale' : 'current',
+  String(requestWorkDatePickerEpoch.value),
+].join('|'))
+
+watch(requestWorkDateFieldKey, () => {
+  requestWorkDateInvalid.value = false
+}, { flush: 'sync' })
+
+function onRequestWorkDateInvalid(invalid: boolean): void {
+  requestWorkDateInvalid.value = invalid
+}
+
+function releaseRequestWorkDateDraft(): void {
+  requestWorkDateInvalid.value = false
+  requestWorkDatePickerEpoch.value += 1
+}
+
 const recordRequestPrefill = ref<AttendanceRecordRequestPrefill | null>(null)
 
 const requestTimezone = useAttendanceRequestTimezone({
@@ -17273,6 +17309,20 @@ const scheduleDispatchForm = reactive({
 })
 
 const isLeaveRequest = computed(() => requestForm.requestType === 'leave')
+const invalidLeaveDates = computed(() => isLeaveRequest.value && leaveRequestCardOpen.value && leaveRangeInvalid.value)
+
+const followLeaveRange = ref(false)
+watch(isLeaveRequest, leave => {
+  if (leave) return
+  if (leaveRequestCardOpen.value && leaveRangeInvalid.value) {
+    followLeaveRange.value = false
+    requestForm.requestedInAt = ''
+    requestForm.requestedOutAt = ''
+    requestForm.minutes = ''
+    requestForm.leaveTypeId = ''
+  }
+  closeDedicatedLeaveRequestCard()
+}, { flush: 'sync' })
 // MP-5: the three makeup-punch request types share the leave attachment field.
 const isMakeupRequest = computed(() =>
   ['missed_check_in', 'missed_check_out', 'time_correction'].includes(requestForm.requestType),
@@ -17280,6 +17330,14 @@ const isMakeupRequest = computed(() =>
 const isOvertimeRequest = computed(() => requestForm.requestType === 'overtime')
 const isShiftSwapRequest = computed(() => requestForm.requestType === 'shift_swap')
 const isLeaveOrOvertimeRequest = computed(() => isLeaveRequest.value || isOvertimeRequest.value)
+
+// Preserve automatic duration across card remounts, but never overwrite a preset or typed minutes.
+watchSyncEffect(() => {
+  if (recordRequestPrefill.value) followLeaveRange.value = false
+  if (!isLeaveOrOvertimeRequest.value || leaveRequestCardOpen.value || !followLeaveRange.value) return
+  const minutes = minutesFromResolvedLeaveRange(requestTimezone.times())
+  requestForm.minutes = minutes === null ? '' : String(minutes)
+})
 
 const adminConfig = useAttendanceAdminConfig({
   adminForbidden,
@@ -18570,6 +18628,7 @@ function clearRecordRequestPrefill(): void {
 
 async function applyRecordRequestPrefill(draft: AttendanceRecordRequestPrefill): Promise<void> {
   clearRequestSubmitStatus()
+  releaseRequestWorkDateDraft()
   requestForm.workDate = draft.workDate
   requestForm.requestType = draft.requestType
   recordRequestPrefill.value = draft
@@ -18695,6 +18754,7 @@ async function prefillRequestFromAnomaly(item: AttendanceAnomaly): Promise<void>
     )
     return
   }
+  releaseRequestWorkDateDraft()
   requestForm.workDate = item.workDate
   requestForm.requestType = item.suggestedRequestType ?? 'time_correction'
   setStatus(
@@ -18759,20 +18819,27 @@ async function openDedicatedLeaveRequestCard(): Promise<void> {
 }
 
 function closeDedicatedLeaveRequestCard(): void {
+  // A date awaiting its time belongs only to the open picker.
+  if (requestForm.requestedInAt.endsWith('T')) requestForm.requestedInAt = ''
+  if (requestForm.requestedOutAt.endsWith('T')) requestForm.requestedOutAt = ''
   leaveRequestCardOpen.value = false
+  leaveRangeInvalid.value = false
 }
 
 async function submitDedicatedLeaveRequestCard(): Promise<void> {
+  if (!leaveRequestCardOpen.value || !isLeaveRequest.value || invalidLeaveDates.value) return
   await submitRequest()
   if (statusKind.value !== 'error') closeDedicatedLeaveRequestCard()
 }
 
 function prepareRequestDraft(requestType: AttendanceRequest['request_type'], workDate: string): void {
   clearRecordRequestPrefill()
+  releaseRequestWorkDateDraft()
   const typeChanged = requestForm.requestType !== requestType
   const dateChanged = requestForm.workDate !== workDate
   requestForm.workDate = workDate
   if (dateChanged || typeChanged) {
+    followLeaveRange.value = false
     requestForm.requestedInAt = ''
     requestForm.requestedOutAt = ''
     requestForm.minutes = ''
@@ -24562,6 +24629,7 @@ async function shiftMonth(delta: number) {
 }
 
 function validateRequestForm(): string | null {
+  if (requestWorkDateInvalid.value) return tr('Work date is not valid', '工作日期无效')
   if (!requestForm.workDate) return tr('Work date is required', '工作日期为必填项')
 
   const requestType = requestForm.requestType
@@ -24598,6 +24666,7 @@ function validateRequestForm(): string | null {
   }
 
   if (requestType === 'leave') {
+    if (invalidLeaveDates.value) return tr('Check the leave date and time', '请检查请假日期和时间')
     if (!requestForm.leaveTypeId) return tr('Leave type is required', '请假类型为必选项')
     const leaveType = leaveTypes.value.find(item => item.id === requestForm.leaveTypeId)
     if (leaveType?.requiresAttachment && !requestForm.attachmentUrl.trim()) {
@@ -27124,22 +27193,23 @@ const leaveQuickFillShiftWindow = computed<AttendanceLeaveQuickFillShiftWindow |
   return { workStartTime: rule.workStartTime, workEndTime: rule.workEndTime }
 })
 
-// Single source of truth for "shift window missing -> hide the buttons, don't guess a default"
-// (design-lock §2/§3) -- also gates the half-day rounding note below, since that note is about
-// the same buttons.
-const canQuickFillLeave = computed(() =>
-  isLeaveRequest.value
-  && Boolean(requestForm.leaveTypeId)
-  // workDate is a clearable `type=date` input; without it buildLeaveQuickFill() no-ops (review
-  // P3) — gate the buttons + rounding note on it too so a cleared date hides them consistently
-  // rather than showing dead buttons.
-  && Boolean(requestForm.workDate)
-  && hasValidLeaveQuickFillShiftWindow(leaveQuickFillShiftWindow.value),
-)
+// All presets require the same inputs. A failed preview must leave the card's invalid draft intact.
+const leaveQuickFillMorningHalfPreview = computed(() => {
+  if (!isLeaveRequest.value || !requestForm.leaveTypeId || requestWorkDateInvalid.value
+    || selectedLeaveType.value?.defaultMinutesPerDay == null) return null
+  return buildLeaveQuickFill(
+    'morning_half',
+    requestForm.workDate,
+    leaveQuickFillShiftWindow.value,
+    selectedLeaveType.value,
+  )
+})
+const canQuickFillLeave = computed(() => leaveQuickFillMorningHalfPreview.value !== null)
 
 // One-time seed only: this is a plain click handler, not a watcher, so it never re-applies and
 // never clobbers a manual edit made after the click (design-lock §2 "预填后用户编辑不回弹").
 function applyLeaveQuickFill(kind: AttendanceLeaveQuickFillKind): void {
+  if (!canQuickFillLeave.value) return
   const result = buildLeaveQuickFill(
     kind,
     requestForm.workDate,
@@ -27147,6 +27217,7 @@ function applyLeaveQuickFill(kind: AttendanceLeaveQuickFillKind): void {
     selectedLeaveType.value,
   )
   if (!result) return
+  followLeaveRange.value = false
   requestForm.requestedInAt = result.requestedInAt
   requestForm.requestedOutAt = result.requestedOutAt
   requestForm.minutes = String(result.minutes)
@@ -27157,13 +27228,7 @@ function applyLeaveQuickFill(kind: AttendanceLeaveQuickFillKind): void {
 // to a half-day button. am_half/pm_half share the same minutes arithmetic, so either kind works
 // here as the source of the note.
 const leaveQuickFillHalfDayNote = computed(() => {
-  if (!canQuickFillLeave.value) return ''
-  const result = buildLeaveQuickFill(
-    'morning_half',
-    requestForm.workDate,
-    leaveQuickFillShiftWindow.value,
-    selectedLeaveType.value,
-  )
+  const result = leaveQuickFillMorningHalfPreview.value
   if (!result) return ''
   const perDay = selectedLeaveType.value?.defaultMinutesPerDay
   if (result.minutes === result.exactMinutes) {

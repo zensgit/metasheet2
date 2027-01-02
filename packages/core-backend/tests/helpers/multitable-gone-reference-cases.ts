@@ -42,8 +42,7 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
   }
 
   async function makeSheet(fields: ReadonlyArray<readonly [id: string, type: string, property?: unknown]>, baseId = get().objects.a.ids.base) {
-    const id = randomUUID()
-    await make('sheets', { id, name: id, baseId })
+    const { sheet: { id } } = await make('sheets', { name: randomUUID(), baseId })
     for (const [field, type, property] of fields) await make('fields', { id: field, sheetId: id, name: field, type, property })
     return id
   }

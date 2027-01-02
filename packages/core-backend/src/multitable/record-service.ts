@@ -1,14 +1,14 @@
 import { randomUUID } from 'crypto'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { assertPersonCells } from './person-cell-wall'
-import { assertLinkValueReferences, refuseMissingLinkTargets } from './link-value-references'
+import { assertLinkValueReferences, refuseMissingLinkTargets, withoutUnknownLinks } from './link-value-references'
 
 import type { EventBus } from '../integration/events/event-bus'
 import { withAutomationEventId } from './automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from './automation-producer-emit'
 import type { TransactionalQueryable } from './pg-transaction-guard'
 import type { MultitableCapabilities, ResolvedRequestAccess } from './access'
-import { fenceOrgOf, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { fenceOrgOf, isSheetInsideFence, type ObjectOrgQuery, type OrgBoundAccess } from '../org/object-org'
 import {
   bindOwnDraftAttachments,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
@@ -1450,7 +1450,6 @@ export class RecordService {
       throw new RecordPermissionError('Insufficient permissions to restore records')
     }
     const trashPk = String(trashRow.id)
-    const snapshot = normalizeJson(trashRow.data)
     const createdBy = typeof trashRow.created_by === 'string' ? trashRow.created_by : null
     // Row policy: under write-own, deleteRecord only allowed deleting own rows, so restore must match —
     // a write-own user must not resurrect another user's trash row (canDeleteRecord alone is true for them).
@@ -1479,9 +1478,14 @@ export class RecordService {
 
     let inboundOut: (InboundReplayResult & { recoverable: boolean }) | undefined
     const inboundEnabled = isRecordUndeleteInboundEnabled()
-    const collectOutboundTargets = (data: Record<string, unknown>) => linkFieldIds
-      .map((fieldId) => ({ fieldId, recordIds: normalizeLinkIds(data[fieldId]) }))
-      .filter(({ recordIds }) => recordIds.length > 0)
+    const readStored = async (query: ObjectOrgQuery, data: unknown) => {
+      const { values: [cells], live } = await withoutUnknownLinks(query, sheetId, [normalizeJson(data)], recordId)
+      const outboundTargets = linkFieldIds
+        .map((fieldId) => ({ fieldId, recordIds: normalizeLinkIds(cells[fieldId]).filter((id) => !live || live.has(id)) }))
+        .filter(({ recordIds }) => recordIds.length > 0)
+      return { cells, outboundTargets }
+    }
+    const { cells: snapshot, outboundTargets } = await readStored(this.pool.query.bind(this.pool), trashRow.data)
     const restoreLinkFencePlan = await prepareRecordLinkRestoreFencePlan(
       this.pool.query.bind(this.pool),
       {
@@ -1490,7 +1494,7 @@ export class RecordService {
           ? trashRow.delete_revision_id
           : null,
         candidateFieldIds: Object.keys(snapshot),
-        outboundTargets: collectOutboundTargets(snapshot),
+        outboundTargets,
       },
     ).catch((error: unknown) => {
       if (error instanceof RecordLinkFencePlanChangedError) {
@@ -1528,7 +1532,7 @@ export class RecordService {
         try {
           assertRecordLinkRestoreTrashStateCurrent(restoreLinkFencePlan, {
             deleteRevisionId: inboundEnabled ? deleteRevisionId : null,
-            outboundTargets: collectOutboundTargets(normalizeJson(lockedRow.data)),
+            outboundTargets: (await readStored(query, lockedRow.data)).outboundTargets,
           })
         } catch (error) {
           if (error instanceof RecordLinkFencePlanChangedError) {

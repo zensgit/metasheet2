@@ -66,11 +66,14 @@ export const NAMES_A_RECORD: ReadonlyArray<readonly [kind: string, table: string
   ['automation', 'multitable_automation_approval_bridges', 'record_id'],
   ['automation', 'multitable_automation_suspensions', 'record_id'],
   ['automation', 'meta_automation_date_reminder_fires', 'record_id'],
-  ['automation', 'meta_automation_batch_rows', 'live_record_id'],
-  ['automation', 'meta_automation_batch_delivery_rows', 'live_record_id'],
+  // Not by `live_record_id`, which is the same row or none: the readiness scan compares the organizations of a message and
+  // the row it was about also when its link opens nothing any more.
+  ['automation', 'meta_automation_batch_rows', 'record_id'],
+  ['automation', 'meta_automation_batch_delivery_rows', 'record_id'],
   ['automation', 'multitable_button_run_dedup', 'record_id'],
   ['messages', 'dingtalk_group_deliveries', 'record_id'],
   ['AI runs', 'multitable_ai_bulk_job_rows', 'record_id'],
+  ['AI runs', 'multitable_ai_bulk_preview_cache', 'record_id'],
   ['AI runs', 'multitable_ai_usage_ledger', 'record_id'],
   ['history', 'meta_record_revisions', 'record_id'],
   ['history', 'meta_record_version_markers', 'record_id'],
@@ -83,13 +86,20 @@ export const NAMES_A_RECORD: ReadonlyArray<readonly [kind: string, table: string
   ['archives', 'meta_recovery_archive_derived_effects', 'record_id'],
 ]
 
-/** The same inside a document: kind, table, column. A plan of a batch push names its rows before any of them has a result. */
+/**
+ * The same inside a document: kind, table, column. A plan of a batch push names its rows before any of them has a result.
+ * What an event said when it happened counts as well: the readiness scan asks for the organization of its record.
+ */
 export const NAMES_A_RECORD_IN_JSON: ReadonlyArray<readonly [kind: string, table: string, column: string]> = [
   ['batch plans', 'multitable_batch_push_groups', 'records'],
   ['automation', 'automation_rules', 'action_config'],
   ['automation', 'automation_rules', 'actions'],
+  ['automation', 'multitable_automation_executions', 'trigger_event'],
+  ['automation', 'meta_automation_outbox', 'payload'],
+  ['webhooks', 'multitable_webhook_deliveries', 'payload'],
   ['follow-ups', 'business_assistant_follow_up_drafts', 'definition'],
   ['follow-ups', 'business_assistant_follow_up_tables', 'disclosure'],
+  ['archives', 'meta_recovery_archive_derived_effects', 'link_invalidations'],
 ]
 
 const ATTACHED_SQL = `SELECT record_id, kind, sum(n)::int AS n FROM (

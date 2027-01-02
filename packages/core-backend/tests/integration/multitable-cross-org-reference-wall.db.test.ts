@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
+import { elearningProjectionWallCases } from '../helpers/elearning-projection-wall-cases'
 import { fieldWriterCases } from '../helpers/multitable-field-writer-cases'
 import { goneReferenceCases } from '../helpers/multitable-gone-reference-cases'
 import { mirrorWallCases } from '../helpers/multitable-mirror-wall-cases'
-import { newSheetWallCases } from '../helpers/multitable-new-sheet-wall-cases'
+import { namedMeanwhile, newSheetWallCases } from '../helpers/multitable-new-sheet-wall-cases'
 
 const mode = vi.hoisted(() => ({ strict: true }))
 vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
@@ -182,19 +183,20 @@ suite('stored multitable references as a platform administrator', () => {
     })
 
     it('checks pre-existing inbound links even when they declare the new base', async () => {
-      const id = randomUUID()
-      await seedField(dest().sheet, 'link', { datasheetId: id, foreignBaseId: source().base })
-      check(await send('POST', 'sheets', { id, name: id, baseId: source().base, seed: true }), 200)
+      const { reply, sheetIds: [id] } = await namedMeanwhile(
+        sheetId => seedField(dest().sheet, 'link', { datasheetId: sheetId, foreignBaseId: source().base }),
+        () => send('POST', 'sheets', { name: 'New', baseId: source().base, seed: true }))
+      check(reply, 200)
       expect((await fx.db.query('SELECT 1 FROM meta_sheets WHERE id = $1', [id])).rowCount).toBe(refused ? 0 : 1)
       const deps = await fx.db.query('SELECT depends_on_sheet_id FROM formula_dependencies WHERE sheet_id = $1', [id])
       expect(deps.rows).toEqual(refused ? [] : Array(2).fill({ depends_on_sheet_id: strict ? id : null }))
     })
 
     it('checks legacy string-encoded inbound links', async () => {
-      const id = randomUUID()
-      const property = JSON.stringify({ foreignSheetId: id, foreignBaseId: source().base })
-      await seedField(dest().sheet, 'link', JSON.stringify(property))
-      check(await send('POST', 'sheets', { id, name: id, baseId: source().base }), 200)
+      const { reply, sheetIds: [id] } = await namedMeanwhile(
+        sheetId => seedField(dest().sheet, 'link', JSON.stringify(JSON.stringify({ foreignSheetId: sheetId, foreignBaseId: source().base }))),
+        () => send('POST', 'sheets', { name: 'New', baseId: source().base }))
+      check(reply, 200)
       expect((await fx.db.query('SELECT 1 FROM meta_sheets WHERE id = $1', [id])).rowCount).toBe(refused ? 0 : 1)
     })
 
@@ -296,5 +298,6 @@ suite('stored multitable references as a platform administrator', () => {
   fieldWriterCases(() => fx, setStrict)
   mirrorWallCases(() => fx, setStrict)
   newSheetWallCases(() => fx, setStrict)
+  elearningProjectionWallCases(() => fx, setStrict)
   describe('references that outlive their target', () => goneReferenceCases(() => fx, setStrict))
 })

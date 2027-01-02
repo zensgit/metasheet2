@@ -4,6 +4,7 @@ import {
   type FenceQuery,
 } from './canonical-sheet-fence'
 import { isFieldAlwaysReadOnly } from './permission-derivation'
+import { andBesideSql } from '../org/reference-wall'
 
 type LinkFieldFenceState = 'missing' | 'non-link' | 'link-unconfigured' | `link:${string}`
 
@@ -241,14 +242,14 @@ async function loadInboundRestoreParticipantSheetIds(
   const fieldOwners = await query(
     `SELECT f.sheet_id
        FROM meta_link_tombstones t
-       JOIN meta_fields f ON f.id = t.field_id
+       JOIN meta_fields f ON f.id = t.field_id${andBesideSql('t.sheet_id', 'f.sheet_id')}
       WHERE t.source_revision_id = $1 AND t.reason = 'record_delete'`,
     [deleteRevisionId],
   )
   const recordOwners = await query(
     `SELECT n.sheet_id
        FROM meta_link_tombstones t
-       JOIN meta_records n ON n.id = t.record_id
+       JOIN meta_records n ON n.id = t.record_id${andBesideSql('t.sheet_id', 'n.sheet_id')}
       WHERE t.source_revision_id = $1 AND t.reason = 'record_delete'`,
     [deleteRevisionId],
   )
@@ -470,7 +471,7 @@ async function loadFieldLinkRestoreParticipantRows(
             target_record.sheet_id AS target_sheet_id
        FROM meta_link_tombstones tombstone
        LEFT JOIN meta_records source_record ON source_record.id = tombstone.record_id
-       LEFT JOIN meta_records target_record ON target_record.id = tombstone.foreign_record_id
+       LEFT JOIN meta_records target_record ON target_record.id = tombstone.foreign_record_id${andBesideSql('tombstone.sheet_id', 'target_record.sheet_id')}
       WHERE tombstone.source_revision_id = $1
         AND tombstone.field_id = $2
         AND tombstone.reason = 'field_delete'`,
