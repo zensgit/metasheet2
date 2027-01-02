@@ -25,9 +25,11 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     await demo?.dispose()
   })
 
-  async function exportRows(projectNo: string) {
+  async function exportRows(projectNo: string, reconciliation = false) {
     const xlsx = await import('xlsx')
-    const file = await demo.invoke('GET', 'stock-preparation/prep-lines/export', {}, {}, demo.actor, { projectNo })
+    const file = await demo.invoke('GET', 'stock-preparation/prep-lines/export', {}, {}, demo.actor, {
+      projectNo, ...(reconciliation && { layout: 'reconciliation' }),
+    })
     expect(file.statusCode).toBe(200)
     const book = xlsx.read(file.sentBuffer, { type: 'buffer' })
     return xlsx.utils.sheet_to_json<Record<string, unknown>>(book.Sheets[book.SheetNames[0]])
@@ -60,12 +62,19 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
       projectCount: 2, complete: true, warehouseCode: demo.warehouse, warehouseInStock: true,
       total: 5, reviewCount: 2, codeMatch,
     })
-    // 2 × 3.125 + 4 = 10.25. The two local lots supply (4.5 − .75) + (1.75 − .5) = 5.
+    // 2 × 3.125 + 4 = 10.25. Three positions across two batches supply 6.25 − 1.25 = 5.
     // Neither the other warehouse's 100 nor the 12 in transit can offset this demand.
     expect(result.items).toEqual(expect.arrayContaining([
       expect.objectContaining({
         componentCode: 'SYN-STEEL', status: 'ready', designUnit: 'kg',
         demand: '10.25', netAvailable: '5', shortage: '5.25', inTransit: '12',
+        stockBasis: {
+          onHand: '6.25', reserved: '1.25', detailCount: 3, batchCount: 2,
+          batches: [
+            { batchNo: '001', detailCount: 2, onHand: '5.5', reserved: '1', netAvailable: '4.5' },
+            { batchNo: '002', detailCount: 1, onHand: '0.75', reserved: '0.25', netAvailable: '0.5' },
+          ],
+        },
         projects: [{ projectNo: projects[0], quantity: '6.25' }, { projectNo: projects[1], quantity: '4' }],
       }),
       expect.objectContaining({ componentCode: 'SYN-WASHER', demand: '4', netAvailable: '0', shortage: '4' }),
@@ -73,10 +82,38 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
       expect.objectContaining({ componentCode: 'SYN-NEW', status: 'review', reason: 'code_not_in_stock', shortage: null }),
       expect.objectContaining({ componentCode: 'SYN-WIRE', status: 'review', reason: 'unit_mismatch', shortage: null }),
     ]))
+    expect(JSON.stringify(result)).not.toMatch(/syn-reservation-|syn-lot-|LocationCode|AuxiliaryKey/)
     const page = await read({ page: '3', pageSize: '2' })
     expect(page.body.data).toMatchObject({ codeMatch, total: 5, inventorySnapshot: result.inventorySnapshot })
     expect(page.body.data.items).toEqual(result.items.slice(4))
     expect(demo.state.reads).toBe(2)
+  })
+
+  test('synthetic-shortage: the reconciliation workbook keeps stable occurrence paths and independent units', async () => {
+    const first = await exportRows(projects[0], true)
+    expect(first).toHaveLength(3)
+    const line = (code: string) => first.find(row => row['图号'] === code)
+    const root = line('SYN-ASSY')
+    expect(root).toMatchObject({ 'BOM 路径': '["assy"]', '安装位置路径': '[]', '单位': '件', '核对提示': '根件' })
+    expect(root?.['BOM 行标识']).toMatch(/^bom-v1-[a-f0-9]{64}$/)
+    expect(line('SYN-STEEL')).toMatchObject({
+      '父行标识': root?.['BOM 行标识'], 'BOM 路径': '["assy","steel"]', '安装位置路径': '["left"]',
+      '单层用量': '3.125', '单位': 'kg', '总数量': '6.25', '核对提示': '按安装位置核对',
+    })
+    expect(line('SYN-WASHER')).toMatchObject({
+      '安装位置路径': '["right"]', '单位': '件', '总数量': '4', '核对提示': '按安装位置核对',
+    })
+    const second = await exportRows(projects[1], true)
+    const other = second.find(row => row['图号'] === 'SYN-STEEL')
+    expect(other?.['BOM 行标识']).not.toBe(line('SYN-STEEL')?.['BOM 行标识'])
+    expect(other).toMatchObject({ '总数量': '4', '单位': 'kg', 'BOM 路径': '["steel"]' })
+    await demo.fillNote(projects[0], 'SYN-STEEL', '合成备注')
+    await demo.apply(projects[0])
+    expect(await exportRows(projects[0], true)).toEqual(first)
+    const printed = await exportRows(projects[0])
+    expect(printed[0]).not.toHaveProperty('BOM 行标识')
+    await demo.checkDeliveryHistory(projects[0])
+    expect(demo.state.reads).toBe(0)
   })
 
   test('synthetic-shortage: re-pull without duplicating demand or overwriting a human note', async () => {
@@ -93,13 +130,61 @@ export function defineStockPreparationShortageCases(createContext: () => PluginC
     }))
   })
 
+  test('synthetic-shortage: an absent warehouse does not turn every demand into a shortage', async () => {
+    await configure()
+    expect((await refresh()).statusCode).toBe(200)
+    const update = (warehouseCode: string, expectedVersion: number) =>
+      demo.invoke('PUT', 'stock-preparation/default-warehouse', { warehouseCode, expectedVersion })
+    expect((await update('SYN-W99', 1)).statusCode).toBe(200)
+    const missing = (await read()).body.data
+    expect(missing).toMatchObject({ warehouseInStock: false, reviewCount: 5 })
+    expect(missing.items).toHaveLength(5)
+    for (const entry of missing.items) {
+      expect(entry).toMatchObject({ status: 'review', shortage: null })
+      expect(entry).not.toHaveProperty('stockBasis')
+      expect(entry).not.toHaveProperty('netAvailable')
+    }
+    expect(missing.items).toContainEqual(expect.objectContaining({
+      componentCode: 'SYN-STEEL', demand: '10.25', reason: 'warehouse_not_in_stock',
+    }))
+    expect((await update('SYN-W02', 2)).statusCode).toBe(200)
+    const other = (await read()).body.data
+    expect(other.warehouseInStock).toBe(true)
+    expect(other.items).toContainEqual(expect.objectContaining({
+      componentCode: 'SYN-STEEL', demand: '10.25', netAvailable: '100', shortage: '0', inTransit: '0',
+      stockBasis: expect.objectContaining({ detailCount: 1, batchCount: 1, reserved: '0' }),
+    }))
+    expect(demo.state.reads).toBe(2)
+  })
+
+  test('synthetic-shortage: duplicate allocations or positions never supersede the verified snapshot', async () => {
+    await configure()
+    expect((await refresh()).statusCode).toBe(200)
+    const original = (await read()).body.data
+    const [, first, second] = demo.state.input
+    const originalRow = { ...second }
+    for (const change of [
+      { ReservationKey: first.ReservationKey }, { LocationCode: first.LocationCode }, { ReservedScope: 'warehouse' },
+    ]) {
+      Object.assign(second, originalRow, change)
+      const rejected = await refresh()
+      expect(rejected.statusCode).toBe(422)
+      expect(rejected.body.error.details.reason).toBe('source_contract_invalid')
+      expect(JSON.stringify(rejected.body)).not.toMatch(/syn-reservation-|syn-lot-/)
+      const checked = (await read()).body.data
+      expect(checked.inventorySnapshot).toBe(original.inventorySnapshot)
+      expect(checked.items).toEqual(original.items)
+    }
+  })
+
   test('synthetic-shortage: distinguish unavailable reservations from unavailable transit', async () => {
     await configure()
     for (const lot of demo.state.input) {
       if (lot.MaterialCode === 'SYN-ASSY') {
         lot.Reserved = null
+        lot.ReservedScope = null
         lot.ReservedStatus = 'permission_denied'
-      } else if (lot.MaterialCode === 'SYN-STEEL' && lot.OnHand === '1.75') {
+      } else if (lot.MaterialCode === 'SYN-STEEL' && lot.OnHand === '0.75') {
         lot.InTransit = null
         lot.InTransitStatus = 'not_configured'
       }

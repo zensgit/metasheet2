@@ -1466,6 +1466,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '最常见的原因是这个项目还没有写入过备料行:先把「数据冲突确认」里待确认的行处理完,再请拉取人员从「项目列表」打开这个项目,点「从PLM拉取数据」把行写入,然后再导出。如果这个项目确实已经写入过行,请把这条报错给管理员(可能是服务地址没通),重复点击不会有变化。',
     enNext: 'The usual cause is that this project has never had stock-preparation rows written to it: clear the pending rows in “Data Conflicts”, ask a puller to open this project from “Projects” and press “Pull data from PLM”, then export again. If this project definitely has rows already, give an administrator this error — the export address may not be reachable — and note that pressing the button again will not change the answer.',
   }),
+  PREP_LINE_EXPORT_RECONCILIATION_INVALID: Object.freeze({
+    zh: '无法核实项目行或对账列，未导出 BOM 对账明细。',
+    en: 'The BOM reconciliation workbook could not be exported because the rows or columns could not be verified.',
+    zhNext: '请让管理员核对项目范围和备料表的字段绑定。',
+    enNext: 'Ask an administrator to check the project scope and field bindings.',
+  }),
   // THE EXPORT'S TENANT WALL. The export now checks, before reading a single row, that the 备料主表
   // this deployment is bound to belongs to the caller's own factory (the same check 结转 runs). None
   // of these three is fixed by retrying and none of them is the operator's doing: the binding is
