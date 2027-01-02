@@ -402,7 +402,8 @@ const reported = (event: 'connected' | 'disconnected' | 'error'): Crossing => ({
 
 const SOURCE_CROSSINGS: readonly Crossing[] = [
   {
-    // A source is made in the organization of the session, whatever the request names, and never over another's.
+    // A source is made in the organization of the session, whatever the request names, and never over another's: the
+    // server names it, so asking for a taken id is answered like asking for a free one.
     row: `POST ${SOURCES}`,
     sealedStatus: 201,
     run: async (fx) => {
@@ -414,10 +415,13 @@ const SOURCE_CROSSINGS: readonly Crossing[] = [
         body: { id, name: 'made-by-b', type: 'postgres', connection: nowhere, tenantId: fx.orgs.a, options: { tenantId: fx.orgs.a } },
       })
       const over = await make(taken)
-      const id = `ds-${randomUUID()}`
-      const reply = await make(id)
-      const kept = JSON.stringify(await stored(taken)) === JSON.stringify(before) && over.status === 409
-      return { reply, crossed: !kept || (await stored(id))?.tenant_id !== fx.orgs.b }
+      const free = `ds-${randomUUID()}`
+      const reply = await make(free)
+      const ids = [over, reply].map(({ data }) => data?.data?.id as string)
+      const kept = JSON.stringify(await stored(taken)) === JSON.stringify(before) && over.status === reply.status
+      const named = ids.every(id => id && id !== taken && id !== free) && await stored(free) === undefined
+      const rows = await Promise.all(ids.map(stored))
+      return { reply, crossed: !kept || !named || rows.some(row => row?.tenant_id !== fx.orgs.b) }
     },
   },
   {
@@ -426,16 +430,15 @@ const SOURCE_CROSSINGS: readonly Crossing[] = [
     sealedStatus: 200,
     run: async (fx) => {
       const { hostname, port, pathname, username, password } = new URL(process.env.DATABASE_URL!)
-      const id = `ds-${randomUUID()}`
       const working = {
         connection: { host: hostname, port: Number(port || 5432), database: pathname.slice(1) },
         credentials: { username: decodeURIComponent(username), password: decodeURIComponent(password) },
       }
-      const made = await fx.call('aMember', 'POST', SOURCES, { body: { id, name: 'reachable', type: 'postgres', ...working } })
-      const control = await fx.call('aMember', 'POST', `${SOURCES}/test`, { body: { id: 'control', name: 'control', type: 'postgres', ...working } })
+      const made = await fx.call('aMember', 'POST', SOURCES, { body: { name: 'reachable', type: 'postgres', ...working } })
+      const control = await fx.call('aMember', 'POST', `${SOURCES}/test`, { body: { name: 'control', type: 'postgres', ...working } })
       if (made.status !== 201 || control.data?.data?.success !== true) throw new Error(`no source to reach: ${made.text} ${control.text}`)
       const reply = await fx.call('bMember', 'POST', `${SOURCES}/test`,
-        { headers: { 'x-tenant-id': fx.orgs.a }, body: { id, name: 'tried-by-b', type: 'postgres', connection: nowhere } })
+        { headers: { 'x-tenant-id': fx.orgs.a }, body: { id: made.data.data.id, name: 'tried-by-b', type: 'postgres', connection: nowhere } })
       return { reply, crossed: reply.data?.data?.success !== false || reply.text.includes('reachable') }
     },
   },

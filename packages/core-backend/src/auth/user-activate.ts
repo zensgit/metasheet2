@@ -54,7 +54,8 @@ import {
   refuseDingTalkSource,
   type DingTalkLoginSource,
 } from './dingtalk-login-source'
-import { activationOrgId } from '../org/org-membership-at-home'
+import { isMultiOrgEnabled } from '../org/multi-org-mode'
+import { activationOrgId, storedOrgId } from '../org/org-membership-at-home'
 
 export type ActivateMode = 'temp_password' | 'sso' | 'admin_no_password'
 
@@ -664,7 +665,7 @@ async function assertDirectorySourceActiveForActivate(
     // write, so it never joins the candidate set.
     const candidateOrgIds = [...new Set(
       activeEligibleRows
-        .map((candidate) => activationOrgId(candidate.integration_org_id))
+        .map((candidate) => storedOrgId(candidate.integration_org_id))
         .filter((orgId) => orgId.length > 0),
     )]
     if (candidateOrgIds.length === 0) {
@@ -675,7 +676,7 @@ async function assertDirectorySourceActiveForActivate(
     }
     const connectionIdsFor = (orgId: string): readonly string[] => {
       const ids = activeEligibleRows
-        .filter((candidate) => activationOrgId(candidate.integration_org_id) === orgId)
+        .filter((candidate) => storedOrgId(candidate.integration_org_id) === orgId)
         .map((candidate) => String(candidate.integration_id || '').trim())
         .filter((id) => id.length > 0)
       return [...new Set(ids)].sort()
@@ -685,9 +686,11 @@ async function assertDirectorySourceActiveForActivate(
       connectionIds: connectionIdsFor(orgId),
     })
     if (options.requestedOrgId) {
-      if (candidateOrgIds.includes(options.requestedOrgId)) {
-        return resolve(options.requestedOrgId)
-      }
+      // Compatibility mode reads the named id with `trim`. Should two organizations differ in white space only, it names
+      // neither of them.
+      const requested = options.requestedOrgId
+      const named = candidateOrgIds.filter((orgId) => (isMultiOrgEnabled() ? orgId : orgId.trim()) === requested)
+      if (named.length === 1) return resolve(named[0])
       // The caller named an org none of the person's ACTIVE sources belongs to — steering.
       throwCoded(
         'orgId does not match the directory source integration for this user',

@@ -10,6 +10,7 @@
  * - Secure credential handling (never exposed in responses)
  */
 
+import { randomUUID } from 'node:crypto'
 import type { Request, Response } from 'express'
 import { Router } from 'express'
 import type { Kysely } from 'kysely'
@@ -292,6 +293,14 @@ const DataSourceCreateSchema = z.object({
     }
   }
 })
+
+/**
+ * What a request says about a source that is not there yet. In strict organization mode the server names it: an id the
+ * request brings is not looked at, for the answer to a taken one would say that another organization has it.
+ */
+function parseNewDataSource(body: unknown) {
+  return DataSourceCreateSchema.safeParse(isMultiOrgStrict() ? { ...(body as object), id: `ds-${randomUUID()}` } : body)
+}
 
 const DataSourceUpdateSchema = z.object({
   name: z.string().min(1).optional(),
@@ -684,7 +693,7 @@ export function dataSourcesRouter(): Router {
    * Create a new data source configuration
    */
   router.post('/api/data-sources', rbacGuard('data_sources', 'write'), async (req: Request, res: Response) => {
-    const parse = DataSourceCreateSchema.safeParse(req.body)
+    const parse = parseNewDataSource(req.body)
     if (!parse.success) {
       return res.status(400).json({
         ok: false,
@@ -771,7 +780,7 @@ export function dataSourcesRouter(): Router {
    * with the two-segment `/:id/*` routes; it is grouped with create for clarity.
    */
   router.post('/api/data-sources/test', rbacGuard('data_sources', 'write'), async (req: Request, res: Response) => {
-    const parse = DataSourceCreateSchema.safeParse(req.body)
+    const parse = parseNewDataSource(req.body)
     if (!parse.success) {
       return res.status(400).json({
         ok: false,
