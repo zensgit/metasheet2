@@ -43,12 +43,15 @@ const LOCKED_ELSEWHERE: Readonly<Record<string, string>> = {
     'locks the membership and the account (FOR SHARE OF o,u), not the approval',
   [`${SRC}/attendance/w4c3a-rollout-control.ts | classifyAttendanceRequestSnapshotDefectsV1`]:
     'the id comes from a request row read by its organization; reads the status only',
+  // Three ways to an attendance request, each with its own order. They rest on the request, which belongs to one organization.
   'plugins/plugin-attendance/index.cjs | activate.executeRequestCancel':
-    'the id comes from the request row this transaction has locked by its organization',
+    'the id comes from the request row read by its organization while the cancellation was prepared; the approval is locked first, '
+    + 'then the request by its id, both must still be the rows that were read, and the actor is authorized again',
   'plugins/plugin-attendance/index.cjs | activate.executeShiftSwapConsent':
-    'the id comes from the request row this transaction has locked by its organization',
+    'the id comes from the request row this transaction has locked before by its organization, together with the swap',
   'plugins/plugin-attendance/index.cjs | activate.executeRequestDecisionInTransaction':
-    'the id comes from the request row this transaction has locked by its organization',
+    'the organization narrows the request while the decision is prepared; the transaction locks the request by its id alone, '
+    + 'authorizes the actor for the organization of that row again, and then locks the approval the row names',
   [`${MIGRATIONS}zzzz20261229238000_org_approvals.ts | <module>`]: 'the migration that adds the organization',
   [`${MIGRATIONS}zzzz20261229238000_org_approvals.ts | <module> (2)`]: 'the migration that adds the organization',
 }
@@ -63,9 +66,12 @@ const WRITTEN_ELSEWHERE: Readonly<Record<string, string>> = {
   [`${SRC}/services/ApprovalBridgeService.ts | ApprovalBridgeService.upsertPlmMirror`]: 'the copy of an approval of another system, which has no organization',
   [`${SRC}/services/ApprovalBridgeService.ts | ApprovalBridgeService.markSyncError`]: 'the copy of an approval of another system, which has no organization',
   'plugins/plugin-attendance/index.cjs | upsertAttendanceApprovalInstance': 'the approval of the request row being written, stamped with its organization',
-  'plugins/plugin-attendance/index.cjs | activate.executeRequestCancel': 'locked above, see the first list',
-  'plugins/plugin-attendance/index.cjs | activate.executeShiftSwapConsent': 'locked above, see the first list',
-  'plugins/plugin-attendance/index.cjs | activate.executeRequestDecisionInTransaction': 'locked above, see the first list',
+  'plugins/plugin-attendance/index.cjs | activate.executeRequestCancel':
+    'the approval it has locked before the request; the version and the status it read are in the statement',
+  'plugins/plugin-attendance/index.cjs | activate.executeShiftSwapConsent':
+    'the approval it has locked after the swap and its request; the version and the status it read are in the statement',
+  'plugins/plugin-attendance/index.cjs | activate.executeRequestDecisionInTransaction':
+    'the approval of the request it has locked and authorized, locked after it',
   'packages/core-backend/scripts/copy-shared-approval-templates.ts | copyFor': 'an operator hands the approvals of one organization over to its copy of a template',
   'packages/core-backend/scripts/test-approvals-contract.mjs | setupTestInstance': 'a check against a test database, its own rows',
   'packages/core-backend/scripts/test-approvals-contract.mjs | cleanup': 'a check against a test database, its own rows',

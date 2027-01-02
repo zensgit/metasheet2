@@ -97,6 +97,9 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
   const templates: Partial<Record<'a' | 'b' | 'c', { version: string; definition: string; id: string }>> = {}
   /** Every push to a person and every event. */
   const told: string[] = []
+  /** Where the after-sales plugin keeps the tickets of an organization, as it provisions them, and what it was told. */
+  const tickets: Partial<Record<'a' | 'b', { projectId: string; sheet: string; refundStatus: string }>> = {}
+  const decisions: Array<{ approval: string; ticket?: string; decision: string }> = []
 
   beforeAll(async () => {
     files = mkdtempSync(path.join(tmpdir(), 'approval-action-org-'))
@@ -105,7 +108,28 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     for (const [name, value] of Object.entries({ STREAM_ENABLED: 'true', CLIENT_ID: 'app', CLIENT_SECRET: 'secret', TEMPLATE_ID: 'template' })) {
       vi.stubEnv(`DINGTALK_INTERACTIVE_CARD_${name}`, value)
     }
+    const { MetaSheetServer } = await import('../../src/index')
+    const host = MetaSheetServer.prototype as unknown as {
+      handleAfterSalesApprovalDecisionCallback(approval: { id: string; subject?: { ticketId?: string } | null }, decision: { action: string }): Promise<void>
+    }
+    const pass = host.handleAfterSalesApprovalDecisionCallback
+    vi.spyOn(host, 'handleAfterSalesApprovalDecisionCallback').mockImplementation(function (this: never, approval, decision) {
+      decisions.push({ approval: approval.id, ticket: approval.subject?.ticketId, decision: decision.action })
+      return pass.call(this, approval, decision)
+    })
     fx = await createMultiOrgFixture(url!)
+    for (const org of ['a', 'b'] as const) {
+      const projectId = `${fx.orgs[org]}:after-sales`
+      const { sheet, fields } = await fx.pluginContext('plugin-after-sales').api.multitable.provisioning.ensureObject({
+        projectId, baseId: fx.objects[org].ids.base,
+        descriptor: { id: 'serviceTicket', name: 'Tickets', fields: [
+          { id: 'ticketNo', name: 'Ticket No', type: 'string' }, { id: 'title', name: 'Title', type: 'string' },
+          { id: 'refundAmount', name: 'Refund Amount', type: 'number' },
+          { id: 'refundStatus', name: 'Refund Status', type: 'select', options: ['pending', 'approved', 'rejected'] },
+        ] },
+      })
+      tickets[org] = { projectId, sheet: sheet.id, refundStatus: fields.find((field: { name: string }) => field.name === 'Refund Status').id }
+    }
     // The stream is open now. Off again, so that a decided card is not updated at the platform.
     vi.stubEnv('DINGTALK_INTERACTIVE_CARD_STREAM_ENABLED', 'false')
     await fx.db.query(`INSERT INTO permissions (code, name) VALUES ('approvals:admin', 'approvals:admin') ON CONFLICT DO NOTHING`)
@@ -209,6 +233,12 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     return { id: made.data.id as string, version: row.template_version_id as string, definition: row.id as string }
   }
 
+  async function ticket(org: 'a' | 'b'): Promise<{ projectId: string; ticketId: string }> {
+    const ticketId = `rec_${randomUUID()}`
+    await fx.db.query(`INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, '{}', 1)`, [ticketId, tickets[org]!.sheet])
+    return { projectId: tickets[org]!.projectId, ticketId }
+  }
+
   let count = 0
   /** A pending approval with its seats, and a card for the holder. */
   async function make(kind: Kind = {}): Promise<string> {
@@ -223,7 +253,7 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
        VALUES ($1, $2, 1, $3, $4, 'Approval action', $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11, '{"reason":"x"}', 1, 3, 1, $12, $12)`,
       [id, kind.status ?? 'pending', kind.source ?? 'platform', kind.workflow ?? 'approval-product-template',
         JSON.stringify({ id: kind.started ? holder : 'somebody', name: 'somebody' }),
-        JSON.stringify(kind.source === 'after-sales' ? { projectId: `${fx.orgs[org ?? 'a']}:after-sales` } : {}),
+        JSON.stringify(kind.source === 'after-sales' ? await ticket(org === 'b' ? 'b' : 'a') : {}),
         node, org && fx.orgs[org], from?.id, from?.version, from?.definition, PAST])
     for (const [type, assignee, metadata] of seats) {
       await fx.db.query(
@@ -320,6 +350,31 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
         expect.soft(today.status, `${org} ${today.text}`).toBe(200)
       }
     })
+
+    it.each([['approve', 'approved'], ['reject', 'rejected']] as const)(
+      'a refund, %s: the plugin is told once and its ticket says so; of a foreign or an unknown approval it hears nothing', async (action, status) => {
+        const ask = act(() => ({ action, comment: 'x' }))
+        const ticketOf = async (id: string) => (await fx.db.query(
+          `SELECT r.id, r.version, r.data ->> $2 AS refund FROM meta_records r JOIN approval_instances i ON r.id = i.subject_snapshot ->> 'ticketId' WHERE i.id = $1`,
+          [id, tickets.a!.refundStatus])).rows[0]
+        const foreign = await make(refund)
+        decisions.length = 0
+        for (const person of PEOPLE) {
+          for (const id of [foreign, `${refund.prefix}${UNKNOWN}`]) {
+            const reply = await send(person, ask(id))
+            expect([reply.status, reply.code], `${person} ${id}`).toEqual([404, 'APPROVAL_NOT_FOUND'])
+          }
+        }
+        expect(decisions).toEqual([])
+        expect(await ticketOf(foreign)).toMatchObject({ version: 1, refund: null })
+
+        const own = await make({ ...refund, holder: 'aMember' })
+        const reply = await send('aMember', ask(own))
+        expect(reply.status, reply.text).toBe(200)
+        const after = await ticketOf(own)
+        expect(decisions).toEqual([{ approval: own, ticket: after.id, decision: action }])
+        expect(after).toMatchObject({ version: 2, refund: status })
+      })
 
     /** The approvals above have a seat for the person and one for the role. Here one of them is the whole claim. */
     it.each(['user', 'role'] as const)('a seat of the kind %s alone decides in the own organization only', async (type) => {
