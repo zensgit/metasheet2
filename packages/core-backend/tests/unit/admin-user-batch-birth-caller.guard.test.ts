@@ -14,7 +14,7 @@ const COMMAND_FILE = `${SRC}/admin/${STEM}.ts`
 const CALLER_FILE = `${SRC}/routes/admin-user-batch.ts`
 const REGISTRY_FILE = `${SRC}/rbac/authorization-input-writers.ts`
 const ROOT = 'withAuthorizationInputTransaction'
-const FIELDS = ['actorId', 'department', 'email', 'name', 'passwordHash', 'roleId', 'userId']
+const FIELDS = ['actorId', 'department', 'email', 'name', 'orgId', 'passwordHash', 'roleId', 'userId']
 
 function unwrap(value: ts.Expression): ts.Expression {
   while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isTypeAssertionExpression(value) || ts.isSatisfiesExpression(value)) value = value.expression
@@ -351,10 +351,10 @@ function commandProblems(source: string): string[] {
 }
 
 const GOOD_CALLER = `import { ${COMMAND} } from '${MODULE}'
-async function createOne(adminUserId, row) {
+async function createOne(adminUserId, row, orgId) {
   const userId = 'synthetic'
   const passwordHash = 'synthetic'
-  await ${COMMAND}({ actorId: adminUserId, userId, email: row.email, name: row.name, department: row.department, passwordHash, roleId: row.roleId })
+  await ${COMMAND}({ actorId: adminUserId, orgId, userId, email: row.email, name: row.name, department: row.department, passwordHash, roleId: row.roleId })
 }`
 const GOOD_COMMAND = `import { ${ROOT} } from '../rbac/authorization-input-lock'
 export async function ${COMMAND}(input) {
@@ -475,6 +475,8 @@ describe('admin batch birth caller and root boundary', () => {
     GOOD_CALLER.replace('async function createOne', 'async function alternate'),
     GOOD_CALLER.replace(`await ${COMMAND}`, COMMAND),
     GOOD_CALLER.replace('actorId: adminUserId', 'actorId: row.userId'),
+    GOOD_CALLER.replace('orgId, userId', 'userId'),
+    GOOD_CALLER.replace('orgId, userId', 'orgId: row.orgId, userId'),
     GOOD_CALLER.replace('roleId: row.roleId', 'roleId: row.roleId, runner: callback'),
     GOOD_CALLER.replace('roleId: row.roleId })', 'roleId: row.roleId }, callback)'),
     GOOD_CALLER.replace('passwordHash, roleId', '...extra, passwordHash, roleId'),

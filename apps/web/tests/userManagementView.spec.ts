@@ -28,6 +28,16 @@ vi.mock('../src/composables/useAuth', () => ({
   }),
 }))
 
+const strictMultiOrg = vi.hoisted(() => ({ on: false }))
+vi.mock('../src/stores/featureFlags', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/stores/featureFlags')>()
+  const useFeatureFlags = () => {
+    const flags = actual.useFeatureFlags()
+    return { ...flags, hasFeature: (key: Parameters<typeof flags.hasFeature>[0]) => (key === 'multiOrgStrict' ? strictMultiOrg.on : flags.hasFeature(key)) }
+  }
+  return { ...actual, useFeatureFlags }
+})
+
 vi.mock('../src/utils/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/utils/api')>(),
   apiFetch: (...args: unknown[]) => apiFetchMock(...args),
@@ -3211,6 +3221,18 @@ describe('UserManagementView', () => {
       expect(Array.from(orgSelect().options).map((option) => option.value)).toEqual([''])
       expect(container!.querySelector('[data-create-user-org-hint]')?.textContent?.trim())
         .toBe('当前账号没有可选的组织；不指定组织时不会写入组织归属。')
+    })
+
+    it.each<[string, NonNullable<ApiImplementationOptions['sessionOrgs']>, string]>([
+      ['with orgs to offer', ['org-alpha'], '所属组织：选择后新用户会加入该组织；不指定则加入当前组织。'],
+      ['with none', [], '当前账号没有可选的组织；不指定组织时加入当前组织。'],
+      ['when the list cannot be loaded', 'fail', '组织列表暂不可用；不指定组织时加入当前组织。'],
+    ])('says in strict multi-organization mode that a user without a chosen org joins the current one: %s', async (_case, sessionOrgs, text) => {
+      strictMultiOrg.on = true
+      onTestFinished(() => { strictMultiOrg.on = false })
+      mountWith({ sessionOrgs })
+      await flushUi(20)
+      expect(container!.querySelector('[data-create-user-org-hint]')?.textContent?.trim()).toBe(text)
     })
 
     describe('attendance options across session switches', () => {

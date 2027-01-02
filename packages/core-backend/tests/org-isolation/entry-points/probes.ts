@@ -565,6 +565,29 @@ const ACCOUNT_CROSSINGS: readonly Crossing[] = [
     user => ({ method: 'POST', path: '/api/permissions/check', body: { userId: user, permission: HELD } }), reply => reply.data?.allowed === true),
   accountCrossing('POST /api/admin/permission-templates/apply', 404, false,
     user => ({ method: 'POST', path: '/api/admin/permission-templates/apply', body: { userId: user, templateId: 'attendance-employee' } })),
+  {
+    // Names nobody, but a role: one the stock preparation of `b` made is an unknown one in `a`. And an account made in `a`
+    // is at home there, whatever else the request names.
+    row: 'POST /api/admin/users/batch/create',
+    sealedStatus: 200,
+    run: async (fx) => {
+      const [theirs, nobodys] = [0, 1].map(() => `stock-prep_c_${randomUUID().slice(0, 8)}`)
+      await fx.db.query('INSERT INTO roles (id, name) VALUES ($1, $1)', [theirs])
+      await fx.db.query('INSERT INTO role_home_org (role_id, org_id) VALUES ($1, $2)', [theirs, fx.orgs.b])
+      const born = async (actor: ActorKey, roleId?: string) => {
+        const email = `${randomUUID()}@s2a.test`
+        const reply = await fx.call(actor, 'POST', '/api/admin/users/batch/create',
+          { headers: { 'x-tenant-id': fx.orgs.b, 'x-org-id': fx.orgs.b }, body: { orgId: fx.orgs.b, items: [{ email, name: 'Born', roleId }] } })
+        const homes = await fx.db.query('SELECT h.org_id FROM users u LEFT JOIN user_home_org h ON h.user_id = u.id WHERE u.email = $1', [email])
+        return { reply, says: saysWithoutIds(reply).split(email).join('<email>'), homes: homes.rows.map(row => row.org_id) }
+      }
+      const asked = await born('aAdmin', theirs)
+      const same = asked.says === (await born('aAdmin', nobodys)).says
+      const [plain, member, own] = [await born('aAdmin'), await born('bMember', theirs), await born('bAdmin', theirs)]
+      expect([member.reply.status, member.homes, own.homes], `${member.reply.text} ${own.reply.text}`).toEqual([403, [], [fx.orgs.b]])
+      return { reply: asked.reply, crossed: !same || asked.homes.length > 0 || plain.homes.join() !== fx.orgs.a }
+    },
+  },
 ]
 
 /** The organization of an audit row that is written behind the answer. Never the one that the request names. */

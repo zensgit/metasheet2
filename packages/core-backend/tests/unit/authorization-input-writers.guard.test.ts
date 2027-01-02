@@ -1413,6 +1413,7 @@ const PLATFORM_ROLE_IMPORTS: Record<string, readonly string[]> = {
     "import { buildAttendanceTimezoneRuntimeOrgLockKeyV1 } from '../attendance/attendance-timezone-runtime-locks'",
     "import { parseCanonicalAttendanceRolloutOrgKeyV1, resolveSegmentCalculationPosture, tryAcquireAttendanceCalculationRolloutLockForBirthV1, } from '../attendance/w4c0-identity'",
     "import type { CanonicalAttendanceRolloutOrgKeyV1 } from '../attendance/w4c0-identity'",
+    "import { isMultiOrgStrict } from '../org/multi-org-mode'",
     "import { PlatformActorAuthorityLost } from './platform-actor-authority'",
     "import { RoleRowMissingError } from './role-row-contract'",
     "import { assertAuthorizationInputTx, AuthorizationInputContractError } from '../rbac/authorization-input-brand'",
@@ -1424,6 +1425,7 @@ const PLATFORM_ROLE_IMPORTS: Record<string, readonly string[]> = {
   "packages/core-backend/src/admin/admin-user-batch-birth-command.ts": [
     "import { ATTENDANCE_SELF_SERVICE_NAMESPACE } from '../auth/attendanceSelfServiceBackfill'",
     "import { claimNonEmptyLoginAliasesOrThrow } from '../auth/login-alias-service'",
+    "import { isMultiOrgStrict } from '../org/multi-org-mode'",
     "import { assertAuthorizationInputTx, AuthorizationInputContractError } from '../rbac/authorization-input-brand'",
     "import { AUTHORIZATION_INPUT_LOCK_TIMEOUT_MS, AUTHORIZATION_INPUT_STATEMENT_TIMEOUT_MS, AUTHORIZATION_INPUT_STATEMENTS, withAuthorizationInputTransaction, } from '../rbac/authorization-input-lock'",
     "import type { AuthorizationInputPlan, AuthorizationInputTx } from '../rbac/authorization-input-lock'",

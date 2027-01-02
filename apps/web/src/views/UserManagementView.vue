@@ -1619,6 +1619,7 @@ import { useLocale } from '../composables/useLocale'
 import { useOrgOptionLabel } from '../composables/useOrgOptionLabel'
 import { userRecycleLabel, type UserRecycleLabelKey } from './userRecycleLabels'
 import { sanitizeCsvCell, sanitizeCsvRow } from '../utils/csvFormulaCell'
+import { useFeatureFlags } from '../stores/featureFlags'
 import { adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
 import { apiFetch, authHeaders } from '../utils/api'
 import { subscribeToLocationChanges } from '../utils/browserLocation'
@@ -1972,6 +1973,7 @@ type InitialUserNavigation = {
 }
 
 const auth = useAuth()
+const { hasFeature } = useFeatureFlags()
 const { hasAdminAccess } = auth
 
 const adminAllowed = hasAdminAccess()
@@ -2157,7 +2159,8 @@ const attendanceSetupLoadError = ref('')
 // W1-6 (owner ruling 2026-10-10): the create form's org selector. Options come from the EXISTING
 // read endpoint GET /api/auth/session-orgs (the signed-in admin's own active memberships). The
 // selector is never pre-filled -- not even with a single option -- and an empty choice sends no
-// `attendanceOrgId`, so no org membership is written. The server still validates the chosen org
+// `attendanceOrgId`, so no org membership is written (in strict multi-organization mode the server then
+// takes the organization of the session). The server still validates the chosen org
 // against an existing org anchor (404 ATTENDANCE_ORG_NOT_FOUND otherwise).
 const attendanceOrgOptions = ref<string[]>([])
 const attendanceOrgOptionsLoading = ref(false)
@@ -2552,12 +2555,14 @@ const attendanceOrgHint = computed(() => {
   const { attendanceOrgId: chosen, attendanceGroupId, defaultShiftId } = createForm.value
   // An attendance group or shift brings its organisation, whether or not this page can name it.
   if (!chosen && (attendanceGroupId || defaultShiftId)) return '所属组织：没有单独选择时，按考勤组或默认班次所属的组织。'
+  const strict = hasFeature('multiOrgStrict')
+  const unnamed = strict ? '不指定组织时加入当前组织。' : '不指定组织时不会写入组织归属。'
   const hint = attendanceOrgOptionsFailed.value
-    ? '组织列表暂不可用；不指定组织时不会写入组织归属。'
+    ? `组织列表暂不可用；${unnamed}`
     : !attendanceOrgOptionsLoading.value && attendanceOrgOptions.value.length === 0
-      ? '当前账号没有可选的组织；不指定组织时不会写入组织归属。'
-      : '所属组织：选择后新用户会加入该组织；不指定则不写入组织归属。'
-  return !chosen && inviteGrantRoleId.value.startsWith('stock-prep_') ? `${hint}备料人员没有所属组织，就打不开任何备料项目。` : hint
+      ? `当前账号没有可选的组织；${unnamed}`
+      : `所属组织：选择后新用户会加入该组织；${strict ? '不指定则加入当前组织。' : '不指定则不写入组织归属。'}`
+  return !strict && !chosen && inviteGrantRoleId.value.startsWith('stock-prep_') ? `${hint}备料人员没有所属组织，就打不开任何备料项目。` : hint
 })
 // W1-6 (owner ruling 2026-10-10, "顺带显示考勤组所属组织"): when an attendance group or default shift is
 // picked, the create route's existing group/shift branch (unchanged) writes the new user's org
