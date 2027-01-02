@@ -348,6 +348,36 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       }
     })
 
+    it('keeps what is gone, moved or has left for the column that had it, and takes it for no other one', async () => {
+      const [sheet, moved, gone, left] = [randomUUID(), randomUUID(), randomUUID(), await person()]
+      const other = { link: 'link-' + randomUUID(), person: 'people-' + randomUUID() }
+      await q('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [sheet, named.a.base])
+      await q("INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $3, '{}'), ($2, $3, '{}')", [moved, gone, named.a.sheet])
+      await q("INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $3, $1, 'link', $4), ($2, $3, $2, 'person', '{}')",
+        [other.link, other.person, named.a.sheet, { foreignSheetId: sheet }])
+      const shapes: Record<string, (values: Record<string, unknown>) => object> = {
+        'a changed record': values => body(fill(values)),
+        'a new record': values => body({ type: 'create_record', config: { sheetId: named.a.sheet, data: values } }),
+        'a condition': values => ({ ...body(fill({ [named.a.field]: 'x' })), conditions: { logic: 'and', conditions: Object.entries(values).map(([column, value]) => only(column, 'in', value)) } }),
+      }
+      const had = { [COLUMNS.link]: [moved, gone], [COLUMNS.person]: [left] }
+      const rules: Record<string, string> = {}
+      for (const [shape, make] of Object.entries(shapes)) {
+        const made = await create(make(had))
+        expect(made.status, made.text).toBe(200)
+        rules[shape] = made.data.data.rule.id
+      }
+      await q('DELETE FROM meta_records WHERE id = $1', [gone])
+      await leave(left)
+      for (const [shape, make] of Object.entries(shapes)) {
+        const answer = async (values: Record<string, unknown>) => (({ status, code }) => [status, code])(await edit(rules[shape]!, make(values)))
+        expect.soft(await answer(had), shape).toEqual([200, undefined])
+        for (const record of [moved, gone]) expect.soft(await answer({ ...had, [other.link]: [record] }), `${shape}: the record`).toEqual(OBJECT)
+        expect.soft(await answer({ ...had, [other.person]: [left] }), `${shape}: the person`).toEqual(PEOPLE)
+        expect.soft(await answer({ ...had, [other.person]: [named.a.person] }), `${shape}: somebody here`).toEqual([200, undefined])
+      }
+    })
+
     it('takes the value of any other column as it is written', async () => {
       const text = [named.b.record, named.b.person, randomUUID()]
       for (const value of text) {
