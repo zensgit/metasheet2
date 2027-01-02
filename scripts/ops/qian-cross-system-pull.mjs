@@ -227,6 +227,25 @@ export async function seedBrowserPurchaseFixture(q, stock, fixture, retry) {
   }
 }
 
+/** The data source and the external system that reads through it. `enter` notes the step under way and answers its name. */
+export async function registerSource(origin, { source, db }, token, enter) {
+  const created = await request(origin, '/api/data-sources', {
+    id: source.dataSourceId, name: 'Synthetic Qian SQL source', type: 'postgresql',
+    connection: { host: '127.0.0.1', port: db.port, database: source.database, ssl: false },
+    credentials: { username: source.username, password: source.password },
+    options: { readOnly: true, autoConnect: true },
+  }, token, 201, enter('SYNTHETIC_DATA_SOURCE_SETUP_FAILED'))
+  // A server in strict organization mode names the source itself: what follows uses the id of its answer.
+  requireCheck(typeof created?.id === 'string' && created.id && created.options?.readOnly === true, 'SYNTHETIC_SQL_ADAPTER_NOT_CREATED')
+  const stage = enter('SYNTHETIC_EXTERNAL_SYSTEM_SETUP_FAILED')
+  const external = await request(origin, '/api/integration/external-systems', {
+    id: source.externalSystemId, name: 'Synthetic Qian source', kind: 'data-source:sql-readonly',
+    role: 'source', status: 'active', connectionId: created.id,
+    config: { schema: source.schema },
+  }, token, 201, stage)
+  requireCheck(external?.id === source.externalSystemId && external.connectionId === created.id, stage)
+}
+
 async function main(argv) {
   let stage = 'INVALID_ARGUMENTS'
   let client
@@ -252,22 +271,7 @@ async function main(argv) {
       && session.user?.id === `qian-g4-operator-${fixture.runKey}` && session.user?.tenantId === stock.tenantId, stage)
     const token = session.token
 
-    stage = 'SYNTHETIC_DATA_SOURCE_SETUP_FAILED'
-    const created = await request(origin.origin, '/api/data-sources', {
-      id: source.dataSourceId, name: 'Synthetic Qian SQL source', type: 'postgresql',
-      connection: { host: '127.0.0.1', port: fixture.db.port, database: source.database, ssl: false },
-      credentials: { username: source.username, password: source.password },
-      options: { readOnly: true, autoConnect: true },
-    }, token, 201, stage)
-    // A server in strict organization mode names the source itself: what follows uses the id of its answer.
-    requireCheck(typeof created?.id === 'string' && created.options?.readOnly === true, 'SYNTHETIC_SQL_ADAPTER_NOT_CREATED')
-    stage = 'SYNTHETIC_EXTERNAL_SYSTEM_SETUP_FAILED'
-    const external = await request(origin.origin, '/api/integration/external-systems', {
-      id: source.externalSystemId, name: 'Synthetic Qian source', kind: 'data-source:sql-readonly',
-      role: 'source', status: 'active', connectionId: created.id,
-      config: { schema: source.schema },
-    }, token, 201, stage)
-    requireCheck(external?.id === source.externalSystemId && external.connectionId === created.id, stage)
+    await registerSource(origin.origin, fixture, token, name => (stage = name))
 
     stage = 'SYNTHETIC_FIRST_APPLY_FAILED'
     await previewAndApply(q, origin.origin, token, stock, fixture, 3)
